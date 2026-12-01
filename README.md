@@ -19,8 +19,8 @@
 > **Breaking Change (`beta.2` → `beta.3`)**: This release introduces breaking database schema changes (`0.9.3`). In-place upgrades from `beta.2` are not supported—please export your data, run a fresh install, and re-import.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/exmaple_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="./repo_static/exmaple.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
   <img alt="Walnut CMS Preview" src="./repo_static/exmaple.png">
 </picture>
 

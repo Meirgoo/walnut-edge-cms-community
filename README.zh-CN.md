@@ -19,8 +19,8 @@
 > **破坏性变更提示（`beta.2` → `beta.3`）**：本版本包含数据库表结构破坏性变更（`0.9.3`），不支持从 `beta.2` 直接原地升级。老版本用户请先导出数据，重新纯净安装后再导入。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/exmaple_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="./repo_static/exmaple.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
   <img alt="Walnut CMS 预览" src="./repo_static/exmaple.png">
 </picture>
 
