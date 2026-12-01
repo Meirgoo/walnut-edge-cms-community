@@ -1,39 +1,149 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
-import { buildLocalizedRoutePath } from '../i18n';
-import { GardenMaturity, parseJson } from './content-common';
-import { loadPublishedPageParentResolver } from './pages.dal';
+import { buildLocalizedRoutePath, normalizeLocaleCode } from '../i18n';
+import { GardenMaturity, isRestrictedAccess, parseJson } from './content-common';
+
+const TRANSLATION_GROUP_KEY_RE = /^[a-z0-9_-]+$/;
+export const MAX_TRANSLATION_GROUP_LENGTH = 64;
+
+export function normalizeTranslationGroupKey(raw?: unknown): string {
+    if (raw === undefined || raw === null) return '';
+    const normalized = String(raw).trim().toLowerCase();
+    if (!normalized) return '';
+    if (normalized.length > MAX_TRANSLATION_GROUP_LENGTH) {
+        throw new Error(`INVALID_TRANSLATION_GROUP_LENGTH: translation_group must be at most ${MAX_TRANSLATION_GROUP_LENGTH} characters`);
+    }
+    if (!TRANSLATION_GROUP_KEY_RE.test(normalized)) {
+        throw new Error('INVALID_TRANSLATION_GROUP_FORMAT: translation_group may only contain [a-z0-9_-]');
+    }
+    return normalized;
+}
+
+export async function assertTranslationGroupConstraints(
+    db: D1Database,
+    params: {
+        siteId: string;
+        entityType: 'page' | 'article';
+        entityId?: string | null;
+        translationGroupId: string;
+        locale: string;
+        pageType?: string;
+    }
+): Promise<void> {
+    const tgId = params.translationGroupId;
+    if (!tgId || !params.siteId) return;
+
+    const [pagePeersRes, articlePeersRes] = await db.batch([
+        db.prepare(`
+            SELECT id, locale, metadata
+            FROM pages
+            WHERE site_id = ?
+              AND deleted_at IS NULL
+              AND (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?)
+        `).bind(params.siteId, tgId, tgId),
+        db.prepare(`
+            SELECT id, locale
+            FROM articles
+            WHERE site_id = ?
+              AND deleted_at IS NULL
+              AND (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?)
+        `).bind(params.siteId, tgId, tgId)
+    ]);
+
+    const targetLocNorm = normalizeLocaleCode(params.locale || 'zh-CN').toLowerCase();
+    const excludeId = params.entityId || '';
+    const pageRows = ((pagePeersRes?.results || []) as Array<{ id: string; locale?: string; metadata?: string }>)
+        .filter(r => r.id !== excludeId);
+    const articleRows = ((articlePeersRes?.results || []) as Array<{ id: string; locale?: string }>)
+        .filter(r => r.id !== excludeId);
+
+    for (const peer of [...pageRows, ...articleRows]) {
+        const peerLocNorm = normalizeLocaleCode(peer.locale || 'zh-CN').toLowerCase();
+        if (peerLocNorm === targetLocNorm) {
+            throw new Error(`TRANSLATION_GROUP_LOCALE_CONFLICT: Translation group "${tgId}" already contains a "${params.locale}" entry`);
+        }
+    }
+
+    if (params.entityType === 'page') {
+        const incomingPageType = String(params.pageType || 'single').trim() || 'single';
+        for (const pagePeer of pageRows) {
+            const pMeta = parseJson<Record<string, any>>(pagePeer.metadata, {});
+            const existingPageType = String(pMeta.page_type || 'single').trim() || 'single';
+            if (existingPageType !== incomingPageType) {
+                throw new Error(`TRANSLATION_GROUP_TYPE_MISMATCH: Translation group "${tgId}" binds page_type "${existingPageType}", cannot mix "${incomingPageType}"`);
+            }
+        }
+    }
+}
+
+export async function shouldDetachIntoFreshTranslationGroup(
+    db: D1Database,
+    siteId: string,
+    existingTgId: string,
+    excludeEntityId?: string | null
+): Promise<boolean> {
+    if (!existingTgId) return false;
+    if (!existingTgId.startsWith('tg_')) return true;
+
+    const excludeId = excludeEntityId || '';
+    const [pagePeer, articlePeer, siteRow] = await db.batch([
+        db.prepare(`
+            SELECT id FROM pages
+            WHERE site_id = ? AND deleted_at IS NULL AND id != ?
+              AND (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?)
+            LIMIT 1
+        `).bind(siteId, excludeId, existingTgId, existingTgId),
+        db.prepare(`
+            SELECT id FROM articles
+            WHERE site_id = ? AND deleted_at IS NULL AND id != ?
+              AND (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?)
+            LIMIT 1
+        `).bind(siteId, excludeId, existingTgId, existingTgId),
+        db.prepare(`SELECT settings FROM sites WHERE id = ? LIMIT 1`).bind(siteId)
+    ]);
+
+    if ((pagePeer?.results?.length || 0) > 0 || (articlePeer?.results?.length || 0) > 0) return true;
+    const settingsRaw = (siteRow?.results?.[0] as { settings?: string } | undefined)?.settings;
+    const customNames = extractCustomTranslationGroupNames(settingsRaw);
+    return Boolean(customNames[existingTgId]);
+}
 
 export async function getNodeBacklinks(
     db: D1Database,
     siteId: string,
     targetSlugOrId: string,
-    targetTitle?: string
+    targetTitle?: string,
+    targetSlug?: string
 ): Promise<Array<{
     id: string;
     title: string;
     slug: string;
+    locale?: string;
     type: string;
     maturity: GardenMaturity;
 }>> {
     const nowIso = new Date().toISOString();
+    const cleanSlug = (targetSlug || targetSlugOrId).replace(/^\/+/, '');
+    const slashSlug = `/${cleanSlug}`;
     const { results } = await db.prepare(`
-        SELECT DISTINCT a.id, a.title, a.slug, 'article' as type, a.maturity
+        SELECT DISTINCT a.id, a.title, a.slug, a.locale, 'article' as type, a.maturity, a.visibility, a.password, a.metadata
         FROM content_relations r
         JOIN articles a ON a.id = r.source_id
-        WHERE r.site_id = ? AND (r.target_id = ? OR r.target_slug = ? OR r.target_slug = ?)
-          AND a.status = 'published' AND (a.visibility = 'public' OR a.visibility IS NULL) AND (a.published_at IS NULL OR REPLACE(a.published_at, ' ', 'T') <= ?) AND a.deleted_at IS NULL
+        WHERE r.site_id = ? AND (r.target_id = ? OR r.target_slug = ? OR r.target_slug = ? OR r.target_slug = ?)
+          AND a.status = 'published' AND (a.visibility = 'public' OR a.visibility IS NULL) AND (a.password IS NULL OR a.password = '') AND (a.published_at IS NULL OR REPLACE(a.published_at, ' ', 'T') <= ?) AND a.deleted_at IS NULL
         UNION
-        SELECT DISTINCT m.id, m.title, m.slug, 'micro' as type, m.progress as maturity
+        SELECT DISTINCT m.id, m.title, m.slug, m.locale, 'micro' as type, m.progress as maturity, m.visibility, '' as password, m.metadata
         FROM content_relations r
         JOIN micros m ON m.id = r.source_id
-        WHERE r.site_id = ? AND (r.target_id = ? OR r.target_slug = ? OR r.target_slug = ?)
+        WHERE r.site_id = ? AND (r.target_id = ? OR r.target_slug = ? OR r.target_slug = ? OR r.target_slug = ?)
           AND m.status = 'published' AND (m.visibility = 'public' OR m.visibility IS NULL) AND (m.published_at IS NULL OR REPLACE(m.published_at, ' ', 'T') <= ?) AND m.deleted_at IS NULL
     `).bind(
-        siteId, targetSlugOrId, targetSlugOrId, targetTitle || targetSlugOrId, nowIso,
-        siteId, targetSlugOrId, targetSlugOrId, targetTitle || targetSlugOrId, nowIso
+        siteId, targetSlugOrId, cleanSlug, slashSlug, targetTitle || cleanSlug, nowIso,
+        siteId, targetSlugOrId, cleanSlug, slashSlug, targetTitle || cleanSlug, nowIso
     ).all<any>();
 
-    return results || [];
+    return (results || [])
+        .filter((r: any) => !r.password && !isRestrictedAccess(r.visibility, r.metadata))
+        .map(({ visibility: _v, password: _p, metadata: _m, ...rest }: any) => rest);
 }
 
 export async function findPeerTranslationNodes(
@@ -43,42 +153,41 @@ export async function findPeerTranslationNodes(
 ): Promise<Array<{ id: string; slug: string; locale: string }>> {
     const nowIso = new Date().toISOString();
     const { results } = await db.prepare(
-        `SELECT id, slug, locale, NULL as parent_id, metadata FROM articles
+        `SELECT id, slug, locale, metadata FROM articles
          WHERE site_id = ? AND (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?)
            AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
          UNION ALL
-         SELECT id, slug, locale, parent_id, metadata FROM pages
+         SELECT id, slug, locale, metadata FROM pages
          WHERE site_id = ? AND (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?)
            AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL`
-    ).bind(siteId, translationGroupId, translationGroupId, nowIso, siteId, translationGroupId, translationGroupId, nowIso).all<{ id: string; slug: string; locale: string; parent_id?: string | null; metadata?: string | null }>();
+    ).bind(siteId, translationGroupId, translationGroupId, nowIso, siteId, translationGroupId, translationGroupId, nowIso).all<{ id: string; slug: string; locale: string; metadata?: string | null }>();
     const rows = results || [];
-    const resolveParent = await loadPublishedPageParentResolver(db, siteId, rows.some(r => Boolean(r.parent_id)));
     const resolved: Array<{ id: string; slug: string; locale: string }> = [];
     for (const r of rows) {
         const meta = parseJson<Record<string, any>>(r.metadata, {});
         if (meta?.page_type === 'template' || meta?.page_type === 'redirect') continue;
-        let fullSlug = r.slug;
-        if (r.parent_id) {
-            const parentPath = resolveParent(r.parent_id);
-            if (parentPath) {
-                const cleanSelf = String(r.slug || '').replace(/^\/+|\/+$/g, '');
-                fullSlug = cleanSelf && cleanSelf !== 'index' ? `${parentPath}/${cleanSelf}` : parentPath;
-            }
-        }
-        resolved.push({ id: r.id, slug: fullSlug, locale: r.locale });
+        resolved.push({ id: r.id, slug: r.slug, locale: r.locale });
     }
     return resolved;
 }
 
 export async function findNodeTranslationInfo(
     db: D1Database,
-    nodeIdOrSlug: string
+    nodeIdOrSlug: string,
+    siteId?: string
 ): Promise<{ id: string; translation_group_id: string | null; slug: string; locale: string } | null> {
+    const siteFilter = siteId ? 'site_id = ? AND ' : '';
+    const artBind = siteId ? [siteId, nodeIdOrSlug, nodeIdOrSlug] : [nodeIdOrSlug, nodeIdOrSlug];
+    const pageBind = siteId ? [siteId, nodeIdOrSlug, nodeIdOrSlug] : [nodeIdOrSlug, nodeIdOrSlug];
     return await db.prepare(
-        `SELECT id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as translation_group_id, slug, locale FROM articles WHERE (id = ? OR slug = ?)
-         UNION ALL
-         SELECT id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as translation_group_id, slug, locale FROM pages WHERE (id = ? OR slug = ?) LIMIT 1`
-    ).bind(nodeIdOrSlug, nodeIdOrSlug, nodeIdOrSlug, nodeIdOrSlug).first<any>();
+        `SELECT id, translation_group_id, slug, locale FROM (
+            SELECT id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as translation_group_id, slug, locale FROM articles WHERE ${siteFilter}(id = ? OR slug = ?) AND deleted_at IS NULL
+            UNION ALL
+            SELECT id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as translation_group_id, slug, locale FROM pages WHERE ${siteFilter}(id = ? OR slug = ?) AND deleted_at IS NULL
+         )
+         ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END ASC
+         LIMIT 1`
+    ).bind(...artBind, ...pageBind, nodeIdOrSlug).first<any>();
 }
 
 export async function getPeerTranslationLinks(
@@ -88,7 +197,7 @@ export async function getPeerTranslationLinks(
     _primaryDomain?: string,
     siteDefaultLocale: string = 'zh-CN'
 ): Promise<Array<{ slug: string; locale: string; url: string; isCurrent: boolean }>> {
-    const node = await findNodeTranslationInfo(db, targetNodeIdOrSlug);
+    const node = await findNodeTranslationInfo(db, targetNodeIdOrSlug, siteId);
     if (!node || !node.translation_group_id) return [];
 
     const peers = await findPeerTranslationNodes(db, siteId, node.translation_group_id);
@@ -103,25 +212,74 @@ export async function getPeerTranslationLinks(
     });
 }
 
+export function extractCustomTranslationGroupNames(settings: unknown): Record<string, string> {
+    const parsed = (settings && typeof settings === 'object' && !Array.isArray(settings))
+        ? (settings as Record<string, any>)
+        : parseJson<Record<string, any>>(settings, {});
+    const raw = parsed?.translation_group_names;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const result: Record<string, string> = {};
+    for (const [id, name] of Object.entries(raw)) {
+        const key = String(id || '').trim();
+        const val = typeof name === 'string' ? name.trim() : '';
+        if (key && val) result[key] = val;
+    }
+    return result;
+}
+
+export function mergeTranslationGroupRows(
+    rows: Array<{ id: string; name: string; locales_csv?: string | null }>,
+    customNames: Record<string, string>
+): Array<{ id: string; name: string; locales: string[]; isCustomName?: boolean }> {
+    const merged = new Map<string, { name: string; locales: string[]; isCustomName: boolean }>();
+    for (const row of rows) {
+        if (!row?.id) continue;
+        const locales = Array.from(new Set(
+            String(row.locales_csv || '')
+                .split(',')
+                .map(s => s.trim())
+                .filter(Boolean)
+        ));
+        merged.set(row.id, {
+            name: customNames[row.id] || row.name || row.id,
+            locales,
+            isCustomName: Boolean(customNames[row.id])
+        });
+    }
+    for (const [id, name] of Object.entries(customNames)) {
+        if (!merged.has(id)) merged.set(id, { name, locales: [], isCustomName: true });
+    }
+    return Array.from(merged.entries())
+        .map(([id, entry]) => ({ id, name: entry.name, locales: entry.locales, isCustomName: entry.isCustomName }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+}
+
 export async function findTranslationGroups(
     db: D1Database,
     siteId: string
-): Promise<Array<{ id: string; name: string }>> {
-    const { results } = await db.prepare(`
-        SELECT tg_id as id, COALESCE(MAX(CASE WHEN LOWER(locale) = LOWER(s.default_locale) THEN title END), MAX(title), tg_id) as name
-        FROM (
-            SELECT site_id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as tg_id, locale, title
-            FROM articles WHERE site_id = ? AND deleted_at IS NULL
-            UNION ALL
-            SELECT site_id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as tg_id, locale, title
-            FROM pages WHERE site_id = ? AND deleted_at IS NULL
-        ) g
-        LEFT JOIN sites s ON s.id = g.site_id
-        WHERE g.tg_id IS NOT NULL AND g.tg_id != ''
-        GROUP BY g.tg_id
-        ORDER BY name ASC
-    `).bind(siteId, siteId).all<{ id: string; name: string }>();
-    return results || [];
+): Promise<Array<{ id: string; name: string; locales: string[]; isCustomName?: boolean }>> {
+    const [groupsRes, siteRes] = await db.batch([
+        db.prepare(`
+            SELECT tg_id as id,
+                   COALESCE(MAX(CASE WHEN LOWER(locale) = LOWER(s.default_locale) THEN title END), MAX(title), tg_id) as name,
+                   GROUP_CONCAT(DISTINCT locale) as locales_csv
+            FROM (
+                SELECT site_id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as tg_id, locale, title
+                FROM articles WHERE site_id = ? AND deleted_at IS NULL
+                UNION ALL
+                SELECT site_id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as tg_id, locale, title
+                FROM pages WHERE site_id = ? AND deleted_at IS NULL
+            ) g
+            LEFT JOIN sites s ON s.id = g.site_id
+            WHERE g.tg_id IS NOT NULL AND g.tg_id != ''
+            GROUP BY g.tg_id
+            ORDER BY g.tg_id ASC
+        `).bind(siteId, siteId),
+        db.prepare(`SELECT settings FROM sites WHERE id = ? LIMIT 1`).bind(siteId)
+    ]);
+    const rows = (groupsRes?.results || []) as Array<{ id: string; name: string; locales_csv?: string | null }>;
+    const siteRow = siteRes?.results?.[0] as { settings?: string } | undefined;
+    return mergeTranslationGroupRows(rows, extractCustomTranslationGroupNames(siteRow?.settings));
 }
 
 export const getTranslationGroupsData = (db: D1Database, siteId: string) => findTranslationGroups(db, siteId);
@@ -132,8 +290,8 @@ export function buildDeleteTranslationGroupStatements(
     siteId: string
 ): D1PreparedStatement[] {
     return [
-        db.prepare(`UPDATE articles SET translation_group_id = NULL WHERE translation_group_id = ? AND site_id = ?`).bind(groupId, siteId),
-        db.prepare(`UPDATE pages SET translation_group_id = NULL WHERE (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?) AND site_id = ?`).bind(groupId, groupId, siteId)
+        db.prepare(`UPDATE articles SET translation_group_id = NULL, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id') WHERE (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?) AND site_id = ?`).bind(groupId, groupId, siteId),
+        db.prepare(`UPDATE pages SET translation_group_id = NULL, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id') WHERE (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?) AND site_id = ?`).bind(groupId, groupId, siteId)
     ];
 }
 
@@ -242,35 +400,25 @@ export async function findInboundRelationSourcePaths(
     const cleanCands = Array.from(new Set(slugCandidates.map(s => String(s || '').trim()).filter(Boolean)));
     const ph = cleanCands.length > 0 ? cleanCands.map(() => '?').join(', ') : `'__none__'`;
     const { results } = await db.prepare(`
-        SELECT DISTINCT a.slug, a.locale, 'article' as type, NULL as parent_id
+        SELECT DISTINCT a.slug, a.locale
         FROM content_relations r
         JOIN articles a ON a.id = r.source_id
         WHERE r.site_id = ? AND (r.target_id = ? OR r.target_slug IN (${ph})) AND a.deleted_at IS NULL
         UNION
-        SELECT DISTINCT p.slug, p.locale, 'page' as type, p.parent_id
+        SELECT DISTINCT p.slug, p.locale
         FROM content_relations r
         JOIN pages p ON p.id = r.source_id
         WHERE r.site_id = ? AND (r.target_id = ? OR r.target_slug IN (${ph})) AND p.deleted_at IS NULL
     `).bind(
         siteId, entityId, ...(cleanCands.length > 0 ? cleanCands : []),
         siteId, entityId, ...(cleanCands.length > 0 ? cleanCands : [])
-    ).all<{ slug: string; locale: string; type: string; parent_id?: string | null }>();
+    ).all<{ slug: string; locale: string }>();
 
     const rows = results || [];
-    const resolveParent = await loadPublishedPageParentResolver(
-        db,
-        siteId,
-        rows.some(r => r.type === 'page' && Boolean(r.parent_id))
-    );
-    const paths: string[] = [];
-    for (const r of rows) {
-        let fullSlug = String(r.slug || '').replace(/^\/+|\/+$/g, '');
-        if (r.type === 'page' && r.parent_id) {
-            const parentPath = resolveParent(r.parent_id);
-            if (parentPath) fullSlug = fullSlug && fullSlug !== 'index' ? `${parentPath}/${fullSlug}` : parentPath;
-        }
-        paths.push(buildLocalizedRoutePath(fullSlug || '/', r.locale || defaultLocale, defaultLocale));
-    }
+    const paths = rows.map(r => {
+        const cleanSlug = String(r.slug || '').replace(/^\/+|\/+$/g, '');
+        return buildLocalizedRoutePath(cleanSlug || '/', r.locale || defaultLocale, defaultLocale);
+    });
     return Array.from(new Set(paths));
 }
 
@@ -341,7 +489,7 @@ export async function findSiteImpactAnalysisGraph(
 ): Promise<{ nodes: ImpactGraphNode[]; relations: ImpactGraphRelation[] }> {
     const [routesBatch, entityBatch, relBatch] = await db.batch([
         db.prepare(`SELECT id, path, entity_type, entity_id, title, status_code, is_dirty, created_at FROM site_routes WHERE site_id = ? AND entity_type != 'sitemap' ORDER BY priority DESC, path ASC`).bind(siteId),
-        db.prepare(`SELECT id, slug, title, 'page' as type, 'page' as layer, 1 as level, parent_id, status, metadata, NULL as maturity, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as translation_group_id, NULL as schema_slug, created_at FROM pages WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, title, 'article', 'article', 1, NULL, status, metadata, maturity, translation_group_id, NULL as schema_slug, created_at FROM articles WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, title, 'micro', 'micro', 2, NULL, status, metadata, progress as maturity, NULL as translation_group_id, NULL as schema_slug, created_at FROM micros WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, title, 'dataset', 'dataset', 2, NULL, status, metadata, NULL, NULL as translation_group_id, schema_slug, created_at FROM datasets WHERE site_id = ? AND deleted_at IS NULL`).bind(siteId, siteId, siteId, siteId),
+        db.prepare(`SELECT id, slug, title, 'page' as type, 'page' as layer, 1 as level, status, metadata, NULL as maturity, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as translation_group_id, NULL as schema_slug, created_at FROM pages WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, title, 'article', 'article', 1, status, metadata, maturity, translation_group_id, NULL as schema_slug, created_at FROM articles WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, title, 'micro', 'micro', 2, status, metadata, progress as maturity, NULL as translation_group_id, NULL as schema_slug, created_at FROM micros WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, title, 'dataset', 'dataset', 2, status, metadata, NULL, NULL as translation_group_id, schema_slug, created_at FROM datasets WHERE site_id = ? AND deleted_at IS NULL`).bind(siteId, siteId, siteId, siteId),
         db.prepare(`SELECT source_id, source_type, target_id, target_type, target_slug, relation_type FROM content_relations WHERE site_id = ? ORDER BY created_at DESC`).bind(siteId)
     ]);
     const routesRes = { results: (routesBatch.results || []) as any[] };
@@ -467,12 +615,6 @@ export async function findSiteImpactAnalysisGraph(
                 routeNode.entity_type = target.type;
             }
             addRel(routeId, r.path, r.path, 'route', target, 'route_binds');
-        }
-    }
-    for (const item of entityRes.results || []) {
-        if (item.parent_id) {
-            const p = nodeMap.get(item.parent_id);
-            if (p) addRel(p.id, p.title, p.slug, 'page', item, 'parent_child');
         }
     }
     for (const r of relRes.results || []) {

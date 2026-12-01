@@ -6,8 +6,10 @@ import {
     normalizeRoutePath,
     compileAndSaveSiteRoute,
     rebuildSiteSitemapRoute,
+    buildAllCatalogFeedPaths,
     markSiteRoutesDirty,
     markRoutesDirtyByDependency,
+    markDescendantRoutesDirty,
     markTranslationGroupPeersDirty,
     removeEntityFromSiteRoutes,
     purgeEdgeAndZoneCache,
@@ -17,9 +19,15 @@ import {
     buildInsertContentRelationStatement,
     findSiteMemberRole,
     invalidateSiteMemoryCache,
-    isRestrictedAccess
+    isRestrictedAccess,
+    normalizeContentVisibility,
+    resolveMasterSiteId,
+    normalizeTranslationGroupKey,
+    assertTranslationGroupConstraints,
+    shouldDetachIntoFreshTranslationGroup
 } from '../core/dal';
 import { parseJson, isSiteAdminUser } from '../core/utils';
+import { buildLocalizedRoutePath } from '../core/i18n';
 
 export interface SaveEntityPayload {
     id?: string;
@@ -120,6 +128,8 @@ export async function resolveActiveSiteId(dal: DAL, candidateSiteId?: string): P
     if (candidateSiteId && candidateSiteId.trim()) {
         return candidateSiteId.trim();
     }
+    const masterId = await resolveMasterSiteId(dal.db);
+    if (masterId) return masterId;
     const defaultSite = await dal.findFirstActiveSite();
     return defaultSite?.id || 'site_default';
 }
@@ -229,6 +239,49 @@ export async function syncWikiRelationsBatch(
     }
 }
 
+export async function resolveAndValidateEntityTranslationGroup(
+    dal: DAL,
+    params: {
+        siteId: string;
+        entityType: 'page' | 'article';
+        entityId?: string | null;
+        isEdit: boolean;
+        rawExplicitTg?: unknown;
+        hasExplicitTgField: boolean;
+        existingTgId?: string | null;
+        locale: string;
+        pageType?: string;
+    }
+): Promise<string> {
+    const normTg = normalizeTranslationGroupKey(params.rawExplicitTg);
+    let finalTgId: string;
+    if (normTg) {
+        finalTgId = normTg;
+    } else if (!params.isEdit) {
+        finalTgId = nanoId('tg', 8).toLowerCase();
+    } else {
+        const prevTg = String(params.existingTgId || '').trim();
+        if (!params.hasExplicitTgField) {
+            finalTgId = prevTg || nanoId('tg', 8).toLowerCase();
+        } else if (prevTg && await shouldDetachIntoFreshTranslationGroup(dal.db, params.siteId, prevTg, params.entityId)) {
+            finalTgId = nanoId('tg', 8).toLowerCase();
+        } else {
+            finalTgId = prevTg || nanoId('tg', 8).toLowerCase();
+        }
+    }
+
+    await assertTranslationGroupConstraints(dal.db, {
+        siteId: params.siteId,
+        entityType: params.entityType,
+        entityId: params.isEdit ? params.entityId : null,
+        translationGroupId: finalTgId,
+        locale: params.locale,
+        pageType: params.pageType
+    });
+
+    return finalTgId;
+}
+
 export async function syncSavedEntityCacheAfterHook(
     ctx: HookContext<SaveEntityPayload, SaveEntityResult>
 ): Promise<void> {
@@ -258,7 +311,7 @@ export async function syncSavedEntityCacheAfterHook(
         await markSiteRoutesDirty(
             db,
             res.siteId,
-            [normPath, ...peerPaths, ...extraDirty, '/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/en/feed.xml', '/en/feed.json', '/en/rss.xml', '/llm.txt', '/llms.txt'],
+            [normPath, ...peerPaths, ...extraDirty, '/', '/sitemap.xml', ...buildAllCatalogFeedPaths(), '/llm.txt', '/llms.txt'],
             { purgeEverything: isTemplate }
         );
         if (extraPurge.length > 0) {
@@ -282,14 +335,26 @@ export async function syncSavedEntityCacheAfterHook(
         return;
     }
 
-    const isRestricted = isRestrictedAccess(ctx.data?.visibility, ctx.data?.metadata);
+    const normalizedVis = normalizeContentVisibility(ctx.data?.visibility, ctx.data?.metadata?.access_permission);
+    const isRestricted = normalizedVis !== 'public';
+    const isSensitive = normalizedVis === 'password' || normalizedVis === 'private' || normalizedVis === 'api_only';
     const peerPaths = tgUnion.length > 0
         ? await markTranslationGroupPeersDirty(db, res.siteId, res.nodeId, tgUnion)
         : ((!isTemplate && !isRestricted) ? await markTranslationGroupPeersDirty(db, res.siteId, res.nodeId) : []);
 
-    if (res.status === 'published' && !isTemplate && !isRestricted) {
-        await compileAndSaveSiteRoute(db, site, normPath, ctx.host);
-    } else if (res.status !== 'published' || isRestricted) {
+    if (res.type === 'article') {
+        // Mark other article:* dependents dirty before recompiling self and home so fresh self-routes with @api:backlinks stay clean (is_dirty = 0).
+        await markRoutesDirtyByDependency(db, res.siteId, ['article:*'], []);
+    }
+
+    const siteDefaultLocale = site.default_locale || 'zh-CN';
+    const localizedSelfPath = buildLocalizedRoutePath(normPath, res.locale || siteDefaultLocale, siteDefaultLocale);
+
+    if (res.status === 'published' && !isTemplate && normalizedVis !== 'api_only') {
+        if (!isSensitive) {
+            await compileAndSaveSiteRoute(db, site, localizedSelfPath, ctx.host);
+        }
+    } else if (res.status !== 'published' || normalizedVis === 'api_only' || isTemplate) {
         await removeEntityFromSiteRoutes(db, res.siteId, res.nodeId);
     }
 
@@ -299,15 +364,22 @@ export async function syncSavedEntityCacheAfterHook(
     if (extraDirty.length > 0) {
         await markSiteRoutesDirty(db, res.siteId, extraDirty);
     }
-    if (res.type === 'article') {
-        await markRoutesDirtyByDependency(db, res.siteId, ['article:*'], []);
-    }
     await rebuildSiteSitemapRoute(db, site, ctx.host);
     invalidateSiteMemoryCache(res.siteId);
+    const descendantPaths = (!isTemplate && normPath !== '/')
+        ? await markDescendantRoutesDirty(db, res.siteId, localizedSelfPath)
+        : [];
+    const localizedFeedPaths = res.locale
+        ? [
+            buildLocalizedRoutePath('/feed.xml', res.locale, siteDefaultLocale),
+            buildLocalizedRoutePath('/feed.json', res.locale, siteDefaultLocale),
+            buildLocalizedRoutePath('/rss.xml', res.locale, siteDefaultLocale)
+        ]
+        : [];
     await purgeEdgeAndZoneCache(
         db,
         res.siteId,
-        [normPath, ...peerPaths, ...extraDirty, ...extraPurge, '/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/en/feed.xml', '/en/feed.json', '/en/rss.xml', '/llm.txt', '/llms.txt'],
+        Array.from(new Set([normPath, localizedSelfPath, ...descendantPaths, ...peerPaths, ...extraDirty, ...extraPurge, ...localizedFeedPaths, '/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt'])),
         { purgeEverything: isTemplate }
     );
 }

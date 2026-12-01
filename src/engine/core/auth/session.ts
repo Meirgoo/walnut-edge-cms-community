@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 import { getCookie, getSignedCookie, setSignedCookie, deleteCookie } from 'hono/cookie';
 import type { AuthenticatedUser, SiteRole } from '../../types';
 import type { AppHonoEnv } from '../../types';
-import { findSessionUserWithRole, findUserMetadataById, type SessionUserRow } from '../dal';
+import { findSessionUserWithRole, findAndBindCFAccessUser, findUserMetadataById, type SessionUserRow } from '../dal';
 import { isCFAccessBuildEnabled } from './cf-access';
 import { isSecureContext } from '../url';
 import { parseJson } from '../utils';
@@ -80,18 +80,19 @@ export function getSessionSecret(c: Context<AppHonoEnv>): string {
     throw new Error('SESSION_SECRET_NOT_CONFIGURED');
 }
 
-function parseSessionCookiePayload(raw: string): { userId: string; tokenVersion: number } | null {
+function parseSessionCookiePayload(raw: string): { userId: string; tokenVersion: number; isCfAccess: boolean } | null {
     const trimmed = raw.trim();
     if (!trimmed) return null;
-    const match = trimmed.match(/^(.+):tv(\d+)$/);
+    const match = trimmed.match(/^(.+):tv(\d+)(?::(cfa))?$/);
     if (!match) return null;
     const userId = match[1].trim();
     const tokenVersion = Number(match[2]);
+    const isCfAccess = match[3] === 'cfa';
     if (!userId || !Number.isFinite(tokenVersion) || tokenVersion < 1) return null;
-    return { userId, tokenVersion };
+    return { userId, tokenVersion, isCfAccess };
 }
 
-async function getSessionCookiePayload(c: Context<AppHonoEnv>): Promise<{ userId: string; tokenVersion: number } | null> {
+async function getSessionCookiePayload(c: Context<AppHonoEnv>): Promise<{ userId: string; tokenVersion: number; isCfAccess: boolean } | null> {
     try {
         const secret = getSessionSecret(c);
         const signedVal = await getSignedCookie(c, secret, SESSION_COOKIE_NAME);
@@ -109,7 +110,13 @@ export async function getSessionUserId(c: Context<AppHonoEnv>): Promise<string |
     return parsed?.userId || null;
 }
 
-export async function setSessionCookie(c: Context<AppHonoEnv>, userId: string, maxAgeDays = 7, tokenVersion?: number): Promise<void> {
+export async function setSessionCookie(
+    c: Context<AppHonoEnv>,
+    userId: string,
+    maxAgeDays = 7,
+    tokenVersion?: number,
+    provider: 'session' | 'cf_access' = 'session'
+): Promise<void> {
     const secret = getSessionSecret(c);
     let tv = tokenVersion;
     if (tv === undefined && c.env?.DB) {
@@ -120,12 +127,13 @@ export async function setSessionCookie(c: Context<AppHonoEnv>, userId: string, m
             tv = 1;
         }
     }
+    const suffix = provider === 'cf_access' ? ':cfa' : '';
     const isHttps = isSecureContext(c);
-    await setSignedCookie(c, SESSION_COOKIE_NAME, `${userId}:tv${tv || 1}`, secret, {
+    await setSignedCookie(c, SESSION_COOKIE_NAME, `${userId}:tv${tv || 1}${suffix}`, secret, {
         path: '/',
         secure: isHttps,
         httpOnly: true,
-        sameSite: 'Strict',
+        sameSite: 'Lax',
         maxAge: 60 * 60 * 24 * maxAgeDays,
     });
 }
@@ -141,31 +149,35 @@ export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<Authen
     const siteId = c.get('siteId');
     let userRecord: SessionUserRow | null = null;
     let authProvider: AuthenticatedUser['auth_provider'] = 'session';
+    const cfaBuildEnabled = isCFAccessBuildEnabled();
+    const allowCfa = cfaBuildEnabled && getCookie(c, 'edge_no_auto_cfa') !== '1';
+    const cfAccessEmail = allowCfa ? c.get('cfAccessEmail') : undefined;
+    const cfAccessSub = allowCfa ? c.get('cfAccessSub') : undefined;
 
-    // Prioritize signed session cookie so password login and explicit logout always work even behind CF Access.
+    // Prioritize signed session cookie so password login and explicit logout always work even behind CF Access, while preserving cf_access origin.
     const sessionPayload = await getSessionCookiePayload(c);
     if (sessionPayload) {
         try {
             const candidate = await findSessionUserWithRole(db, { id: sessionPayload.userId }, siteId);
             if (candidate) {
                 const pref = parseJson<Record<string, any>>(candidate.user_pref_json, {});
-                const currentTv = Number(pref.token_version) || 1;
+                const currentTv = Number((candidate as any).token_version ?? pref.token_version) || 1;
                 if (sessionPayload.tokenVersion === currentTv) {
                     userRecord = candidate;
-                    authProvider = 'session';
+                    const subMatchesLiveCfa = Boolean(cfAccessSub && candidate.cf_access_sub && candidate.cf_access_sub === cfAccessSub);
+                    authProvider = (cfaBuildEnabled && (sessionPayload.isCfAccess || subMatchesLiveCfa))
+                        ? 'cf_access'
+                        : 'session';
                 }
             }
         } catch {}
     }
 
-    if (!userRecord && isCFAccessBuildEnabled() && getCookie(c, 'edge_no_auto_cfa') !== '1') {
-        const cfAccessEmail = c.get('cfAccessEmail');
-        if (cfAccessEmail) {
-            try {
-                userRecord = await findSessionUserWithRole(db, { email: cfAccessEmail }, siteId);
-                if (userRecord) authProvider = 'cf_access';
-            } catch {}
-        }
+    if (!userRecord && cfaBuildEnabled && cfAccessSub) {
+        try {
+            userRecord = await findAndBindCFAccessUser(db, { sub: cfAccessSub, email: cfAccessEmail }, siteId);
+            if (userRecord) authProvider = 'cf_access';
+        } catch {}
     }
 
     // Local-only dev probe auth bypass; disabled when ENVIRONMENT is production or host is non-local.
@@ -195,6 +207,7 @@ export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<Authen
         username: userRecord.username,
         global_role: userRecord.global_role,
         site_role: siteRole,
+        cf_access_sub: userRecord.cf_access_sub ?? null,
         metadata: parseJson<Record<string, any>>(userRecord.user_pref_json, {}),
         auth_provider: authProvider,
     };

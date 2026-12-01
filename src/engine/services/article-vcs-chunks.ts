@@ -1,6 +1,6 @@
 import type { IPluginEngine, HookContext } from '../types';
 import { nanoId } from '../kernel';
-import { buildLocalizedRoutePath } from '../core/i18n';
+import { buildLocalizedRoutePath, assertLocaleSupportedForSite } from '../core/i18n';
 import {
     normalizeRoutePath,
     markTranslationGroupPeersDirty,
@@ -8,7 +8,6 @@ import {
     markSiteRoutesDirty,
     markRoutesDirtyByDependency,
     purgeEdgeAndZoneCache,
-    findPageSlugById,
     findNodeSiteAndSlug,
     findNodeById,
     findNodeTranslationInfo,
@@ -23,9 +22,14 @@ import {
     buildLeaveTranslationGroupStatement,
     saveArticleChunkInPlace,
     findLatestArticleVersion,
-    invalidateQueryCache
+    invalidateQueryCache,
+    getSiteSettingsString,
+    buildUpdateSiteSettingsOnlyStatement,
+    invalidateSiteMemoryCache,
+    normalizeTranslationGroupKey,
+    assertTranslationGroupConstraints
 } from '../core/dal';
-import { requireScopedSiteAdmin, syncWikiRelationsBatch } from './common.helper';
+import { requireScopedSiteAdmin, syncWikiRelationsBatch, resolveActiveSiteId } from './common.helper';
 import { parseJson } from '../core/utils';
 
 export function registerArticleVcsAndChunkServices(engine: IPluginEngine): void {
@@ -76,8 +80,7 @@ export function registerArticleVcsAndChunkServices(engine: IPluginEngine): void 
             const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, sId, node.id, tgId ? [tgId] : undefined);
             const site = await ctx.dal.findSiteById(sId);
             const defaultLoc = site?.default_locale || 'zh-CN';
-            const parentSlug = (node.type === 'page' && node.parent_id) ? await findPageSlugById(ctx.dal.db, node.parent_id) : null;
-            const selfPath = buildLocalizedRoutePath(normalizeRoutePath(node.slug, parentSlug), node.locale || defaultLoc, defaultLoc);
+            const selfPath = buildLocalizedRoutePath(normalizeRoutePath(node.slug), node.locale || defaultLoc, defaultLoc);
             const depKey = node.type === 'micro' ? 'micro:*' : (node.type === 'page' ? 'page:*' : 'article:*');
             await markRoutesDirtyByDependency(ctx.dal.db, sId, [depKey], [selfPath, '/', '/sitemap.xml']);
             await purgeEdgeAndZoneCache(ctx.dal.db, sId, [selfPath, ...peerPaths, '/', '/sitemap.xml']);
@@ -98,9 +101,22 @@ export function registerArticleVcsAndChunkServices(engine: IPluginEngine): void 
         { siteId: string; name: string },
         { id: string; name: string; success: boolean }
     >('TRANSLATION_GROUP_CREATE', async (ctx) => {
-        await requireScopedSiteAdmin(ctx);
-        const id = nanoId('tg', 8);
-        return { id, name: ctx.data.name, success: true };
+        const siteId = await requireScopedSiteAdmin(ctx);
+        const name = String(ctx.data.name || '').trim();
+        if (!name) throw new Error('GROUP_NAME_REQUIRED');
+        const id = nanoId('tg', 8).toLowerCase();
+        const settingsStr = await getSiteSettingsString(ctx.dal.db, siteId);
+        const settings = parseJson<Record<string, any>>(settingsStr, {});
+        const customNames = (settings.translation_group_names && typeof settings.translation_group_names === 'object' && !Array.isArray(settings.translation_group_names))
+            ? { ...settings.translation_group_names }
+            : {};
+        customNames[id] = name;
+        settings.translation_group_names = customNames;
+        await ctx.dal.batch([
+            buildUpdateSiteSettingsOnlyStatement(ctx.dal.db, siteId, JSON.stringify(settings))
+        ]);
+        invalidateSiteMemoryCache(siteId);
+        return { id, name, success: true };
     });
 
     engine.registerService<{ siteId: string; groupId: string }, { success: boolean; siteId: string; affectedPaths: string[] }>(
@@ -111,7 +127,16 @@ export function registerArticleVcsAndChunkServices(engine: IPluginEngine): void 
             const site = await ctx.dal.findSiteById(siteId);
             const defLoc = site?.default_locale || 'zh-CN';
             const affectedPaths = peers.map(p => buildLocalizedRoutePath(normalizeRoutePath(p.slug), p.locale || defLoc, defLoc));
-            await ctx.dal.batch(buildDeleteTranslationGroupStatements(ctx.dal.db, ctx.data.groupId, siteId));
+            const stmts = buildDeleteTranslationGroupStatements(ctx.dal.db, ctx.data.groupId, siteId);
+            const settings = parseJson<Record<string, any>>(site?.settings, {});
+            if (settings.translation_group_names && typeof settings.translation_group_names === 'object' && ctx.data.groupId in settings.translation_group_names) {
+                const nextNames = { ...settings.translation_group_names };
+                delete nextNames[ctx.data.groupId];
+                settings.translation_group_names = nextNames;
+                stmts.push(buildUpdateSiteSettingsOnlyStatement(ctx.dal.db, siteId, JSON.stringify(settings)));
+            }
+            await ctx.dal.batch(stmts);
+            invalidateSiteMemoryCache(siteId);
             return { success: true, siteId, affectedPaths };
         }
     );
@@ -137,8 +162,23 @@ export function registerArticleVcsAndChunkServices(engine: IPluginEngine): void 
         }
         const prevInfo = await findNodeTranslationInfo(ctx.dal.db, ctx.data.nodeId);
         const scope = isSuper ? undefined : siteId;
+        let nextGroupId = '';
+        if (mode === 'join') {
+            nextGroupId = normalizeTranslationGroupKey(ctx.data.groupId);
+            if (!nextGroupId) throw new Error('GROUP_NAME_REQUIRED');
+            const targetNode = await findNodeById(ctx.dal.db, ctx.data.nodeId, undefined, scope);
+            if (!targetNode) throw new Error('NODE_NOT_FOUND');
+            await assertTranslationGroupConstraints(ctx.dal.db, {
+                siteId,
+                entityType: targetNode.type === 'page' ? 'page' : 'article',
+                entityId: targetNode.id,
+                translationGroupId: nextGroupId,
+                locale: targetNode.locale || 'zh-CN',
+                pageType: targetNode.type === 'page' ? String(parseJson<Record<string, any>>(targetNode.metadata, {}).page_type || 'single') : undefined
+            });
+        }
         const stmt = mode === 'join'
-            ? buildJoinTranslationGroupStatement(ctx.dal.db, ctx.data.nodeId, ctx.data.groupId || '', scope)
+            ? buildJoinTranslationGroupStatement(ctx.dal.db, ctx.data.nodeId, nextGroupId, scope)
             : buildLeaveTranslationGroupStatement(ctx.dal.db, ctx.data.nodeId, scope);
         await ctx.dal.batch([stmt]);
         return { success: true, siteId, oldTranslationGroupId: prevInfo?.translation_group_id ?? null };
@@ -180,6 +220,12 @@ export function registerArticleVcsAndChunkServices(engine: IPluginEngine): void 
         'ARTICLE_CHUNK_SAVE',
         async (ctx) => {
             const siteId = await requireScopedSiteAdmin(ctx);
+            const rawLocaleInput = ctx.data?.locale;
+            let validatedLocale: string | undefined;
+            if (rawLocaleInput !== undefined && String(rawLocaleInput).trim() !== '') {
+                const siteRow = await ctx.dal.findSiteById(siteId);
+                validatedLocale = assertLocaleSupportedForSite(siteRow, String(rawLocaleInput));
+            }
             const chunkText = String(ctx.data?.chunkText || '');
             // Strip <script> per ~40KB chunk rather than scanning the full document on commit so the event loop is not blocked.
             const cleanChunk = chunkText.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
@@ -195,7 +241,7 @@ export function registerArticleVcsAndChunkServices(engine: IPluginEngine): void 
                 title: ctx.data?.title,
                 slug: ctx.data?.slug,
                 summary: ctx.data?.summary,
-                locale: ctx.data?.locale,
+                locale: validatedLocale,
                 status: ctx.data?.status,
                 authorId: ctx.user?.id || 'admin',
                 metadata: ctx.data?.metadata,
@@ -207,7 +253,7 @@ export function registerArticleVcsAndChunkServices(engine: IPluginEngine): void 
 
     engine.tapAfter<any, any>('ARTICLE_CHUNK_SAVE', async (ctx) => {
         if (ctx.result?.chunkMode === 'commit') {
-            const sId = ctx.result.siteId || ctx.data?.siteId || ctx.siteId || 'site_default';
+            const sId = await resolveActiveSiteId(ctx.dal, ctx.result.siteId || ctx.data?.siteId || ctx.siteId);
             const site = await ctx.dal.findSiteById(sId);
             const latestVer = await findLatestArticleVersion(ctx.dal.db, ctx.result.id);
             const finalLocale = ctx.data?.locale || site?.default_locale || 'zh-CN';

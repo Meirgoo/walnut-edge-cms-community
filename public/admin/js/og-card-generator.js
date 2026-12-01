@@ -86,17 +86,32 @@
             picker.id = 'media-picker-standalone-modal';
             picker.className = 'hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4';
             picker.innerHTML = `
-                <div class="bg-white dark:bg-stone-800 rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-stone-200 dark:border-stone-700 space-y-4 max-h-[85vh] flex flex-col">
-                    <div class="flex justify-between items-center border-b border-stone-100 dark:border-stone-700 pb-3 shrink-0">
+                <div class="bg-[var(--admin-surface)] rounded-2xl max-w-3xl w-full p-5 shadow-2xl border border-[var(--admin-border)] space-y-3 max-h-[85vh] flex flex-col">
+                    <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-3 shrink-0">
                         <div class="flex items-center space-x-2">
                             <span class="material-symbols-outlined text-amber-600 text-[20px]">perm_media</span>
-                            <h3 class="font-black text-sm text-stone-900 dark:text-white">${t('editor.media_picker_title')}</h3>
+                            <h3 class="font-black text-sm text-[var(--admin-text)]">${t('editor.media_picker_title')}</h3>
                         </div>
-                        <button type="button" onclick="document.getElementById('media-picker-standalone-modal')?.classList.add('hidden')" class="p-1 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer">
+                        <button type="button" onclick="document.getElementById('media-picker-standalone-modal')?.classList.add('hidden')" class="p-1 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer">
                             <span class="material-symbols-outlined text-[20px]">close</span>
                         </button>
                     </div>
-                    <div id="media-picker-grid" class="flex-1 overflow-y-auto grid grid-cols-3 sm:grid-cols-4 gap-3 p-1">
+                    <div class="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                        <div class="flex items-center space-x-1.5 min-w-0 flex-1 overflow-x-auto thin-scrollbar">
+                            <button type="button" id="standalone-picker-up-btn" class="w-6 h-6 rounded border border-[var(--admin-border)] bg-[var(--admin-canvas)] text-[var(--admin-text-muted)] disabled:opacity-40 inline-flex items-center justify-center cursor-pointer shrink-0" disabled>
+                                <span class="material-symbols-outlined text-[14px]">arrow_upward</span>
+                            </button>
+                            <nav id="standalone-picker-breadcrumb" class="flex items-center flex-wrap gap-1 text-[11px] min-w-0"></nav>
+                        </div>
+                        <div class="flex items-center space-x-1.5 shrink-0">
+                            <input type="text" id="standalone-picker-search" placeholder="${t('editor.image_media_search_ph')}" class="h-7 w-40 px-2.5 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-canvas)] text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
+                            <div class="inline-flex items-center p-0.5 rounded-lg bg-[var(--admin-canvas)] border border-[var(--admin-border)]">
+                                <button type="button" id="standalone-picker-view-grid" class="h-6 px-1.5 rounded text-xs cursor-pointer bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]"><span class="material-symbols-outlined text-[14px] align-middle">grid_view</span></button>
+                                <button type="button" id="standalone-picker-view-list" class="h-6 px-1.5 rounded text-xs cursor-pointer text-[var(--admin-text-muted)]"><span class="material-symbols-outlined text-[14px] align-middle">view_list</span></button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="media-picker-grid" class="flex-1 overflow-y-auto thin-scrollbar grid grid-cols-3 sm:grid-cols-4 gap-3 p-1 content-start">
                         <div class="col-span-full py-8 text-center text-stone-400 text-xs">${t('editor.media_picker_loading')}</div>
                     </div>
                 </div>
@@ -368,41 +383,179 @@
         modal.classList.remove('hidden');
         grid.innerHTML = '<div class="col-span-full py-8 text-center text-stone-400 text-xs">' + t('editor.media_picker_loading') + '</div>';
 
+        const normFolder = function(raw) {
+            const c = String(raw || '').replace(/\\/g, '/').replace(/[\x00-\x1f<>"]/g, '').trim();
+            if (!c || c === '/') return '';
+            return c.split('/').map(function(s) { return s.trim(); }).filter(function(s) { return s && s !== '.' && s !== '..'; }).slice(0, 10).join('/');
+        };
+        const parentOf = function(p) {
+            const n = normFolder(p);
+            const i = n.lastIndexOf('/');
+            return i === -1 ? '' : n.slice(0, i);
+        };
+        const baseOf = function(p) {
+            const n = normFolder(p);
+            const i = n.lastIndexOf('/');
+            return i === -1 ? n : n.slice(i + 1);
+        };
+
         try {
             const res = await fetch('/admin/media/api/list');
             const data = await res.json();
             const assets = (data.assets || []).filter(function(a) {
                 return a.mime_type && a.mime_type.startsWith('image/');
             });
+            const folderSet = new Set();
+            const addAncestors = function(p) {
+                const n = normFolder(p);
+                if (!n) return;
+                let acc = '';
+                n.split('/').forEach(function(seg) {
+                    acc = acc ? (acc + '/' + seg) : seg;
+                    folderSet.add(acc);
+                });
+            };
+            (data.folders || []).forEach(addAncestors);
+            assets.forEach(function(a) { addAncestors(a.folder); });
+            const allFolders = Array.from(folderSet).sort(function(a, b) { return a.localeCompare(b); });
 
-            if (assets.length === 0) {
-                grid.innerHTML = '<div class="col-span-full py-8 text-center text-stone-400 text-xs">' + t('editor.media_picker_empty') + '</div>';
-                return;
-            }
+            let currentFolder = '';
+            let viewMode = 'grid';
+            try {
+                if (localStorage.getItem('walnut_picker_view_mode') === 'list') viewMode = 'list';
+            } catch {}
 
-            grid.innerHTML = '';
-            assets.forEach(function(asset) {
-                const item = document.createElement('div');
-                item.className = 'group relative rounded-xl overflow-hidden border border-stone-200 dark:border-stone-700 aspect-video bg-stone-100 dark:bg-stone-900 cursor-pointer hover:border-amber-500 transition shadow-xs';
-                item.innerHTML = `
-                    <img src="${asset.public_url}" alt="${asset.file_name}" class="w-full h-full object-cover group-hover:scale-105 transition" />
-                    <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center p-2 text-center">
-                        <span class="text-white text-[10px] font-bold truncate max-w-full">${t('editor.media_picker_select')}</span>
-                    </div>
-                `;
-                item.onclick = function() {
-                    const targetInput = document.getElementById(targetInputId);
-                    if (targetInput) targetInput.value = asset.public_url;
-                    const previewImg = document.getElementById(previewImgId);
-                    if (previewImg) {
-                        previewImg.src = asset.public_url;
-                        previewImg.classList.remove('hidden');
+            const searchInp = document.getElementById('standalone-picker-search');
+            const upBtn = document.getElementById('standalone-picker-up-btn');
+            const breadcrumb = document.getElementById('standalone-picker-breadcrumb');
+            const gridBtn = document.getElementById('standalone-picker-view-grid');
+            const listBtn = document.getElementById('standalone-picker-view-list');
+            if (searchInp) searchInp.value = '';
+
+            const pickAsset = function(asset) {
+                const targetInput = document.getElementById(targetInputId);
+                if (targetInput) targetInput.value = asset.public_url;
+                const previewImg = document.getElementById(previewImgId);
+                if (previewImg) {
+                    previewImg.src = asset.public_url;
+                    previewImg.classList.remove('hidden');
+                }
+                modal.classList.add('hidden');
+                if (window.showToast) window.showToast(t('editor.media_picker_selected'), 'success');
+            };
+
+            const renderStandalone = function() {
+                if (upBtn) upBtn.disabled = !currentFolder;
+                if (gridBtn && listBtn) {
+                    const act = 'h-6 px-1.5 rounded text-xs cursor-pointer bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]';
+                    const idle = 'h-6 px-1.5 rounded text-xs cursor-pointer text-[var(--admin-text-muted)]';
+                    gridBtn.className = viewMode === 'grid' ? act : idle;
+                    listBtn.className = viewMode === 'list' ? act : idle;
+                }
+                if (breadcrumb) {
+                    breadcrumb.innerHTML = '';
+                    const addC = function(label, path, isCur) {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'px-1.5 py-0.5 rounded font-semibold cursor-pointer ' + (isCur ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]' : 'text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]');
+                        b.textContent = label;
+                        b.onclick = function() { currentFolder = path; renderStandalone(); };
+                        breadcrumb.appendChild(b);
+                    };
+                    const segs = currentFolder ? currentFolder.split('/') : [];
+                    addC(t('editor.media_root_folder'), '', segs.length === 0);
+                    let acc = '';
+                    segs.forEach(function(seg, i) {
+                        const sep = document.createElement('span');
+                        sep.textContent = '/';
+                        sep.className = 'text-[var(--admin-text-muted)]';
+                        breadcrumb.appendChild(sep);
+                        acc = acc ? (acc + '/' + seg) : seg;
+                        const target = acc;
+                        addC(seg, target, i === segs.length - 1);
+                    });
+                }
+
+                const q = searchInp ? String(searchInp.value || '').trim().toLowerCase() : '';
+                const childFolders = q
+                    ? allFolders.filter(function(f) { return f.toLowerCase().includes(q); })
+                    : allFolders.filter(function(f) { return parentOf(f) === currentFolder; });
+                const curAssets = assets.filter(function(a) {
+                    const af = normFolder(a.folder);
+                    if (!q) return af === currentFolder;
+                    return (String(a.file_name || '') + ' ' + String(a.alt || '') + ' ' + af).toLowerCase().includes(q);
+                });
+
+                grid.className = viewMode === 'list'
+                    ? 'flex-1 overflow-y-auto thin-scrollbar flex flex-col gap-1.5 p-1 content-start'
+                    : 'flex-1 overflow-y-auto thin-scrollbar grid grid-cols-3 sm:grid-cols-4 gap-3 p-1 content-start';
+                grid.innerHTML = '';
+
+                if (childFolders.length === 0 && curAssets.length === 0) {
+                    const empty = document.createElement('div');
+                    empty.className = 'col-span-full py-8 text-center text-stone-400 text-xs';
+                    empty.textContent = currentFolder && !q ? t('editor.media_picker_empty_folder') : t('editor.media_picker_empty');
+                    grid.appendChild(empty);
+                    return;
+                }
+
+                childFolders.forEach(function(fPath) {
+                    const fEl = document.createElement('button');
+                    fEl.type = 'button';
+                    if (viewMode === 'list') {
+                        fEl.className = 'w-full px-3 py-2 rounded-xl border border-[var(--admin-border)] bg-[var(--admin-chrome)]/40 hover:border-amber-500 flex items-center space-x-2.5 text-left cursor-pointer';
+                        fEl.innerHTML = '<span class="material-symbols-outlined text-[20px] text-amber-500">folder</span><span class="text-xs font-semibold text-[var(--admin-text)] truncate">' + baseOf(fPath) + '</span>';
+                    } else {
+                        fEl.className = 'rounded-xl border border-[var(--admin-border)] bg-amber-50/40 dark:bg-amber-950/20 hover:border-amber-500 aspect-video flex flex-col items-center justify-center p-2 cursor-pointer';
+                        fEl.innerHTML = '<span class="material-symbols-outlined text-[32px] text-amber-500">folder</span><span class="text-xs font-semibold text-[var(--admin-text)] truncate max-w-full mt-1">' + baseOf(fPath) + '</span>';
                     }
-                    modal.classList.add('hidden');
-                    if (window.showToast) window.showToast(t('editor.media_picker_selected'), 'success');
-                };
-                grid.appendChild(item);
-            });
+                    fEl.onclick = function() { currentFolder = fPath; renderStandalone(); };
+                    grid.appendChild(fEl);
+                });
+
+                curAssets.forEach(function(asset) {
+                    const item = document.createElement('button');
+                    item.type = 'button';
+                    if (viewMode === 'list') {
+                        item.className = 'w-full px-3 py-2 rounded-xl border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:border-amber-500 flex items-center justify-between gap-2 text-left cursor-pointer';
+                        const left = document.createElement('div');
+                        left.className = 'flex items-center space-x-2.5 min-w-0';
+                        const img = document.createElement('img');
+                        img.src = asset.public_url;
+                        img.alt = asset.file_name;
+                        img.className = 'w-9 h-9 rounded-lg object-cover shrink-0';
+                        const nameEl = document.createElement('span');
+                        nameEl.className = 'text-xs font-semibold text-[var(--admin-text)] truncate';
+                        nameEl.textContent = asset.file_name;
+                        left.appendChild(img);
+                        left.appendChild(nameEl);
+                        item.appendChild(left);
+                    } else {
+                        item.className = 'group relative rounded-xl overflow-hidden border border-[var(--admin-border)] aspect-video bg-stone-100 dark:bg-stone-900 cursor-pointer hover:border-amber-500 transition';
+                        const img = document.createElement('img');
+                        img.src = asset.public_url;
+                        img.alt = asset.file_name;
+                        img.className = 'w-full h-full object-cover group-hover:scale-105 transition';
+                        const overlay = document.createElement('div');
+                        overlay.className = 'absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center p-2 text-center';
+                        const lbl = document.createElement('span');
+                        lbl.className = 'text-white text-[10px] font-bold truncate max-w-full';
+                        lbl.textContent = asset.file_name;
+                        overlay.appendChild(lbl);
+                        item.appendChild(img);
+                        item.appendChild(overlay);
+                    }
+                    item.onclick = function() { pickAsset(asset); };
+                    grid.appendChild(item);
+                });
+            };
+
+            if (upBtn) upBtn.onclick = function() { if (currentFolder) { currentFolder = parentOf(currentFolder); renderStandalone(); } };
+            if (searchInp) searchInp.oninput = renderStandalone;
+            if (gridBtn) gridBtn.onclick = function() { viewMode = 'grid'; try { localStorage.setItem('walnut_picker_view_mode', 'grid'); } catch {} renderStandalone(); };
+            if (listBtn) listBtn.onclick = function() { viewMode = 'list'; try { localStorage.setItem('walnut_picker_view_mode', 'list'); } catch {} renderStandalone(); };
+
+            renderStandalone();
         } catch (e) {
             grid.innerHTML = '<div class="col-span-full py-8 text-center text-red-500 text-xs">' + t('editor.media_picker_error') + '</div>';
         }

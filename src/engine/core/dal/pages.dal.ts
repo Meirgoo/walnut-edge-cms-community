@@ -1,5 +1,6 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
-import { normalizeLocaleCode } from '../i18n';
+import { normalizeLocaleCode, buildLocalizedRoutePath } from '../i18n';
+import { normalizeRoutePath } from './route-fallback.dal';
 import { findPublishedTheme, extractThemeTemplatesFromTheme, extractThemeComponentsFromTheme } from './themes.dal';
 import { findSiteById } from './sites.dal';
 import { mergeSiteAndThemeSchemas, extractSchemaFields } from './datasets.dal';
@@ -10,6 +11,7 @@ import {
     toVirtualNode,
     findEntityForVcs,
     findLatestEntityVersion,
+    isRestrictedAccess,
     updStmt,
     bindInsertVersion,
     insEntity
@@ -17,67 +19,31 @@ import {
 import { buildUpdateEntityVersionSnapshotStatement } from './versions.dal';
 
 export async function findPageSlugById(db: D1Database, pageId: string): Promise<string | null> {
-    let currentId: string | null = pageId;
-    const segments: string[] = [];
-    const visited = new Set<string>();
-
-    while (currentId && !visited.has(currentId)) {
-        visited.add(currentId);
-        const row: { slug: string; parent_id: string | null } | null = await db.prepare(
-            `SELECT slug, parent_id FROM pages WHERE id = ? AND deleted_at IS NULL AND status = 'published' LIMIT 1`
-        ).bind(currentId).first<{ slug: string; parent_id: string | null }>();
-        if (!row || !row.slug) break;
-        const cleanSlug = row.slug.replace(/^\/+|\/+$/g, '');
-        if (cleanSlug && cleanSlug !== 'index') segments.unshift(cleanSlug);
-        currentId = row.parent_id;
-    }
-    return segments.length > 0 ? segments.join('/') : null;
+    if (!pageId) return null;
+    const row = await db.prepare(
+        `SELECT slug FROM pages WHERE id = ? AND deleted_at IS NULL AND status = 'published' LIMIT 1`
+    ).bind(pageId).first<{ slug: string }>();
+    const cleanSlug = String(row?.slug || '').replace(/^\/+|\/+$/g, '');
+    return cleanSlug && cleanSlug !== 'index' ? cleanSlug : null;
 }
 
 export function createPageParentPathResolver(
-    pages: Array<{ id: string; slug: string; parent_id?: string | null }>
+    _pages?: Array<{ id: string; slug: string }>
 ): (pageId?: string | null) => string | null {
-    const pageMap = new Map<string, { slug: string; parent_id?: string | null }>();
-    for (const p of pages) {
-        pageMap.set(p.id, { slug: p.slug, parent_id: p.parent_id });
-    }
-    const memo = new Map<string, string | null>();
-    const resolve = (pageId?: string | null, visited = new Set<string>()): string | null => {
-        if (!pageId) return null;
-        if (memo.has(pageId)) return memo.get(pageId)!;
-        if (visited.has(pageId)) return null;
-        visited.add(pageId);
-        const page = pageMap.get(pageId);
-        if (!page || !page.slug) {
-            memo.set(pageId, null);
-            return null;
-        }
-        const cleanSlug = page.slug.replace(/^\/+|\/+$/g, '');
-        const selfSeg = cleanSlug && cleanSlug !== 'index' ? cleanSlug : '';
-        const parentPath = page.parent_id ? resolve(page.parent_id, visited) : null;
-        const full = [parentPath, selfSeg].filter(Boolean).join('/') || null;
-        memo.set(pageId, full);
-        return full;
-    };
-    return (pageId?: string | null) => resolve(pageId);
+    return () => null;
 }
 
 export async function loadPublishedPageParentResolver(
-    db: D1Database,
-    siteId: string,
-    needed = true
+    _db: D1Database,
+    _siteId: string,
+    _needed = true
 ): Promise<(pageId?: string | null) => string | null> {
-    if (!needed) return () => null;
-    const { results } = await db.prepare(
-        `SELECT id, slug, parent_id FROM pages WHERE site_id = ? AND deleted_at IS NULL AND status = 'published'`
-    ).bind(siteId).all<{ id: string; slug: string; parent_id: string | null }>();
-    return createPageParentPathResolver(results || []);
+    return () => null;
 }
 
 export interface PageHierarchyRow {
     id: string;
     slug: string;
-    parent_id: string | null;
     locale: string;
     translation_group_id?: string | null;
     status: string;
@@ -88,7 +54,7 @@ export interface PageHierarchyRow {
 
 export async function findActivePagesHierarchyBySite(db: D1Database, siteId: string): Promise<PageHierarchyRow[]> {
     const { results } = await db.prepare(
-        `SELECT id, slug, parent_id, locale, translation_group_id, status, visibility, title, metadata FROM pages WHERE site_id = ? AND deleted_at IS NULL`
+        `SELECT id, slug, locale, translation_group_id, status, visibility, title, metadata FROM pages WHERE site_id = ? AND deleted_at IS NULL`
     ).bind(siteId).all<PageHierarchyRow>();
     return results || [];
 }
@@ -111,8 +77,8 @@ export function buildUpdatePageMetadataOnlyStatement(db: D1Database, params: any
     return updStmt(
         db,
         'pages',
-        'title = ?, slug = ?, parent_id = ?, locale = ?, translation_group_id = ?, status = ?, visibility = ?, summary = ?, metadata = ?, published_at = COALESCE(?, CASE WHEN ? = \'published\' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END)',
-        [params.title, params.slug, params.parentId || '', params.locale, resolvePageTranslationGroup(params), params.status, params.visibility || 'public', params.summary, params.metadataStr, params.publishedAt ?? null, params.status],
+        'title = ?, slug = ?, locale = ?, translation_group_id = ?, status = ?, visibility = ?, summary = ?, metadata = ?, published_at = COALESCE(?, CASE WHEN ? = \'published\' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END)',
+        [params.title, params.slug, params.locale, resolvePageTranslationGroup(params), params.status, params.visibility || 'public', params.summary, params.metadataStr, params.publishedAt ?? null, params.status],
         params.pageId,
         params.siteId
     );
@@ -130,8 +96,8 @@ export function buildUpdatePageWithVersionStatement(db: D1Database, params: any)
     return updStmt(
         db,
         'pages',
-        'title = ?, slug = ?, parent_id = ?, locale = ?, translation_group_id = ?, status = ?, visibility = ?, summary = ?, metadata = ?, current_version_id = ?, published_at = COALESCE(?, CASE WHEN ? = \'published\' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END)',
-        [params.title, params.slug, params.parentId || '', params.locale, resolvePageTranslationGroup(params), params.status, params.visibility || 'public', params.summary, params.metadataStr, params.versionId, params.publishedAt ?? null, params.status],
+        'title = ?, slug = ?, locale = ?, translation_group_id = ?, status = ?, visibility = ?, summary = ?, metadata = ?, current_version_id = ?, published_at = COALESCE(?, CASE WHEN ? = \'published\' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END)',
+        [params.title, params.slug, params.locale, resolvePageTranslationGroup(params), params.status, params.visibility || 'public', params.summary, params.metadataStr, params.versionId, params.publishedAt ?? null, params.status],
         params.pageId,
         params.siteId
     );
@@ -167,14 +133,13 @@ export function buildDeleteSoftDeletedPageDuplicatesStatement(
     siteId: string,
     slug: string,
     locale: string,
-    parentId: string | null
+    _parentId?: string | null
 ): D1PreparedStatement {
-    const normParent = parentId || '';
-    return db.prepare(`DELETE FROM pages WHERE site_id = ? AND slug = ? AND locale = ? AND (parent_id = ? OR (? = '' AND parent_id IS NULL)) AND deleted_at IS NOT NULL`).bind(siteId, slug, locale, normParent, normParent);
+    return db.prepare(`DELETE FROM pages WHERE site_id = ? AND slug = ? AND locale = ? AND deleted_at IS NOT NULL`).bind(siteId, slug, locale);
 }
 
 export const buildInsertPageStatement = (db: D1Database, p: any) =>
-    insEntity(db, 'pages', 'parent_id, locale, translation_group_id, ', [p.parentId || '', p.locale, resolvePageTranslationGroup(p)], p);
+    insEntity(db, 'pages', 'locale, translation_group_id, ', [p.locale, resolvePageTranslationGroup(p)], p);
 
 export interface PageAiSiteTaxonomy {
     articles: { total: number; folders: string[]; tags: string[] };
@@ -356,6 +321,16 @@ function extractPageContractResources(
     };
 }
 
+export function buildRecentImagesQuery(db: D1Database, siteId: string) {
+    return db.prepare(`
+        SELECT file_name, public_url, metadata
+        FROM media_assets
+        WHERE site_id = ? AND is_public = 1 AND deleted_at IS NULL AND mime_type LIKE 'image/%'
+        ORDER BY created_at DESC
+        LIMIT 8
+    `).bind(siteId);
+}
+
 function buildAiTaxonomyQueries(db: D1Database, siteId: string) {
     return [
         db.prepare(`SELECT metadata FROM articles WHERE site_id = ? AND status = 'published' AND deleted_at IS NULL`).bind(siteId),
@@ -371,17 +346,11 @@ function buildAiTaxonomyQueries(db: D1Database, siteId: string) {
             )
             WHERE rn = 1
         `).bind(siteId),
-        db.prepare(`
-            SELECT file_name, public_url, metadata
-            FROM media_assets
-            WHERE site_id = ? AND is_public = 1 AND deleted_at IS NULL AND mime_type LIKE 'image/%'
-            ORDER BY created_at DESC
-            LIMIT 8
-        `).bind(siteId)
+        buildRecentImagesQuery(db, siteId)
     ];
 }
 
-function mapRecentMediaRows(rows: any[]): Array<{ url: string; filename: string; alt: string }> {
+export function mapRecentMediaRows(rows: any[]): Array<{ url: string; filename: string; alt: string }> {
     return (rows || []).filter(r => r && r.public_url).slice(0, 8).map((r: any) => {
         const meta = parseJson<Record<string, any>>(r.metadata, {});
         const filename = String(r.file_name || '');
@@ -602,15 +571,18 @@ export async function findTranslatedTemplatePage(
     db: D1Database,
     siteId: string,
     translationGroupId: string,
-    targetLocale: string
+    targetLocale: string,
+    includeDrafts = false
 ): Promise<Node | null> {
     if (!translationGroupId || !targetLocale) return null;
+    const statusFilter = includeDrafts ? `status IN ('published', 'draft', 'scheduled')` : `status = 'published'`;
     const rows = await db.prepare(
         `SELECT *, 'page' as type FROM pages
          WHERE site_id = ?
+           AND json_valid(metadata) = 1
            AND (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?)
            AND json_extract(metadata, '$.page_type') = 'template'
-           AND status = 'published'
+           AND ${statusFilter}
            AND deleted_at IS NULL`
     ).bind(siteId, translationGroupId, translationGroupId).all<any>();
     const targetNorm = normalizeLocaleCode(targetLocale).toLowerCase();
@@ -618,4 +590,117 @@ export async function findTranslatedTemplatePage(
         normalizeLocaleCode(r.locale || '').toLowerCase() === targetNorm
     );
     return match ? mapContentEntityRow(match, 'page') : null;
+}
+
+export async function findPageLookupTargetBySlug(
+    db: D1Database,
+    siteId: string,
+    slug: string,
+    mode: 'template' | 'parent',
+    locale?: string
+): Promise<Node | null> {
+    const raw = String(slug || '').trim();
+    if (!raw || !siteId) return null;
+    const clean = raw.replace(/^\/+|\/+$/g, '');
+    const candidateList = [raw, clean, clean ? `/${clean}` : '/'];
+    if (!clean || raw === '/') candidateList.push('index');
+    if (clean === 'index') candidateList.push('/');
+    const candidates = Array.from(new Set(candidateList.filter(Boolean)));
+    const placeholders = candidates.map(() => '?').join(', ');
+    const typeClause = mode === 'template'
+        ? `json_valid(metadata) = 1 AND json_extract(metadata, '$.page_type') = 'template'`
+        : `(json_valid(metadata) = 0 OR COALESCE(json_extract(metadata, '$.page_type'), 'single') != 'template')`;
+
+    const rows = await db.prepare(
+        `SELECT *, 'page' as type FROM pages
+         WHERE site_id = ?
+           AND deleted_at IS NULL
+           AND ${typeClause}
+           AND slug IN (${placeholders})
+         ORDER BY CASE WHEN status = 'published' THEN 0 ELSE 1 END, updated_at DESC`
+    ).bind(siteId, ...candidates).all<any>();
+
+    const list = rows.results || [];
+    if (!list.length) return null;
+    if (locale) {
+        const targetNorm = normalizeLocaleCode(locale).toLowerCase();
+        const localeMatch = list.find((r: any) => normalizeLocaleCode(r.locale || '').toLowerCase() === targetNorm);
+        if (localeMatch) return mapContentEntityRow(localeMatch, 'page');
+    }
+    return mapContentEntityRow(list[0], 'page');
+}
+
+export async function findPreferredArticleTemplatePage(
+    db: D1Database,
+    siteId: string,
+    requestLocale?: string,
+    siteDefaultLocale?: string,
+    includeDrafts = false
+): Promise<Node | null> {
+    if (!siteId) return null;
+    const statusFilter = includeDrafts ? `status IN ('published', 'draft', 'scheduled')` : `status = 'published'`;
+    const rows = await db.prepare(
+        `SELECT *, 'page' as type FROM pages
+         WHERE site_id = ?
+           AND ${statusFilter}
+           AND deleted_at IS NULL
+         ORDER BY updated_at DESC`
+    ).bind(siteId).all<any>();
+
+    const reqNorm = requestLocale ? normalizeLocaleCode(requestLocale).toLowerCase() : '';
+    const defNorm = siteDefaultLocale ? normalizeLocaleCode(siteDefaultLocale).toLowerCase() : '';
+    let bestRow: any = null;
+    let bestScore = 0;
+
+    for (const row of (rows.results || [])) {
+        const metaObj = parseJson<Record<string, any>>(row.metadata, {});
+        if (metaObj?.page_type !== 'template') continue;
+
+        const slugNorm = String(row.slug || '').trim().toLowerCase();
+        const metaStr = typeof row.metadata === 'string' ? row.metadata.toLowerCase() : JSON.stringify(metaObj).toLowerCase();
+        const isArticleSlug = slugNorm.includes('article');
+        const hasArticleViewBlock = metaStr.includes('article-view');
+        if (!isArticleSlug && !hasArticleViewBlock) continue;
+
+        let score = 0;
+        if (slugNorm === 'layout-article' || slugNorm === 'tpl-article-detail') score += 20;
+        else if (isArticleSlug) score += 12;
+        if (hasArticleViewBlock) score += 10;
+
+        const rowLoc = normalizeLocaleCode(row.locale || defNorm || 'zh-CN').toLowerCase();
+        if (reqNorm && rowLoc === reqNorm) score += 100;
+        else if (defNorm && rowLoc === defNorm) score += 40;
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestRow = row;
+        }
+    }
+
+    return bestRow ? mapContentEntityRow(bestRow, 'page') : null;
+}
+
+export function buildExistingPageRoutesSummary(
+    pages: Array<any>,
+    defaultLocale: string
+): Array<{ slug: string; path: string; title: string; locale: string; translation_group?: string }> {
+    const active = (pages || []).filter((p: any) => {
+        if (!p || p.deleted_at || p.status !== 'published') return false;
+        const meta = parseJson<Record<string, any>>(p.metadata, {});
+        if (meta?.page_type === 'template') return false;
+        return !isRestrictedAccess(p.visibility, meta);
+    });
+    return active.slice(0, 100).map((p: any) => {
+        const meta = parseJson<Record<string, any>>(p.metadata, {});
+        const baseRoute = normalizeRoutePath(p.slug);
+        const pageLocale = p.locale || defaultLocale || 'zh-CN';
+        const tg = String(p.translation_group_id || meta?.translation_group_id || '').trim();
+        return {
+            slug: String(p.slug || ''),
+            path: buildLocalizedRoutePath(baseRoute, pageLocale, defaultLocale || 'zh-CN'),
+            title: String(p.title || ''),
+            locale: pageLocale,
+            ...(tg ? { translation_group: tg } : {})
+        };
+    });
 }

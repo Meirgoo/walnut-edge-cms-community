@@ -20,8 +20,13 @@
         const f = (folderName || '').trim().toLowerCase();
 
         rows.forEach(function(row) {
+            const isVirtual = row.classList.contains('virtual-path-group-row');
             const rowFolder = (row.getAttribute('data-folder') || '').trim().toLowerCase();
-            row.style.display = (!f || f === 'all' || rowFolder === f) ? '' : 'none';
+            if (!f || f === 'all') {
+                row.style.display = '';
+            } else {
+                row.style.display = (!isVirtual && rowFolder === f) ? '' : 'none';
+            }
         });
 
         if (chipContainerId) {
@@ -222,11 +227,16 @@
         let matchCount = 0;
 
         rows.forEach(function(row) {
+            const isVirtual = row.classList.contains('virtual-path-group-row');
+            if (q && isVirtual) {
+                row.style.display = 'none';
+                return;
+            }
             const extraSearch = (row.getAttribute('data-search-text') || '').toLowerCase();
             const text = ((row.textContent || '') + ' ' + extraSearch).toLowerCase();
             const isMatch = !q || text.indexOf(q) !== -1;
             row.style.display = isMatch ? '' : 'none';
-            if (isMatch) matchCount++;
+            if (isMatch && !isVirtual) matchCount++;
         });
 
         const badge = document.getElementById(countBadgeId);
@@ -426,7 +436,7 @@
                         return;
                     }
                 }
-                window.location.reload();
+                window.refreshAdminListView();
             }
         });
     };
@@ -567,7 +577,7 @@
                         offset += chunk.length;
                     }
                 }
-                window.location.reload();
+                window.refreshAdminListView();
             }
         });
     };
@@ -663,10 +673,196 @@
             if (allOk) {
                 modal.remove();
                 if (window.showToast) window.showToast(t('common.batch_folder_moved', { count: ids.length, folder: targetFolder }), 'success');
-                setTimeout(function() { window.location.reload(); }, 300);
+                window.refreshAdminListView();
             } else {
                 if (window.showToast) window.showToast(t('common.batch_folder_failed'), 'error');
             }
+        };
+    };
+
+    window.togglePathTreeGroup = function(groupPath) {
+        const tbody = document.querySelector('#pages-table tbody');
+        if (!tbody || !groupPath) return;
+        const headerRow = tbody.querySelector('tr[data-path-group="' + CSS.escape(groupPath) + '"]');
+        if (!headerRow) return;
+        const nextCollapsed = headerRow.getAttribute('data-collapsed') !== 'true';
+        headerRow.setAttribute('data-collapsed', nextCollapsed ? 'true' : 'false');
+        const chevron = headerRow.querySelector('.path-tree-chevron');
+        if (chevron) {
+            chevron.classList.toggle('-rotate-90', nextCollapsed);
+        }
+
+        const collapsedSet = new Set();
+        tbody.querySelectorAll('tr[data-path-group][data-collapsed="true"]').forEach(function(el) {
+            const g = el.getAttribute('data-path-group');
+            if (g) collapsedSet.add(g);
+        });
+
+        tbody.querySelectorAll('tr[data-parent-path]').forEach(function(row) {
+            const parentPath = row.getAttribute('data-parent-path') || '';
+            if (!parentPath) {
+                row.classList.remove('hidden');
+                return;
+            }
+            const segs = parentPath.split('/').filter(Boolean);
+            let hiddenByAncestor = false;
+            let acc = '';
+            for (let i = 0; i < segs.length; i++) {
+                acc = acc ? (acc + '/' + segs[i]) : segs[i];
+                if (collapsedSet.has(acc)) {
+                    hiddenByAncestor = true;
+                    break;
+                }
+            }
+            row.classList.toggle('hidden', hiddenByAncestor);
+        });
+    };
+
+    function previewReplacedSlug(rawSlug, fromPrefix, toPrefix) {
+        const cleanSlug = String(rawSlug || '').trim().replace(/^\/+|\/+$/g, '');
+        if (!cleanSlug || String(rawSlug || '').trim() === '/') return null;
+        const fromP = String(fromPrefix || '').trim().replace(/^\/+|\/+$/g, '');
+        const toP = String(toPrefix || '').trim().replace(/^\/+|\/+$/g, '');
+        if (!fromP && !toP) return null;
+        let nextSlug = '';
+        if (fromP) {
+            if (cleanSlug !== fromP && cleanSlug.indexOf(fromP + '/') !== 0) return null;
+            const rest = cleanSlug === fromP ? '' : cleanSlug.slice(fromP.length + 1);
+            nextSlug = [toP, rest].filter(Boolean).join('/');
+        } else {
+            nextSlug = [toP, cleanSlug].filter(Boolean).join('/');
+        }
+        nextSlug = nextSlug.replace(/^\/+|\/+$/g, '');
+        return (!nextSlug || nextSlug === cleanSlug) ? null : nextSlug;
+    }
+
+    window.batchReplacePrefix = function(tableId, apiUrl, checkboxClass) {
+        const tb = document.getElementById(tableId);
+        if (!tb) return;
+        const cls = checkboxClass || 'row-select-box';
+        const checked = Array.from(tb.querySelectorAll('.' + cls + ':checked'));
+        if (checked.length === 0) return;
+
+        const selectedItems = checked.map(function(cb) {
+            const tr = cb.closest('tr');
+            const titleEl = tr ? tr.querySelector('[data-col="title"] a') : null;
+            return {
+                id: cb.getAttribute('data-id') || '',
+                slug: tr ? (tr.getAttribute('data-slug') || '') : '',
+                title: titleEl ? (titleEl.textContent || '').trim() : ''
+            };
+        }).filter(function(item) { return Boolean(item.id); });
+
+        const existingModal = document.getElementById('common-batch-prefix-modal');
+        if (existingModal) existingModal.remove();
+
+        const modal = document.createElement('div');
+        modal.id = 'common-batch-prefix-modal';
+        modal.className = 'fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4';
+        modal.innerHTML = `
+            <div class="bg-[var(--admin-surface)] rounded-2xl max-w-md w-full p-5 shadow-2xl border border-[var(--admin-border)] space-y-4">
+                <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-2.5">
+                    <h3 class="text-sm font-bold text-[var(--admin-text)] flex items-center space-x-1.5">
+                        <span class="material-symbols-outlined text-amber-500 text-[18px]">find_replace</span>
+                        <span>${t('common.modal_replace_prefix_title', { count: selectedItems.length })}</span>
+                    </h3>
+                    <button type="button" onclick="document.getElementById('common-batch-prefix-modal').remove()" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer">
+                        <span class="material-symbols-outlined text-[18px]">close</span>
+                    </button>
+                </div>
+                <div class="space-y-3">
+                    <div>
+                        <label class="block text-xs font-bold text-[var(--admin-text)] mb-1">${t('common.field_from_prefix')}</label>
+                        <input type="text" id="batch-prefix-from-input" placeholder="${t('common.placeholder_from_prefix')}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-[var(--admin-text)] mb-1">${t('common.field_to_prefix')}</label>
+                        <input type="text" id="batch-prefix-to-input" placeholder="${t('common.placeholder_to_prefix')}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
+                    </div>
+                    <label class="flex items-center space-x-2 text-xs text-[var(--admin-text)] cursor-pointer select-none pt-0.5">
+                        <input type="checkbox" id="batch-prefix-preserve-aliases" checked class="w-3.5 h-3.5 rounded accent-[var(--admin-accent)]" />
+                        <span>${t('common.field_preserve_aliases')}</span>
+                    </label>
+                    <div class="space-y-1">
+                        <div class="text-[11px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">${t('common.prefix_replace_preview_label')}</div>
+                        <div id="batch-prefix-preview-list" class="max-h-36 overflow-y-auto rounded-xl border border-[var(--admin-border)] bg-[var(--admin-canvas)] p-2.5 space-y-1.5 text-[11px] font-mono"></div>
+                    </div>
+                </div>
+                <div class="flex justify-end space-x-2 pt-2 border-t border-[var(--admin-border)]">
+                    <button type="button" onclick="document.getElementById('common-batch-prefix-modal').remove()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] cursor-pointer">${t('common.cancel')}</button>
+                    <button type="button" id="confirm-batch-prefix-btn" class="bg-[#B45309] hover:bg-[#92400E] text-white px-4 py-1.5 rounded-xl text-xs font-bold shadow-sm cursor-pointer">${t('common.btn_confirm_replace')}</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        const fromInput = document.getElementById('batch-prefix-from-input');
+        const toInput = document.getElementById('batch-prefix-to-input');
+        const previewBox = document.getElementById('batch-prefix-preview-list');
+
+        const renderPreview = function() {
+            if (!previewBox) return;
+            const fromV = fromInput ? fromInput.value : '';
+            const toV = toInput ? toInput.value : '';
+            const lines = [];
+            selectedItems.forEach(function(item) {
+                const nextSlug = previewReplacedSlug(item.slug, fromV, toV);
+                if (nextSlug) {
+                    lines.push(
+                        '<div class="flex items-center justify-between gap-2 text-[var(--admin-text)]">' +
+                        '<span class="truncate text-[var(--admin-text-muted)] line-through">/' + item.slug.replace(/^\/+/, '') + '</span>' +
+                        '<span class="text-amber-600 font-bold shrink-0">→</span>' +
+                        '<span class="truncate font-semibold text-emerald-600 dark:text-emerald-400">/' + nextSlug + '</span>' +
+                        '</div>'
+                    );
+                }
+            });
+            previewBox.innerHTML = lines.length > 0
+                ? lines.join('')
+                : '<div class="text-[var(--admin-text-muted)] italic font-sans">' + t('common.prefix_replace_no_changes') + '</div>';
+        };
+
+        fromInput?.addEventListener('input', renderPreview);
+        toInput?.addEventListener('input', renderPreview);
+        renderPreview();
+
+        document.getElementById('confirm-batch-prefix-btn').onclick = async function() {
+            const fromV = (fromInput ? fromInput.value : '').trim();
+            const toV = (toInput ? toInput.value : '').trim();
+            if (!fromV.replace(/^\/+|\/+$/g, '') && !toV.replace(/^\/+|\/+$/g, '')) {
+                if (window.showToast) window.showToast(t('common.prefix_replace_empty_error'), 'warning');
+                return;
+            }
+            const preserveEl = document.getElementById('batch-prefix-preserve-aliases');
+            const preserve = preserveEl ? preserveEl.checked : true;
+            const ids = selectedItems.map(function(i) { return i.id; });
+            let totalUpdated = 0;
+            let totalSkipped = 0;
+            const CHUNK_SIZE = 10;
+
+            for (let offset = 0; offset < ids.length; offset += CHUNK_SIZE) {
+                const chunk = ids.slice(offset, offset + CHUNK_SIZE);
+                const fd = new FormData();
+                fd.append('node_ids', JSON.stringify(chunk));
+                fd.append('from_prefix', fromV);
+                fd.append('to_prefix', toV);
+                fd.append('preserve_aliases', preserve ? 'true' : 'false');
+
+                const res = await fetch(apiUrl || '/admin/pages/api/batch-replace-prefix', { method: 'POST', body: fd });
+                const data = await res.json().catch(function() { return {}; });
+                if (!res.ok || !data.success) {
+                    if (window.showToast) window.showToast(t('common.batch_prefix_failed', { reason: data.error || res.statusText }), 'error');
+                    return;
+                }
+                totalUpdated += Number(data.updatedCount || 0);
+                totalSkipped += Number(data.skippedCount || 0);
+            }
+
+            modal.remove();
+            if (window.showToast) {
+                window.showToast(t('common.batch_prefix_replaced', { updated: totalUpdated, skipped: totalSkipped }), 'success');
+            }
+            window.refreshAdminListView();
         };
     };
 
@@ -909,7 +1105,7 @@
                 }
                 if (!lastError) {
                     if (window.showToast) window.showToast(t('common.success') + ' (' + done + ' / ' + total + ')', 'success');
-                    setTimeout(function() { window.location.reload(); }, 600);
+                    window.refreshAdminListView();
                 } else {
                     if (window.showToast) window.showToast(lastError, 'error');
                 }
@@ -919,6 +1115,58 @@
         };
         reader.readAsText(file);
     };
+
+    window.refreshAdminListView = async function() {
+        const root = document.querySelector('[data-list-refresh-root]');
+        if (!root || !root.id || !window.htmx || typeof window.htmx.ajax !== 'function') {
+            window.location.reload();
+            return;
+        }
+        const rootId = root.id;
+        const scrollTop = root.scrollTop || 0;
+        const searchEl = root.querySelector('input[id$="-search-input"]');
+        const searchVal = searchEl ? searchEl.value : '';
+        const activeChip = root.querySelector('.folder-chip-active');
+        const activeFolder = activeChip ? (activeChip.getAttribute('data-folder') || 'all') : 'all';
+
+        const url = window.location.pathname + window.location.search;
+        try {
+            await window.htmx.ajax('GET', url, {
+                target: '#' + rootId,
+                select: '#' + rootId,
+                swap: 'outerHTML'
+            });
+        } catch {
+            window.location.reload();
+            return;
+        }
+
+        const freshRoot = document.getElementById(rootId);
+        if (!freshRoot) return;
+        freshRoot.scrollTop = scrollTop;
+
+        const freshTable = freshRoot.querySelector('table');
+        const tableId = freshTable ? freshTable.id : '';
+        const chipsContainer = freshRoot.querySelector('[id$="-folder-chips"]');
+        if (activeFolder && activeFolder !== 'all' && tableId && typeof window.filterByFolder === 'function') {
+            window.filterByFolder(tableId, activeFolder, chipsContainer ? chipsContainer.id : '');
+        }
+        if (searchVal) {
+            const freshSearch = freshRoot.querySelector('input[id$="-search-input"]');
+            if (freshSearch) {
+                freshSearch.value = searchVal;
+                if (typeof freshSearch.oninput === 'function') {
+                    freshSearch.oninput();
+                } else {
+                    freshSearch.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            }
+        }
+    };
+
+    document.addEventListener('walnut:refresh-list', function() {
+        if (window.refreshAdminListView) window.refreshAdminListView();
+    });
 
     function bootTables() {
         initAllTableColumnsInternal();
@@ -936,6 +1184,9 @@
     } else {
         bootTables();
     }
-    document.addEventListener('htmx:afterSwap', initResizableTableColumns);
+    document.addEventListener('htmx:afterSwap', function() {
+        initAllTableColumnsInternal();
+        initResizableTableColumns();
+    });
     document.addEventListener('htmx:load', initAllTableColumnsInternal);
 })();

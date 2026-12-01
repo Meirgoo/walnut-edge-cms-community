@@ -1,10 +1,11 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
-import type { Site } from '../../types';
+import type { Site, SiteThemeConfigEntry } from '../../types';
 import { invalidateQueryCache } from './index';
 import { isLocalHost, sanitizeHostHeader, normalizeHostKey } from '../url';
 import { parseJson } from '../utils';
 
 const siteMemoryCache = new Map<string, { site: Site; expiresAt: number }>();
+let masterSiteIdCache = new WeakMap<object, { id: string; expiresAt: number }>();
 let cachedOemSeal: Record<string, any> | null = null;
 let cachedOemSealExpiresAt = 0;
 
@@ -51,11 +52,12 @@ export interface ResolvedSiteBrandInfo {
     hideLicenseDetail: boolean;
     requireKeyToModify: boolean;
     hasStickyWhitelabel: boolean;
+    isCustomWhitelabel: boolean;
     effectiveWhitelabel: Record<string, any>;
 }
 
 export function resolveSiteBrandInfo(
-    site?: Site | null,
+    site?: Partial<Site> | null,
     oemSealInput?: string | Record<string, any> | null
 ): ResolvedSiteBrandInfo {
     const settings: Record<string, any> = site?.settings
@@ -87,13 +89,15 @@ export function resolveSiteBrandInfo(
         }
     }
 
-    const siteName = site?.name || settings.site_name || '';
+    const internalSiteName = String(site?.name || settings.site_name || '').trim();
+    const explicitPublicBrand = String(settings.brand_name || '').trim();
+    const publicBaseName = explicitPublicBrand || internalSiteName;
     const wlBrand = effectiveWhitelabel.brand_name || effectiveWhitelabel.system_title || effectiveWhitelabel.provider_name || '';
     const hasStickyWhitelabel = Boolean(wlBrand || effectiveWhitelabel.logo_url || effectiveWhitelabel.copyright_text || effectiveWhitelabel.copyright);
 
-    const brandName = wlBrand || siteName || 'Content Management System';
-    const systemTitle = effectiveWhitelabel.system_title || effectiveWhitelabel.brand_name || (siteName ? `${siteName} Admin` : 'Content Management System');
-    const providerName = effectiveWhitelabel.provider_name || effectiveWhitelabel.brand_name || effectiveWhitelabel.system_title || siteName || 'Content Management System';
+    const brandName = wlBrand || publicBaseName || 'Content Management System';
+    const systemTitle = effectiveWhitelabel.system_title || effectiveWhitelabel.brand_name || (internalSiteName ? `${internalSiteName} Admin` : 'Content Management System');
+    const providerName = effectiveWhitelabel.provider_name || effectiveWhitelabel.brand_name || effectiveWhitelabel.system_title || publicBaseName || 'Content Management System';
     const copyrightText = effectiveWhitelabel.copyright_text || effectiveWhitelabel.copyright || settings.copyright || `Copyright ${new Date().getFullYear()} ${brandName}`;
     const logoUrl = effectiveWhitelabel.logo_url || settings.logo_url || '';
     const faviconUrl = effectiveWhitelabel.favicon_url || settings.favicon_url || '/favicon.ico';
@@ -101,6 +105,12 @@ export function resolveSiteBrandInfo(
     const hidePoweredBy = Boolean(effectiveWhitelabel.hide_powered_by || effectiveWhitelabel.remove_powered_by);
     const customPoweredBy = effectiveWhitelabel.custom_powered_by || '';
     const poweredByBrand = wlBrand;
+    const isStockBrand = (!wlBrand || /^walnut(?:\s+edge)?(?:\s+cms)?$/i.test(String(wlBrand).trim()))
+        && !effectiveWhitelabel.logo_url
+        && !effectiveWhitelabel.copyright_text
+        && !effectiveWhitelabel.copyright
+        && !hidePoweredBy;
+    const isCustomWhitelabel = Boolean(!isStockBrand && hasStickyWhitelabel);
 
     return {
         brandName,
@@ -117,8 +127,31 @@ export function resolveSiteBrandInfo(
         hideLicenseDetail: Boolean(peekOem?.hide_license_detail),
         requireKeyToModify: Boolean(peekOem?.require_key_to_modify),
         hasStickyWhitelabel,
+        isCustomWhitelabel,
         effectiveWhitelabel
     };
+}
+
+/** Resolve public-facing site brand name for SSR/feeds/SEO while keeping sites.name as admin-internal label when brand_name is set. */
+export function resolveSitePublicName(site?: Partial<Site> | null): string {
+    const settings = typeof site?.settings === 'string'
+        ? parseJson<Record<string, any>>(site.settings, {})
+        : ((site?.settings && typeof site.settings === 'object') ? site.settings : {});
+    const brandInfo = resolveSiteBrandInfo(site);
+    if (brandInfo.isCustomWhitelabel) {
+        const wlPublic = String(
+            brandInfo.effectiveWhitelabel?.brand_name
+            || brandInfo.effectiveWhitelabel?.system_title
+            || brandInfo.brandName
+            || ''
+        ).trim();
+        if (wlPublic) return wlPublic;
+    }
+    const explicitBrand = String(settings.brand_name || '').trim();
+    if (explicitBrand) return explicitBrand;
+    const internalName = String(site?.name || '').trim();
+    if (internalName) return internalName;
+    return brandInfo.brandName || 'Content Management System';
 }
 
 async function loadOemSeal(db: D1Database): Promise<Record<string, any> | null> {
@@ -138,6 +171,7 @@ export function invalidateSiteMemoryCache(siteIdOrDomain?: string): void {
     invalidateQueryCache(siteIdOrDomain);
     cachedOemSeal = null;
     cachedOemSealExpiresAt = 0;
+    masterSiteIdCache = new WeakMap<object, { id: string; expiresAt: number }>();
     if (!siteIdOrDomain) {
         siteMemoryCache.clear();
         return;
@@ -169,10 +203,11 @@ export async function resolveSiteWithMemoryCache(db: D1Database, host: string): 
             site.settings = parseJson(site.settings, {});
             const seal = await loadOemSeal(db);
             if (seal) (site as any).__oem_seal = seal;
-            siteMemoryCache.set(cacheKey, { site, expiresAt: now + 60000 });
+            // Short per-isolate TTL (5s) ensures settings/503 mode toggles propagate promptly across isolates.
+            siteMemoryCache.set(cacheKey, { site, expiresAt: now + 5000 });
             if (site.primary_domain) {
                 const normDomain = normalizeHostKey(site.primary_domain) || site.primary_domain;
-                siteMemoryCache.set(normDomain, { site, expiresAt: now + 60000 });
+                siteMemoryCache.set(normDomain, { site, expiresAt: now + 5000 });
             }
         }
         return site;
@@ -229,11 +264,37 @@ export async function findSiteByPrimaryDomain(db: D1Database, domain: string): P
     }
 }
 
+export async function resolveMasterSiteId(db: D1Database): Promise<string> {
+    const now = Date.now();
+    const cached = masterSiteIdCache.get(db as object);
+    if (cached && cached.expiresAt > now) {
+        return cached.id;
+    }
+    try {
+        const row = await db.prepare('SELECT value FROM system_meta WHERE key = ? LIMIT 1').bind('master_site_id').first<{ value?: string | null }>();
+        const val = typeof row?.value === 'string' ? row.value.trim() : '';
+        const resolved = val || 'site_default';
+        masterSiteIdCache.set(db as object, { id: resolved, expiresAt: now + 60000 });
+        return resolved;
+    } catch {
+        return 'site_default';
+    }
+}
+
+export function buildSetMasterSiteIdStatement(db: D1Database, siteId: string): D1PreparedStatement {
+    return db.prepare(
+        `INSERT INTO system_meta (key, value, updated_at)
+         VALUES ('master_site_id', ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`
+    ).bind(siteId);
+}
+
 export async function findWildcardOrDefaultSite(db: D1Database): Promise<Site | null> {
     try {
+        const masterId = await resolveMasterSiteId(db);
         const found = await db.prepare(
-            `SELECT * FROM sites WHERE status = 'active' AND (primary_domain IN ('*', 'localhost', 'localhost:8787') OR id = 'site_default') ORDER BY CASE WHEN primary_domain = '*' THEN 0 WHEN primary_domain = 'localhost' THEN 1 ELSE 2 END LIMIT 1`
-        ).first<Site>();
+            `SELECT * FROM sites WHERE status = 'active' AND (primary_domain IN ('*', 'localhost', 'localhost:8787') OR id = ?) ORDER BY CASE WHEN primary_domain = '*' THEN 0 WHEN primary_domain = 'localhost' THEN 1 ELSE 2 END LIMIT 1`
+        ).bind(masterId).first<Site>();
         if (found) return found;
 
         const activeList = await findActiveSites(db);
@@ -248,13 +309,20 @@ export async function findWildcardOrDefaultSite(db: D1Database): Promise<Site | 
 
 export async function autoClaimSiteDomainIfEligible(db: D1Database, site: Site, host: string): Promise<boolean> {
     try {
-        const cleanHost = sanitizeHostHeader(host).split(':')[0].toLowerCase();
+        const rawHost = sanitizeHostHeader(host).toLowerCase();
+        const cleanHost = rawHost.split(':')[0];
         if (!cleanHost || isLocalHost(cleanHost)) return false;
         if (cleanHost.endsWith('.workers.dev') || cleanHost.endsWith('.pages.dev')) return false;
 
         const currentDomain = (site.primary_domain || '').trim().toLowerCase().split(':')[0];
         const isEligiblePlaceholder = currentDomain === '*' || currentDomain === 'localhost' || isLocalHost(currentDomain);
         if (!isEligiblePlaceholder) return false;
+
+        // Guard against stealing a domain already owned by another site in multi-site deployments.
+        const existingOwner = await db.prepare(
+            `SELECT id FROM sites WHERE (LOWER(primary_domain) = ? OR LOWER(primary_domain) = ?) AND id != ? LIMIT 1`
+        ).bind(cleanHost, rawHost, site.id).first<{ id: string }>();
+        if (existingOwner) return false;
 
         await db.prepare(
             `UPDATE sites SET primary_domain = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`
@@ -299,6 +367,26 @@ export async function findSiteSettings(db: D1Database, siteId: string): Promise<
     }
 }
 
+export function resolveSiteThemeConfig(site?: Site | null): SiteThemeConfigEntry {
+    if (!site) return {};
+    const themeConfigMap = parseJson<Record<string, SiteThemeConfigEntry>>((site as any).theme_config, {});
+    const settings = parseJson<Record<string, any>>(site.settings, {});
+    const appearance = (settings.appearance && typeof settings.appearance === 'object') ? settings.appearance : {};
+    const rawThemeId = String(site.theme_id || 'theme_univers').trim();
+    const shortSlug = rawThemeId.replace(/^theme_/, '');
+    const entry = themeConfigMap[rawThemeId]
+        || (shortSlug ? themeConfigMap[shortSlug] : undefined)
+        || (shortSlug ? themeConfigMap[`theme_${shortSlug}`] : undefined)
+        || {};
+    return {
+        theme_mode: entry.theme_mode ?? appearance.theme_mode,
+        brand_color: entry.brand_color ?? appearance.brand_color,
+        primary_color: entry.primary_color ?? settings.primary_color ?? appearance.primary_color,
+        primary_color_dark: entry.primary_color_dark ?? settings.primary_color_dark ?? appearance.primary_color_dark,
+        ...(entry.variants ? { variants: entry.variants } : {})
+    };
+}
+
 export function buildCreateSiteStatement(
     db: D1Database,
     site: {
@@ -333,6 +421,7 @@ export function buildUpdateSiteSettingsStatement(
         primaryDomain: string;
         defaultLocale: string;
         licenseKey?: string;
+        themeConfigJson?: string;
         settingsJson: string;
         robotsTxt?: string | null;
     }
@@ -341,6 +430,7 @@ export function buildUpdateSiteSettingsStatement(
         UPDATE sites 
         SET name = ?, primary_domain = ?, default_locale = ?,
             license_key = COALESCE(?, license_key),
+            theme_config = COALESCE(?, theme_config),
             settings = ?, robots_txt = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
     `).bind(
@@ -348,6 +438,7 @@ export function buildUpdateSiteSettingsStatement(
         params.primaryDomain,
         params.defaultLocale,
         params.licenseKey !== undefined ? params.licenseKey : null,
+        params.themeConfigJson !== undefined ? params.themeConfigJson : null,
         params.settingsJson,
         params.robotsTxt ?? null,
         params.siteId
@@ -435,20 +526,33 @@ export async function setSystemMetaValue(db: D1Database, key: string, value: str
 export interface CoreWebhookRow {
     id: string;
     site_id: string;
+    form_id?: string;
     name: string;
     url: string;
     events: string;
     secret?: string | null;
     is_active: number;
     created_at?: string;
+    transform_template?: string | null;
+    custom_headers?: string | null;
+    max_retries?: number | null;
 }
 
 export async function findWebhooksBySite(db: D1Database, siteId: string): Promise<CoreWebhookRow[]> {
     try {
         const { results } = await db.prepare(
-            `SELECT id, site_id, name, url, events, secret, is_active, created_at FROM webhooks WHERE site_id = ? ORDER BY created_at DESC`
+            `SELECT * FROM webhooks WHERE site_id = ? ORDER BY created_at DESC`
         ).bind(siteId).all<CoreWebhookRow>();
-        return results || [];
+        return (results || []).map((row) => {
+            if (!row.form_id && row.events) {
+                try {
+                    const ev = JSON.parse(row.events);
+                    if (Array.isArray(ev) && ev[0]) row.form_id = String(ev[0]);
+                } catch {}
+            }
+            if (!row.form_id) row.form_id = 'default';
+            return row;
+        });
     } catch {
         return [];
     }
@@ -456,18 +560,20 @@ export async function findWebhooksBySite(db: D1Database, siteId: string): Promis
 
 export function buildUpsertWebhookStatement(
     db: D1Database,
-    row: { id: string; siteId: string; name: string; url: string; eventsJson: string; secret?: string | null; isActive: number }
+    row: { id: string; siteId: string; formId?: string; name: string; url: string; eventsJson: string; secret?: string | null; isActive: number }
 ): D1PreparedStatement {
+    const formId = (row.formId || 'default').trim() || 'default';
     return db.prepare(`
-        INSERT INTO webhooks (id, site_id, name, url, events, secret, is_active)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO webhooks (id, site_id, form_id, name, url, events, secret, is_active)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
+            form_id = excluded.form_id,
             name = excluded.name,
             url = excluded.url,
             events = excluded.events,
             secret = excluded.secret,
             is_active = excluded.is_active
-    `).bind(row.id, row.siteId, row.name, row.url, row.eventsJson, row.secret || null, row.isActive);
+    `).bind(row.id, row.siteId, formId, row.name, row.url, row.eventsJson, row.secret || null, row.isActive);
 }
 
 export function buildDeleteWebhookStatement(db: D1Database, siteId: string, id: string): D1PreparedStatement {

@@ -1,8 +1,9 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, DEFAULT_DEV_HOST } from '../../engine';
-import { escapeHtmlAttr, formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips } from '../routes/common';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION } from '../../engine';
+import { safeJsonStringify } from '../../engine/render/markdown-parser';
+import { escapeHtmlAttr, formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderContentTransferModalHtml } from '../routes/common';
 
 export interface ArticleRow {
     id: string;
@@ -30,23 +31,31 @@ export const ArtifactListPage = async (props: {
     canUseFeature?: (feature?: string) => boolean;
     locale?: string;
     trashCount?: number;
+    templatePages?: Array<{ id: string; title: string; slug: string; locale?: string; status?: string }>;
+    mdComponents?: string[];
+    siteTaxonomy?: { folders: string[]; tags: string[]; categories: string[] };
+    recentMedia?: Array<{ url: string; filename: string; alt: string }>;
+    existingRoutes?: Array<{ slug: string; path: string; title: string; locale: string; type?: string }>;
 }) => {
     const locale = props.locale || 'zh-CN';
     const domain = props.currentDomain || DEFAULT_DEV_HOST;
     const trashCount = props.trashCount || 0;
     const activeSite = props.sites.find(s => s.id === props.currentSiteId) || props.sites[0];
+    const siteDefaultLocale = normalizeLocaleCode(activeSite?.default_locale || 'zh-CN');
     const timezone = getUserTimezone(props.currentUser, activeSite);
-    const i18n = getAdminI18nSlice(locale, ['articles', 'common']);
+    const i18n = getAdminI18nSlice(locale, ['articles', 'editor', 'common']);
 
     const [
         artifactListTemplate,
-        articleRowTemplate
+        articleRowTemplate,
+        contentTransferModalHtml
     ] = await Promise.all([
         fetchAsset('/admin/pages/artifact-list.html'),
-        fetchAsset('/admin/snippets/article-row.html')
+        fetchAsset('/admin/snippets/article-row.html'),
+        renderContentTransferModalHtml({ module: 'article', context: 'list', locale })
     ]);
 
-    const distinctFolders = Array.from(new Set(props.nodes.map(n => n.folder || '/'))).filter(Boolean);
+    const distinctFolders = Array.from(new Set(props.nodes.map(n => (n.folder || '').trim()).filter(f => f && f !== '/')));
 
     const transGroupsMap: Record<string, ArticleRow[]> = {};
     const standAloneNodes: ArticleRow[] = [];
@@ -94,17 +103,28 @@ export const ArtifactListPage = async (props: {
             ? `<span class="text-xs font-mono text-indigo-600 dark:text-indigo-400 max-w-[160px] truncate inline-block align-middle" title="${item.translation_group_name}">${item.translation_group_name}</span>`
             : `<span class="text-stone-300 dark:text-stone-600 text-xs">-</span>`;
 
-        const variants = groupItems && groupItems.length > 1 ? groupItems : [item];
+        const variants = groupItems && groupItems.length > 1
+            ? [...groupItems].sort((a, b) => {
+                if (a.id === item.id) return -1;
+                if (b.id === item.id) return 1;
+                return String(a.locale || '').localeCompare(String(b.locale || ''));
+            })
+            : [item];
         const localeBadgesHtml = `<div class="inline-flex items-center gap-1 whitespace-nowrap justify-center">${variants.map(v => {
             const isCurrent = v.id === item.id;
             return `<a href="/admin/articles/edit/${v.id}" class="list-pill ${isCurrent ? 'list-pill-locale-active' : 'list-pill-locale'}" title="${v.title}">${v.locale}</a>`;
         }).join('')}</div>`;
 
         const ts = formatRelativeOrShortTime(item.updated_at, locale, timezone);
+        const folderVal = (item.folder && item.folder !== '/') ? item.folder.trim() : '';
+        const folderBadgeHtml = folderVal
+            ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap"><span class="material-symbols-outlined text-[13px] text-amber-500">folder</span><span>${escapeHtmlAttr(folderVal)}</span></span>`
+            : `<span class="text-stone-400 dark:text-stone-500 text-xs">${escapeHtmlAttr(i18n.common?.uncategorized || i18n.uncategorized || '')}</span>`;
 
         return renderTemplate(articleRowTemplate, {
             id: item.id,
-            folder: item.folder || '/',
+            folder: escapeHtmlAttr(folderVal),
+            folder_badge_html: folderBadgeHtml,
             title: item.title,
             title_html: titleHtml,
             trans_group_badge_html: transGroupBadgeHtml,
@@ -129,32 +149,41 @@ export const ArtifactListPage = async (props: {
         ? renderEmptyTableRow('11', i18n.empty)
         : groupedEntries.map(entry => {
             if (entry.isGroup && entry.items.length > 1) {
-                const primaryItem = entry.items.find(it => it.locale === locale) || entry.items[0];
+                const primaryItem = entry.items.find(it => normalizeLocaleCode(it.locale) === siteDefaultLocale) || entry.items[0];
                 return renderArticleRow(primaryItem, entry.items);
             }
             return renderArticleRow(entry.items[0]);
         }).join('');
 
-    const porterTpl = await fetchAsset('/admin/snippets/article-batch-porter.html');
-    const batchPorterButtonsHtml = porterTpl ? renderTemplate(porterTpl, {}, i18n) : '';
-
     const totalRecordsText = groupedEntries.length !== props.nodes.length
         ? i18n.format(i18n.total_grouped_records, { groups: groupedEntries.length, count: props.nodes.length })
         : i18n.format(i18n.total_records, { count: props.nodes.length });
 
+    const articleContractData = {
+        availableTemplates: (props.templatePages || []).filter(tp => !tp.status || tp.status === 'published'),
+        supportedLocales: getSiteSupportedLocales(activeSite),
+        existingRoutes: props.existingRoutes || [],
+        siteTaxonomy: props.siteTaxonomy || { folders: [], tags: [], categories: [] },
+        mdComponents: props.mdComponents || [],
+        recentMedia: props.recentMedia || []
+    };
+
     const pageHtml = renderTemplate(artifactListTemplate, {
-        slot_batch_porter_buttons: batchPorterButtonsHtml,
         trash_badge_html: trashBadgeHtml,
         folder_chips_html: folderChipsHtml,
         total_records_text: totalRecordsText,
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         articles_table_body: articlesTableBodyHtml,
+        content_transfer_modal: contentTransferModalHtml,
+        article_contract_json: safeJsonStringify(articleContractData),
+        engine_version: ENGINE_CORE_VERSION
     }, i18n);
 
     return (
         <AdminLayout
             title={i18n.title}
             {...props}
+            clientI18nSections={['articles', 'editor', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

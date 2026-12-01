@@ -88,23 +88,15 @@ export function normalizeThemeMetadata(meta: any): any {
 export async function findPublishedTheme(db: D1Database, siteId: string): Promise<Theme | null> {
     const row = await db.prepare(`
         SELECT t.*,
-               CASE
-                   WHEN s.theme_id IS NOT NULL THEN (CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 0 END)
-                   ELSE t.is_active
-               END as is_active
+               CASE WHEN s.theme_id IS NOT NULL AND (t.id = s.theme_id OR t.slug = s.theme_id) THEN 1 ELSE 0 END as is_active
         FROM themes t
         LEFT JOIN sites s ON s.id = ?
         WHERE t.deleted_at IS NULL
         ORDER BY
-          CASE
-            WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1
-            WHEN t.site_id = ? AND t.is_active = 1 THEN 2
-            WHEN t.is_active = 1 THEN 3
-            ELSE 4
-          END ASC,
+          CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 2 END ASC,
           t.updated_at DESC
         LIMIT 1
-    `).bind(siteId, siteId).first<any>();
+    `).bind(siteId).first<any>();
 
     if (!row) return null;
     return {
@@ -155,8 +147,7 @@ export function normalizeThemeComponentItem(rawComp: any, siteId: string): any {
     const summary = merged.description || merged.summary || '';
     const category = merged.category || 'General';
     const icon = merged.icon || 'widgets';
-    const isContainer = Boolean(merged.isContainer);
-    const slots = Array.isArray(merged.slots) && merged.slots.length > 0 ? merged.slots : (isContainer ? ['children'] : []);
+    const slots = Array.isArray(merged.slots) && merged.slots.length > 0 ? merged.slots : [];
     const templateHtml = merged.template_html || merged.templateHtml || merged.template || '';
     const templatePath = merged.template_path || '';
     const allowCustomJs = merged.allow_custom_js === true;
@@ -194,7 +185,9 @@ export function normalizeThemeComponentItem(rawComp: any, siteId: string): any {
         const prev = fieldMap.get(k) || {};
         const widget = f.widget || prev.widget || (f.type === 'boolean' || prev.type === 'boolean' ? 'switch' : (f.type || prev.type || 'text'));
         const def = f.default !== undefined ? f.default : (prev.default !== undefined ? prev.default : (defaultProps[k] !== undefined ? defaultProps[k] : (widget === 'switch' ? false : '')));
-        fieldMap.set(k, {
+        const rawGroup = typeof f.group === 'string' ? f.group.trim() : (typeof prev.group === 'string' ? prev.group.trim() : '');
+        const resolvedGroup = rawGroup && rawGroup !== 'General' ? rawGroup : undefined;
+        const fieldEntry: Record<string, any> = {
             ...prev,
             ...f,
             key: k,
@@ -203,10 +196,15 @@ export function normalizeThemeComponentItem(rawComp: any, siteId: string): any {
             widget,
             default: def,
             placeholder: f.placeholder || prev.placeholder || (def !== undefined && typeof def !== 'boolean' ? String(def) : ''),
-            group: f.group || prev.group || 'General',
             options: f.options || prev.options,
             required: f.required ?? prev.required ?? false
-        });
+        };
+        if (resolvedGroup) {
+            fieldEntry.group = resolvedGroup;
+        } else {
+            delete fieldEntry.group;
+        }
+        fieldMap.set(k, fieldEntry);
     }
     const mergedFields = Array.from(fieldMap.values());
     const dataSlots = normalizeThemeComponentDataSlots(merged.data_slots);
@@ -225,17 +223,11 @@ export function normalizeThemeComponentItem(rawComp: any, siteId: string): any {
         icon,
         template_html: templateHtml,
         template_path: templatePath,
-        schema_binding: merged.schema_binding || '',
-        hydration: merged.hydration || 'idle',
         default_props: defaultProps,
-        keep_field: Array.isArray(merged.keep_field) ? merged.keep_field : [],
-        field_map: merged.field_map,
         ...(dataSlots && dataSlots.length > 0 ? { data_slots: dataSlots } : {}),
-        contenteditable: Boolean(merged.contenteditable),
         ui_schema: mergedFields,
         fields: mergedFields,
         schema: { fields: mergedFields },
-        isContainer,
         slots,
         allow_custom_js: allowCustomJs,
         metadata: {
@@ -311,6 +303,9 @@ export async function findPublishedThemeBundle(db: D1Database, siteId: string): 
             id: theme.id,
             site_id: theme.site_id,
             slug: theme.slug,
+            version: theme.version,
+            updated_at: (theme as any).updated_at,
+            current_version_id: theme.current_version_id,
             type: 'theme',
             title: theme.name,
             name: theme.name,
@@ -349,20 +344,18 @@ export function buildActivateThemeStatements(
     themeId: string
 ): D1PreparedStatement[] {
     return [
-        db.prepare(`UPDATE sites SET theme_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(themeId, siteId),
-        db.prepare(`UPDATE themes SET is_active = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE site_id = ?`).bind(themeId, siteId)
+        db.prepare(`UPDATE sites SET theme_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(themeId, siteId)
     ];
 }
 
 export function buildActivateThemeBySlugStatements(
     db: D1Database,
     siteId: string,
-    themeSlug: string,
+    _themeSlug: string,
     themeNodeId: string
 ): D1PreparedStatement[] {
     return [
-        db.prepare(`UPDATE sites SET theme_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(themeNodeId, siteId),
-        db.prepare(`UPDATE themes SET is_active = CASE WHEN slug = ? THEN 1 ELSE 0 END WHERE site_id = ?`).bind(themeSlug, siteId)
+        db.prepare(`UPDATE sites SET theme_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(themeNodeId, siteId)
     ];
 }
 
@@ -383,9 +376,9 @@ export function buildUpsertThemeStatement(
 ): D1PreparedStatement {
     return db.prepare(`
         INSERT INTO themes (
-            id, site_id, slug, name, author, version, description, preview_image, is_active, status, metadata, current_version_id
+            id, site_id, slug, name, author, version, description, preview_image, status, metadata, current_version_id
         ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, 0, 'published', ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?
         )
         ON CONFLICT(site_id, slug) DO UPDATE SET
             name = excluded.name,
@@ -424,9 +417,9 @@ export function buildCreateThemeStatement(
 ): D1PreparedStatement {
     return db.prepare(`
         INSERT INTO themes (
-            id, site_id, slug, name, author, version, description, preview_image, is_active, status, metadata, current_version_id
+            id, site_id, slug, name, author, version, description, preview_image, status, metadata, current_version_id
         ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, 0, 'published', ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?
         )
     `).bind(
         theme.id,
@@ -515,10 +508,7 @@ export async function findThemeById(
 ): Promise<Theme | null> {
     const query = siteId
         ? `SELECT t.*,
-                  CASE
-                      WHEN s.theme_id IS NOT NULL THEN (CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 0 END)
-                      ELSE t.is_active
-                  END as is_active
+                  CASE WHEN s.theme_id IS NOT NULL AND (t.id = s.theme_id OR t.slug = s.theme_id) THEN 1 ELSE 0 END as is_active
            FROM themes t
            LEFT JOIN sites s ON s.id = ?
            WHERE t.id = ? LIMIT 1`
@@ -539,18 +529,12 @@ export async function findThemesBySite(
 ): Promise<Theme[]> {
     const query = includeDeleted
         ? `SELECT t.*,
-                  CASE
-                      WHEN s.theme_id IS NOT NULL THEN (CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 0 END)
-                      ELSE t.is_active
-                  END as is_active
+                  CASE WHEN s.theme_id IS NOT NULL AND (t.id = s.theme_id OR t.slug = s.theme_id) THEN 1 ELSE 0 END as is_active
            FROM themes t
            LEFT JOIN sites s ON s.id = ?
            ORDER BY is_active DESC, t.updated_at DESC`
         : `SELECT t.*,
-                  CASE
-                      WHEN s.theme_id IS NOT NULL THEN (CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 0 END)
-                      ELSE t.is_active
-                  END as is_active
+                  CASE WHEN s.theme_id IS NOT NULL AND (t.id = s.theme_id OR t.slug = s.theme_id) THEN 1 ELSE 0 END as is_active
            FROM themes t
            LEFT JOIN sites s ON s.id = ?
            WHERE t.deleted_at IS NULL
@@ -607,7 +591,7 @@ export function buildSoftDeleteThemeStatement(
     _siteId?: string
 ): D1PreparedStatement {
     return db.prepare(
-        `UPDATE themes SET deleted_at = CURRENT_TIMESTAMP, is_active = 0 WHERE id = ?`
+        `UPDATE themes SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`
     ).bind(themeId);
 }
 

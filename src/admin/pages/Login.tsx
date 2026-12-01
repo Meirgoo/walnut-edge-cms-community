@@ -1,11 +1,16 @@
 import { html, raw } from 'hono/html';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getInlineI18nScript, SUPPORTED_LOCALES, renderLocaleOptions } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, getInlineI18nScript, SUPPORTED_LOCALES, renderLocaleOptions, escapeHtmlAttr } from '../../engine';
 
-export const LoginPage = async (props: { error?: string; cfEmail?: string; cfEnabled?: boolean; locale?: string; systemTitle?: string; providerName?: string }) => {
+export const LoginPage = async (props: { error?: string; cfEmail?: string; cfEnabled?: boolean; locale?: string; systemTitle?: string; providerName?: string; logoUrl?: string; faviconUrl?: string; isCustomWhitelabel?: boolean }) => {
     const locale = props.locale || 'zh-CN';
     const i18n = getAdminI18nSlice(locale, ['login', 'common']);
     const systemTitle = props.systemTitle || i18n.system_title || i18n.powered_by_brand || 'Walnut Edge CMS';
     const providerName = props.providerName || i18n.provider_name || i18n.powered_by_brand || 'Walnut Edge CMS';
+    const faviconUrl = props.faviconUrl || '/favicon.ico';
+    const effectiveLogoUrl = props.logoUrl || (props.isCustomWhitelabel ? '' : '/shared/logo.png');
+    const loginLogoHtml = effectiveLogoUrl
+        ? `<img src="${escapeHtmlAttr(effectiveLogoUrl)}" class="w-8 h-8 object-contain rounded-lg shrink-0" alt="Logo" />`
+        : '';
 
     const loginTemplate = await fetchAsset('/auth/pages/login.html');
 
@@ -19,6 +24,8 @@ export const LoginPage = async (props: { error?: string; cfEmail?: string; cfEna
         login_locale_options_html: renderLocaleOptions(locale),
         system_title: systemTitle,
         provider_name: providerName,
+        favicon_url: faviconUrl,
+        login_logo_html: loginLogoHtml,
         cf_block_class: (props.cfEnabled || props.cfEmail) ? '' : 'hidden',
         cf_email: props.cfEmail || '',
         cf_email_class: props.cfEmail ? '' : 'hidden',

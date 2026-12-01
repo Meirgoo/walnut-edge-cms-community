@@ -7,8 +7,9 @@ import type {
 } from '../types';
 import { createHookContext, nanoId } from '../kernel';
 import { DAL } from '../dal';
-import { assertSiteAdmin } from './common.helper';
+import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
 import {
+    resolveMasterSiteId,
     recompileDirtySiteRoutes,
     rebuildSiteSitemapRoute,
     calibrateStorageUsage,
@@ -129,7 +130,7 @@ export class TaskPlugin {
         const startTime = Date.now();
         let taskStatus: 'success' | 'failed' = 'success';
         let executionDetails = '';
-        const targetSiteId = task.site_id || 'site_default';
+        const targetSiteId = task.site_id || await resolveMasterSiteId(db);
         let payloadObj: Record<string, any> = {};
 
         const claimNowIso = new Date().toISOString();
@@ -281,7 +282,7 @@ export class TaskPlugin {
                         taskId: task.id,
                         taskType: task.task_type,
                         durationMs: Date.now() - startTime,
-                        emitActivity: payloadObj.emit_activity ?? true,
+                        emit_activity: payloadObj.emit_activity ?? true,
                         message: executionDetails,
                         status: taskStatus
                     }
@@ -335,6 +336,7 @@ export interface SaveTaskParams {
     intervalPreset?: string;
     cronIntervalMinutes?: number;
     nextRunAt?: string;
+    emit_activity?: boolean;
     emitActivity?: boolean;
     payload?: Record<string, any> | string;
 }
@@ -373,7 +375,7 @@ export const taskPlugin: WalnutPlugin = {
 
                     const payloadObj = {
                         ...(typeof params.payload === 'object' ? params.payload : {}),
-                        emit_activity: params.emitActivity ?? true
+                        emit_activity: params.emit_activity ?? params.emitActivity ?? true
                     };
                     const payloadStr = typeof params.payload === 'string' ? params.payload : JSON.stringify(payloadObj);
 
@@ -399,7 +401,7 @@ export const taskPlugin: WalnutPlugin = {
 
         engine.registerService<{ id: string; siteId?: string }, { success: boolean }>('TASK_EXECUTE', async (ctx) => {
             const isSuper = ctx.user?.global_role === 'superadmin';
-            const scopeSiteId = ctx.data?.siteId || ctx.siteId || 'site_default';
+            const scopeSiteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
             if (!isSuper) {
                 const task = await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId);
@@ -411,7 +413,7 @@ export const taskPlugin: WalnutPlugin = {
 
         engine.registerService<{ id: string; siteId?: string }, { success: boolean; details: string }>('TASK_RUN_NOW', async (ctx) => {
             const isSuper = ctx.user?.global_role === 'superadmin';
-            const scopeSiteId = ctx.data?.siteId || ctx.siteId || 'site_default';
+            const scopeSiteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
             const task = await findTaskById(ctx.dal.db, ctx.data.id, isSuper ? undefined : scopeSiteId);
             if (!task) {
@@ -430,7 +432,7 @@ export const taskPlugin: WalnutPlugin = {
 
         engine.registerService<{ id: string; siteId?: string }, { success: boolean }>('TASK_DELETE', async (ctx) => {
             const isSuper = ctx.user?.global_role === 'superadmin';
-            const scopeSiteId = ctx.data?.siteId || ctx.siteId || 'site_default';
+            const scopeSiteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
             if (!isSuper) {
                 const task = await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId);

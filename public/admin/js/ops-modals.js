@@ -32,6 +32,13 @@
         }
     };
 
+    window.openNewUserModal = function() {
+        const modal = document.getElementById('user-modal');
+        const feedback = document.getElementById('user-form-feedback');
+        if (feedback) feedback.innerHTML = '';
+        modal?.classList.remove('hidden');
+    };
+
     window.closeUserModal = function() {
         const modal = document.getElementById('user-modal');
         if (modal) modal.classList.add('hidden');
@@ -57,6 +64,34 @@
     window.closeEditUserModal = function() {
         const modal = document.getElementById('edit-user-modal');
         if (modal) modal.classList.add('hidden');
+    };
+
+    window.unbindUserCfAccess = function(userId, username) {
+        if (!userId || typeof window.showConfirmDialog !== 'function') return;
+        const msg = t('users.confirm_unbind_cfa', { username: username || userId });
+        window.showConfirmDialog({
+            title: t('users.confirm_unbind_cfa_title') || 'Unbind CFA',
+            message: msg,
+            icon: 'link_off',
+            onConfirm: async function() {
+                try {
+                    const res = await fetch('/admin/users/api/unbind-cfa', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ user_id: userId })
+                    });
+                    const json = await res.json().catch(function() { return {}; });
+                    if (res.ok && json.success) {
+                        window.showToast(json.message || t('users.unbind_cfa_success'), 'success');
+                        setTimeout(function() { window.location.reload(); }, 400);
+                    } else {
+                        window.showToast(json.error || t('common.error'), 'error');
+                    }
+                } catch (err) {
+                    window.showToast(err?.message || t('common.network_error'), 'error');
+                }
+            }
+        });
     };
 
     window.syncTaskModalFields = function(taskType) {
@@ -214,7 +249,7 @@
         }
 
         try {
-            const res = await fetch('/admin/webhooks/api/save', {
+            const res = await fetch('/admin/root/webhooks/save', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -245,7 +280,7 @@
             message: (t('webhooks.delete_confirm') || '').replace('{{name}}', name),
             onConfirm: async function() {
                 try {
-                    const res = await fetch('/admin/webhooks/api/' + encodeURIComponent(id), {
+                    const res = await fetch('/admin/root/webhooks/' + encodeURIComponent(id), {
                         method: 'DELETE'
                     });
                     const json = await res.json();

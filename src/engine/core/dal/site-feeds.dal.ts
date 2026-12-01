@@ -1,10 +1,9 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Site } from '../../types';
-import { resolveSiteBrandInfo } from './sites.dal';
-import { loadPublishedPageParentResolver } from './pages.dal';
+import { resolveSitePublicName } from './sites.dal';
 import { buildLocalizedRoutePath, normalizeLocaleCode } from '../i18n';
 import { buildAbsoluteUrl, resolveEffectiveDomain } from '../url';
-import { parseJson, escapeXml } from '../utils';
+import { parseJson, escapeXml, normalizeSitemapChangefreq } from '../utils';
 import { isRestrictedAccess } from './content-common';
 import { normalizeRoutePath } from './route-fallback.dal';
 import { buildUpsertSiteRouteStatement, getOrBuildSiteCacheIndex, type SiteCacheIndex } from './cache-index.dal';
@@ -12,15 +11,66 @@ import { buildUpsertSiteRouteStatement, getOrBuildSiteCacheIndex, type SiteCache
 const escapeCdata = (val?: string | null): string =>
     String(val || '').replace(/\]\]>/g, ']]]]><![CDATA[>');
 
+async function filterIndexForSitemap(
+    db: D1Database,
+    site: Site,
+    index: SiteCacheIndex
+): Promise<SiteCacheIndex> {
+    const siteRobots = String(site.settings?.seo?.robots || site.settings?.robots_control || '').toLowerCase();
+    if (siteRobots.includes('noindex')) return {};
+
+    // Query only candidates containing 'noindex' in metadata JSON so sitemap excludes non-indexable entities without dropping their public 200 routes.
+    const { results } = await db.prepare(`
+        SELECT id, metadata FROM articles
+        WHERE site_id = ? AND status = 'published' AND deleted_at IS NULL AND metadata LIKE '%noindex%'
+        UNION ALL
+        SELECT id, metadata FROM pages
+        WHERE site_id = ? AND status = 'published' AND deleted_at IS NULL AND metadata LIKE '%noindex%'
+    `).bind(site.id, site.id).all<{ id: string; metadata?: string | null }>();
+
+    const noindexIds = new Set<string>();
+    for (const row of results || []) {
+        const meta = parseJson<Record<string, any>>(row.metadata, {});
+        const robots = String(meta.robots || meta.meta_robots || '').toLowerCase();
+        if (robots.includes('noindex')) noindexIds.add(row.id);
+    }
+    if (noindexIds.size === 0) return index;
+
+    const excludedPaths = new Set<string>();
+    for (const [pathKey, item] of Object.entries(index)) {
+        if (item.node_id && noindexIds.has(item.node_id)) {
+            excludedPaths.add(normalizeRoutePath(item.path || pathKey));
+        }
+    }
+    const filtered: SiteCacheIndex = {};
+    for (const [pathKey, item] of Object.entries(index)) {
+        const normPath = normalizeRoutePath(item.path || pathKey);
+        if (excludedPaths.has(normPath)) continue;
+        if (Array.isArray(item.translations) && item.translations.length > 0) {
+            const keptPeers = item.translations.filter(peer => !excludedPaths.has(normalizeRoutePath(peer.path)));
+            filtered[pathKey] = { ...item, translations: keptPeers.length > 0 ? keptPeers : undefined };
+        } else {
+            filtered[pathKey] = item;
+        }
+    }
+    return filtered;
+}
+
 export async function rebuildSiteSitemapRoute(
     db: D1Database,
     site: Site,
     host?: string,
     existingIndex?: SiteCacheIndex
 ): Promise<string> {
-    const index = existingIndex || await getOrBuildSiteCacheIndex(db, undefined, site.id);
+    const rawIndex = existingIndex || await getOrBuildSiteCacheIndex(db, undefined, site.id);
+    const index = await filterIndexForSitemap(db, site, rawIndex);
     const targetHost = resolveEffectiveDomain(site.primary_domain, host);
     const xml = renderRichSitemapXml(index, site, targetHost);
+
+    const siteSettings = parseJson<Record<string, any>>(site.settings, {});
+    const declaredSitemapChangefreq = siteSettings?.seo?.changefreq
+        ? normalizeSitemapChangefreq(siteSettings.seo.changefreq)
+        : 'weekly';
 
     const upsertSitemapStmt = buildUpsertSiteRouteStatement(db, {
         id: `sr_${site.id}_sitemap`,
@@ -32,8 +82,9 @@ export async function rebuildSiteSitemapRoute(
         title: 'Sitemap XML',
         renderedHtml: xml,
         statusCode: 200,
+        visibility: 'unlisted',
         isDirty: 0,
-        changefreq: 'daily',
+        changefreq: declaredSitemapChangefreq,
         priority: 1.0
     });
 
@@ -49,13 +100,17 @@ export function renderRichSitemapXml(
     const domain = resolveEffectiveDomain(site.primary_domain, host);
     const entries = Object.values(index);
     const xmlUrlNodes: string[] = [];
+    const siteSettings = parseJson<Record<string, any>>(site.settings, {});
+    const declaredChangefreq = siteSettings?.seo?.changefreq
+        ? normalizeSitemapChangefreq(siteSettings.seo.changefreq)
+        : undefined;
 
     for (const item of entries) {
         if (item.path === '/sitemap.xml') continue;
         const normPath = normalizeRoutePath(item.path);
         const loc = buildAbsoluteUrl(normPath, domain);
         const lastmod = item.updated_at ? item.updated_at.split('T')[0].split(' ')[0] : new Date().toISOString().split('T')[0];
-        const changefreq = item.changefreq || 'weekly';
+        const changefreq = declaredChangefreq || item.changefreq || 'weekly';
         const priority = (item.priority !== undefined ? item.priority : 0.8).toFixed(1);
 
         const siteDefaultLocale = site.default_locale || 'zh-CN';
@@ -109,6 +164,11 @@ export async function rebuildSiteFeedRoute(
         WHERE a.site_id = ?
           AND a.status = 'published'
           AND (a.visibility = 'public' OR a.visibility IS NULL)
+          AND NOT EXISTS (
+              SELECT 1 FROM site_routes sr
+              WHERE sr.site_id = a.site_id AND sr.entity_id = a.id
+                AND sr.visibility IS NOT NULL AND sr.visibility != 'public'
+          )
           AND (a.published_at IS NULL OR REPLACE(a.published_at, ' ', 'T') <= ?)
           AND a.deleted_at IS NULL
           AND (a.metadata NOT LIKE '%"robots":"noindex%' OR a.metadata IS NULL)
@@ -129,10 +189,11 @@ export async function rebuildSiteFeedRoute(
 
     const items = results || [];
     let body = '';
+    const publicSiteName = resolveSitePublicName(site);
     if (format === 'json') {
         body = JSON.stringify({
             version: 'https://jsonfeed.org/version/1.1',
-            title: site.name || resolveSiteBrandInfo(site).brandName,
+            title: publicSiteName,
             home_page_url: siteUrl,
             feed_url: feedUrl,
             language: feedLocale,
@@ -161,7 +222,7 @@ export async function rebuildSiteFeedRoute(
             ].join('');
         }).join('');
         const siteDesc = (site as any)?.settings?.site_description || (site as any)?.settings?.description || '';
-        body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>${escapeXml(site.name || resolveSiteBrandInfo(site).brandName)}</title><link>${escapeXml(siteUrl)}</link><description>${escapeXml(siteDesc)}</description><language>${escapeXml(feedLocale)}</language><lastBuildDate>${new Date().toUTCString()}</lastBuildDate><atom:link href="${escapeXml(feedUrl)}" rel="self" type="application/rss+xml" />${rssItems}</channel></rss>`;
+        body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>${escapeXml(publicSiteName)}</title><link>${escapeXml(siteUrl)}</link><description>${escapeXml(siteDesc)}</description><language>${escapeXml(feedLocale)}</language><lastBuildDate>${new Date().toUTCString()}</lastBuildDate><atom:link href="${escapeXml(feedUrl)}" rel="self" type="application/rss+xml" />${rssItems}</channel></rss>`;
     }
 
     try {
@@ -172,6 +233,7 @@ export async function rebuildSiteFeedRoute(
             title: format === 'xml' ? 'RSS Feed' : 'JSON Feed',
             renderedHtml: body,
             statusCode: 200,
+            visibility: 'unlisted',
             isDirty: 0,
             changefreq: 'hourly',
             priority: 0.3
@@ -191,22 +253,34 @@ export async function rebuildSiteLlmTxtRoute(
     const nowIso = new Date().toISOString();
     const [pagesRes, articlesRes] = await db.batch([
         db.prepare(`
-            SELECT id, slug, parent_id, locale, visibility, title, summary, metadata
+            SELECT id, slug, locale, visibility, title, summary, metadata
             FROM pages
-            WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
+            WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL)
+              AND NOT EXISTS (
+                  SELECT 1 FROM site_routes sr
+                  WHERE sr.site_id = pages.site_id AND sr.entity_id = pages.id
+                    AND sr.visibility IS NOT NULL AND sr.visibility != 'public'
+              )
+              AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
             ORDER BY updated_at DESC
             LIMIT 50
         `).bind(site.id, nowIso),
         db.prepare(`
-            SELECT slug, locale, visibility, title, summary, metadata
+            SELECT id, slug, locale, visibility, title, summary, metadata
             FROM articles
-            WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
+            WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL)
+              AND NOT EXISTS (
+                  SELECT 1 FROM site_routes sr
+                  WHERE sr.site_id = articles.site_id AND sr.entity_id = articles.id
+                    AND sr.visibility IS NOT NULL AND sr.visibility != 'public'
+              )
+              AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
             ORDER BY COALESCE(published_at, updated_at) DESC
             LIMIT 50
         `).bind(site.id, nowIso)
     ]);
 
-    const pages = ((pagesRes?.results || []) as Array<{ id: string; slug: string; parent_id?: string | null; locale?: string | null; visibility?: string | null; title: string; summary?: string; metadata?: string }>)
+    const pages = ((pagesRes?.results || []) as Array<{ id: string; slug: string; locale?: string | null; visibility?: string | null; title: string; summary?: string; metadata?: string }>)
         .filter((p) => {
             const pMeta = parseJson<Record<string, any>>(p.metadata, {});
             const pType = pMeta.page_type;
@@ -216,7 +290,7 @@ export async function rebuildSiteLlmTxtRoute(
         .filter((a) => !isRestrictedAccess(a.visibility, a.metadata));
     const siteDesc = (site as any)?.settings?.site_description || (site as any)?.settings?.description || '';
 
-    const lines: string[] = [`# ${site.name || resolveSiteBrandInfo(site).brandName}`];
+    const lines: string[] = [`# ${resolveSitePublicName(site)}`];
     if (siteDesc) lines.push('', `> ${String(siteDesc).replace(/\r?\n/g, ' ').trim()}`);
 
     const formatEntry = (slug: string, title: string, summary?: string, itemLocale?: string | null, parentSlug?: string | null) => {
@@ -228,11 +302,7 @@ export async function rebuildSiteLlmTxtRoute(
     };
 
     if (pages.length > 0) {
-        const resolveParent = await loadPublishedPageParentResolver(db, site.id, pages.some(p => Boolean(p.parent_id)));
-        const pageLines = pages.map((p) => {
-            const parentPath = p.parent_id ? resolveParent(p.parent_id) : null;
-            return formatEntry(p.slug, p.title, p.summary, p.locale, parentPath);
-        });
+        const pageLines = pages.map((p) => formatEntry(p.slug, p.title, p.summary, p.locale));
         lines.push('', '## Pages', ...pageLines);
     }
     if (articles.length > 0) {
@@ -255,6 +325,7 @@ export async function rebuildSiteLlmTxtRoute(
             title: 'LLM Site Index',
             renderedHtml: body,
             statusCode: 200,
+            visibility: 'unlisted',
             isDirty: 0,
             changefreq: 'daily',
             priority: 0.3

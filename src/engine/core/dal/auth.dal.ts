@@ -73,9 +73,12 @@ export function buildUpdateUserPasswordStatement(
 
 export async function findUserMetadataById(db: D1Database, userId: string): Promise<Record<string, any>> {
     try {
-        const row = await db.prepare('SELECT value FROM system_meta WHERE key = ? LIMIT 1').bind(`user_pref:${userId}`).first<{ value?: string | null }>();
-        if (!row?.value) return {};
-        return JSON.parse(row.value) || {};
+        const row = await db.prepare('SELECT token_version, preferences FROM users WHERE id = ? LIMIT 1')
+            .bind(userId)
+            .first<{ token_version?: number | null; preferences?: string | null }>();
+        if (!row) return {};
+        const prefs = row.preferences ? (JSON.parse(row.preferences) || {}) : {};
+        return { ...prefs, token_version: Number(row.token_version) || 1 };
     } catch {
         return {};
     }
@@ -86,11 +89,19 @@ export function buildUpdateUserMetadataStatement(
     userId: string,
     metadataJson: string
 ): D1PreparedStatement {
+    let cleanPrefsJson = metadataJson || '{}';
+    try {
+        const parsed = JSON.parse(cleanPrefsJson);
+        if (parsed && typeof parsed === 'object') {
+            delete parsed.token_version;
+            cleanPrefsJson = JSON.stringify(parsed);
+        }
+    } catch {}
     return db.prepare(`
-        INSERT INTO system_meta (key, value, updated_at)
-        VALUES (?, ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
-    `).bind(`user_pref:${userId}`, metadataJson);
+        UPDATE users
+        SET preferences = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+    `).bind(cleanPrefsJson, userId);
 }
 
 export function buildUpdateSiteMemberRoleStatement(
@@ -110,21 +121,19 @@ export function buildIncrementUserTokenVersionStatement(
     db: D1Database,
     userId: string
 ): D1PreparedStatement {
-    // Store session epoch inside system_meta user_pref JSON so existing D1 schemas need no DDL migration.
     return db.prepare(`
-        INSERT INTO system_meta (key, value, updated_at)
-        VALUES (?, json_object('token_version', 2), CURRENT_TIMESTAMP)
-        ON CONFLICT(key) DO UPDATE SET
-            value = json_set(COALESCE(NULLIF(TRIM(system_meta.value), ''), '{}'), '$.token_version', COALESCE(CAST(json_extract(system_meta.value, '$.token_version') AS INTEGER), 1) + 1),
+        UPDATE users
+        SET token_version = COALESCE(token_version, 1) + 1,
             updated_at = CURRENT_TIMESTAMP
-    `).bind(`user_pref:${userId}`);
+        WHERE id = ?
+    `).bind(userId);
 }
 
 export function buildDeleteUserMetadataStatement(
     db: D1Database,
     userId: string
 ): D1PreparedStatement {
-    return db.prepare(`DELETE FROM system_meta WHERE key = ?`).bind(`user_pref:${userId}`);
+    return db.prepare(`UPDATE users SET preferences = '{}', updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(userId);
 }
 
 export async function hasOtherSiteMemberships(
@@ -162,6 +171,24 @@ export async function findUserByEmail(db: D1Database, email: string): Promise<Us
     ).bind(email).first<User>();
 }
 
+export async function findUsersByEmailOrUsername(db: D1Database, email: string, username: string): Promise<User[]> {
+    const { results } = await db.prepare(
+        `SELECT id, email, username, global_role, avatar_url FROM users WHERE email = ? OR username = ? LIMIT 2`
+    ).bind(email, username).all<User>();
+    return results || [];
+}
+
+export async function findUserAdminSites(db: D1Database, userId: string): Promise<Array<{ id: string; name: string; primary_domain: string; default_locale?: string; theme_id?: string | null; license_key?: string | null; settings?: string | null; robots_txt?: string | null; status: string }>> {
+    const { results } = await db.prepare(
+        `SELECT s.*
+         FROM sites s
+         INNER JOIN site_members sm ON sm.site_id = s.id
+         WHERE sm.user_id = ? AND sm.role = 'admin' AND s.status = 'active'
+         ORDER BY s.created_at ASC`
+    ).bind(userId).all<any>();
+    return results || [];
+}
+
 export async function findUserById(db: D1Database, id: string): Promise<User | null> {
     return await db.prepare(
         `SELECT id, email, username, global_role, avatar_url FROM users WHERE id = ? LIMIT 1`
@@ -175,13 +202,14 @@ export async function findUserForAuth(db: D1Database, identifier: string): Promi
 }
 
 export interface SessionUserRow extends User {
+    cf_access_sub?: string | null;
     site_role?: SiteRole | null;
     user_pref_json?: string | null;
 }
 
 export async function findSessionUserWithRole(
     db: D1Database,
-    by: { id?: string; email?: string; identifier?: string },
+    by: { id?: string; email?: string; identifier?: string; cfAccessSub?: string },
     siteId?: string | null
 ): Promise<SessionUserRow | null> {
     let where = '';
@@ -189,23 +217,62 @@ export async function findSessionUserWithRole(
     if (by.id) {
         where = 'u.id = ?';
         params.push(by.id);
+    } else if (by.cfAccessSub) {
+        where = 'u.cf_access_sub = ?';
+        params.push(by.cfAccessSub);
     } else if (by.email) {
-        where = 'u.email = ?';
+        where = 'LOWER(u.email) = LOWER(?)';
         params.push(by.email);
     } else if (by.identifier) {
-        where = '(u.email = ? OR u.username = ?)';
+        where = '(LOWER(u.email) = LOWER(?) OR u.username = ?)';
         params.push(by.identifier, by.identifier);
     } else {
         return null;
     }
     return await db.prepare(
-        `SELECT u.id, u.email, u.username, u.global_role, u.avatar_url, sm.role AS site_role, smeta.value AS user_pref_json
+        `SELECT u.id, u.email, u.username, u.global_role, u.avatar_url, u.cf_access_sub, u.token_version, u.preferences AS user_pref_json, sm.role AS site_role
          FROM users u
          LEFT JOIN site_members sm ON sm.user_id = u.id AND sm.site_id = ?
-         LEFT JOIN system_meta smeta ON smeta.key = ('user_pref:' || u.id)
          WHERE ${where}
          LIMIT 1`
     ).bind(...params).first<SessionUserRow>();
+}
+
+// Match bound cf_access_sub first regardless of CMS email; fallback to email-claiming only when cf_access_sub is unbound.
+export async function findAndBindCFAccessUser(
+    db: D1Database,
+    identity: { sub?: string | null; email?: string | null },
+    siteId?: string | null
+): Promise<SessionUserRow | null> {
+    const sub = String(identity?.sub || '').trim();
+    const email = String(identity?.email || '').trim();
+    if (!sub) return null;
+
+    const bySub = await findSessionUserWithRole(db, { cfAccessSub: sub }, siteId);
+    if (bySub) return bySub;
+
+    if (!email) return null;
+    const unbound = await db.prepare(
+        `SELECT id FROM users
+         WHERE LOWER(email) = LOWER(?) AND (cf_access_sub IS NULL OR cf_access_sub = '')
+         LIMIT 1`
+    ).bind(email).first<{ id: string }>();
+    if (!unbound?.id) return null;
+
+    await db.prepare(
+        `UPDATE users
+         SET cf_access_sub = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND (cf_access_sub IS NULL OR cf_access_sub = '')`
+    ).bind(sub, unbound.id).run();
+
+    return await findSessionUserWithRole(db, { cfAccessSub: sub }, siteId);
+}
+
+export function buildClearUserCfAccessSubStatement(
+    db: D1Database,
+    userId: string
+): D1PreparedStatement {
+    return db.prepare(`UPDATE users SET cf_access_sub = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(userId);
 }
 
 export async function findSiteMemberRole(
@@ -222,13 +289,13 @@ export async function findSiteMemberRole(
 export async function querySiteUsers(
     db: D1Database,
     siteId: string
-): Promise<Array<User & { site_role: SiteRole }>> {
+): Promise<Array<User & { site_role: SiteRole; cf_access_sub?: string | null }>> {
     const { results } = await db.prepare(`
-        SELECT u.id, u.username, u.email, u.global_role, u.created_at, sm.role as site_role
+        SELECT u.id, u.username, u.email, u.global_role, u.cf_access_sub, u.created_at, sm.role as site_role
         FROM users u
         INNER JOIN site_members sm ON sm.user_id = u.id AND sm.site_id = ?
         ORDER BY u.created_at DESC
-    `).bind(siteId).all<User & { site_role: SiteRole }>();
+    `).bind(siteId).all<User & { site_role: SiteRole; cf_access_sub?: string | null }>();
     return results || [];
 }
 

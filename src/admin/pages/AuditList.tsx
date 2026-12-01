@@ -54,13 +54,19 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         usersTabTemplate,
         userModalTemplate,
         editUserModalTemplate,
-        userRowTemplate
+        userRowTemplate,
+        tasksTabTemplate,
+        taskModalTemplate,
+        taskRowTemplate
     ] = await Promise.all([
         fetchAsset('/admin/pages/audit-page.html'),
         fetchAsset('/admin/snippets/audit-users-tab.html'),
         fetchAsset('/admin/modals/user-modal.html'),
         fetchAsset('/admin/modals/edit-user-modal.html'),
-        fetchAsset('/admin/snippets/user-row.html')
+        fetchAsset('/admin/snippets/user-row.html'),
+        fetchAsset('/admin/snippets/audit-tasks-tab.html'),
+        fetchAsset('/admin/modals/task-modal.html'),
+        fetchAsset('/admin/snippets/task-row.html')
     ]);
 
     const distinctUserFolders = Array.from(new Set(props.users.map(u => u.folder || u.global_role || 'member'))).filter(Boolean);
@@ -81,9 +87,38 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         edit_user_modal_html: editUserModalHtml
     }, i18n);
 
+    const trafficEnabled = isFeatureEnabled('trafficAnalytics');
+    const topologyEnabled = isFeatureEnabled('topology');
+
+    let filteredCommercialTaskTypes = '';
+    if (isCommercial) {
+        const commercialTaskTypesSnippet = getCommercialSnippet('task-types.html');
+        filteredCommercialTaskTypes = (commercialTaskTypesSnippet || '').trim();
+        if (!trafficEnabled) {
+            filteredCommercialTaskTypes = filteredCommercialTaskTypes.replace(/<div\b[^>]*data-task-type="traffic_metrics_sync"[^>]*>[\s\S]*?<\/div>/gi, '');
+        }
+        if (!topologyEnabled) {
+            filteredCommercialTaskTypes = filteredCommercialTaskTypes.replace(/<div\b[^>]*data-task-type="topology_health_audit"[^>]*>[\s\S]*?<\/div>/gi, '');
+        }
+    }
+
+    const tasksList = props.tasks || [];
+    const distinctTaskFolders = Array.from(new Set(tasksList.map(t => t.task_type || 'default'))).filter(Boolean);
+    const taskFolderChipsHtml = renderFolderChips(distinctTaskFolders, 'tasks-table', 'tasks-folder-chips');
+    const tasksTableBodyHtml = buildTaskRowsHtml(tasksList, i18n, locale, timezone, taskRowTemplate);
+    const taskModalHtml = renderTemplate(taskModalTemplate, {
+        site_id: props.currentSiteId,
+        slot_commercial_task_types: filteredCommercialTaskTypes.trim()
+    }, i18n);
+    const tasksTabContentHtml = renderTemplate(tasksTabTemplate, {
+        folder_chips_html: taskFolderChipsHtml,
+        total_records_text: i18n.format(i18n.total_records, { count: tasksList.length }),
+        tasks_table_body: tasksTableBodyHtml,
+        task_modal: taskModalHtml
+    }, i18n);
+
     let slotCommercialAuditTabButtons = '';
     let slotAuditLogsContent = '';
-    let slotAuditTasksContent = '';
     let slotAuditWebhooksContent = '';
     let slotAuditBackupsContent = '';
     let slotAuditBlocklistContent = '';
@@ -91,17 +126,13 @@ export const AuditListPage = async (props: AuditListPageProps) => {
     let slotAuditWorkersContent = '';
 
     if (isCommercial) {
-        const [taskModalTpl, taskRowTpl, webhookModalTpl, webhookRowTpl] = await Promise.all([
-            fetchAsset('/admin/modals/task-modal.html'),
-            fetchAsset('/admin/snippets/task-row.html'),
+        const [webhookModalTpl, webhookRowTpl] = await Promise.all([
             fetchAsset('/admin/modals/webhook-modal.html'),
             fetchAsset('/admin/snippets/webhook-row.html')
         ]);
         const logsTabTpl = getCommercialSnippet('audit-logs-tab.html');
         const logDetailModalTpl = getCommercialModal('log-detail-modal.html');
         const logRowTpl = getCommercialSnippet('log-row.html');
-        const tasksTabTpl = getCommercialSnippet('audit-tasks-tab.html');
-        const commercialTaskTypesSnippet = getCommercialSnippet('task-types.html');
         const webhooksTabTpl = getCommercialSnippet('audit-webhooks-tab.html');
         const webhookLogRowTpl = getCommercialSnippet('webhook-log-row.html');
         const webhookLogModalTpl = getCommercialModal('webhook-log-modal.html');
@@ -118,33 +149,6 @@ export const AuditListPage = async (props: AuditListPageProps) => {
             logs_table_body: logsTableBodyHtml,
             log_detail_modal: logDetailModalHtml,
             logs_aggregated_html: buildHourlyAggregatedLogsHtml(logsList, locale)
-        }, i18n);
-
-        const tasksList = props.tasks || [];
-        const distinctTaskFolders = Array.from(new Set(tasksList.map(t => t.task_type || 'default'))).filter(Boolean);
-        const taskFolderChipsHtml = renderFolderChips(distinctTaskFolders, 'tasks-table', 'tasks-folder-chips');
-        const tasksTableBodyHtml = buildTaskRowsHtml(tasksList, i18n, locale, timezone, taskRowTpl);
-
-        const trafficEnabled = isFeatureEnabled('trafficAnalytics');
-        const topologyEnabled = isFeatureEnabled('topology');
-
-        let filteredTaskTypes = (commercialTaskTypesSnippet || '').trim();
-        if (!trafficEnabled) {
-            filteredTaskTypes = filteredTaskTypes.replace(/<div\b[^>]*data-task-type="traffic_metrics_sync"[^>]*>[\s\S]*?<\/div>/gi, '');
-        }
-        if (!topologyEnabled) {
-            filteredTaskTypes = filteredTaskTypes.replace(/<div\b[^>]*data-task-type="topology_health_audit"[^>]*>[\s\S]*?<\/div>/gi, '');
-        }
-
-        const taskModalHtml = renderTemplate(taskModalTpl, {
-            slot_commercial_task_types: filteredTaskTypes.trim()
-        }, i18n);
-
-        slotAuditTasksContent = renderTemplate(tasksTabTpl, {
-            folder_chips_html: taskFolderChipsHtml,
-            total_records_text: i18n.format(i18n.total_records, { count: tasksList.length }),
-            tasks_table_body: tasksTableBodyHtml,
-            task_modal: taskModalHtml
         }, i18n);
 
         const webhookConfigs = props.webhookConfigs || [];
@@ -173,7 +177,7 @@ export const AuditListPage = async (props: AuditListPageProps) => {
 
         const btnBase = 'h-8 px-3 rounded-lg text-[13px] font-semibold flex items-center space-x-1.5 ';
         const btnCreateBackupHtml = isCfAccess
-            ? `<button type="button" hx-post="/admin/audit/api/backups/create" hx-target="#status-message" class="${btnBase}bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] shadow-sm transition cursor-pointer"><span class="material-symbols-outlined text-[16px]">backup</span><span>${i18n.audit.btn_create_backup}</span></button>`
+            ? `<button type="button" hx-post="/admin/root/backups/create" hx-target="#status-message" class="${btnBase}bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] shadow-sm transition cursor-pointer"><span class="material-symbols-outlined text-[16px]">backup</span><span>${i18n.audit.btn_create_backup}</span></button>`
             : `<button type="button" disabled class="${btnBase}bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] border border-[var(--admin-border)] opacity-60 cursor-not-allowed" title="${i18n.audit.cf_access_required}"><span class="material-symbols-outlined text-[16px]">lock</span><span>${i18n.audit.btn_create_backup}</span></button>`;
 
         slotAuditBackupsContent = renderTemplate(backupsTabTpl, {
@@ -254,11 +258,11 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         }
     }
 
-    const trafficEnabled = isFeatureEnabled('trafficAnalytics');
-    // Fall back to tab-users when commercial VFS slots are empty to avoid rendering a blank tab.
+    // Fall back to community core tabs (tab-tasks / tab-users) when commercial VFS slots are empty.
     const canShowCommercialTabs = isCommercial && Boolean(slotAuditLogsContent.trim());
     const requestedTab = (!trafficEnabled && props.activeTab === 'tab-traffic') ? 'tab-logs' : props.activeTab;
-    const activeTabId = canShowCommercialTabs ? (requestedTab || 'tab-logs') : 'tab-users';
+    const communityAllowedTab = (requestedTab === 'tab-tasks' || requestedTab === 'tab-users') ? requestedTab : 'tab-tasks';
+    const activeTabId = canShowCommercialTabs ? (requestedTab || 'tab-logs') : communityAllowedTab;
     const isTabActive = (id: string) => activeTabId === id;
     const baseBtnClass = 'px-4 py-2.5 border-b-2 transition-colors duration-75 ease-out flex items-center space-x-1.5 cursor-pointer whitespace-nowrap ';
     const tabBtnClass = (id: string) => baseBtnClass + (isTabActive(id)
@@ -286,8 +290,6 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         slotCommercialAuditTabButtons = renderTemplate(getCommercialSnippet('audit-tab-buttons.html'), {
             tab_logs_label: i18n.audit.tab_logs,
             tab_logs_btn_class: tabBtnClass('tab-logs'),
-            tab_tasks_label: i18n.audit.tab_tasks,
-            tab_tasks_btn_class: tabBtnClass('tab-tasks'),
             tab_webhooks_label: i18n.audit.tab_webhooks,
             tab_webhooks_btn_class: tabBtnClass('tab-webhooks'),
             tab_backups_label: i18n.audit.tab_backups,
@@ -312,6 +314,8 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         audit_subtitle: i18n.audit.subtitle,
         slot_commercial_audit_tab_buttons: slotCommercialAuditTabButtons,
         slot_traffic_sync_controls: slotTrafficSyncControls,
+        tab_tasks_label: i18n.audit.tab_tasks,
+        tab_tasks_btn_class: tabBtnClass('tab-tasks'),
         tab_users_label: i18n.audit.tab_users,
         tab_users_btn_class: tabBtnClass('tab-users'),
         tab_logs_style: tabVis('tab-logs'),
@@ -323,7 +327,7 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         tab_workers_style: tabVis('tab-workers'),
         tab_users_style: tabVis('tab-users'),
         slot_audit_logs_content: slotAuditLogsContent,
-        slot_audit_tasks_content: slotAuditTasksContent,
+        tasks_tab_content: tasksTabContentHtml,
         slot_audit_webhooks_content: slotAuditWebhooksContent,
         slot_audit_backups_content: slotAuditBackupsContent,
         slot_audit_blocklist_content: slotAuditBlocklistContent,

@@ -1,4 +1,4 @@
-<div class="p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
+<div id="datasets-list-view" data-list-refresh-root class="p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
         <div class="flex items-center space-x-3">
             <h1 class="text-xl font-black text-[var(--admin-text)] tracking-tight">{{datasets_title}}</h1>
@@ -8,6 +8,15 @@
         </div>
 
         <div class="flex items-center flex-wrap gap-2 shrink-0">
+            <button
+                type="button"
+                id="btn-open-dataset-transfer"
+                onclick="window.openContentTransferModal && window.openContentTransferModal('dataset', 'list', 'import')"
+                class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+            >
+                <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">auto_awesome</span>
+                <span>{{content_transfer.btn_entry}}</span>
+            </button>
             <a
                 href="/admin/trash?tab=dataset"
                 class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
@@ -20,33 +29,13 @@
             <div class="relative more-actions-wrapper" id="column-picker-wrapper-datasets">
                 <button
                     type="button"
-                    onclick="window.toggleMoreActionsMenu('datasets-more-menu', event)"
-                    class="h-8 w-8 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] border border-[var(--admin-border)] transition flex items-center justify-center cursor-pointer"
-                    title="{{more_actions}}"
+                    onclick="window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('datasets-table', 'datasets')"
+                    class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                    title="{{common.btn_columns}}"
                 >
-                    <span class="material-symbols-outlined text-[18px]">more_horiz</span>
+                    <span class="material-symbols-outlined text-[15px]">view_column</span>
+                    <span>{{common.btn_columns}}</span>
                 </button>
-                <div
-                    id="datasets-more-menu"
-                    class="more-actions-menu hidden absolute right-0 top-full mt-1.5 w-48 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg p-1.5 z-50 space-y-0.5"
-                >
-                    <button
-                        type="button"
-                        onclick="window.toggleMoreActionsMenu('datasets-more-menu'); window.openDatasetImportModal && window.openDatasetImportModal()"
-                        class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] rounded-lg flex items-center space-x-2 cursor-pointer transition"
-                    >
-                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)]">upload_file</span>
-                        <span>{{btn_batch_import}}</span>
-                    </button>
-                    <button
-                        type="button"
-                        onclick="window.toggleMoreActionsMenu('datasets-more-menu'); window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('datasets-table', 'datasets')"
-                        class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] rounded-lg flex items-center space-x-2 cursor-pointer transition"
-                    >
-                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)]">view_column</span>
-                        <span>{{common.btn_columns}}</span>
-                    </button>
-                </div>
                 <div id="column-picker-menu-datasets" class="hidden absolute right-0 top-full mt-1.5 w-48 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg p-3 z-50 space-y-1.5 text-xs">
                     <div class="font-semibold text-[var(--admin-text-muted)] text-[10px] uppercase tracking-wider pb-1.5 border-b border-[var(--admin-border)]">{{common.custom_columns}}</div>
                     <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
@@ -76,7 +65,7 @@
             <button
                 type="button"
                 onclick="window.openCreateCollectionModal && window.openCreateCollectionModal()"
-                class="h-8 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-white text-[13px] font-semibold shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
+                class="h-8 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-[13px] font-semibold shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
             >
                 <span class="material-symbols-outlined text-[16px]">add</span>
                 <span>{{btn_new_collection}}</span>
@@ -179,84 +168,65 @@
 
         <div class="flex justify-end space-x-2 pt-3 border-t border-[var(--admin-border)]">
             <button type="button" onclick="document.getElementById('dataset-create-collection-modal').classList.add('hidden')" class="h-8 px-3 rounded-lg text-xs font-medium text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{cancel}}</button>
-            <button type="button" onclick="window.submitCreateCollection && window.submitCreateCollection()" class="h-8 px-4 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-white text-xs font-semibold shadow-sm transition cursor-pointer">{{btn_create_collection}}</button>
+            <button type="button" onclick="window.submitCreateCollection && window.submitCreateCollection()" class="h-8 px-4 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-xs font-semibold shadow-sm transition cursor-pointer">{{btn_create_collection}}</button>
         </div>
     </div>
 </div>
 
-<div id="dataset-import-modal" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-[var(--admin-border)] space-y-4">
-        <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-3">
-            <div class="flex items-center space-x-2">
-                <span class="material-symbols-outlined text-[var(--admin-accent-text)] text-[20px]">upload_file</span>
-                <h3 class="text-sm font-bold text-[var(--admin-text)]">{{modal_import_title}}</h3>
-            </div>
-            <button type="button" onclick="document.getElementById('dataset-import-modal').classList.add('hidden')" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer">
-                <span class="material-symbols-outlined text-[20px]">close</span>
-            </button>
-        </div>
-
-        <div class="space-y-3">
-            <div>
-                <label class="block text-xs font-semibold text-[var(--admin-text)] mb-1">{{modal_select_collection}}</label>
-                <edge-select id="import-target-collection" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg p-2 text-xs font-medium text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]">
-                    {{collection_options_html}}
-                </edge-select>
-            </div>
-
-            <div>
-                <label class="block text-xs font-semibold text-[var(--admin-text)] mb-1">{{modal_select_file}}</label>
-                <input type="file" id="import-json-file" accept=".json,application/json" onchange="window.handleDatasetFileSelected && window.handleDatasetFileSelected(this)" class="w-full text-xs text-[var(--admin-text-muted)] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[var(--admin-chrome)] file:text-[var(--admin-text)] hover:file:bg-[var(--admin-surface-hover)] cursor-pointer" />
-            </div>
-
-            <div id="import-validation-feedback" class="text-xs space-y-1"></div>
-        </div>
-
-        <div class="flex justify-end space-x-2 pt-3 border-t border-[var(--admin-border)]">
-            <button type="button" onclick="document.getElementById('dataset-import-modal').classList.add('hidden')" class="h-8 px-3 rounded-lg text-xs font-medium text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{cancel}}</button>
-            <button type="button" id="btn-submit-dataset-import" onclick="window.submitDatasetImport && window.submitDatasetImport()" disabled class="h-8 bg-stone-400 text-white px-4 rounded-lg text-xs font-semibold shadow-sm transition flex items-center space-x-1.5 cursor-not-allowed">
-                <span class="material-symbols-outlined text-[16px]">check</span>
-                <span>{{btn_confirm_import}}</span>
-            </button>
-        </div>
-    </div>
-</div>
+{{content_transfer_modal}}
 <div id="manage-schemas-modal" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4" onclick="if(event.target===this) window.closeManageSchemasModal && window.closeManageSchemasModal()">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-xl w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[85vh]">
-        <div class="px-5 py-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between">
-            <div class="flex items-center space-x-2">
-                <span class="material-symbols-outlined text-[18px] text-[var(--admin-accent-text)]">data_object</span>
-                <h3 class="text-sm font-bold text-[var(--admin-text)]">{{schemas.modal_manage_title}}</h3>
+    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-2xl w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[85vh]">
+        <div class="px-5 py-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between gap-3 shrink-0">
+            <div class="flex items-center space-x-2 min-w-0">
+                <span class="material-symbols-outlined text-[18px] text-[var(--admin-accent-text)] shrink-0">data_object</span>
+                <h3 class="text-sm font-bold text-[var(--admin-text)] whitespace-nowrap truncate">{{schemas.modal_manage_title}}</h3>
             </div>
-            <div class="flex items-center space-x-2">
-                <button type="button" onclick="window.toggleImportSchemaPanel && window.toggleImportSchemaPanel()" class="h-7 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text)] text-xs font-semibold transition cursor-pointer inline-flex items-center space-x-1">
+            <div class="flex items-center space-x-2 shrink-0">
+                <button type="button" onclick="window.toggleImportSchemaPanel && window.toggleImportSchemaPanel()" class="h-7 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text)] text-xs font-semibold transition cursor-pointer inline-flex items-center space-x-1 whitespace-nowrap shrink-0">
                     <span class="material-symbols-outlined text-[14px]">upload_file</span>
-                    <span>{{schemas.btn_import_json}}</span>
+                    <span>{{schemas.btn_import_short}}</span>
                 </button>
-                <button type="button" onclick="window.exportAllSiteSchemasJson && window.exportAllSiteSchemasJson()" class="h-7 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text)] text-xs font-semibold transition cursor-pointer inline-flex items-center space-x-1">
+                <button type="button" onclick="window.toggleExportSchemaPanel && window.toggleExportSchemaPanel()" class="h-7 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text)] text-xs font-semibold transition cursor-pointer inline-flex items-center space-x-1 whitespace-nowrap shrink-0">
                     <span class="material-symbols-outlined text-[14px]">download</span>
-                    <span>{{schemas.btn_export_all}}</span>
+                    <span>{{schemas.btn_export_short}}</span>
                 </button>
-                <button type="button" onclick="window.openNewSchemaModal && window.openNewSchemaModal()" class="h-7 px-2.5 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-white text-xs font-semibold transition cursor-pointer">
-                    {{schemas.btn_new_schema_short}}
+                <button type="button" onclick="window.openNewSchemaModal && window.openNewSchemaModal()" class="h-7 px-2.5 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-xs font-semibold transition cursor-pointer inline-flex items-center space-x-1 whitespace-nowrap shrink-0">
+                    <span class="material-symbols-outlined text-[14px]">add</span>
+                    <span>{{schemas.btn_new_short}}</span>
                 </button>
-                <button type="button" onclick="window.closeManageSchemasModal && window.closeManageSchemasModal()" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] p-1 rounded-lg hover:bg-[var(--admin-surface-hover)] cursor-pointer">
+                <button type="button" onclick="window.closeManageSchemasModal && window.closeManageSchemasModal()" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] p-1 rounded-lg hover:bg-[var(--admin-surface-hover)] cursor-pointer shrink-0">
                     <span class="material-symbols-outlined text-[18px]">close</span>
                 </button>
             </div>
         </div>
-        <div id="import-schema-panel" class="hidden px-4 py-3 border-b border-[var(--admin-border)] bg-[var(--admin-canvas)] space-y-2 text-xs">
-            <div class="flex items-center justify-between gap-2">
+        <div id="import-schema-panel" class="hidden px-4 py-3 border-b border-[var(--admin-border)] bg-[var(--admin-canvas)] space-y-2 text-xs shrink-0">
+            <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="font-semibold text-[var(--admin-text)]">{{schemas.import_hint}}</span>
-                <input type="file" id="import-schema-file" accept=".json,application/json" onchange="window.handleSchemaJsonFileSelected && window.handleSchemaJsonFileSelected(this)" class="text-[11px] text-[var(--admin-text-muted)] file:mr-2 file:py-1 file:px-2 file:rounded-md file:border-0 file:text-[11px] file:font-semibold file:bg-[var(--admin-chrome)] file:text-[var(--admin-text)] cursor-pointer" />
+                <input type="file" id="import-schema-file" multiple accept=".json,application/json" onchange="window.handleSchemaJsonFileSelected && window.handleSchemaJsonFileSelected(this)" class="text-[11px] text-[var(--admin-text-muted)] file:mr-2 file:py-1 file:px-2 file:rounded-md file:border-0 file:text-[11px] file:font-semibold file:bg-[var(--admin-chrome)] file:text-[var(--admin-text)] cursor-pointer" />
             </div>
             <textarea id="import-schema-textarea" rows="4" placeholder="{{schemas.import_placeholder}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg p-2 font-mono text-[11px] text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"></textarea>
             <div class="flex items-center justify-between gap-2">
                 <div id="import-schema-feedback" class="text-[11px]"></div>
-                <button type="button" onclick="window.submitImportSchemaJson && window.submitImportSchemaJson()" class="h-7 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-white text-xs font-semibold transition cursor-pointer shrink-0">
+                <button type="button" onclick="window.submitImportSchemaJson && window.submitImportSchemaJson()" class="h-7 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-xs font-semibold transition cursor-pointer shrink-0">
                     {{schemas.import_confirm}}
                 </button>
             </div>
+        </div>
+        <div id="export-schema-panel" class="hidden px-4 py-3 border-b border-[var(--admin-border)] bg-[var(--admin-canvas)] space-y-2 text-xs shrink-0">
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-[var(--admin-text)]">{{schemas.export_panel_title}}</span>
+                <div class="flex items-center space-x-2 shrink-0">
+                    <button type="button" id="btn-copy-all-schemas" onclick="window.copyAllSiteSchemasJson && window.copyAllSiteSchemasJson()" class="h-7 px-2.5 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-xs font-semibold transition cursor-pointer inline-flex items-center space-x-1 whitespace-nowrap">
+                        <span class="material-symbols-outlined text-[14px]">content_copy</span>
+                        <span>{{common.copy}}</span>
+                    </button>
+                    <button type="button" id="btn-download-all-schemas" onclick="window.exportAllSiteSchemasJson && window.exportAllSiteSchemasJson()" class="h-7 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text)] text-xs font-semibold transition cursor-pointer inline-flex items-center space-x-1 whitespace-nowrap">
+                        <span class="material-symbols-outlined text-[14px]">download</span>
+                        <span>{{schemas.btn_download_file}}</span>
+                    </button>
+                </div>
+            </div>
+            <textarea id="export-schema-textarea" readonly rows="5" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg p-2 font-mono text-[11px] text-[var(--admin-text)] outline-none thin-scrollbar"></textarea>
         </div>
         <div id="manage-schemas-list" class="p-4 space-y-2 overflow-y-auto flex-1 text-xs"></div>
     </div>
@@ -265,5 +235,6 @@
 {{modal_new_schema}}
 
 <script id="dataset-schemas-data" type="application/json">{{schemas_json}}</script>
-<script src="/admin/js/admin-tables.js" defer></script>
+<script src="/admin/js/admin-tables.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
 <script src="/admin/js/datasets-schemas.js?v={{engine_version}}" defer></script>

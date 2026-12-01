@@ -6,14 +6,15 @@ import {
     findLatestEntityVersion,
     updStmt,
     bindInsertVersion,
-    insEntity
+    insEntity,
+    parseJson
 } from './content-common';
 import {
     findMaxEntityVersionNumberByType,
     buildInsertEntityVersionStatement,
     buildAppendEntityVersionContentStatement
 } from './versions.dal';
-import { findContentEditorDependencies } from './dashboard.dal';
+import { findContentEditorDependencies, filterArticleCapableTemplatePages } from './dashboard.dal';
 import {
     buildUpsertSiteRouteStatement,
     buildDeleteEntitySiteRoutesStatement,
@@ -21,10 +22,14 @@ import {
     assertSiteRouteUnique,
     inspectSpecialRoute,
     markRoutesDirtyByDependency,
-    purgeEdgeAndZoneCache
+    purgeEdgeAndZoneCache,
+    normalizeRoutePath
 } from './cache-index.dal';
 import { invalidateSiteMemoryCache, findSiteById } from './sites.dal';
-import { buildLocalizedRoutePath } from '../i18n';
+import { findPublishedTheme } from './themes.dal';
+import { buildRecentImagesQuery, mapRecentMediaRows, buildExistingPageRoutesSummary } from './pages.dal';
+import { extractCustomTranslationGroupNames } from './relations.dal';
+import { buildLocalizedRoutePath, normalizeLocaleCode } from '../i18n';
 
 export const findArticleForVcs = (db: D1Database, articleId: string, siteId?: string) =>
     findEntityForVcs(db, 'articles', articleId, siteId);
@@ -69,39 +74,113 @@ export async function findArticlesListBundle(
     articles: Array<Node & { translation_group_name?: string | null }>;
     trashCount: number;
     sites: any[];
+    templatePages: Array<{ id: string; title: string; slug: string; locale?: string; status?: string }>;
+    mdComponents: string[];
+    siteTaxonomy: { folders: string[]; tags: string[]; categories: string[] };
+    recentMedia: Array<{ url: string; filename: string; alt: string }>;
+    existingRoutes: Array<{ slug: string; path: string; title: string; locale: string; type?: string; translation_group?: string }>;
 }> {
-    const [artRes, trashRes, sitesRes] = await db.batch([
-        db.prepare(`
-            SELECT a.*, 'article' as type
-            FROM articles a
-            WHERE a.site_id = ? AND a.deleted_at IS NULL
-            ORDER BY a.updated_at DESC
-        `).bind(siteId),
-        db.prepare(`
-            SELECT COUNT(DISTINCT a.id) as total
-            FROM articles a
-            LEFT JOIN entity_versions v ON v.entity_type = 'article' AND v.entity_id = a.id
-            WHERE a.site_id = ? AND (a.deleted_at IS NOT NULL OR v.deleted_at IS NOT NULL)
-        `).bind(siteId),
-        db.prepare(`SELECT * FROM sites WHERE status = 'active' ORDER BY created_at ASC`)
+    const [theme, batchRes] = await Promise.all([
+        findPublishedTheme(db, siteId),
+        db.batch([
+            db.prepare(`
+                SELECT a.*, 'article' as type
+                FROM articles a
+                WHERE a.site_id = ? AND a.deleted_at IS NULL
+                ORDER BY a.updated_at DESC
+            `).bind(siteId),
+            db.prepare(`
+                SELECT COUNT(DISTINCT a.id) as total
+                FROM articles a
+                LEFT JOIN entity_versions v ON v.entity_type = 'article' AND v.entity_id = a.id
+                WHERE a.site_id = ? AND (a.deleted_at IS NOT NULL OR v.deleted_at IS NOT NULL)
+            `).bind(siteId),
+            db.prepare(`SELECT * FROM sites WHERE status = 'active' ORDER BY created_at ASC`),
+            db.prepare(`
+                SELECT p.id, p.slug, p.title, p.locale, p.status, p.metadata, pv.content_raw
+                FROM pages p
+                LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page'
+                WHERE p.site_id = ? AND p.deleted_at IS NULL
+                ORDER BY p.title ASC
+            `).bind(siteId),
+            buildRecentImagesQuery(db, siteId)
+        ])
     ]);
+    const artRes = batchRes[0];
+    const trashRes = batchRes[1];
+    const sitesRes = batchRes[2];
+    const pagesRes = batchRes[3];
+    const mediaRes = batchRes[4];
     const sites = sitesRes.results || [];
-    const defaultLocale = (sites.find((s: any) => s.id === siteId) as any)?.default_locale || 'zh-CN';
+    const activeSite = sites.find((s: any) => s.id === siteId) as any;
+    const defaultLocale = activeSite?.default_locale || 'zh-CN';
+    const customGroupNames = extractCustomTranslationGroupNames(activeSite?.settings);
     const articles = (artRes.results || []).map((r: any) => mapContentEntityRow(r, 'article')) as Array<Node & { translation_group_name?: string | null }>;
-    const groupNameMap = new Map<string, string>();
+    const groupNameMap = new Map<string, string>(Object.entries(customGroupNames));
+    const folderSet = new Set<string>();
+    const tagSet = new Set<string>();
+    const catSet = new Set<string>();
     for (const a of articles) {
         const gid = a.translation_group_id || a.metadata?.translation_group_id;
-        if (!gid) continue;
-        if (!groupNameMap.has(gid) || a.locale === defaultLocale) {
+        if (gid && !customGroupNames[gid] && (!groupNameMap.has(gid) || a.locale === defaultLocale)) {
             groupNameMap.set(gid, a.title || gid);
+        }
+        const meta = (a.metadata && typeof a.metadata === 'object') ? a.metadata : {};
+        if (typeof meta.folder === 'string' && meta.folder.trim() && folderSet.size < 30) folderSet.add(meta.folder.trim());
+        if (typeof meta.category === 'string' && meta.category.trim() && catSet.size < 30) catSet.add(meta.category.trim());
+        const tagsList = Array.isArray(meta.tags) ? meta.tags : (typeof meta.tags === 'string' ? meta.tags.split(',') : []);
+        for (const tVal of tagsList) {
+            if (tagSet.size >= 30) break;
+            const cleanTag = String(tVal || '').trim();
+            if (cleanTag) tagSet.add(cleanTag);
         }
     }
     for (const a of articles) {
         const gid = a.translation_group_id || a.metadata?.translation_group_id;
         if (gid) a.translation_group_name = groupNameMap.get(gid) || gid;
     }
+    const themeMeta = parseJson<Record<string, any>>(theme?.metadata, {});
+    const rawPages = (pagesRes?.results || []) as any[];
+    const templatePages = filterArticleCapableTemplatePages(themeMeta, rawPages).map(({ id, title, slug, locale, status }) => ({
+        id,
+        title,
+        slug,
+        locale,
+        status
+    }));
+    const mdComponents = Object.keys(themeMeta.md_components && typeof themeMeta.md_components === 'object' ? themeMeta.md_components : {});
+    const recentMedia = mapRecentMediaRows(mediaRes?.results || []);
+    const articleRoutes = articles
+        .filter(a => a.status === 'published' && a.visibility === 'public')
+        .slice(0, 60)
+        .map(a => {
+            const tg = String(a.translation_group_id || a.metadata?.translation_group_id || '').trim();
+            return {
+                slug: a.slug,
+                path: buildLocalizedRoutePath(normalizeRoutePath(a.slug), a.locale || defaultLocale, defaultLocale),
+                title: a.title || a.slug,
+                locale: a.locale || defaultLocale,
+                type: 'article',
+                ...(tg ? { translation_group: tg } : {})
+            };
+        });
+    const pageRoutes = buildExistingPageRoutesSummary(rawPages, defaultLocale).slice(0, 40).map(r => ({ ...r, type: 'page' }));
+    const existingRoutes = [...articleRoutes, ...pageRoutes];
     const trashCount = Number((trashRes.results?.[0] as any)?.total || 0);
-    return { articles, trashCount, sites };
+    return {
+        articles,
+        trashCount,
+        sites,
+        templatePages,
+        mdComponents,
+        siteTaxonomy: {
+            folders: Array.from(folderSet),
+            tags: Array.from(tagSet),
+            categories: Array.from(catSet)
+        },
+        recentMedia,
+        existingRoutes
+    };
 }
 
 // Append chunks directly in D1 to avoid buffering large bodies in Worker memory; dirty routes only on commit.
@@ -284,13 +363,13 @@ export async function saveArticleChunkInPlace(
             })
             : buildDeleteEntitySiteRoutesStatement(db, siteId, articleId),
         db.prepare(
-            `UPDATE site_routes SET is_dirty = 1, rendered_html = NULL, version = version + 1, updated_at = ? WHERE site_id = ? AND path IN ('/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/en/feed.xml', '/en/feed.json', '/en/rss.xml', '/llm.txt', '/llms.txt')`
+            `UPDATE site_routes SET is_dirty = 1, rendered_html = NULL, version = version + 1, updated_at = ? WHERE site_id = ? AND (path IN ('/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt') OR path LIKE '/%/feed.xml' OR path LIKE '/%/feed.json' OR path LIKE '/%/rss.xml')`
         ).bind(nowIso, siteId)
     ];
     await db.batch(commitStmts);
     invalidateSiteMemoryCache(siteId);
     await markRoutesDirtyByDependency(db, siteId, ['article:*'], []);
-    const purgeTargets = [localizedPath, '/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/en/feed.xml', '/en/feed.json', '/en/rss.xml', '/llm.txt', '/llms.txt'];
+    const purgeTargets = [localizedPath, '/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt'];
     if (oldLocalizedPath && oldLocalizedPath !== localizedPath) {
         purgeTargets.unshift(oldLocalizedPath);
     }
@@ -316,12 +395,14 @@ export async function findNewArticleEditorDependencies(
     templatePages: Array<{ id: string; title: string; slug: string; metadata?: any }>;
     schemaNodes: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
     translationGroups: Array<{ id: string; name: string }>;
+    existingFolders: string[];
 }> {
     const deps = await findContentEditorDependencies(db, siteId, '', '', '');
     return {
         siteNodes: deps.siteNodes,
         templatePages: deps.templatePages,
         schemaNodes: deps.schemaNodes,
-        translationGroups: deps.translationGroups
+        translationGroups: deps.translationGroups,
+        existingFolders: deps.existingFolders
     };
 }

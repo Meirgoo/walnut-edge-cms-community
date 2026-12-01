@@ -107,3 +107,12 @@ export async function findRecentEcosystemContentBySourceId(
 export async function touchApiTokenLastUsed(db: D1Database, tokenId: string): Promise<void> {
     await db.prepare(`UPDATE api_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(tokenId).run();
 }
+
+export function buildUpdateApiTokenScopesStatement(
+    db: D1Database,
+    tokenId: string,
+    siteId: string,
+    scopesJson: string
+): D1PreparedStatement {
+    return db.prepare(`UPDATE api_tokens SET scopes = ? WHERE id = ? AND site_id = ?`).bind(scopesJson, tokenId, siteId);
+}

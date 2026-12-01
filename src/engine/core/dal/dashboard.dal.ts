@@ -258,7 +258,10 @@ export async function getDashboardOverviewData(
             };
         }),
         ...recentLogs
-            .filter((l) => parseJson<Record<string, any>>(l.details, {}).emitActivity !== false)
+            .filter((l) => {
+                const det = parseJson<Record<string, any>>(l.details, {});
+                return (det.emit_activity ?? det.emitActivity) !== false;
+            })
             .map((l) => {
                 const d = parseJson<Record<string, any>>(l.details, {});
                 const ts = formatRelativeOrShortTime(l.created_at || '', locale, timezone);
@@ -422,6 +425,84 @@ export async function getDashboardOverviewData(
     };
 }
 
+export function filterArticleCapableTemplatePages(
+    themeMeta: Record<string, any>,
+    rawPages: any[]
+): Array<{ id: string; title: string; slug: string; locale?: string; status?: string; metadata?: any }> {
+    const themeComps = Array.isArray(themeMeta.components)
+        ? themeMeta.components
+        : (Array.isArray(themeMeta.componentNodes) ? themeMeta.componentNodes : []);
+    const articleCapableComps = new Set<string>(['@slot:article_content', 'slot:article_content']);
+    for (const comp of themeComps) {
+        const cSlug = String(comp?.slug || comp?.type || '').trim();
+        const tplHtml = String(comp?.template_html || comp?.templateHtml || '');
+        const cRole = comp?.role || comp?.metadata?.role;
+        if (!cSlug) continue;
+        if (
+            comp?.category === 'article' ||
+            comp?.supports_article === true ||
+            cRole === 'article_content_slot' ||
+            cSlug.includes('article-view') ||
+            cSlug.includes('article-detail') ||
+            tplHtml.includes('content_html') ||
+            tplHtml.includes('page.content')
+        ) {
+            articleCapableComps.add(cSlug);
+        }
+    }
+
+    // Restrict article template choices to template pages whose blocks include an article-content-capable component.
+    return rawPages.filter((p: any) => {
+        const meta = parseJson<Record<string, any>>(p.metadata, {});
+        if (meta.page_type !== 'template') return false;
+        const blocks = Array.isArray(meta.blocks) ? meta.blocks : parseJson<any[]>(p.content_raw, []);
+        if (!Array.isArray(blocks) || blocks.length === 0) return false;
+        return blocks.some((b: any) => {
+            const compName = String(b?.component || b?.componentSlug || b?.componentType || b?.type || b?.id || '').trim();
+            return articleCapableComps.has(compName);
+        });
+    }).map((p: any) => ({
+        id: p.id,
+        title: p.title || p.slug,
+        slug: p.slug,
+        locale: p.locale || '',
+        status: p.status || 'published',
+        metadata: p.metadata
+    }));
+}
+
+export async function findArticleCapableTemplatePages(
+    db: D1Database,
+    siteId: string
+): Promise<Array<{ id: string; title: string; slug: string; locale?: string; status?: string }>> {
+    const [themeRes, pagesRes] = await db.batch([
+        db.prepare(`
+            SELECT t.metadata FROM themes t
+            LEFT JOIN sites s ON s.id = ?
+            WHERE t.deleted_at IS NULL
+            ORDER BY CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 2 END ASC, t.updated_at DESC
+            LIMIT 1
+        `).bind(siteId),
+        db.prepare(`
+            SELECT p.id, p.slug, p.title, p.locale, p.status, p.metadata, pv.content_raw
+            FROM pages p
+            LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page'
+            WHERE p.site_id = ? AND p.deleted_at IS NULL
+            ORDER BY p.title ASC
+        `).bind(siteId)
+    ]);
+    const themeRow = themeRes?.results?.[0] as { metadata?: string } | undefined;
+    const themeMeta = parseJson<Record<string, any>>(themeRow?.metadata, {});
+    const rawPages = (pagesRes?.results || []) as any[];
+    return filterArticleCapableTemplatePages(themeMeta, rawPages).map(({ id, title, slug, locale, status }) => ({
+        id,
+        title,
+        slug,
+        locale,
+        status
+    }));
+}
+
 export async function findContentEditorDependencies(
     db: D1Database,
     siteId: string,
@@ -437,39 +518,26 @@ export async function findContentEditorDependencies(
     schemaNodes: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
     translationGroups: Array<{ id: string; name: string }>;
     peerTranslations: Array<{ id: string; title: string; slug: string; locale: string }>;
+    existingFolders: string[];
 }> {
     const qVersStmt = (entityType: string) =>
         db.prepare(`SELECT id, version_number, title, summary, content_raw, metadata_snapshot, commit_message, created_at FROM entity_versions WHERE entity_type = ? AND entity_id = ? AND deleted_at IS NULL ORDER BY version_number DESC`).bind(entityType, nodeId);
     const qNodesStmt = (t: string, type: string) =>
-        db.prepare(`SELECT id, title, slug, '${type}' as type FROM ${t} WHERE site_id = ? AND id != ? AND deleted_at IS NULL ORDER BY updated_at DESC`).bind(siteId, nodeId);
+        db.prepare(`SELECT id, title, slug, metadata, '${type}' as type FROM ${t} WHERE site_id = ? AND id != ? AND deleted_at IS NULL ORDER BY updated_at DESC`).bind(siteId, nodeId);
 
     const stmts: D1PreparedStatement[] = [
         db.prepare(`
             SELECT t.metadata, s.settings as site_settings FROM themes t
             LEFT JOIN sites s ON s.id = ?
             WHERE t.deleted_at IS NULL
-            ORDER BY CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 WHEN t.site_id = ? AND t.is_active = 1 THEN 2 WHEN t.is_active = 1 THEN 3 ELSE 4 END ASC, t.updated_at DESC
+            ORDER BY CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 2 END ASC, t.updated_at DESC
             LIMIT 1
-        `).bind(siteId, siteId),
+        `).bind(siteId),
         db.prepare(`SELECT p.id, p.slug, p.title, p.metadata, pv.content_raw FROM pages p LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page' WHERE p.site_id = ? AND p.deleted_at IS NULL ORDER BY p.title ASC`).bind(siteId),
         qVersStmt('article'),
         qVersStmt('micro'),
         qNodesStmt('articles', 'article'),
-        qNodesStmt('micros', 'micro'),
-        db.prepare(`
-            SELECT tg_id as id, COALESCE(MAX(CASE WHEN LOWER(locale) = LOWER(s.default_locale) THEN title END), MAX(title), tg_id) as name
-            FROM (
-                SELECT site_id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as tg_id, locale, title
-                FROM articles WHERE site_id = ? AND deleted_at IS NULL
-                UNION ALL
-                SELECT site_id, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as tg_id, locale, title
-                FROM pages WHERE site_id = ? AND deleted_at IS NULL
-            ) g
-            LEFT JOIN sites s ON s.id = g.site_id
-            WHERE g.tg_id IS NOT NULL AND g.tg_id != ''
-            GROUP BY g.tg_id
-            ORDER BY name ASC
-        `).bind(siteId, siteId)
+        qNodesStmt('micros', 'micro')
     ];
     if (translationGroupId) {
         stmts.push(
@@ -477,9 +545,10 @@ export async function findContentEditorDependencies(
         );
     }
 
-    const [batchRes, backlinksRes] = await Promise.all([
+    const [batchRes, backlinksRes, transGroupsRes] = await Promise.all([
         db.batch(stmts),
-        nodeId ? getNodeBacklinks(db, siteId, nodeId, title) : Promise.resolve([])
+        nodeId ? getNodeBacklinks(db, siteId, nodeId, title) : Promise.resolve([]),
+        findTranslationGroups(db, siteId)
     ]);
 
     const themeRow = batchRes[0]?.results?.[0] as { metadata?: string; site_settings?: string } | undefined;
@@ -501,46 +570,11 @@ export async function findContentEditorDependencies(
     const microVers = (batchRes[3]?.results || []) as NodeVersion[];
     const articlesList = (batchRes[4]?.results || []) as any[];
     const microsList = (batchRes[5]?.results || []) as any[];
-    const transGroupsRes = (batchRes[6]?.results || []) as Array<{ id: string; name: string }>;
     const peerTranslations = translationGroupId
-        ? ((batchRes[7]?.results || []) as Array<{ id: string; title: string; slug: string; locale: string }>)
+        ? ((batchRes[6]?.results || []) as Array<{ id: string; title: string; slug: string; locale: string }>)
         : [];
 
-    const themeComps = Array.isArray(themeMeta.components)
-        ? themeMeta.components
-        : (Array.isArray(themeMeta.componentNodes) ? themeMeta.componentNodes : []);
-    const articleCapableComps = new Set<string>(['@slot:article_content', 'slot:article_content']);
-    for (const comp of themeComps) {
-        const cSlug = String(comp?.slug || comp?.type || '').trim();
-        const tplHtml = String(comp?.template_html || comp?.templateHtml || '');
-        if (!cSlug) continue;
-        if (
-            comp?.category === 'article' ||
-            comp?.supports_article === true ||
-            cSlug.includes('article-view') ||
-            cSlug.includes('article-detail') ||
-            tplHtml.includes('content_html')
-        ) {
-            articleCapableComps.add(cSlug);
-        }
-    }
-
-    // Restrict article template choices to template pages whose blocks include an article-content-capable component.
-    const templatePages = rawPages.filter((p: any) => {
-        const meta = parseJson<Record<string, any>>(p.metadata, {});
-        if (meta.page_type !== 'template') return false;
-        const blocks = Array.isArray(meta.blocks) ? meta.blocks : parseJson<any[]>(p.content_raw, []);
-        if (!Array.isArray(blocks) || blocks.length === 0) return false;
-        return blocks.some((b: any) => {
-            const compName = String(b?.component || b?.componentSlug || b?.componentType || b?.type || b?.id || '').trim();
-            return articleCapableComps.has(compName);
-        });
-    }).map((p: any) => ({
-        id: p.id,
-        title: p.title || p.slug,
-        slug: p.slug,
-        metadata: p.metadata
-    }));
+    const templatePages = filterArticleCapableTemplatePages(themeMeta, rawPages);
 
     const schemaNodes = schemas.map((s: any) => ({
         id: s.id || `schema_${s.slug || s.type}`,
@@ -552,6 +586,13 @@ export async function findContentEditorDependencies(
 
     const versions = artVers.length > 0 ? artVers : microVers;
     const siteNodes = [...articlesList, ...microsList];
+    const folderSet = new Set<string>();
+    for (const item of siteNodes) {
+        const meta = parseJson<Record<string, any>>(item?.metadata, {});
+        const f = typeof meta?.folder === 'string' ? meta.folder.trim() : '';
+        if (f && f !== '/') folderSet.add(f);
+    }
+    const existingFolders = Array.from(folderSet).sort((a, b) => a.localeCompare(b));
 
     return {
         versions,
@@ -560,7 +601,8 @@ export async function findContentEditorDependencies(
         templatePages,
         schemaNodes,
         translationGroups: transGroupsRes,
-        peerTranslations
+        peerTranslations,
+        existingFolders
     };
 }
 
@@ -689,14 +731,14 @@ export async function getThemesManagementData(
     const [themes, delThemes] = await db.batch([
         db.prepare(`
             SELECT t.id, t.site_id, t.slug, 'theme' as type, t.name as title, t.author, t.version, t.description as summary, t.metadata,
-                   CASE WHEN s.theme_id IS NOT NULL THEN (CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 0 END) ELSE t.is_active END as is_active,
+                   CASE WHEN s.theme_id IS NOT NULL AND (t.id = s.theme_id OR t.slug = s.theme_id) THEN 1 ELSE 0 END as is_active,
                    t.status, t.current_version_id, t.created_at, t.updated_at
             FROM themes t
             LEFT JOIN sites s ON s.id = ?
             WHERE t.deleted_at IS NULL
             ORDER BY is_active DESC, t.updated_at DESC
         `).bind(siteId),
-        db.prepare(`SELECT id, site_id, slug, 'theme' as type, name as title, author, version, description as summary, metadata, is_active, status, current_version_id, created_at, updated_at, deleted_at FROM themes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`)
+        db.prepare(`SELECT id, site_id, slug, 'theme' as type, name as title, author, version, description as summary, metadata, 0 as is_active, status, current_version_id, created_at, updated_at, deleted_at FROM themes WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`)
     ]);
 
     const allThemes = mapTh(themes.results);

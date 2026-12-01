@@ -1,11 +1,12 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatSiteDateTime, getUserTimezone, SUPPORTED_TIMEZONES, normalizeTimezoneOptionValue, parseJson, t } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, formatSiteDateTime, getUserTimezone, SUPPORTED_TIMEZONES, normalizeTimezoneOptionValue, parseJson, t, escapeHtmlAttr } from '../../engine';
 
 export const UserProfilePage = async (props: {
     user?: AuthenticatedUser;
     cfAccessEmail?: string;
+    cfAccessSub?: string;
     userMeta?: Record<string, any>;
     recentLogs?: Array<{ id: string; action: string; status: string; ip_address?: string; created_at: string }>;
     sites: Site[];
@@ -22,6 +23,8 @@ export const UserProfilePage = async (props: {
     const user = props.user || ({} as AuthenticatedUser);
     const isSuperAdmin = props.isSuperAdmin || user.global_role === 'superadmin';
     const cfAccessEmail = props.cfAccessEmail || '';
+    const cfAccessSub = props.cfAccessSub || '';
+    const hasVerifiedCfaSub = isSuperAdmin && Boolean(cfAccessSub && user.cf_access_sub && cfAccessSub === user.cf_access_sub) && user.auth_provider === 'cf_access';
     const userMeta = props.userMeta || {};
     const prefTz = userMeta.timezone && userMeta.timezone !== 'auto'
         ? normalizeTimezoneOptionValue(userMeta.timezone)
@@ -72,10 +75,13 @@ export const UserProfilePage = async (props: {
         global_role: user.global_role || 'user',
         field_site_role: i18n.field_user_site_role,
         site_role: user.site_role || 'admin',
-        cf_access_email: cfAccessEmail || i18n.cf_not_detected,
-        cf_access_display: cfAccessEmail || i18n.cf_not_linked,
-        cf_quick_auth_class: (isSuperAdmin && Boolean(cfAccessEmail) && user.auth_provider === 'cf_access') ? '' : 'hidden',
-        auth_mode_selector_class: (isSuperAdmin && Boolean(cfAccessEmail) && user.auth_provider === 'cf_access') ? '' : 'hidden',
+        cf_access_email: cfAccessEmail || user.cf_access_sub || i18n.cf_not_detected,
+        cf_access_display: cfAccessEmail || (user.cf_access_sub ? (i18n.users?.cfa_bound_badge || 'CFA Bound') : i18n.cf_not_linked),
+        unbind_cfa_btn_class: user.cf_access_sub ? '' : 'hidden',
+        btn_unbind_cfa: i18n.users?.btn_unbind_cfa || 'Unbind CFA',
+        confirm_unbind_cfa: escapeHtmlAttr(i18n.format(i18n.users?.confirm_unbind_cfa || '', { username: user.username || user.email || '' })),
+        cf_quick_auth_class: hasVerifiedCfaSub ? '' : 'hidden',
+        auth_mode_selector_class: hasVerifiedCfaSub ? '' : 'hidden',
         pref_tz_options_html: [
             ['auto', i18n.profile.pref_tz_auto],
             ...SUPPORTED_TIMEZONES.map(tz => [tz.value, locale === 'en-US' ? tz.labelEn : tz.labelZh] as [string, string])

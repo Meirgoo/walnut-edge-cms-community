@@ -12,7 +12,7 @@
         </div>
 
         <a href="/admin" class="sidebar-collapsed-only hidden w-8 h-8 rounded-lg bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] text-[var(--admin-accent-text)] font-black text-xs items-center justify-center shrink-0" title="{{sidebar_brand_title}}">
-            {{sidebar_brand_initial}}
+            {{collapsed_brand_html}}
         </a>
 
         <button
@@ -271,6 +271,7 @@
         window.toggleAdminSidebar = function() {
             const sb = document.getElementById('admin-sidebar');
             if (!sb) return;
+            if (window.hideSidebarTooltip) window.hideSidebarTooltip();
             const isCollapsed = sb.classList.toggle('sidebar-collapsed');
             if (isCollapsed) {
                 document.documentElement.classList.add('is-sidebar-collapsed');

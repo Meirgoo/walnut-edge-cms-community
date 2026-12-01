@@ -22,6 +22,7 @@ export * from './services';
 export * from './types';
 
 export { renderDynamicVisitorPage } from './render/dynamic-renderer';
+export { renderMarkdownToHtml } from './render/markdown-parser';
 export { renderTemplate, sweepTemplateVariables, fetchAsset } from './render/template';
 
 export { visitorApp, handleSpecialRouteFallback } from './visitor';

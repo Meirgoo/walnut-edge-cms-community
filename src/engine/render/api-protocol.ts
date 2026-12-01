@@ -1,6 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { buildLocalizedRoutePath } from '../core/i18n';
-import { queryNodesWithFilters, queryDatasetsWithJson1Filter, queryPublicMediaAssets, findSchemasBySite, findSiteById } from '../core/dal';
+import { buildLocalizedRoutePath, normalizeLocaleCode } from '../core/i18n';
+import { queryNodesWithFilters, queryDatasetsWithJson1Filter, queryPublicMediaAssets, findSchemasBySite, findSiteById, getNodeBacklinks } from '../core/dal';
+import { escapeHtmlAttr, sanitizeUrlAttr } from './markdown-parser';
 
 export interface FeedItem {
     kind: 'article' | 'micro' | 'dataset';
@@ -92,7 +93,8 @@ export async function queryAggregatedFeed(
     siteId: string,
     params: URLSearchParams,
     pageLocale?: string,
-    excludeApiOnly = false
+    excludeApiOnly = false,
+    siteDefaultLocaleParam?: string
 ): Promise<FeedItem[]> {
     const limit = Math.max(1, Math.min(100, Number(params.get('limit')) || 20));
     const page = Math.max(1, Number(params.get('page')) || 1);
@@ -107,8 +109,7 @@ export async function queryAggregatedFeed(
     const resolvedLocale = rawLocaleParam === 'all'
         ? undefined
         : (rawLocaleParam && rawLocaleParam !== 'auto' ? rawLocaleParam : (pageLocale || undefined));
-    const site = await findSiteById(db, siteId).catch(() => null);
-    const siteDefaultLocale = site?.default_locale || 'zh-CN';
+    const siteDefaultLocale = siteDefaultLocaleParam || (await findSiteById(db, siteId).catch(() => null))?.default_locale || 'zh-CN';
 
     const { includeArticles, includeMicros, datasetSchemas } = parseFeedSources(params);
     const tasks: Array<Promise<FeedItem[]>> = [];
@@ -252,26 +253,106 @@ export async function queryAggregatedFeed(
     return merged.slice(offset, offset + limit);
 }
 
-// Resolves @api: bindings through sanitized public-only DAL queries (published/public rows only).
-export async function resolveApiProtocolValue(
+export interface ApiResolveContext {
+    currentEntityId?: string;
+    currentEntitySlug?: string;
+    currentEntityTitle?: string;
+    currentEntityType?: string;
+    precomputedBacklinks?: any[];
+}
+
+export interface ParsedApiQuery {
+    kind: 'dataset' | 'micro' | 'article' | 'media' | 'feed' | 'backlinks';
+    rawRest: string;
+    params: URLSearchParams;
+    pick: string;
+    cacheKey: string;
+    hasBareValue: boolean;
+}
+
+const CANONICAL_API_KINDS: Record<string, ParsedApiQuery['kind']> = {
+    dataset: 'dataset',
+    datasets: 'dataset',
+    micro: 'micro',
+    micros: 'micro',
+    article: 'article',
+    articles: 'article',
+    media: 'media',
+    medias: 'media',
+    feed: 'feed',
+    feeds: 'feed',
+    backlink: 'backlinks',
+    backlinks: 'backlinks'
+};
+
+export function parseApiProtocolQuery(
     rawVal: string,
+    pageLocale?: string,
+    context?: ApiResolveContext
+): ParsedApiQuery | null {
+    const trimmed = String(rawVal || '').trim();
+    const match = trimmed.match(/^@api:(dataset|datasets|micro|micros|article|articles|media|medias|feed|feeds|backlink|backlinks)(?:[:?&](.*))?$/i);
+    if (!match) return null;
+
+    const kind = CANONICAL_API_KINDS[match[1].toLowerCase()];
+    const rawRest = (match[2] || '').trim();
+    const hasBareValue = Boolean(rawRest && !rawRest.includes('='));
+    const queryStr = rawRest.includes('=')
+        ? rawRest.replace(/^[?&]+/, '')
+        : (rawRest ? `id=${encodeURIComponent(rawRest)}` : '');
+    const params = new URLSearchParams(queryStr);
+    const pick = (params.get('pick') || '').trim();
+    params.delete('pick');
+
+    if (pick) {
+        // Clamp effective limit=1 while preserving explicit page/offset for scalar projection.
+        params.set('limit', '1');
+    }
+
+    const normParams = new URLSearchParams(params.toString());
+    normParams.sort();
+    const rawLoc = normParams.get('locale');
+    const effLoc = (kind === 'article' || kind === 'micro' || kind === 'feed' || kind === 'backlinks')
+        ? (rawLoc === 'all' ? 'all' : (rawLoc && rawLoc !== 'auto' ? rawLoc : (pageLocale || '')))
+        : '';
+    const hasExplicitTarget = Boolean(normParams.get('id') || normParams.get('slug'));
+    const ctxSuffix = (kind === 'backlinks' && !hasExplicitTarget)
+        ? `|ctx=${context?.currentEntityId || ''}:${context?.currentEntityType || ''}`
+        : '';
+    const cacheKey = `@api:${kind}:${normParams.toString()}|loc=${effLoc}|bare=${hasBareValue ? rawRest : ''}${ctxSuffix}`;
+
+    return {
+        kind,
+        rawRest,
+        params,
+        pick,
+        cacheKey,
+        hasBareValue
+    };
+}
+
+export function extractPickedScalar(items: any[] | null | undefined, pick: string): string {
+    if (!pick || !Array.isArray(items) || items.length === 0) return '';
+    const row = items[0];
+    if (!row || typeof row !== 'object') return '';
+    const raw = row[pick] ?? row.fields?.[pick] ?? row.metadata?.[pick];
+    if (raw === null || raw === undefined || typeof raw === 'object') return '';
+    return String(raw);
+}
+
+export async function resolveApiProtocolList(
+    parsed: ParsedApiQuery,
     db: D1Database,
     siteId: string,
     pageLocale?: string,
-    publicAssetsDomain?: string
-): Promise<any[] | null> {
-    const trimmed = rawVal.trim();
-    const match = trimmed.match(/^@api:(dataset|datasets|micro|micros|article|articles|media|medias|feed|feeds)(?::(.*))?$/i);
-    if (!match) return null;
-    const kind = match[1].toLowerCase();
-    const rest = (match[2] || '').trim();
-    const queryStr = rest.includes('=')
-        ? rest.replace(/^\?/, '')
-        : (rest ? `id=${encodeURIComponent(rest)}` : '');
-    const params = new URLSearchParams(queryStr);
+    publicAssetsDomain?: string,
+    siteDefaultLocaleParam?: string,
+    context?: ApiResolveContext
+): Promise<any[]> {
+    const { kind, rawRest, params, hasBareValue } = parsed;
 
-    if (kind === 'feed' || kind === 'feeds') {
-        return await queryAggregatedFeed(db, siteId, params, pageLocale, true);
+    if (kind === 'feed') {
+        return await queryAggregatedFeed(db, siteId, params, pageLocale, true, siteDefaultLocaleParam);
     }
 
     const limit = Math.max(1, Math.min(100, Number(params.get('limit')) || 20));
@@ -280,7 +361,67 @@ export async function resolveApiProtocolValue(
         ? Math.max(0, Number(params.get('offset')) || 0)
         : (page - 1) * limit;
 
-    if (kind === 'media' || kind === 'medias') {
+    if (kind === 'backlinks') {
+        const explicitId = params.get('id')?.trim() || undefined;
+        const explicitSlug = params.get('slug')?.trim().replace(/^\/+/, '') || undefined;
+        const rawLoc = params.get('locale')?.trim() || '';
+        const isAllLocales = rawLoc === 'all';
+        const effLocale = isAllLocales
+            ? undefined
+            : (rawLoc && rawLoc !== 'auto' ? rawLoc : (pageLocale || undefined));
+
+        const matchesPageLocale = !rawLoc
+            || rawLoc === 'auto'
+            || (Boolean(pageLocale) && normalizeLocaleCode(rawLoc) === normalizeLocaleCode(pageLocale || ''));
+        if (!explicitId && !explicitSlug && !isAllLocales && matchesPageLocale && Array.isArray(context?.precomputedBacklinks)) {
+            return context.precomputedBacklinks.slice(offset, offset + limit);
+        }
+
+        // Bare @api:backlinks on non-article pages (or without an entity target) safely degrades to [].
+        if (!explicitId && !explicitSlug && (!context?.currentEntityId || (context.currentEntityType && context.currentEntityType !== 'article'))) {
+            return [];
+        }
+
+        const targetLookup = explicitId || explicitSlug || context!.currentEntityId!;
+        const lookupTitle = (!explicitId && !explicitSlug) ? context?.currentEntityTitle : undefined;
+        const lookupSlug = explicitSlug || ((!explicitId && !explicitSlug) ? context?.currentEntitySlug : undefined);
+        const rawBacklinks = await getNodeBacklinks(db, siteId, targetLookup, lookupTitle, lookupSlug);
+        const siteDefaultLocale = siteDefaultLocaleParam || (await findSiteById(db, siteId).catch(() => null))?.default_locale || 'zh-CN';
+        const seenKeys = new Set<string>();
+
+        const normalized = (Array.isArray(rawBacklinks) ? rawBacklinks : [])
+            .filter((b: any) => {
+                if (!b || b.type === 'micro') return false;
+                if (!isAllLocales && effLocale && b.locale && normalizeLocaleCode(b.locale) !== normalizeLocaleCode(effLocale)) {
+                    return false;
+                }
+                const dedupeKey = String(b.id || b.slug || '');
+                if (!dedupeKey || seenKeys.has(dedupeKey)) return false;
+                seenKeys.add(dedupeKey);
+                return true;
+            })
+            .map((b: any) => {
+                const cleanBSlug = String(b.slug || '').replace(/^\/+/, '');
+                const localizedUrl = buildLocalizedRoutePath(
+                    cleanBSlug ? `/${cleanBSlug}` : '/',
+                    b.locale || effLocale || siteDefaultLocale,
+                    siteDefaultLocale
+                );
+                return {
+                    id: b.id,
+                    title: escapeHtmlAttr(b.title || b.slug || ''),
+                    slug: cleanBSlug,
+                    url: sanitizeUrlAttr(localizedUrl),
+                    type: b.type,
+                    maturity: b.maturity,
+                    locale: b.locale || ''
+                };
+            });
+
+        return normalized.slice(offset, offset + limit);
+    }
+
+    if (kind === 'media') {
         return await queryPublicMediaAssets(db, siteId, {
             id: params.get('id') || undefined,
             mime: params.get('mime') || params.get('type') || undefined,
@@ -291,18 +432,19 @@ export async function resolveApiProtocolValue(
         });
     }
 
-    if (kind === 'dataset' || kind === 'datasets') {
-        const targetSlug = params.get('collection') || params.get('collection_slug') || params.get('schema') || params.get('schema_slug') || (!rest.includes('=') && rest ? rest : undefined);
+    if (kind === 'dataset') {
+        const targetSlug = params.get('collection') || params.get('collection_slug') || params.get('schema') || params.get('schema_slug') || (hasBareValue ? rawRest : undefined);
         const siteSchemas = await findSchemasBySite(db, siteId).catch(() => []);
         const apiOnlySchemaSet = new Set(siteSchemas.filter((s: any) => s.api_only).map((s: any) => s.slug));
         if (targetSlug && apiOnlySchemaSet.has(targetSlug)) {
             return [];
         }
-        const sortMode = (params.get('sort') || 'order').trim().toLowerCase() === 'latest' ? 'latest' : 'order';
+        const rawSort = (params.get('sort') || 'order').trim().toLowerCase();
+        const sortMode = rawSort === 'latest' ? 'latest' : (rawSort === 'created' ? 'created' : 'order');
         const filters: Record<string, string> = {};
         params.forEach((v, k) => {
-            if (!['collection', 'collection_slug', 'schema', 'schema_slug', 'limit', 'offset', 'page', 'site_id', 'sort'].includes(k) && /^[a-zA-Z0-9_]{1,64}$/.test(k)) {
-                if (!(k === 'id' && !rest.includes('=') && rest)) {
+            if (!['collection', 'collection_slug', 'schema', 'schema_slug', 'limit', 'offset', 'page', 'site_id', 'sort', 'pick'].includes(k) && /^[a-zA-Z0-9_]{1,64}$/.test(k)) {
+                if (!(k === 'id' && hasBareValue)) {
                     filters[k] = v;
                 }
             }
@@ -331,7 +473,7 @@ export async function resolveApiProtocolValue(
         });
     }
 
-    const targetType = (kind === 'micro' || kind === 'micros') ? 'micro' : 'article';
+    const targetType = kind === 'micro' ? 'micro' : 'article';
     const progVal = params.get('progress') || params.get('maturity') || undefined;
     const rawLocaleParam = params.get('locale');
     const resolvedLocale = rawLocaleParam === 'all'
@@ -357,8 +499,7 @@ export async function resolveApiProtocolValue(
     if (targetType === 'micro') {
         return res.nodes || [];
     }
-    const site = await findSiteById(db, siteId).catch(() => null);
-    const siteDefaultLocale = site?.default_locale || 'zh-CN';
+    const siteDefaultLocale = siteDefaultLocaleParam || (await findSiteById(db, siteId).catch(() => null))?.default_locale || 'zh-CN';
     return (res.nodes || []).map((r: any) => {
         const cleanSlug = String(r.slug || '').replace(/^\/+/, '');
         return {
@@ -366,4 +507,20 @@ export async function resolveApiProtocolValue(
             url: r.url !== undefined ? r.url : buildLocalizedRoutePath(cleanSlug ? `/${cleanSlug}` : '/', r.locale || pageLocale || siteDefaultLocale, siteDefaultLocale)
         };
     });
+}
+
+// Resolves @api: bindings through sanitized public-only DAL queries (published/public rows only).
+export async function resolveApiProtocolValue(
+    rawVal: string,
+    db: D1Database,
+    siteId: string,
+    pageLocale?: string,
+    publicAssetsDomain?: string,
+    siteDefaultLocaleParam?: string,
+    context?: ApiResolveContext
+): Promise<any[] | string | null> {
+    const parsed = parseApiProtocolQuery(rawVal, pageLocale, context);
+    if (!parsed) return null;
+    const list = await resolveApiProtocolList(parsed, db, siteId, pageLocale, publicAssetsDomain, siteDefaultLocaleParam, context);
+    return parsed.pick ? extractPickedScalar(list, parsed.pick) : list;
 }

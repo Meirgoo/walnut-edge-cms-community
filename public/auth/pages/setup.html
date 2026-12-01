@@ -4,19 +4,23 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{title}}</title>
-    <link rel="stylesheet" href="/shared/app.css" />
-    <link rel="stylesheet" href="/admin/palettes.css" />
-    <link rel="stylesheet" href="/shared/material-symbols.css" />
-    <script src="/shared/htmx.min.js"></script>
+    <link rel="icon" href="/favicon.ico" />
+    <link rel="stylesheet" href="/shared/app.css?v={{engine_version}}" />
+    <link rel="stylesheet" href="/admin/palettes.css?v={{engine_version}}" />
+    <link rel="stylesheet" href="/shared/material-symbols.css?v={{engine_version}}" />
+    <script src="/shared/htmx.min.js?v={{engine_version}}"></script>
     {{inline_i18n_script}}
-    <script src="/shared/theme-init.js"></script>
+    <script src="/shared/theme-init.js?v={{engine_version}}"></script>
 </head>
 <body class="admin-ambient-canvas bg-[var(--admin-canvas)] text-[var(--admin-text)] min-h-screen w-full flex flex-col items-center justify-center p-4 sm:p-6 antialiased" style="min-height: 100vh; width: 100%; margin: 0;">
     <div class="max-w-xl w-full my-auto bg-[var(--admin-surface)] rounded-2xl shadow-xl border border-[var(--admin-border)] overflow-hidden" style="margin-top: auto !important; margin-bottom: auto !important;">
         <div class="px-8 py-5 border-b border-[var(--admin-border)] flex justify-between items-center gap-4">
-            <div class="min-w-0">
-                <h1 class="text-lg font-bold text-[var(--admin-text)] tracking-tight">{{title}}</h1>
-                <p class="text-xs text-[var(--admin-text-muted)] mt-0.5">{{subtitle}}</p>
+            <div class="flex items-center gap-3 min-w-0">
+                <img src="/shared/logo.png" class="w-8 h-8 object-contain rounded-lg shrink-0" alt="Logo" />
+                <div class="min-w-0">
+                    <h1 class="text-lg font-bold text-[var(--admin-text)] tracking-tight">{{title}}</h1>
+                    <p class="text-xs text-[var(--admin-text-muted)] mt-0.5">{{subtitle}}</p>
+                </div>
             </div>
 
             <div class="flex items-center space-x-1.5 shrink-0">
@@ -33,7 +37,7 @@
         <div class="p-8">
             {{cf_notice_html}}
 
-            <form hx-post="/admin/setup/api/init" hx-target="#setup-feedback" class="space-y-5">
+            <form hx-post="/admin/setup" hx-target="#setup-feedback" class="space-y-5">
                 {{setup_password_box_html}}
                 <div class="space-y-4">
                     <h2 class="text-xs font-bold text-[var(--admin-text)] uppercase tracking-wider border-b border-[var(--admin-border)] pb-2">{{sec_admin}}</h2>
@@ -85,6 +89,6 @@
             </form>
         </div>
     </div>
-    <script src="/admin/js/edge-select.js"></script>
+    <script src="/admin/js/edge-select.js?v={{engine_version}}"></script>
 </body>
 </html>

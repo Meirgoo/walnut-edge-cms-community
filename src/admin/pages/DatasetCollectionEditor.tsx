@@ -1,8 +1,9 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Dataset, DatasetCollection } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, parseJson, extractSchemaFields } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, parseJson, extractSchemaFields, ENGINE_CORE_VERSION } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
+import { renderContentTransferModalHtml } from '../routes/common';
 
 export const DatasetCollectionEditorPage = async (props: {
     collection?: DatasetCollection;
@@ -17,7 +18,10 @@ export const DatasetCollectionEditorPage = async (props: {
 }) => {
     const locale = props.locale || 'zh-CN';
     const i18n = getAdminI18nSlice(locale, ['datasets', 'common']);
-    const template = await fetchAsset('/admin/pages/dataset-collection-editor.html');
+    const [template, contentTransferModalHtml] = await Promise.all([
+        fetchAsset('/admin/pages/dataset-collection-editor.html'),
+        renderContentTransferModalHtml({ module: 'dataset', context: 'editor', locale })
+    ]);
 
     const schemaFields = props.schemaItem ? extractSchemaFields(props.schemaItem) : [];
     const collectionTitle = props.collection?.name || props.schemaItem?.title || props.schemaSlug;
@@ -58,6 +62,8 @@ export const DatasetCollectionEditorPage = async (props: {
         import_paste_placeholder: i18n.import_paste_placeholder,
         import_skip_conflicts: i18n.import_skip_conflicts,
         btn_confirm_import: i18n.btn_confirm_import,
+        content_transfer_modal: contentTransferModalHtml,
+        engine_version: ENGINE_CORE_VERSION,
         schema_fields_json: safeJsonStringify(schemaFields),
         rows_json: safeJsonStringify(rowsPayload)
     }, i18n);
@@ -66,7 +72,7 @@ export const DatasetCollectionEditorPage = async (props: {
         <AdminLayout
             title={`${collectionTitle} - ${i18n.title}`}
             {...props}
-            clientI18nSections={['datasets']}
+            clientI18nSections={['datasets', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

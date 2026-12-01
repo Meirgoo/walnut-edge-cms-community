@@ -1,4 +1,4 @@
-<div class="p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
+<div id="articles-list-view" data-list-refresh-root class="p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
         <div class="flex items-center space-x-3">
             <h1 class="text-xl font-black text-[var(--admin-text)] tracking-tight">{{articles_title}}</h1>
@@ -8,6 +8,16 @@
         </div>
 
         <div class="flex items-center flex-wrap gap-2">
+            <button
+                type="button"
+                id="btn-open-article-transfer"
+                onclick="window.openContentTransferModal && window.openContentTransferModal('article', 'list', 'import')"
+                class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+            >
+                <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">auto_awesome</span>
+                <span>{{content_transfer.btn_entry}}</span>
+            </button>
+
             <a
                 href="/admin/trash?tab=article"
                 class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
@@ -20,26 +30,13 @@
             <div class="relative more-actions-wrapper" id="column-picker-wrapper-articles">
                 <button
                     type="button"
-                    onclick="window.toggleMoreActionsMenu('articles-more-menu', event)"
-                    class="h-8 w-8 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] border border-[var(--admin-border)] transition flex items-center justify-center cursor-pointer"
-                    title="{{more_actions}}"
+                    onclick="window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('articles-table', 'articles')"
+                    class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                    title="{{btn_columns}}"
                 >
-                    <span class="material-symbols-outlined text-[18px]">more_horiz</span>
+                    <span class="material-symbols-outlined text-[15px]">view_column</span>
+                    <span>{{btn_columns}}</span>
                 </button>
-                <div
-                    id="articles-more-menu"
-                    class="more-actions-menu hidden absolute right-0 top-full mt-1.5 w-48 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg p-1.5 z-50 space-y-0.5"
-                >
-                    <button
-                        type="button"
-                        onclick="window.toggleMoreActionsMenu('articles-more-menu'); window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('articles-table', 'articles')"
-                        class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] rounded-lg flex items-center space-x-2 cursor-pointer transition"
-                    >
-                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)]">view_column</span>
-                        <span>{{btn_columns}}</span>
-                    </button>
-                    {{slot_batch_porter_buttons}}
-                </div>
                 <div
                     id="column-picker-menu-articles"
                     class="hidden absolute right-0 top-full mt-1.5 w-48 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg p-3 z-50 text-xs space-y-2"
@@ -86,7 +83,7 @@
                 </div>
             </div>
 
-            <a href="/admin/articles/new/article" class="h-8 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-white text-[13px] font-semibold shadow-sm transition flex items-center space-x-1.5 cursor-pointer">
+            <a href="/admin/articles/new/article" class="h-8 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-[13px] font-semibold shadow-sm transition flex items-center space-x-1.5 cursor-pointer">
                 <span class="material-symbols-outlined text-[16px]">edit_note</span>
                 <span>{{btn_article}}</span>
             </a>
@@ -138,9 +135,13 @@
             </div>
 
             <div class="flex items-center space-x-2">
-                <button type="button" onclick="window.handleBatchExportArticlesJson && window.handleBatchExportArticlesJson()" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
+                <button type="button" onclick="window.openContentTransferModal && window.openContentTransferModal('article', 'list', 'export')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
                     <span class="material-symbols-outlined text-[14px]">file_download</span>
                     <span>{{export_selected_json}}</span>
+                </button>
+                <button type="button" onclick="window.batchReplacePrefix('articles-table', '/admin/articles/api/batch-replace-prefix')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
+                    <span class="material-symbols-outlined text-[14px]">find_replace</span>
+                    <span>{{batch_replace_prefix}}</span>
                 </button>
                 <button type="button" onclick="window.batchMoveToFolder('articles-table', '/admin/articles/api/batch-folder', 'articles')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
                     <span class="material-symbols-outlined text-[14px]">drive_file_move</span>
@@ -228,4 +229,8 @@
         </div>
     </div>
 </div>
-<script src="/admin/js/admin-tables.js" defer></script>
+{{content_transfer_modal}}
+<script type="application/json" id="article-contract-data">{{article_contract_json}}</script>
+<script src="/admin/js/admin-tables.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
+<script src="/admin/js/article-contract-modal.js?v={{engine_version}}"></script>

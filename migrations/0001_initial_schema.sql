@@ -1,8 +1,15 @@
--- Walnut CMS - Initial Schema Migration (v2.2.0)
+-- Walnut CMS - Initial Schema Migration (v0.9.3)
 -- Automatically generated for Cloudflare D1 (SQLite)
 
--- 0. 系统元数据表
+-- 0. 系统静态元数据表 (installed, schema_version, master_site_id, system_salt, oem_seal)
 CREATE TABLE IF NOT EXISTS system_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 0.1 系统运行态探针存储表 (d1_size_bytes, r2_backup_usage, storage_usage_snapshot)
+CREATE TABLE IF NOT EXISTS system_runtime (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -13,11 +20,11 @@ CREATE TABLE IF NOT EXISTS sites (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     primary_domain TEXT NOT NULL UNIQUE,
-    custom_domains TEXT,
     default_locale TEXT DEFAULT 'zh-CN',
     theme_id TEXT,
+    theme_config TEXT DEFAULT '{}',
     license_key TEXT,
-    settings TEXT,
+    settings TEXT DEFAULT '{}',
     robots_txt TEXT,
     status TEXT DEFAULT 'active',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -33,6 +40,8 @@ CREATE TABLE IF NOT EXISTS users (
     cf_access_sub TEXT UNIQUE,
     global_role TEXT DEFAULT 'user',
     avatar_url TEXT,
+    token_version INTEGER NOT NULL DEFAULT 1,
+    preferences TEXT DEFAULT '{}',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -97,7 +106,6 @@ CREATE TABLE IF NOT EXISTS pages (
     id TEXT PRIMARY KEY,
     site_id TEXT NOT NULL,
     slug TEXT NOT NULL,
-    parent_id TEXT NOT NULL DEFAULT '',
     locale TEXT DEFAULT 'zh-CN',
     translation_group_id TEXT,
     status TEXT DEFAULT 'draft',
@@ -113,7 +121,7 @@ CREATE TABLE IF NOT EXISTS pages (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     deleted_at DATETIME,
-    UNIQUE(site_id, slug, locale, parent_id)
+    UNIQUE(site_id, slug, locale)
 );
 
 -- 6. 主题配置包 (Themes)
@@ -126,7 +134,6 @@ CREATE TABLE IF NOT EXISTS themes (
     version TEXT DEFAULT '1.0.0',
     description TEXT,
     preview_image TEXT,
-    is_active INTEGER DEFAULT 0,
     status TEXT DEFAULT 'published',
     metadata TEXT,
     current_version_id TEXT,
@@ -247,13 +254,12 @@ CREATE TABLE IF NOT EXISTS site_routes (
     version INTEGER DEFAULT 1,
     rendered_html TEXT,
     status_code INTEGER DEFAULT 200,
+    visibility TEXT DEFAULT 'public',
     redirect_target TEXT,
     is_dirty INTEGER DEFAULT 1,
     changefreq TEXT DEFAULT 'weekly',
     priority REAL DEFAULT 0.8,
     images_json TEXT,
-    template_id TEXT,
-    schema_slug TEXT,
     dependencies_json TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -264,6 +270,7 @@ CREATE TABLE IF NOT EXISTS site_routes (
 CREATE TABLE IF NOT EXISTS webhooks (
     id TEXT PRIMARY KEY,
     site_id TEXT NOT NULL,
+    form_id TEXT NOT NULL DEFAULT 'default',
     name TEXT NOT NULL,
     url TEXT NOT NULL,
     events TEXT NOT NULL DEFAULT '["*"]',
@@ -283,7 +290,7 @@ CREATE INDEX IF NOT EXISTS idx_pages_lookup ON pages(site_id, status, visibility
 CREATE INDEX IF NOT EXISTS idx_pages_slug ON pages(site_id, slug, locale);
 CREATE INDEX IF NOT EXISTS idx_pages_trans_group ON pages(site_id, translation_group_id);
 
-CREATE INDEX IF NOT EXISTS idx_themes_site ON themes(site_id, is_active, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_themes_site ON themes(site_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_entity_versions_lookup ON entity_versions(entity_type, entity_id, version_number DESC);
 CREATE INDEX IF NOT EXISTS idx_entity_versions_site ON entity_versions(site_id, entity_type, deleted_at);
 
@@ -301,6 +308,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_site ON scheduled_tasks(site_id, status);
 CREATE INDEX IF NOT EXISTS idx_site_routes_lookup ON site_routes(site_id, path);
 CREATE INDEX IF NOT EXISTS idx_site_routes_entity ON site_routes(site_id, entity_id);
 CREATE INDEX IF NOT EXISTS idx_site_routes_dirty ON site_routes(site_id, is_dirty);
+CREATE INDEX IF NOT EXISTS idx_site_routes_visibility ON site_routes(site_id, visibility);
 CREATE INDEX IF NOT EXISTS idx_webhooks_site ON webhooks(site_id, is_active);
 
 -- 14. 开放授权与生态直连令牌表 (API & Ecosystem Tokens)

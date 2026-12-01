@@ -1,7 +1,11 @@
 <div
     onclick="document.getElementById('site-switcher-input').value='{{site_id}}';document.getElementById('site-switcher-form').submit();"
-    class="px-2.5 py-1.5 hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] cursor-pointer flex items-center justify-between {{active_class}}"
+    class="px-2.5 py-2 hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] cursor-pointer transition {{active_class}}"
+    title="{{site_name}} ({{primary_domain}})"
 >
-    <span class="inline-flex items-center space-x-1.5 truncate font-medium"><span class="material-symbols-outlined text-[14px] text-[var(--admin-text-muted)] shrink-0">language</span><span class="truncate">{{site_name}}</span></span>
-    <span class="text-[10px] text-[var(--admin-text-muted)] font-mono ml-1 shrink-0">{{primary_domain}}</span>
+    <div class="flex items-center space-x-2 min-w-0">
+        <span class="w-1.5 h-1.5 rounded-full shrink-0 {{dot_class}}"></span>
+        <span class="text-xs font-semibold truncate">{{site_name}}</span>
+    </div>
+    <div class="pl-3.5 mt-0.5 overflow-x-auto no-scrollbar whitespace-nowrap text-[10px] font-mono text-[var(--admin-text-muted)]">{{primary_domain}}</div>
 </div>

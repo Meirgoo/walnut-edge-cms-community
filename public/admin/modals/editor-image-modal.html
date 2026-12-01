@@ -1,0 +1,263 @@
+<div id="editor-image-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) window.closeEditorImageModal && window.closeEditorImageModal()">
+    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-4xl w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[90vh]">
+        <div class="px-5 py-3 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between shrink-0 gap-3">
+            <div class="flex items-center space-x-3 min-w-0">
+                <div class="inline-flex items-center p-0.5 rounded-lg bg-[var(--admin-surface)] border border-[var(--admin-border)]">
+                    <button
+                        type="button"
+                        id="editor-insert-mode-image"
+                        onclick="window.switchEditorInsertMode && window.switchEditorInsertMode('image')"
+                        class="px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center space-x-1.5 transition cursor-pointer bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">image</span>
+                        <span>{{editor.mode_image_label}}</span>
+                    </button>
+                    <button
+                        type="button"
+                        id="editor-insert-mode-link"
+                        onclick="window.switchEditorInsertMode && window.switchEditorInsertMode('link')"
+                        class="px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center space-x-1.5 transition cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">link</span>
+                        <span>{{editor.mode_link_label}}</span>
+                    </button>
+                </div>
+                <span id="editor-insert-syntax-badge" class="hidden sm:inline-flex px-2 py-0.5 rounded bg-[var(--admin-surface)] border border-[var(--admin-border)] font-mono text-[11px] text-[var(--admin-text-muted)]">![alt](url)</span>
+            </div>
+            <button type="button" onclick="window.closeEditorImageModal && window.closeEditorImageModal()" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] p-1 rounded-lg hover:bg-[var(--admin-surface-hover)] transition cursor-pointer shrink-0">
+                <span class="material-symbols-outlined text-[18px]">close</span>
+            </button>
+        </div>
+
+        <div class="p-4 border-b border-[var(--admin-border)] bg-[var(--admin-canvas)]/70 space-y-2 shrink-0">
+            <div class="flex items-center space-x-1.5 text-xs font-semibold text-[var(--admin-text)]">
+                <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">add_link</span>
+                <span id="editor-image-single-title">{{editor.image_external_title}}</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                <input
+                    type="url"
+                    id="editor-image-ext-url"
+                    placeholder="{{editor.image_ext_url_ph}}"
+                    class="sm:col-span-6 h-9 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                />
+                <input
+                    type="text"
+                    id="editor-image-ext-alt"
+                    placeholder="{{editor.image_ext_alt_ph}}"
+                    class="sm:col-span-4 h-9 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                />
+                <button
+                    type="button"
+                    id="editor-image-ext-insert-btn"
+                    onclick="window.insertExternalImageFromModal && window.insertExternalImageFromModal()"
+                    class="sm:col-span-2 h-9 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-xs font-semibold shadow-sm inline-flex items-center justify-center space-x-1 transition cursor-pointer whitespace-nowrap"
+                >
+                    <span class="material-symbols-outlined text-[15px]">add</span>
+                    <span>{{editor.btn_insert_image_link}}</span>
+                </button>
+            </div>
+        </div>
+
+        <div class="flex border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] px-5 text-xs font-semibold shrink-0">
+            <button
+                type="button"
+                id="editor-insert-tab-picker"
+                onclick="window.switchEditorInsertPanel && window.switchEditorInsertPanel('picker')"
+                class="px-3.5 py-2.5 border-b-2 border-[var(--admin-accent)] text-[var(--admin-text)] cursor-pointer transition inline-flex items-center space-x-1.5"
+            >
+                <span id="editor-insert-tab-picker-icon" class="material-symbols-outlined text-[15px]">photo_library</span>
+                <span id="editor-insert-tab-picker-label">{{editor.image_media_section}}</span>
+            </button>
+            <button
+                type="button"
+                id="editor-insert-tab-batch"
+                onclick="window.switchEditorInsertPanel && window.switchEditorInsertPanel('batch')"
+                class="px-3.5 py-2.5 border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition inline-flex items-center space-x-1.5"
+            >
+                <span class="material-symbols-outlined text-[15px]">table_chart</span>
+                <span>{{editor.tab_batch_excel}}</span>
+                <span id="editor-batch-rows-badge" class="hidden px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]">0</span>
+            </button>
+        </div>
+
+        <div id="editor-insert-panel-picker" class="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div class="px-5 py-2.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)]/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div class="relative flex-1 min-w-[12rem] max-w-xs">
+                    <span class="material-symbols-outlined text-[14px] text-[var(--admin-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none">search</span>
+                    <input
+                        type="text"
+                        id="editor-image-media-search"
+                        placeholder="{{editor.image_media_search_ph}}"
+                        oninput="window.filterEditorImageMedia && window.filterEditorImageMedia(this.value)"
+                        class="h-8 w-full pl-8 pr-2.5 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                    />
+                </div>
+                <div id="editor-media-picker-actions" class="flex items-center space-x-1.5 shrink-0">
+                    <div class="inline-flex items-center p-0.5 rounded-lg bg-[var(--admin-surface)] border border-[var(--admin-border)]">
+                        <button
+                            type="button"
+                            id="editor-media-view-grid-btn"
+                            onclick="window.setEditorMediaViewMode && window.setEditorMediaViewMode('grid')"
+                            title="{{editor.media_view_grid}}"
+                            class="h-7 px-2 rounded-md text-xs font-semibold inline-flex items-center space-x-1 transition cursor-pointer bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]"
+                        >
+                            <span class="material-symbols-outlined text-[14px]">grid_view</span>
+                        </button>
+                        <button
+                            type="button"
+                            id="editor-media-view-list-btn"
+                            onclick="window.setEditorMediaViewMode && window.setEditorMediaViewMode('list')"
+                            title="{{editor.media_view_list}}"
+                            class="h-7 px-2 rounded-md text-xs font-semibold inline-flex items-center space-x-1 transition cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]"
+                        >
+                            <span class="material-symbols-outlined text-[14px]">view_list</span>
+                        </button>
+                    </div>
+                    <label
+                        id="editor-media-upload-btn"
+                        title="{{editor.media_upload_here}}"
+                        class="h-8 px-2.5 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] text-xs font-semibold inline-flex items-center space-x-1 transition cursor-pointer"
+                    >
+                        <span class="material-symbols-outlined text-[15px] text-amber-500">upload_file</span>
+                        <span class="hidden sm:inline">{{editor.media_upload_here}}</span>
+                        <input id="editor-media-upload-input" type="file" multiple accept="image/*" class="hidden" onchange="window.uploadEditorPickerFiles && window.uploadEditorPickerFiles(this.files); this.value='';" />
+                    </label>
+                    <button
+                        type="button"
+                        id="editor-image-refresh-btn"
+                        onclick="window.loadEditorImageMediaGrid && window.loadEditorImageMediaGrid(true)"
+                        title="{{editor.image_media_refresh}}"
+                        class="w-8 h-8 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] inline-flex items-center justify-center transition cursor-pointer"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">refresh</span>
+                    </button>
+                </div>
+            </div>
+
+            <div id="editor-media-folder-bar" class="px-5 py-1.5 border-b border-[var(--admin-border)] bg-[var(--admin-canvas)]/50 flex items-center space-x-1.5 shrink-0 overflow-x-auto thin-scrollbar">
+                <button
+                    type="button"
+                    id="editor-media-nav-up-btn"
+                    onclick="window.navigateEditorMediaUp && window.navigateEditorMediaUp()"
+                    title="{{editor.media_parent_folder}}"
+                    class="w-6 h-6 rounded border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] disabled:opacity-40 disabled:cursor-not-allowed text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] inline-flex items-center justify-center transition cursor-pointer shrink-0"
+                    disabled
+                >
+                    <span class="material-symbols-outlined text-[14px]">arrow_upward</span>
+                </button>
+                <nav id="editor-media-breadcrumb" class="flex items-center flex-wrap gap-1 text-[11px] min-w-0"></nav>
+            </div>
+
+            <div id="editor-image-media-grid" class="flex-1 min-h-[14rem] overflow-y-auto thin-scrollbar p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 content-start"></div>
+
+            <div class="px-5 py-3 border-t border-[var(--admin-border)] bg-[var(--admin-chrome)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div class="flex items-center space-x-2 min-w-0 text-[11px] text-[var(--admin-text-muted)]">
+                    <span id="editor-image-selection-hint" class="truncate">{{editor.image_multi_hint}}</span>
+                    <button
+                        type="button"
+                        id="editor-image-clear-btn"
+                        onclick="window.clearEditorImageSelection && window.clearEditorImageSelection()"
+                        class="hidden text-[11px] font-semibold text-[var(--admin-accent-text)] hover:underline cursor-pointer shrink-0"
+                    >{{editor.image_clear_selection}}</button>
+                </div>
+                <div class="flex items-center space-x-2 shrink-0">
+                    <button type="button" onclick="window.closeEditorImageModal && window.closeEditorImageModal()" class="h-8 px-3 rounded-lg text-xs font-medium text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{common.cancel}}</button>
+                    <button
+                        type="button"
+                        id="editor-image-to-batch-btn"
+                        disabled
+                        onclick="window.importSelectedPickerToBatch && window.importSelectedPickerToBatch()"
+                        class="h-8 px-3 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-xs font-semibold text-[var(--admin-text)] inline-flex items-center space-x-1.5 transition cursor-pointer"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">table_chart</span>
+                        <span>{{editor.btn_send_to_excel}}</span>
+                    </button>
+                    <button
+                        type="button"
+                        id="editor-image-batch-insert-btn"
+                        disabled
+                        onclick="window.insertSelectedMediaFromModal && window.insertSelectedMediaFromModal()"
+                        class="h-8 px-4 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[var(--admin-accent-on)] text-xs font-semibold shadow-sm inline-flex items-center space-x-1.5 transition cursor-pointer"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">check</span>
+                        <span id="editor-image-batch-insert-label">{{editor.btn_insert_selected_images}}</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <div id="editor-insert-panel-batch" class="hidden flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div class="px-5 py-3 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)]/40 space-y-2 shrink-0">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span class="font-semibold text-[var(--admin-text)]">{{editor.batch_paste_title}}</span>
+                    <span class="text-[var(--admin-text-muted)]">{{editor.batch_paste_syntax_hint}}</span>
+                </div>
+                <div class="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                    <textarea
+                        id="editor-batch-paste-input"
+                        rows="2"
+                        placeholder="{{editor.batch_paste_placeholder}}"
+                        class="flex-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 py-1.5 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)] resize-none thin-scrollbar"
+                    ></textarea>
+                    <button
+                        type="button"
+                        id="editor-batch-parse-btn"
+                        onclick="window.importBatchLinksToTable && window.importBatchLinksToTable()"
+                        class="h-9 sm:h-12 px-3.5 rounded-lg border border-[var(--admin-accent-border)] bg-[var(--admin-accent-soft)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-accent-text)] text-xs font-semibold inline-flex items-center justify-center space-x-1.5 transition cursor-pointer shrink-0"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">add</span>
+                        <span>{{editor.btn_parse_to_table}}</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="flex-1 min-h-[12rem] overflow-y-auto thin-scrollbar bg-[var(--admin-surface)]">
+                <table class="w-full text-xs border-collapse table-fixed">
+                    <thead class="sticky top-0 z-10 bg-[var(--admin-chrome)] border-b border-[var(--admin-border)] text-[11px] text-[var(--admin-text-muted)] uppercase">
+                        <tr>
+                            <th class="w-10 py-2 px-2 text-center font-semibold border-r border-[var(--admin-border)]">#</th>
+                            <th id="editor-batch-thumb-th" class="w-12 py-2 px-2 text-center font-semibold border-r border-[var(--admin-border)]">{{editor.excel_col_preview}}</th>
+                            <th class="w-1/2 py-2 px-2.5 text-left font-semibold border-r border-[var(--admin-border)]">URL</th>
+                            <th id="editor-batch-label-th" class="w-1/2 py-2 px-2.5 text-left font-semibold border-r border-[var(--admin-border)]">{{editor.excel_col_alt}}</th>
+                            <th class="w-9 py-2 px-1 text-center font-semibold"></th>
+                        </tr>
+                    </thead>
+                    <tbody id="editor-batch-tbody" class="divide-y divide-[var(--admin-border)]"></tbody>
+                </table>
+            </div>
+
+            <div class="px-5 py-3 border-t border-[var(--admin-border)] bg-[var(--admin-chrome)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div class="flex items-center space-x-2 min-w-0 text-[11px] text-[var(--admin-text-muted)]">
+                    <button
+                        type="button"
+                        onclick="window.addBatchTableRow && window.addBatchTableRow(true)"
+                        class="h-7 px-2 rounded-md border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] font-semibold inline-flex items-center space-x-1 cursor-pointer shrink-0"
+                    >
+                        <span class="material-symbols-outlined text-[14px]">add</span>
+                        <span>{{editor.btn_add_excel_row}}</span>
+                    </button>
+                    <button
+                        type="button"
+                        onclick="window.clearBatchTableRows && window.clearBatchTableRows()"
+                        class="h-7 px-2 rounded-md text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] cursor-pointer shrink-0"
+                    >{{editor.image_clear_selection}}</button>
+                    <span class="hidden md:inline truncate">{{editor.excel_nav_hint}}</span>
+                </div>
+                <div class="flex items-center space-x-2 shrink-0">
+                    <button type="button" onclick="window.closeEditorImageModal && window.closeEditorImageModal()" class="h-8 px-3 rounded-lg text-xs font-medium text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{common.cancel}}</button>
+                    <button
+                        type="button"
+                        id="editor-batch-insert-btn"
+                        disabled
+                        onclick="window.insertBatchTableLinksFromModal && window.insertBatchTableLinksFromModal()"
+                        class="h-8 px-4 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[var(--admin-accent-on)] text-xs font-semibold shadow-sm inline-flex items-center space-x-1.5 transition cursor-pointer"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">check</span>
+                        <span id="editor-batch-insert-label">{{editor.btn_insert_batch_all}}</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

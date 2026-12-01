@@ -41,6 +41,42 @@ export interface ContentBatchImportResult {
     errors: string[];
 }
 
+function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defaultType: 'article' | 'page' | 'micro') {
+    const itemType = (raw.type || defaultType) as 'article' | 'page' | 'micro' | string;
+    const title = String(raw.title || raw.name || '').trim();
+    const baseSlug = String(raw.slug || '').trim() || (itemType === 'micro' ? `memo-${Date.now().toString(36)}-${index}` : '');
+    const contentRaw = String(raw.content ?? raw.contentRaw ?? raw.body ?? raw.markdown ?? raw.content_raw ?? '');
+    const rawMeta = typeof raw.metadata === 'string'
+        ? (() => { try { return JSON.parse(raw.metadata); } catch { return {}; } })()
+        : (typeof raw.metadata === 'object' && raw.metadata !== null ? { ...raw.metadata } : {});
+
+    // Normalize legacy v0.9 export metadata keys (top-level template_id/seo/blocks/schema_slug) into v1.0 entity shapes.
+    if (raw.template_id && !rawMeta.template_id) rawMeta.template_id = raw.template_id;
+    if (raw.template_slug && !rawMeta.template_slug) rawMeta.template_slug = raw.template_slug;
+    if (raw.seo && typeof raw.seo === 'object' && !rawMeta.seo) rawMeta.seo = raw.seo;
+    if (raw.page_type && !rawMeta.page_type) rawMeta.page_type = raw.page_type;
+    if (raw.folder && !rawMeta.folder) rawMeta.folder = raw.folder;
+    if (Array.isArray(raw.tags) && !rawMeta.tags) rawMeta.tags = raw.tags;
+
+    const status = raw.status === 'draft'
+        ? ('draft' as const)
+        : (raw.status === 'scheduled' ? ('scheduled' as const) : ('published' as const));
+
+    return {
+        itemType,
+        title,
+        baseSlug,
+        contentRaw,
+        summary: String(raw.summary || ''),
+        locale: String(raw.locale || 'zh-CN'),
+        status,
+        publishedAt: raw.published_at ?? raw.publishedAt,
+        maturity: raw.maturity || 'none',
+        pageType: rawMeta.page_type || 'single',
+        meta: rawMeta
+    };
+}
+
 export const ContentPorterPlugin: WalnutPlugin = {
     name: 'content-porter:core',
     tier: 'community',
@@ -130,20 +166,13 @@ export const ContentPorterPlugin: WalnutPlugin = {
                 const item = ctx.data.items[i];
                 if (!item || typeof item !== 'object') continue;
 
-                const itemType = item.type || defaultType;
-                const title = String(item.title || item.name || '').trim();
-                const baseSlug = String(item.slug || '').trim() || (itemType === 'micro' ? `memo-${Date.now().toString(36)}-${i}` : '');
+                const norm = normalizeLegacyPorterItem(item, i, defaultType);
+                const { itemType, title, baseSlug, contentRaw, summary, locale, status, publishedAt, maturity, pageType, meta } = norm;
                 if (!title || !baseSlug) {
                     failedCount++;
                     errors.push(`Item #${i + 1} missing required slug or title`);
                     continue;
                 }
-
-                const contentRaw = String(item.content ?? item.contentRaw ?? item.body ?? item.markdown ?? item.content_raw ?? '');
-                const summary = String(item.summary || '');
-                const locale = String(item.locale || 'zh-CN');
-                const status = item.status === 'draft' ? 'draft' : 'published';
-                const meta = typeof item.metadata === 'object' && item.metadata !== null ? { ...item.metadata } : {};
 
                 const table = itemType === 'page' ? 'pages' : (itemType === 'micro' ? 'micros' : 'articles');
                 const existing = await findActiveNodeIdBySlugInTable(ctx.dal.db, table, siteId, baseSlug);
@@ -168,8 +197,8 @@ export const ContentPorterPlugin: WalnutPlugin = {
                                 summary,
                                 locale,
                                 status,
-                                publishedAt: item.published_at ?? item.publishedAt,
-                                pageType: item.page_type || meta.page_type || 'single',
+                                publishedAt,
+                                pageType,
                                 metadata: meta,
                                 commitMessage: 'Bulk imported page'
                             }
@@ -188,7 +217,7 @@ export const ContentPorterPlugin: WalnutPlugin = {
                                 summary,
                                 locale,
                                 status,
-                                publishedAt: item.published_at ?? item.publishedAt,
+                                publishedAt,
                                 maturity: item.maturity || 'draft',
                                 metadata: meta,
                                 commitMessage: 'Bulk imported micro content'
@@ -208,9 +237,9 @@ export const ContentPorterPlugin: WalnutPlugin = {
                                 summary,
                                 contentRaw,
                                 locale,
-                                maturity: item.maturity || 'none',
+                                maturity,
                                 status,
-                                publishedAt: item.published_at ?? item.publishedAt,
+                                publishedAt,
                                 metadata: meta,
                                 commitMessage: 'Bulk imported article'
                             }

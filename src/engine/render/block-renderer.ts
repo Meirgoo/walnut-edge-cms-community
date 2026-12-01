@@ -1,14 +1,16 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { ThemeComponentManifest } from '../types';
 import { renderTemplate } from './template';
+import { resolveWikiLinkTargetsMap } from '../core/dal';
 import {
-    fetchLatestNodesForVisitor,
-    findPublishedDatasetsBySchema,
-    getNodeBacklinks,
-    resolveWikiLinkTargetsMap
-} from '../core/dal';
-import { resolveApiProtocolValue } from './api-protocol';
+    parseApiProtocolQuery,
+    extractPickedScalar,
+    resolveApiProtocolList,
+    type ApiResolveContext,
+    type ParsedApiQuery
+} from './api-protocol';
 import { processThemeMarkdownComponents } from './markdown-parser';
+import { buildLocalizedRoutePath, normalizeLocaleCode, resolveLocaleFromPathSegment } from '../core/i18n';
 import {
     buildTemplateScope,
     applyBlockFieldMap,
@@ -26,6 +28,13 @@ export interface PrecomputedArticleData {
     requestLocale?: string;
     siteDefaultLocale?: string;
     publicAssetsDomain?: string;
+    nodeId?: string;
+    nodeSlug?: string;
+    nodeTitle?: string;
+    nodeType?: string;
+    isArticleLike?: boolean;
+    backlinks?: Array<{ id?: string; title: string; slug: string; url: string; type?: string; maturity?: string }>;
+    apiCache?: Map<string, Promise<any[]>>;
 }
 
 export async function resolveWikiTargetsForMarkdown(
@@ -123,6 +132,65 @@ function resolveThemeAssetProps(props: Record<string, any>, base: string): void 
     }
 }
 
+const RESERVED_INTERNAL_PREFIX_RE = /^\/(?:admin|api|shared|assets|content|theme|commercial|ext|cdn-cgi|\.well-known)(?:\/|$)/i;
+const RESERVED_INTERNAL_EXACT = new Set([
+    '/sitemap.xml',
+    '/llm.txt', '/llms.txt', '/robots.txt', '/favicon.ico', '/app.css'
+]);
+const NAV_URL_KEY_RE = /^(?:.*_)?(?:url|href|link)$/i;
+
+export function localizeInternalNavHref(rawUrl: string, currentLocale: string, siteDefaultLocale: string): string {
+    if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//')) return rawUrl;
+
+    const splitIdx = trimmed.search(/[?#]/);
+    const pathname = splitIdx === -1 ? trimmed : trimmed.slice(0, splitIdx);
+    const suffix = splitIdx === -1 ? '' : trimmed.slice(splitIdx);
+    if (RESERVED_INTERNAL_PREFIX_RE.test(pathname) || RESERVED_INTERNAL_EXACT.has(pathname.toLowerCase())) {
+        return rawUrl;
+    }
+
+    const parts = pathname.split('/').filter(Boolean);
+    const firstSeg = (parts[0] || '').toLowerCase();
+    const matchedPrefixLocale = resolveLocaleFromPathSegment(firstSeg);
+    if (matchedPrefixLocale) {
+        // Strip redundant default-locale prefixes (e.g. /en/about on an en-US primary site) while keeping explicit cross-locale links intact.
+        if (
+            normalizeLocaleCode(matchedPrefixLocale) === normalizeLocaleCode(currentLocale)
+            && normalizeLocaleCode(currentLocale) === normalizeLocaleCode(siteDefaultLocale)
+        ) {
+            const strippedPath = parts.length > 1 ? `/${parts.slice(1).join('/')}` : '/';
+            return `${buildLocalizedRoutePath(strippedPath, currentLocale, siteDefaultLocale)}${suffix}`;
+        }
+        return rawUrl;
+    }
+
+    return `${buildLocalizedRoutePath(pathname, currentLocale, siteDefaultLocale)}${suffix}`;
+}
+
+function localizeBlockNavProps(
+    props: Record<string, any>,
+    currentLocale: string,
+    siteDefaultLocale: string,
+    extraUrlKeys?: Set<string>
+): void {
+    for (const [key, val] of Object.entries(props)) {
+        if (typeof val === 'string') {
+            if (key === 'form_action' || key === 'action' || ASSET_KEY_RE.test(key)) continue;
+            if (NAV_URL_KEY_RE.test(key) || extraUrlKeys?.has(key)) {
+                props[key] = localizeInternalNavHref(val, currentLocale, siteDefaultLocale);
+            }
+        } else if (Array.isArray(val)) {
+            for (const item of val) {
+                if (item && typeof item === 'object' && !Array.isArray(item)) {
+                    localizeBlockNavProps(item, currentLocale, siteDefaultLocale, extraUrlKeys);
+                }
+            }
+        }
+    }
+}
+
 export function findComponentInMap(compSlug: string, map: Map<string, ThemeComponentManifest>): ThemeComponentManifest | undefined {
     if (!compSlug) return undefined;
 
@@ -162,13 +230,17 @@ function injectBlockIdToHtml(html: string, blockId: string): string {
 
 function collectApiDep(raw: string, deps?: Set<string>): void {
     if (!deps || !raw) return;
-    const m = raw.trim().match(/^@api:(dataset|datasets|micro|micros|article|articles|feed|feeds|media|medias)(?::([^\s]*))?/i);
+    const m = raw.trim().match(/^@api:(dataset|datasets|micro|micros|article|articles|feed|feeds|media|medias|backlink|backlinks)(?:[:?&]([^\s]*))?/i);
     if (!m) return;
     const kind = m[1].toLowerCase();
     const rest = (m[2] || '').trim();
+    if (kind.startsWith('backlink')) {
+        deps.add('article:*');
+        return;
+    }
     if (kind.startsWith('feed')) {
         deps.add('feed:*');
-        const params = new URLSearchParams(rest.includes('=') ? rest.replace(/^\?/, '') : '');
+        const params = new URLSearchParams(rest.includes('=') ? rest.replace(/^[?&]+/, '') : '');
         const rawTypes = (params.get('types') || '').trim();
         const extraDs = [params.get('dataset'), params.get('datasets')].filter(Boolean).join(',');
         const tokens = rawTypes
@@ -193,7 +265,7 @@ function collectApiDep(raw: string, deps?: Set<string>): void {
     if (kind.startsWith('dataset')) {
         if (rest.includes('=')) {
             const params = new URLSearchParams(rest.replace(/^\?/, ''));
-            const schema = (params.get('schema') || params.get('schema_slug') || '').trim();
+            const schema = (params.get('collection') || params.get('collection_slug') || params.get('schema') || params.get('schema_slug') || '').trim();
             deps.add(schema ? `dataset:${schema}` : 'dataset:*');
         } else {
             const slugPart = rest.split('?')[0].trim();
@@ -233,17 +305,25 @@ export async function renderBlockItem(
         ? block.props
         : (block.data && typeof block.data === 'object' ? block.data : {});
 
-    // Preserve explicit empty strings ("") from user props; only apply defaults when undefined.
+    // Apply structural defaults from ui_schema, and initialize omitted non-structural scalar props to ""
+    // so top-level page/site aliases (e.g. title -> page.title) cannot shadow a component's own unset fields.
     const defaultProps: Record<string, any> = {};
     if (Array.isArray(compMeta.ui_schema)) {
         for (const field of compMeta.ui_schema) {
-            if (field && field.key && field.default !== undefined) {
+            if (!field || !field.key) continue;
+            const isObjectDefault = typeof field.default === 'object' && field.default !== null;
+            const isStructuralOption = field.type === 'boolean'
+                || field.type === 'select'
+                || field.type === 'number'
+                || field.widget === 'switch'
+                || field.widget === 'select'
+                || field.key === 'form_action';
+            if (isStructuralOption && field.default !== undefined && !isObjectDefault) {
                 defaultProps[field.key] = field.default;
+            } else if (!isObjectDefault && field.type !== 'json' && field.type !== 'array' && field.type !== 'object') {
+                defaultProps[field.key] = '';
             }
         }
-    }
-    if (compMeta.default_props && typeof compMeta.default_props === 'object') {
-        Object.assign(defaultProps, compMeta.default_props);
     }
 
     const mergedProps: Record<string, any> = { ...defaultProps };
@@ -260,101 +340,79 @@ export async function renderBlockItem(
             ? rawProps.field_map
             : (mergedProps.field_map && typeof mergedProps.field_map === 'object' && !Array.isArray(mergedProps.field_map) ? mergedProps.field_map : undefined));
 
-    for (const [propKey, propVal] of Object.entries(mergedProps)) {
-        if (typeof propVal === 'string' && propVal.trim().startsWith('@api:')) {
-            if (['title', 'subtitle', 'gallery_subtitle', 'feed_subtitle', 'section_subtitle', 'heading', 'text', 'label', 'description', 'summary'].includes(propKey)) {
-                continue;
+    const apiLocale = precomputed.requestLocale || builtinContext?.page?.locale;
+    const apiDefaultLocale = precomputed.siteDefaultLocale || builtinContext?.site?.default_locale;
+
+    const STATIC_COPY_KEYS = new Set([
+        'title', 'subtitle', 'gallery_subtitle', 'feed_subtitle',
+        'section_subtitle', 'heading', 'text', 'label', 'description', 'summary'
+    ]);
+    const apiContext: ApiResolveContext = {
+        currentEntityId: precomputed.nodeId,
+        currentEntitySlug: precomputed.nodeSlug || cleanSlug,
+        currentEntityTitle: precomputed.nodeTitle || builtinContext?.page?.title,
+        currentEntityType: precomputed.nodeType,
+        precomputedBacklinks: precomputed.backlinks
+    };
+    const apiCache = precomputed.apiCache || (precomputed.apiCache = new Map<string, Promise<any[]>>());
+    const resolveCachedApiList = (parsed: ParsedApiQuery): Promise<any[]> => {
+        let cached = apiCache.get(parsed.cacheKey);
+        if (!cached) {
+            // Cache the in-flight Promise so concurrent blocks/props on one page share a single D1 lookup.
+            cached = resolveApiProtocolList(parsed, db, siteId, apiLocale, precomputed.publicAssetsDomain, apiDefaultLocale, apiContext)
+                .catch((e) => {
+                    console.warn(`[DynamicRenderer] @api protocol resolve failed (${parsed.cacheKey}):`, e);
+                    return [];
+                });
+            apiCache.set(parsed.cacheKey, cached);
+        }
+        return cached;
+    };
+
+    const resolvePropApiBindings = async (val: any, isTopLevel: boolean, topPropKey?: string): Promise<any> => {
+        if (typeof val === 'string') {
+            if (!val.trim().startsWith('@api:')) return val;
+            const parsed = parseApiProtocolQuery(val, apiLocale, apiContext);
+            if (!parsed) return val;
+            if (!parsed.pick && (!isTopLevel || (topPropKey && STATIC_COPY_KEYS.has(topPropKey)))) {
+                return val;
             }
-            if (/^@api:(dataset|datasets)(?::|$)/i.test(propVal.trim())) {
+            collectApiDep(val, collectedDeps);
+            const list = await resolveCachedApiList(parsed);
+            if (parsed.pick) {
+                return extractPickedScalar(list, parsed.pick);
+            }
+            if (parsed.kind === 'dataset') {
                 hasDatasetApiBinding = true;
             }
-            try {
-                collectApiDep(propVal, collectedDeps);
-                const resolvedList = await resolveApiProtocolValue(propVal, db, siteId, builtinContext?.page?.locale, precomputed.publicAssetsDomain);
-                if (resolvedList !== null) {
-                    mergedProps[propKey] = resolvedList;
-                    if (!Array.isArray(mergedProps.items)) {
-                        mergedProps.items = resolvedList;
-                    }
-                }
-            } catch (e) {
-                console.warn(`[DynamicRenderer] @api protocol resolve failed (${propVal}):`, e);
-                mergedProps[propKey] = [];
-            }
+            return list;
+        }
+        if (Array.isArray(val)) {
+            return await Promise.all(val.map((item) => resolvePropApiBindings(item, false)));
+        }
+        if (val && typeof val === 'object') {
+            const out: Record<string, any> = {};
+            await Promise.all(
+                Object.entries(val).map(async ([k, v]) => {
+                    out[k] = await resolvePropApiBindings(v, false);
+                })
+            );
+            return out;
+        }
+        return val;
+    };
+
+    let mirroredListResult: any[] | null = null;
+    for (const [propKey, propVal] of Object.entries(mergedProps)) {
+        const isScalarPickTop = typeof propVal === 'string' && propVal.trim().startsWith('@api:') && Boolean(parseApiProtocolQuery(propVal, apiLocale, apiContext)?.pick);
+        const resolved = await resolvePropApiBindings(propVal, true, propKey);
+        mergedProps[propKey] = resolved;
+        if (!isScalarPickTop && Array.isArray(resolved) && typeof propVal === 'string' && propVal.trim().startsWith('@api:') && propKey !== 'items' && mirroredListResult === null) {
+            mirroredListResult = resolved;
         }
     }
-
-    let pipelineData: any = null;
-    const ds = block.dataSource || block.data_source
-        || (block.pipeline ? (typeof block.pipeline === 'string' ? { pipelineName: block.pipeline } : { pipelineName: block.pipeline.name || block.pipeline.pipeline, params: block.pipeline.params }) : null)
-        || (compMeta as any).dataSource || (compMeta as any).data_source
-        || ((compMeta as any).pipeline ? (typeof (compMeta as any).pipeline === 'string' ? { pipelineName: (compMeta as any).pipeline } : { pipelineName: (compMeta as any).pipeline.name || (compMeta as any).pipeline.pipeline, params: (compMeta as any).pipeline.params }) : null);
-
-    const pipelineName = typeof ds === 'string' ? ds : (ds?.pipelineName || ds?.name || ds?.pipeline);
-    if (typeof pipelineName === 'string' && pipelineName.trim().startsWith('@api:')) {
-        if (/^@api:(dataset|datasets)(?::|$)/i.test(pipelineName.trim())) {
-            hasDatasetApiBinding = true;
-        }
-        try {
-            collectApiDep(pipelineName, collectedDeps);
-            pipelineData = await resolveApiProtocolValue(pipelineName, db, siteId, builtinContext?.page?.locale, precomputed.publicAssetsDomain);
-        } catch (e) {
-            console.warn(`[DynamicRenderer] @api dataSource error (${pipelineName}):`, e);
-        }
-    } else if (pipelineName === 'fetch_latest_nodes') {
-        if (collectedDeps) {
-            collectedDeps.add('article:*');
-            collectedDeps.add('micro:*');
-        }
-        const limit = ds?.params?.limit || 10;
-        const reqLocaleParam = ds?.params?.locale === 'all' ? undefined : (ds?.params?.locale || builtinContext?.page?.locale);
-        if (collectedDeps && reqLocaleParam) {
-            collectedDeps.add(`article:locale:${reqLocaleParam}`);
-        }
-        try {
-            pipelineData = await fetchLatestNodesForVisitor(db, siteId, limit, reqLocaleParam);
-        } catch (e) {
-            console.warn('[DynamicRenderer] fetch_latest_nodes error:', e);
-            pipelineData = [];
-        }
-    } else if (pipelineName === 'fetch_datasets') {
-        hasDatasetApiBinding = true;
-        const schemaSlug = ds?.params?.schema_slug || ds?.params?.schema || 'showcase';
-        if (collectedDeps) collectedDeps.add(`dataset:${schemaSlug}`);
-        const limit = ds?.params?.limit || 12;
-        try {
-            const results = await findPublishedDatasetsBySchema(db, siteId, schemaSlug, limit);
-            pipelineData = (results || []).map((r: any) => {
-                let metaObj: any = {};
-                try { metaObj = typeof r.metadata === 'string' ? JSON.parse(r.metadata) : (r.metadata || {}); } catch {}
-                return {
-                    ...metaObj,
-                    id: r.id,
-                    slug: r.slug,
-                    title: r.title,
-                    summary: r.summary || metaObj.summary || ''
-                };
-            });
-        } catch (e) {
-            console.warn('[DynamicRenderer] fetch_datasets error:', e);
-            pipelineData = [];
-        }
-    } else if (pipelineName === 'fetch_backlinks') {
-        try {
-            pipelineData = await getNodeBacklinks(db, siteId, cleanSlug);
-        } catch (e) {
-            console.warn('[DynamicRenderer] fetch_backlinks error:', e);
-            pipelineData = [];
-        }
-    }
-
-    if (Array.isArray(pipelineData)) {
-        if (!Array.isArray(rawProps.items) || rawProps.items.length === 0) {
-            mergedProps.items = pipelineData;
-        }
-        if (pipelineName === 'fetch_backlinks' && (!Array.isArray(rawProps.backlinks) || rawProps.backlinks.length === 0)) {
-            mergedProps.backlinks = pipelineData;
-        }
+    if (mirroredListResult !== null && !Array.isArray(mergedProps.items)) {
+        mergedProps.items = mirroredListResult;
     }
 
     if (hasDatasetApiBinding && Array.isArray(mergedProps.items) && rawBlockFieldMap) {
@@ -364,19 +422,26 @@ export async function renderBlockItem(
     const themeAssetsBase = builtinContext?.site?.assetsBase || '';
     resolveThemeAssetProps(mergedProps, themeAssetsBase);
 
-    const markdownFieldKeys = new Set<string>();
     const schemaFieldSources = [
         ...(Array.isArray(compMeta.ui_schema) ? compMeta.ui_schema : []),
         ...(Array.isArray((compMeta as any).fields) ? (compMeta as any).fields : []),
         ...(Array.isArray((compMeta as any).schema?.fields) ? (compMeta as any).schema.fields : [])
     ];
+    const urlFieldKeys = new Set<string>();
+    const markdownFieldKeys = new Set<string>();
     for (const f of schemaFieldSources) {
         if (!f || typeof f !== 'object') continue;
         const fKey = f.key || f.name || f.id;
+        if (fKey && f.type === 'url') {
+            urlFieldKeys.add(String(fKey));
+        }
         if (fKey && (f.type === 'markdown' || f.widget === 'markdown')) {
             markdownFieldKeys.add(String(fKey));
         }
     }
+    const navLocale = precomputed.requestLocale || builtinContext?.page?.locale || builtinContext?.site?.default_locale || 'zh-CN';
+    const navDefaultLocale = precomputed.siteDefaultLocale || builtinContext?.site?.default_locale || 'zh-CN';
+    localizeBlockNavProps(mergedProps, navLocale, navDefaultLocale, urlFieldKeys);
     if (markdownFieldKeys.size > 0) {
         const mdLocale = precomputed.requestLocale || builtinContext?.page?.locale;
         const mdDefaultLocale = precomputed.siteDefaultLocale || builtinContext?.site?.default_locale || 'zh-CN';

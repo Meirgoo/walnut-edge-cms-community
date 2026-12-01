@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
 import { raw } from 'hono/html';
-import { getCookie } from 'hono/cookie';
+import { getCookie, setCookie } from 'hono/cookie';
 import type { AppHonoEnv } from '../engine';
 import { AdminLayout } from './layout';
 import { setupRouter } from './setup';
 import { authRouter } from './routes/auth';
+import { rootRouter } from './routes/root';
 import { dashboardRouter } from './routes/dashboard';
 import { articlesRouter } from './routes/articles';
 import { pagesRouter } from './routes/pages';
@@ -36,11 +37,14 @@ import {
     findActiveSites,
     findSiteById,
     findSiteMemberRole,
+    findUserAdminSites,
+    resolveMasterSiteId,
     fetchAsset,
     renderTemplate,
     getAdminI18nSlice,
     ensureRelativePath,
     DEFAULT_DEV_HOST,
+    sanitizeHostHeader,
     resolveSiteWithMemoryCache,
     autoClaimSiteDomainIfEligible,
     isPreviewRequest,
@@ -59,6 +63,9 @@ adminApp.use('*', async (c, next) => {
     c.header('X-Frame-Options', 'DENY');
     c.header('Content-Security-Policy', "frame-ancestors 'none'");
     c.header('X-Robots-Tag', 'noindex, nofollow');
+    if (!c.get('host')) {
+        c.set('host', sanitizeHostHeader(c.req.header('host') || new URL(c.req.url).host || DEFAULT_DEV_HOST));
+    }
 
     // Force full-page redirect when HTMX requests originate outside /admin (e.g. boosted public pages) to prevent injecting the admin shell into a public body.
     if (c.req.header('HX-Request')) {
@@ -76,6 +83,9 @@ adminApp.use('*', async (c, next) => {
     const cfIdentity = await extractCFAccessIdentity(c);
     if (cfIdentity?.email) {
         c.set('cfAccessEmail', cfIdentity.email);
+    }
+    if (cfIdentity?.sub) {
+        c.set('cfAccessSub', cfIdentity.sub);
     }
 
     await next();
@@ -103,9 +113,25 @@ adminApp.use('*', async (c, next) => {
         }
     }
 
-    let currentSiteId = c.get('siteId') || getCookie(c, 'edge_active_site');
+    const activeSiteCookie = getCookie(c, 'edge_active_site');
+    let currentSiteId = activeSiteCookie || c.get('siteId');
+    const hasExplicitSiteCookie = Boolean(activeSiteCookie);
+    let matchedByHost = false;
+    let resolvedViaSwitchCookie = false;
     let resolvedSite: any = c.get('site' as any);
-    if (currentSiteId && !resolvedSite) {
+    if (activeSiteCookie && (!resolvedSite || resolvedSite.id !== activeSiteCookie)) {
+        try {
+            const byId = await findSiteById(c.env.DB, activeSiteCookie);
+            if (byId && byId.status === 'active') {
+                currentSiteId = byId.id;
+                resolvedSite = byId;
+                resolvedViaSwitchCookie = true;
+            } else {
+                currentSiteId = undefined;
+                resolvedSite = undefined;
+            }
+        } catch {}
+    } else if (currentSiteId && !resolvedSite) {
         try {
             const byId = await findSiteById(c.env.DB, currentSiteId);
             if (byId && byId.status === 'active') {
@@ -122,12 +148,7 @@ adminApp.use('*', async (c, next) => {
             if (matchedSite) {
                 currentSiteId = matchedSite.id;
                 resolvedSite = matchedSite;
-            } else {
-                const activeSites = await findActiveSites(c.env.DB);
-                if (activeSites && activeSites.length > 0) {
-                    currentSiteId = activeSites[0].id;
-                    resolvedSite = activeSites[0];
-                }
+                matchedByHost = true;
             }
         } catch {}
     }
@@ -141,10 +162,13 @@ adminApp.use('*', async (c, next) => {
         }
     }
 
-    if (!c.get('cfAccessEmail')) {
+    if (!c.get('cfAccessEmail') || !c.get('cfAccessSub')) {
         const cfIdentity = await extractCFAccessIdentity(c);
         if (cfIdentity?.email) {
             c.set('cfAccessEmail', cfIdentity.email);
+        }
+        if (cfIdentity?.sub) {
+            c.set('cfAccessSub', cfIdentity.sub);
         }
     }
 
@@ -156,6 +180,45 @@ adminApp.use('*', async (c, next) => {
             c.set('user', user);
             c.set('isSuperAdmin', user.global_role === 'superadmin');
         }
+    }
+
+    // Resolve missing site context strictly by user role: superadmin -> master_site_id, regular admin -> own site_members only.
+    let didAutoFallbackSite = false;
+    if ((!currentSiteId || !resolvedSite) && c.env?.DB) {
+        try {
+            if (user && user.global_role !== 'superadmin') {
+                const adminSites = await findUserAdminSites(c.env.DB, user.id);
+                if (adminSites.length > 0) {
+                    resolvedSite = adminSites[0];
+                    currentSiteId = resolvedSite.id;
+                    user = { ...user, site_role: 'admin' };
+                    c.set('user', user);
+                    didAutoFallbackSite = true;
+                }
+            } else {
+                const masterId = await resolveMasterSiteId(c.env.DB);
+                resolvedSite = await findSiteById(c.env.DB, masterId);
+                if (!resolvedSite || resolvedSite.status !== 'active') {
+                    const activeSites = await findActiveSites(c.env.DB);
+                    resolvedSite = activeSites?.[0];
+                }
+                if (resolvedSite) {
+                    currentSiteId = resolvedSite.id;
+                    if (user && user.global_role !== 'superadmin' && currentSiteId) {
+                        const role = await findSiteMemberRole(c.env.DB, currentSiteId, user.id);
+                        user = { ...user, site_role: role || undefined };
+                        c.set('user', user);
+                    }
+                }
+            }
+            if (currentSiteId && resolvedSite) {
+                c.set('siteId', currentSiteId);
+                c.set('site' as any, resolvedSite);
+                if (resolvedSite.license_key && !c.get('licenseKey' as any)) {
+                    c.set('licenseKey' as any, resolvedSite.license_key);
+                }
+            }
+        } catch {}
     }
 
     const pluginEngine = initAdminPluginEngine(c);
@@ -197,6 +260,15 @@ adminApp.use('*', async (c, next) => {
                     code: 'CSRF_BLOCKED'
                 }, 403);
             }
+
+            const lockedSiteId = (c.req.header('X-Walnut-Site-Id') || c.req.header('x-walnut-site-id') || '').trim();
+            if (path !== '/admin/switch-site' && !path.startsWith('/admin/root/') && lockedSiteId && currentSiteId && lockedSiteId !== currentSiteId) {
+                return c.json({
+                    success: false,
+                    code: 'SITE_CONTEXT_MISMATCH',
+                    error: 'Active site changed in another tab. Refresh this page before saving.'
+                }, 409);
+            }
         }
     }
 
@@ -214,11 +286,27 @@ adminApp.use('*', async (c, next) => {
 
     if (path !== '/admin/logout' && user && user.global_role !== 'superadmin') {
         if (!user.site_role || user.site_role !== 'admin') {
-            return c.text('Forbidden: You do not have administrator permissions for this site.', 403);
+            // Auto-switch only when entering without an explicit cross-tenant cookie or domain target.
+            const masterSiteId = c.env.DB ? await resolveMasterSiteId(c.env.DB) : 'site_default';
+            const canAutoSwitch = !hasExplicitSiteCookie && (!matchedByHost || currentSiteId === masterSiteId);
+            const adminSites = canAutoSwitch && c.env.DB ? await findUserAdminSites(c.env.DB, user.id) : [];
+            if (adminSites.length > 0) {
+                const fallbackSite = adminSites[0];
+                currentSiteId = fallbackSite.id;
+                resolvedSite = fallbackSite;
+                c.set('siteId', currentSiteId);
+                c.set('site' as any, resolvedSite);
+                user = { ...user, site_role: 'admin' };
+                c.set('user', user);
+                setCookie(c, 'edge_active_site', currentSiteId, { path: '/', httpOnly: true, sameSite: 'Lax' });
+                didAutoFallbackSite = true;
+            } else {
+                return c.text('Forbidden: You do not have administrator permissions for this site.', 403);
+            }
         }
     }
 
-    if (resolvedSite) {
+    if (resolvedSite && !didAutoFallbackSite && !resolvedViaSwitchCookie) {
         const host = c.get('host') || c.req.header('host') || '';
         await autoClaimSiteDomainIfEligible(c.env.DB, resolvedSite, host);
     }
@@ -257,28 +345,17 @@ adminApp.post('/switch-site', async (c) => {
         }
     }
 
+    // Always stay on current admin origin so edge_session & edge_active_site cookies remain intact across sites.
     c.header('Set-Cookie', `edge_active_site=${targetSiteId}; Path=/; SameSite=Lax; Max-Age=2592000`);
-    const currentHost = normalizeHostKey(c.get('host') || c.req.header('host') || '');
-    const targetRawDomain = String(targetSite.primary_domain || '').trim();
-    const targetNormHost = normalizeHostKey(targetRawDomain);
-    let redirectTarget = '/admin';
-    if (
-        targetRawDomain
-        && targetRawDomain !== '*'
-        && !isLocalHost(targetRawDomain)
-        && targetNormHost
-        && targetNormHost !== currentHost
-    ) {
-        redirectTarget = `https://${targetRawDomain}/admin`;
-    }
     if (c.req.header('HX-Request')) {
-        c.header('HX-Redirect', redirectTarget);
+        c.header('HX-Redirect', '/admin');
         return c.text('OK', 200);
     }
-    return c.redirect(redirectTarget);
+    return c.redirect('/admin');
 });
 
 adminApp.route('/', authRouter);
+adminApp.route('/root', rootRouter);
 adminApp.route('/', dashboardRouter);
 
 adminApp.route('/articles', articlesRouter);
@@ -349,7 +426,7 @@ const handleAdminExtProxy = async (c: any) => {
     if (!pluginEngine?.hasService('WORKER_BRIDGE_PROXY')) {
         return c.notFound();
     }
-    return await forwardWorkerBridgeProxy(c, pluginEngine, 'admin', '/admin/ext', c.get('siteId') || 'site_default');
+    return await forwardWorkerBridgeProxy(c, pluginEngine, 'admin', '/admin/ext', c.get('siteId') || '');
 };
 
 adminApp.all('/ext/:slug', handleAdminExtProxy);

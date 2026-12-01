@@ -65,28 +65,29 @@ export async function findWebhookDispatchLogs(
 ): Promise<Array<{
     id: string;
     site_id: string;
-    action: string;
-    details: string;
-    ip_address: string;
-    status: string;
+    form_id?: string | null;
+    target_url: string;
+    platform?: string | null;
+    status_code: number;
+    status?: string | null;
+    payload?: string | null;
+    response_body?: string | null;
+    error_message?: string | null;
+    client_ip?: string | null;
     created_at: string;
 }>> {
-    const { results } = await db.prepare(`
-        SELECT id, site_id, action, details, ip_address, status, created_at 
-        FROM audit_logs 
-        WHERE site_id = ? AND action = 'WEBHOOK_DISPATCH' 
-        ORDER BY created_at DESC 
-        LIMIT ?
-    `).bind(siteId, limit).all<{
-        id: string;
-        site_id: string;
-        action: string;
-        details: string;
-        ip_address: string;
-        status: string;
-        created_at: string;
-    }>();
-    return results || [];
+    try {
+        const { results } = await db.prepare(`
+            SELECT id, site_id, form_id, target_url, platform, status_code, payload, response_body, error_message, client_ip, created_at
+            FROM webhook_logs
+            WHERE site_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+        `).bind(siteId, limit).all<any>();
+        return results || [];
+    } catch {
+        return [];
+    }
 }
 
 export async function findRecentUserAuditLogs(
@@ -123,5 +124,24 @@ export async function findRecentAbnormalAuditLogs(
         return results || [];
     } catch {
         return [];
+    }
+}
+
+export async function exportAuditLogsBySite(db: D1Database, siteId: string, limit = 5000): Promise<AuditLogRowWithUser[]> {
+    try {
+        return await queryAuditLogsWithUsers(db, siteId, limit, true);
+    } catch {
+        return [];
+    }
+}
+
+export async function purgeAuditLogsBySite(db: D1Database, siteId: string, cutoffIso: string): Promise<number> {
+    try {
+        const res = await db.prepare(
+            `DELETE FROM audit_logs WHERE site_id = ? AND created_at < ?`
+        ).bind(siteId, cutoffIso).run();
+        return Number((res as any)?.meta?.changes || 0);
+    } catch {
+        return 0;
     }
 }

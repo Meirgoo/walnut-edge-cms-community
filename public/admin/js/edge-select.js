@@ -15,29 +15,53 @@
     (window.__EDGE_RUNTIME__ = window.__EDGE_RUNTIME__ || {}).isCpuLimitResponse = isCpuLimitResponse;
 
     const CSRF_TOKEN = 'edge-admin-csrf-valid-token';
+    const TAB_LOCKED_SITE_ID = (typeof document !== 'undefined' && document.body && document.body.dataset)
+        ? (document.body.dataset.activeSiteId || '')
+        : '';
+    function shouldAttachLockedSiteHeader(urlStr) {
+        if (!TAB_LOCKED_SITE_ID) return false;
+        return !String(urlStr || '').includes('/admin/switch-site');
+    }
 
     if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
         const origFetch = window.fetch.bind(window);
         window.fetch = async function(input, init) {
             const opts = init ? Object.assign({}, init) : {};
+            const reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
             const method = (opts.method || (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')).toUpperCase();
             if (method !== 'GET' && method !== 'HEAD') {
                 opts.headers = opts.headers || {};
+                const attachSiteHeader = shouldAttachLockedSiteHeader(reqUrl);
                 if (opts.headers instanceof Headers) {
                     if (!opts.headers.has('X-Admin-CSRF-Token')) {
                         opts.headers.set('X-Admin-CSRF-Token', CSRF_TOKEN);
                     }
+                    if (attachSiteHeader && !opts.headers.has('X-Walnut-Site-Id')) {
+                        opts.headers.set('X-Walnut-Site-Id', TAB_LOCKED_SITE_ID);
+                    }
                 } else if (Array.isArray(opts.headers)) {
                     opts.headers = opts.headers.slice();
                     opts.headers.push(['X-Admin-CSRF-Token', CSRF_TOKEN]);
+                    if (attachSiteHeader) opts.headers.push(['X-Walnut-Site-Id', TAB_LOCKED_SITE_ID]);
                 } else {
                     opts.headers = Object.assign({}, opts.headers);
                     if (!opts.headers['X-Admin-CSRF-Token']) {
                         opts.headers['X-Admin-CSRF-Token'] = CSRF_TOKEN;
                     }
+                    if (attachSiteHeader && !opts.headers['X-Walnut-Site-Id']) {
+                        opts.headers['X-Walnut-Site-Id'] = TAB_LOCKED_SITE_ID;
+                    }
                 }
             }
             const res = await origFetch(input, opts);
+            if (res.status === 409 && window.showToast) {
+                try {
+                    const errBody = await res.clone().json();
+                    if (errBody && errBody.code === 'SITE_CONTEXT_MISMATCH') {
+                        window.showToast(t('common.site_context_mismatch'), 'warning');
+                    }
+                } catch {}
+            }
             if (res.status === 503 || res.status === 422) {
                 try {
                     const text = await res.clone().text();
@@ -53,6 +77,10 @@
     document.addEventListener('htmx:configRequest', function(evt) {
         if (evt.detail && evt.detail.headers) {
             evt.detail.headers['X-Admin-CSRF-Token'] = CSRF_TOKEN;
+            const verb = String(evt.detail.verb || '').toUpperCase();
+            if (verb && verb !== 'GET' && verb !== 'HEAD' && shouldAttachLockedSiteHeader(evt.detail.path)) {
+                evt.detail.headers['X-Walnut-Site-Id'] = TAB_LOCKED_SITE_ID;
+            }
         }
     });
 
@@ -452,7 +480,14 @@
 
         _fireChange() {
             const evt = new Event('change', { bubbles: true });
-            this.dispatchEvent(evt);
+            if (this._hiddenInput) {
+                this._hiddenInput.dispatchEvent(evt);
+                if (!this.contains(this._hiddenInput)) {
+                    this.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            } else {
+                this.dispatchEvent(evt);
+            }
             const inlineOnChange = this.getAttribute('onchange');
             if (inlineOnChange) {
                 try {

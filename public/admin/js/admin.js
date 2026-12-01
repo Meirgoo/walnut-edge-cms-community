@@ -6,29 +6,6 @@
         return typeof fn === 'function' ? fn(k, params) : k;
     };
 
-    try {
-        if (window.location.pathname === '/admin/login') {
-            localStorage.removeItem('edge_admin_hint');
-        }
-    } catch {}
-
-    document.addEventListener('htmx:afterRequest', function(evt) {
-        try {
-            const detail = evt && evt.detail;
-            const path = detail && detail.pathInfo && detail.pathInfo.requestPath;
-            if (path && path.endsWith('/admin/api/login') && detail.xhr && detail.xhr.status >= 200 && detail.xhr.status < 400) {
-                localStorage.setItem('edge_admin_hint', '1');
-            }
-        } catch {}
-    });
-
-    document.addEventListener('click', function(evt) {
-        const logoutLink = evt.target && evt.target.closest ? evt.target.closest('a[href^="/admin/logout"]') : null;
-        if (logoutLink) {
-            try { localStorage.removeItem('edge_admin_hint'); } catch {}
-        }
-    }, true);
-
     window.$ = function(selector) { return document.querySelector(selector); };
     window.$$ = function(selector) { return document.querySelectorAll(selector); };
     window.alert = function(msg) { if (window.showToast) window.showToast(msg, 'info'); };
@@ -173,9 +150,157 @@
         }
     });
 
+    function isSidebarCollapsedMode(sidebar) {
+        if (!sidebar) return false;
+        if (sidebar.classList.contains('mobile-drawer-open')) return false;
+        return sidebar.classList.contains('sidebar-collapsed') || document.documentElement.classList.contains('is-sidebar-collapsed');
+    }
+
+    const SIDEBAR_TOOLTIP_SELECTOR = [
+        '#admin-sidebar a.sidebar-item',
+        '#admin-sidebar .sidebar-collapsed-only',
+        '#admin-sidebar .sidebar-footer-collapsed a',
+        '#admin-sidebar .sidebar-footer-collapsed button',
+        '#collapsed-site-switcher-btn',
+        '#sidebar-quick-action-collapsed-btn'
+    ].join(', ');
+
+    function prepareSidebarTooltipTargets(root) {
+        const scope = root && root.querySelectorAll ? root : document;
+        scope.querySelectorAll(SIDEBAR_TOOLTIP_SELECTOR).forEach(function(el) {
+            const rawTitle = el.getAttribute('title');
+            if (rawTitle && rawTitle.trim()) {
+                el.setAttribute('data-sidebar-tooltip', rawTitle.trim());
+                el.removeAttribute('title');
+            }
+        });
+    }
+
+    function ensureSidebarTooltipEl() {
+        let tip = document.getElementById('walnut-sidebar-tooltip');
+        if (!tip) {
+            tip = document.createElement('div');
+            tip.id = 'walnut-sidebar-tooltip';
+            tip.setAttribute('role', 'tooltip');
+            tip.className = 'hidden fixed z-[99999] pointer-events-none px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shadow-lg border bg-[var(--admin-surface)] text-[var(--admin-text)] border-[var(--admin-border)]';
+        }
+        // Portal onto body so #admin-sidebar overflow-hidden and Cosmic backdrop-filter never clip or shift fixed coordinates.
+        if (tip.parentElement !== document.body) {
+            document.body.appendChild(tip);
+        }
+        return tip;
+    }
+
+    let activeSidebarTooltipTarget = null;
+
+    window.hideSidebarTooltip = function() {
+        activeSidebarTooltipTarget = null;
+        const tip = document.getElementById('walnut-sidebar-tooltip');
+        if (tip) {
+            tip.classList.add('hidden');
+            tip.textContent = '';
+        }
+    };
+
+    function showSidebarTooltip(target) {
+        const sidebar = document.getElementById('admin-sidebar');
+        if (!target || !isSidebarCollapsedMode(sidebar)) {
+            window.hideSidebarTooltip();
+            return;
+        }
+        const rawTitle = target.getAttribute('title');
+        if (rawTitle && rawTitle.trim()) {
+            target.setAttribute('data-sidebar-tooltip', rawTitle.trim());
+            target.removeAttribute('title');
+        }
+        const label = (target.getAttribute('data-sidebar-tooltip') || '').trim();
+        if (!label) {
+            window.hideSidebarTooltip();
+            return;
+        }
+        activeSidebarTooltipTarget = target;
+        const tip = ensureSidebarTooltipEl();
+        tip.textContent = label;
+        tip.classList.remove('hidden');
+
+        const targetRect = target.getBoundingClientRect();
+        const sidebarRect = sidebar.getBoundingClientRect();
+        const tipW = tip.offsetWidth || 120;
+        const tipH = tip.offsetHeight || 28;
+        // Anchor along the settled icon rail edge rather than an animating expanded sidebar width.
+        const railRight = (sidebarRect.width > 0 && sidebarRect.width <= 80)
+            ? sidebarRect.right
+            : targetRect.right;
+        const left = Math.max(8, Math.min(Math.round(railRight + 10), Math.max(8, window.innerWidth - tipW - 8)));
+        const top = Math.max(8, Math.min(Math.round(targetRect.top + targetRect.height / 2 - tipH / 2), Math.max(8, window.innerHeight - tipH - 8)));
+        tip.style.left = left + 'px';
+        tip.style.top = top + 'px';
+    }
+
+    function bindSidebarTooltipEvents() {
+        prepareSidebarTooltipTargets(document);
+        if (window.__walnutSidebarTooltipBound) return;
+        window.__walnutSidebarTooltipBound = true;
+
+        document.addEventListener('mouseover', function(e) {
+            const target = e.target && e.target.closest ? e.target.closest(SIDEBAR_TOOLTIP_SELECTOR) : null;
+            if (!target) return;
+            if (activeSidebarTooltipTarget === target) return;
+            showSidebarTooltip(target);
+        });
+
+        document.addEventListener('mouseout', function(e) {
+            if (!activeSidebarTooltipTarget) return;
+            const related = e.relatedTarget;
+            if (related && activeSidebarTooltipTarget.contains && activeSidebarTooltipTarget.contains(related)) return;
+            const fromTarget = e.target && e.target.closest ? e.target.closest(SIDEBAR_TOOLTIP_SELECTOR) : null;
+            if (fromTarget === activeSidebarTooltipTarget) {
+                window.hideSidebarTooltip();
+            }
+        });
+
+        document.addEventListener('focusin', function(e) {
+            const target = e.target && e.target.closest ? e.target.closest(SIDEBAR_TOOLTIP_SELECTOR) : null;
+            if (target) showSidebarTooltip(target);
+        });
+
+        document.addEventListener('focusout', function(e) {
+            if (!activeSidebarTooltipTarget) return;
+            const related = e.relatedTarget;
+            if (related && activeSidebarTooltipTarget.contains && activeSidebarTooltipTarget.contains(related)) return;
+            window.hideSidebarTooltip();
+        });
+
+        document.addEventListener('click', function() { window.hideSidebarTooltip(); });
+        document.addEventListener('scroll', function() { window.hideSidebarTooltip(); }, true);
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') window.hideSidebarTooltip();
+        });
+        document.addEventListener('htmx:beforeSwap', function() { window.hideSidebarTooltip(); });
+    }
+
+    function resetSiteDropdownMenu() {
+        const menu = document.getElementById('site-dropdown-menu');
+        const wrapper = document.getElementById('site-dropdown-wrapper');
+        if (!menu) return;
+        menu.classList.add('hidden');
+        if (wrapper && menu.parentElement !== wrapper) {
+            wrapper.appendChild(menu);
+        }
+        menu.style.position = '';
+        menu.style.left = '';
+        menu.style.right = '';
+        menu.style.top = '';
+        menu.style.width = '';
+        menu.style.marginTop = '';
+        menu.style.zIndex = '';
+    }
+
     window.setSidebarCollapse = function(collapsed) {
         const sidebar = document.getElementById('admin-sidebar');
         const toggleIcon = document.querySelector('#sidebar-toggle-btn .material-symbols-outlined');
+        if (window.hideSidebarTooltip) window.hideSidebarTooltip();
+        resetSiteDropdownMenu();
         if (collapsed) {
             document.documentElement.classList.add('is-sidebar-collapsed');
             if (sidebar) sidebar.classList.add('sidebar-collapsed');
@@ -249,10 +374,13 @@
         const cachedCollapsed = localStorage.getItem('walnut_sidebar_collapsed');
         const shouldCollapse = isEditorRoute || window.innerWidth < 1280 ? true : (cachedCollapsed === 'true');
         window.setSidebarCollapse(shouldCollapse);
+        bindSidebarTooltipEvents();
         if (window.highlightActiveSidebarItem) window.highlightActiveSidebarItem();
     }
 
     document.addEventListener('htmx:afterSwap', function() {
+        prepareSidebarTooltipTargets(document);
+        if (window.hideSidebarTooltip) window.hideSidebarTooltip();
         if (window.highlightActiveSidebarItem) window.highlightActiveSidebarItem();
     });
 
@@ -269,6 +397,7 @@
         resizeTimer = setTimeout(function() {
             const w = window.innerWidth;
             const sidebar = document.getElementById('admin-sidebar');
+            if (window.hideSidebarTooltip) window.hideSidebarTooltip();
             if (w >= 1024) {
                 window.closeMobileDrawers();
             } else if (w >= 768) {
@@ -622,7 +751,7 @@
 
     window.authorizeEpubReader = async function(btn) {
         if (!btn) return;
-        const siteId = btn.dataset.siteId || 'site_default';
+        const siteId = btn.dataset.siteId || (document.body?.dataset?.activeSiteId) || '';
         const appName = btn.dataset.app || 'grain';
         const callbackUrl = btn.dataset.callback || '';
         const span = btn.querySelector('span:last-child');
@@ -701,7 +830,11 @@
 
     window.switchSettingsTab = function(tabKey) {
         const valid = ['basic', 'seo', 'commercial', 'ecosystem', 'backup'];
-        const active = valid.includes(tabKey) ? tabKey : 'basic';
+        let active = valid.includes(tabKey) ? tabKey : 'basic';
+        const targetBtn = document.getElementById('settings-tab-btn-' + active);
+        if (!targetBtn || targetBtn.classList.contains('hidden')) {
+            active = 'basic';
+        }
         const actionTabs = ['ecosystem', 'backup'];
         valid.forEach(function(key) {
             const panel = document.getElementById('settings-panel-' + key);
@@ -721,6 +854,44 @@
             url.searchParams.set('tab', active);
             window.history.replaceState({}, '', url.toString());
         } catch {}
+    };
+
+    window.syncSiteSupportedLocales = function() {
+        const defaultInput = document.getElementById('settings-locale-input');
+        const hiddenInput = document.getElementById('settings-supported-locales-input');
+        const grid = document.getElementById('settings-supported-locales-grid');
+        if (!hiddenInput || !grid) return;
+        const defaultCode = (defaultInput ? defaultInput.value : '') || 'zh-CN';
+        const enabled = [];
+        grid.querySelectorAll('input[data-supported-locale-cb]').forEach(function(cb) {
+            const code = cb.getAttribute('data-supported-locale-cb') || cb.value || '';
+            const isDef = code === defaultCode;
+            if (isDef) {
+                cb.checked = true;
+                cb.disabled = true;
+            } else {
+                cb.disabled = false;
+            }
+            const pill = cb.closest('label');
+            if (pill) {
+                pill.classList.toggle('border-[var(--admin-accent-border)]', isDef);
+                pill.classList.toggle('bg-[var(--admin-accent-soft)]', isDef);
+            }
+            if (cb.checked && code && !enabled.includes(code)) {
+                enabled.push(code);
+            }
+        });
+        if (defaultCode && !enabled.includes(defaultCode)) {
+            enabled.unshift(defaultCode);
+        }
+        hiddenInput.value = enabled.join(',');
+        const menu = document.getElementById('dropdown-menu-locale');
+        if (menu) {
+            menu.querySelectorAll('[data-value]').forEach(function(opt) {
+                const val = opt.getAttribute('data-value') || '';
+                opt.classList.toggle('hidden', val !== '' && !enabled.includes(val));
+            });
+        }
     };
 
     function initSettingsTabFromQuery() {
@@ -772,6 +943,41 @@
             if (window.showToast) window.showToast(t('common.network_error'), 'error');
             if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
         }
+    };
+
+    window.switchMasterSite = function(btn) {
+        if (!btn) return;
+        const siteId = btn.getAttribute('data-site-id') || '';
+        const domain = btn.getAttribute('data-domain') || '';
+        if (!siteId || typeof window.showConfirmDialog !== 'function') return;
+        const rawMsg = t('settings.confirm_switch_master_msg') || 'Switch master site?';
+        const msg = rawMsg.replace(/\{domain\}/g, domain || siteId);
+        window.showConfirmDialog({
+            title: t('settings.confirm_switch_master_title') || 'Switch Master Site',
+            message: msg,
+            icon: 'verified_user',
+            onConfirm: async function() {
+                try {
+                    const res = await fetch('/admin/root/sites/switch-master', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-Walnut-Site-Id': siteId
+                        },
+                        body: JSON.stringify({ targetSiteId: siteId })
+                    });
+                    const data = await res.json().catch(function() { return {}; });
+                    if (res.ok && data.success) {
+                        if (window.showToast) window.showToast(t('settings.switch_master_success') || t('common.success'), 'success');
+                        setTimeout(function() { window.location.reload(); }, 450);
+                    } else {
+                        if (window.showToast) window.showToast(data.error || t('settings.switch_master_failed') || t('common.error'), 'error');
+                    }
+                } catch {
+                    if (window.showToast) window.showToast(t('common.network_error'), 'error');
+                }
+            }
+        });
     };
 
     document.addEventListener('DOMContentLoaded', function() {
@@ -843,20 +1049,46 @@
         }
     };
 
+    function syncSettingsInternalModeUi() {
+        var modeInput = document.getElementById('settings-site-mode-input');
+        var panel = document.getElementById('internal-mode-config-panel');
+        if (modeInput && panel) {
+            panel.classList.toggle('hidden', modeInput.value !== 'internal');
+        }
+        var statusInput = document.getElementById('settings-internal-status-input');
+        if (statusInput) {
+            var isRedirect = statusInput.value === '301' || statusInput.value === '302';
+            var redirectGroup = document.getElementById('internal-redirect-group');
+            var pageGroup = document.getElementById('internal-page-group');
+            var warn301 = document.getElementById('internal-status-301-warning');
+            if (redirectGroup) redirectGroup.classList.toggle('hidden', !isRedirect);
+            if (pageGroup) pageGroup.classList.toggle('hidden', isRedirect);
+            if (warn301) warn301.classList.toggle('hidden', statusInput.value !== '301');
+        }
+        var canonicalStatusInput = document.getElementById('settings-canonical-redirect-status-input');
+        var canonicalWarn301 = document.getElementById('canonical-redirect-301-warning');
+        if (canonicalStatusInput && canonicalWarn301) {
+            canonicalWarn301.classList.toggle('hidden', canonicalStatusInput.value !== '301');
+        }
+    }
+
     document.addEventListener('change', function(ev) {
         var target = ev.target;
         if (!target || !target.id) return;
-        if (target.id === 'settings-site-mode-input') {
-            var panel = document.getElementById('internal-mode-config-panel');
-            if (panel) panel.classList.toggle('hidden', target.value !== 'internal');
-        } else if (target.id === 'settings-internal-status-input') {
-            var isRedirect = target.value === '301' || target.value === '302';
-            var redirectGroup = document.getElementById('internal-redirect-group');
-            var pageGroup = document.getElementById('internal-page-group');
-            if (redirectGroup) redirectGroup.classList.toggle('hidden', !isRedirect);
-            if (pageGroup) pageGroup.classList.toggle('hidden', isRedirect);
+        if (
+            target.id === 'settings-site-mode-input' ||
+            target.id === 'dropdown-box-site-mode' ||
+            target.id === 'settings-internal-status-input' ||
+            target.id === 'dropdown-box-internal-status' ||
+            target.id === 'settings-canonical-redirect-status-input' ||
+            target.id === 'dropdown-box-canonical-redirect-status'
+        ) {
+            syncSettingsInternalModeUi();
         }
     });
+    document.addEventListener('htmx:afterSettle', syncSettingsInternalModeUi);
+    if (document.readyState !== 'loading') syncSettingsInternalModeUi();
+    else document.addEventListener('DOMContentLoaded', syncSettingsInternalModeUi);
 
     const EDGE_FORBIDDEN_ROUTE_PREFIX_KEYS = {
         'admin': 'common.route_forbidden_admin',
@@ -973,6 +1205,101 @@
                 }
             };
             reader.readAsText(file);
+        });
+    };
+
+    window.regenerateAccessPassword = function() {
+        const input = document.getElementById('article-access-password-input');
+        if (!input) return;
+        const code = String(Math.floor(100000 + Math.random() * 900000));
+        input.value = code;
+        return code;
+    };
+
+    window.handleScheduledTimeChange = function(val) {
+        const cleanVal = String(val || '').trim();
+        const statusInput = document.getElementById('form-status-input');
+        const pubInput = document.querySelector('input[name="published_at"]');
+        if (pubInput && cleanVal && statusInput && statusInput.value === 'scheduled') {
+            pubInput.value = cleanVal;
+        }
+    };
+
+    window.handleContentStatusChange = function(val) {
+        const statusInput = document.getElementById('form-status-input');
+        if (statusInput) statusInput.value = val;
+        const scheduledBox = document.getElementById('field-box-scheduled-at');
+        if (scheduledBox) {
+            scheduledBox.classList.toggle('hidden', val !== 'scheduled');
+            if (val === 'scheduled') {
+                const schedInput = scheduledBox.querySelector('input[name="meta_scheduled_at"]');
+                const pubInput = document.querySelector('input[name="published_at"]');
+                if (schedInput && !schedInput.value && pubInput && pubInput.value) {
+                    schedInput.value = pubInput.value;
+                }
+            }
+        }
+    };
+
+    window.handleContentVisibilityChange = function(val) {
+        const visInput = document.getElementById('form-visibility-input');
+        if (visInput) visInput.value = val;
+        const box = document.getElementById('access-password-box') || document.getElementById('article-password-box');
+        const pwInput = document.getElementById('article-access-password-input');
+        if (box) {
+            const isPassword = val === 'password';
+            box.classList.toggle('hidden', !isPassword);
+            if (isPassword && pwInput && !pwInput.value.trim()) {
+                window.regenerateAccessPassword();
+            }
+        }
+    };
+
+    window.extractSlugLastSegmentForTransGroup = function(rawSlug) {
+        const segments = String(rawSlug || '').trim().split('/').filter(Boolean);
+        const last = segments.length > 0 ? segments[segments.length - 1] : '';
+        return last
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 64);
+    };
+
+    window.walnutConvertImageToWebp = function(file) {
+        if (!file || !file.type || !file.type.startsWith('image/') || file.type === 'image/webp' || file.type === 'image/svg+xml' || file.type === 'image/gif') {
+            return Promise.resolve(file);
+        }
+        if (typeof Image === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || typeof document === 'undefined') {
+            return Promise.resolve(file);
+        }
+        return new Promise(function(resolve) {
+            const img = new Image();
+            const url = URL.createObjectURL(file);
+            img.onload = function() {
+                URL.revokeObjectURL(url);
+                try {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = img.width;
+                    canvas.height = img.height;
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx || typeof canvas.toBlob !== 'function') return resolve(file);
+                    ctx.drawImage(img, 0, 0);
+                    canvas.toBlob(function(blob) {
+                        if (!blob) return resolve(file);
+                        const rawName = file.name || ('image-' + Date.now() + '.png');
+                        const baseName = rawName.substring(0, rawName.lastIndexOf('.')) || rawName;
+                        resolve(new File([blob], baseName + '.webp', { type: 'image/webp' }));
+                    }, 'image/webp', 0.85);
+                } catch {
+                    resolve(file);
+                }
+            };
+            img.onerror = function() {
+                URL.revokeObjectURL(url);
+                resolve(file);
+            };
+            img.src = url;
         });
     };
 })();

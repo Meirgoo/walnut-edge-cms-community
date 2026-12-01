@@ -1,5 +1,4 @@
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
-import { getSystemMetaValue } from './sites.dal';
 import { parseJson } from '../utils';
 
 let lastObservedD1SizeBytes: number | null = null;
@@ -17,9 +16,19 @@ export function getLastObservedD1SizeBytes(): number | null {
     return lastObservedD1SizeBytes;
 }
 
-async function upsertSystemMeta(db: D1Database, key: string, value: string): Promise<void> {
+export async function getSystemRuntimeValue(db: D1Database, key: string): Promise<string | null> {
+    try {
+        const row = await db.prepare('SELECT value FROM system_runtime WHERE key = ? LIMIT 1').bind(key).first<{ value: string }>();
+        return row?.value ?? null;
+    } catch {
+        return null;
+    }
+}
+
+export async function setSystemRuntimeValue(db: D1Database, key: string, value: string): Promise<void> {
     await db.prepare(
-        `INSERT INTO system_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+        `INSERT INTO system_runtime (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`
     ).bind(key, value).run();
 }
 
@@ -51,7 +60,7 @@ export async function probeD1SizeBytes(db: D1Database): Promise<number> {
 
     if (measured > 0) {
         try {
-            await upsertSystemMeta(db, 'd1_size_bytes', String(measured));
+            await setSystemRuntimeValue(db, 'd1_size_bytes', String(measured));
         } catch {}
     }
     return measured;
@@ -74,12 +83,12 @@ export async function recordR2BackupSize(
 ): Promise<void> {
     if (!backupKey || !Number.isFinite(sizeBytes) || sizeBytes < 0) return;
     try {
-        const raw = await getSystemMetaValue(db, 'r2_backup_usage');
+        const raw = await getSystemRuntimeValue(db, 'r2_backup_usage');
         const current = parseJson<{ files?: Record<string, number>; totalBytes?: number }>(raw, {});
         const files: Record<string, number> = (current.files && typeof current.files === 'object') ? { ...current.files } : {};
         files[backupKey] = Math.round(sizeBytes);
         const totalBytes = Object.values(files).reduce((acc, v) => acc + (Number(v) || 0), 0);
-        await upsertSystemMeta(db, 'r2_backup_usage', JSON.stringify({
+        await setSystemRuntimeValue(db, 'r2_backup_usage', JSON.stringify({
             files,
             totalBytes,
             updatedAt: new Date().toISOString()
@@ -130,7 +139,7 @@ export async function calibrateStorageUsage(
     if (backupStats) {
         r2BackupBytes = backupStats.totalBytes;
         try {
-            await upsertSystemMeta(db, 'r2_backup_usage', JSON.stringify({
+            await setSystemRuntimeValue(db, 'r2_backup_usage', JSON.stringify({
                 files: {},
                 totalBytes: r2BackupBytes,
                 objectCount: backupStats.objectCount,
@@ -138,7 +147,7 @@ export async function calibrateStorageUsage(
             }));
         } catch {}
     } else {
-        const rawBackup = await getSystemMetaValue(db, 'r2_backup_usage');
+        const rawBackup = await getSystemRuntimeValue(db, 'r2_backup_usage');
         const parsedBackup = parseJson<{ totalBytes?: number }>(rawBackup, {});
         r2BackupBytes = Number(parsedBackup.totalBytes || 0);
     }
@@ -156,7 +165,7 @@ export async function calibrateStorageUsage(
     };
 
     try {
-        await upsertSystemMeta(db, 'storage_usage_snapshot', JSON.stringify(summary));
+        await setSystemRuntimeValue(db, 'storage_usage_snapshot', JSON.stringify(summary));
     } catch {}
 
     return summary;
@@ -165,9 +174,9 @@ export async function calibrateStorageUsage(
 export async function getStorageUsageSummary(db: D1Database): Promise<StorageUsageSummary> {
     const [mediaSum, d1Raw, backupRaw, snapshotRaw] = await Promise.all([
         getMediaStorageSumBytes(db),
-        getSystemMetaValue(db, 'd1_size_bytes'),
-        getSystemMetaValue(db, 'r2_backup_usage'),
-        getSystemMetaValue(db, 'storage_usage_snapshot')
+        getSystemRuntimeValue(db, 'd1_size_bytes'),
+        getSystemRuntimeValue(db, 'r2_backup_usage'),
+        getSystemRuntimeValue(db, 'storage_usage_snapshot')
     ]);
 
     const snapshot = parseJson<Partial<StorageUsageSummary>>(snapshotRaw, {});

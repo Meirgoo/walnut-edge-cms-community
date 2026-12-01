@@ -49,8 +49,7 @@
         <button
             type="button"
             hx-delete="/admin/micros/api/delete/{{id}}"
-            hx-target="#micro-row-{{id}}"
-            hx-swap="outerHTML"
+            hx-swap="none"
             hx-confirm="{{confirm_delete}}"
             title="{{btn_move_to_trash}}"
             class="p-1 rounded-md list-action-trash cursor-pointer inline-flex items-center justify-center align-middle"

@@ -2,6 +2,79 @@ import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import type { MediaAsset } from '../../types';
 import { applyPublicAssetDomain } from '../url';
 
+const MAX_MEDIA_FOLDER_DEPTH = 10;
+
+export function normalizeMediaFolderPath(raw?: string | null): string {
+    const cleaned = String(raw || '')
+        .replace(/\\/g, '/')
+        .replace(/[\x00-\x1f<>"]/g, '')
+        .trim();
+    if (!cleaned || cleaned === '/') return '';
+    const segments = cleaned
+        .split('/')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && s !== '.' && s !== '..');
+    return segments.slice(0, MAX_MEDIA_FOLDER_DEPTH).join('/');
+}
+
+export function getParentMediaFolderPath(folderPath: string): string {
+    const norm = normalizeMediaFolderPath(folderPath);
+    if (!norm) return '';
+    const idx = norm.lastIndexOf('/');
+    return idx === -1 ? '' : norm.slice(0, idx);
+}
+
+export function getMediaFolderBasename(folderPath: string): string {
+    const norm = normalizeMediaFolderPath(folderPath);
+    if (!norm) return '';
+    const idx = norm.lastIndexOf('/');
+    return idx === -1 ? norm : norm.slice(idx + 1);
+}
+
+export function expandMediaFolderAncestors(paths: Iterable<string>): string[] {
+    const set = new Set<string>();
+    for (const raw of paths) {
+        const norm = normalizeMediaFolderPath(raw);
+        if (!norm) continue;
+        const segs = norm.split('/');
+        let acc = '';
+        for (const seg of segs) {
+            acc = acc ? `${acc}/${seg}` : seg;
+            set.add(acc);
+        }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+export function extractMediaAssetFolder(asset: { metadata?: unknown }): string {
+    if (!asset || !asset.metadata) return '';
+    let meta: Record<string, any> = {};
+    if (typeof asset.metadata === 'string') {
+        try { meta = JSON.parse(asset.metadata) || {}; } catch { meta = {}; }
+    } else if (typeof asset.metadata === 'object') {
+        meta = asset.metadata as Record<string, any>;
+    }
+    return normalizeMediaFolderPath(meta?.folder);
+}
+
+export function collectSiteMediaFolders(
+    assets: Array<{ metadata?: unknown }>,
+    explicitFolders?: unknown
+): string[] {
+    const seeds: string[] = [];
+    if (Array.isArray(explicitFolders)) {
+        for (const f of explicitFolders) {
+            const norm = normalizeMediaFolderPath(String(f || ''));
+            if (norm) seeds.push(norm);
+        }
+    }
+    for (const asset of assets) {
+        const folder = extractMediaAssetFolder(asset);
+        if (folder) seeds.push(folder);
+    }
+    return expandMediaFolderAncestors(seeds);
+}
+
 export function buildInsertMediaAssetStatement(
     db: D1Database,
     asset: {
@@ -13,14 +86,15 @@ export function buildInsertMediaAssetStatement(
         mimeType: string;
         r2Key: string;
         publicUrl: string;
+        metadataStr?: string | null;
         createdAt?: string;
     }
 ): D1PreparedStatement {
     const nowIso = asset.createdAt || new Date().toISOString();
     return db.prepare(`
         INSERT INTO media_assets (
-            id, site_id, file_name, file_size, mime_type, r2_key, public_url, uploader_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, site_id, file_name, file_size, mime_type, r2_key, public_url, metadata, uploader_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
         asset.id,
         asset.siteId,
@@ -29,6 +103,7 @@ export function buildInsertMediaAssetStatement(
         asset.mimeType,
         asset.r2Key,
         asset.publicUrl,
+        asset.metadataStr || null,
         asset.uploaderId || null,
         nowIso
     );
@@ -133,15 +208,15 @@ export async function findMediaAssetsBySite(
 export async function findMediaAssetsForPicker(
     db: D1Database,
     siteId: string,
-    limit = 50
-): Promise<Array<{ id: string; file_name: string; public_url: string; mime_type: string; created_at: string }>> {
+    limit = 500
+): Promise<Array<{ id: string; file_name: string; file_size: number; public_url: string; mime_type: string; r2_key: string; is_public: number; metadata?: string; created_at: string }>> {
     const { results } = await db.prepare(`
-        SELECT id, file_name, public_url, mime_type, created_at 
+        SELECT id, file_name, file_size, public_url, mime_type, r2_key, is_public, metadata, created_at 
         FROM media_assets 
         WHERE site_id = ? AND deleted_at IS NULL 
         ORDER BY created_at DESC 
         LIMIT ?
-    `).bind(siteId, limit).all<{ id: string; file_name: string; public_url: string; mime_type: string; created_at: string }>();
+    `).bind(siteId, limit).all<{ id: string; file_name: string; file_size: number; public_url: string; mime_type: string; r2_key: string; is_public: number; metadata?: string; created_at: string }>();
     return results || [];
 }
 
@@ -176,8 +251,11 @@ export async function queryPublicMediaAssets(
         bindVals.push(`${String(params.mime).trim()}%`);
     }
     if (params.folder) {
-        whereParts.push(`json_extract(metadata, '$.folder') = ?`);
-        bindVals.push(String(params.folder).trim());
+        const cleanFolder = normalizeMediaFolderPath(params.folder);
+        if (cleanFolder) {
+            whereParts.push(`json_extract(metadata, '$.folder') = ?`);
+            bindVals.push(cleanFolder);
+        }
     }
 
     const limit = Math.max(1, Math.min(100, Number(params.limit) || 20));
@@ -210,7 +288,7 @@ export async function queryPublicMediaAssets(
             public_url: assetUrl,
             url: assetUrl,
             image_url: assetUrl,
-            folder: metaObj.folder || '',
+            folder: normalizeMediaFolderPath(metaObj.folder),
             metadata: metaObj,
             created_at: r.created_at
         };

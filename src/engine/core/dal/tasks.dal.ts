@@ -250,12 +250,30 @@ export async function executePublishDueArticles(
     siteId: string,
     nowIso: string = new Date().toISOString()
 ): Promise<number> {
-    const updateRes = await db.prepare(`
-        UPDATE articles 
-        SET status = 'published', updated_at = ? 
-        WHERE site_id = ? AND status IN ('scheduled', 'draft') AND deleted_at IS NULL AND published_at IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ?
-    `).bind(nowIso, siteId, nowIso).run();
-    return updateRes.meta.changes || 0;
+    const [artRes, pageRes, microRes] = await Promise.all([
+        db.prepare(`
+            UPDATE articles
+            SET status = 'published', published_at = COALESCE(published_at, ?), updated_at = ?
+            WHERE site_id = ? AND status IN ('scheduled', 'draft') AND deleted_at IS NULL
+              AND COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')) IS NOT NULL
+              AND REPLACE(COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')), ' ', 'T') <= ?
+        `).bind(nowIso, nowIso, siteId, nowIso).run(),
+        db.prepare(`
+            UPDATE pages
+            SET status = 'published', published_at = COALESCE(published_at, ?), updated_at = ?
+            WHERE site_id = ? AND status = 'scheduled' AND deleted_at IS NULL
+              AND COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')) IS NOT NULL
+              AND REPLACE(COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')), ' ', 'T') <= ?
+        `).bind(nowIso, nowIso, siteId, nowIso).run(),
+        db.prepare(`
+            UPDATE micros
+            SET status = 'published', published_at = COALESCE(published_at, ?), updated_at = ?
+            WHERE site_id = ? AND status = 'scheduled' AND deleted_at IS NULL
+              AND COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')) IS NOT NULL
+              AND REPLACE(COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')), ' ', 'T') <= ?
+        `).bind(nowIso, nowIso, siteId, nowIso).run()
+    ]);
+    return (artRes.meta?.changes || 0) + (pageRes.meta?.changes || 0) + (microRes.meta?.changes || 0);
 }
 
 export function buildUnpublishNodesByIdStatements(
@@ -314,13 +332,13 @@ export async function executeUnpublishDueContent(
         ...rows.flatMap(r => buildUnpublishNodesByIdStatements(db, r.id)),
         db.prepare(`
             UPDATE site_routes SET is_dirty = 1, rendered_html = NULL, version = version + 1, updated_at = ?
-            WHERE site_id = ? AND path IN ('/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/en/feed.xml', '/en/feed.json', '/en/rss.xml', '/llm.txt', '/llms.txt')
+            WHERE site_id = ? AND (path IN ('/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt') OR path LIKE '/%/feed.xml' OR path LIKE '/%/feed.json' OR path LIKE '/%/rss.xml')
         `).bind(nowIso, siteId)
     ];
     await db.batch(stmts);
     const affectedPaths = [
         ...rows.map(r => (r.slug === '/' ? '/' : `/${String(r.slug || '').replace(/^\/+/, '')}`)),
-        '/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/en/feed.xml', '/en/feed.json', '/en/rss.xml', '/llm.txt', '/llms.txt'
+        '/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt'
     ];
     await purgeEdgeAndZoneCache(db, siteId, affectedPaths);
     return rows.length;
@@ -397,6 +415,27 @@ export async function hasDueOrScheduledWork(
     }
 }
 
+// Single read-only batch probe for Worker scheduled(): avoids unconditional D1 writes and TaskPlugin loading on idle ticks.
+export async function probeScheduledCronWork(
+    db: D1Database,
+    nowIso: string,
+    zombieCutoffIso: string
+): Promise<{ hasZombie: boolean; hasWork: boolean }> {
+    try {
+        const [zombieRow, dueTask, dueArt] = await db.batch([
+            db.prepare(`SELECT 1 FROM scheduled_tasks WHERE status = 'running' AND REPLACE(COALESCE(last_run_at, created_at), ' ', 'T') <= ? LIMIT 1`).bind(zombieCutoffIso),
+            db.prepare(`SELECT 1 FROM scheduled_tasks WHERE status IN ('pending', 'active', 'scheduled') AND (next_run_at IS NULL OR REPLACE(next_run_at, ' ', 'T') <= ?) LIMIT 1`).bind(nowIso),
+            db.prepare(`SELECT 1 FROM articles WHERE status IN ('scheduled', 'draft') AND deleted_at IS NULL AND published_at IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? LIMIT 1`).bind(nowIso)
+        ]);
+        return {
+            hasZombie: Boolean(zombieRow.results && zombieRow.results.length > 0),
+            hasWork: Boolean((dueTask.results && dueTask.results.length > 0) || (dueArt.results && dueArt.results.length > 0))
+        };
+    } catch {
+        return { hasZombie: false, hasWork: false };
+    }
+}
+
 export async function countFailedTasks(
     db: D1Database,
     siteId: string
@@ -419,7 +458,12 @@ export async function findQuickActionStateBatch(
 ): Promise<{ user: any | null; siteRole: string | null; failedTasksCount: number }> {
     try {
         const [uRes, mRes, fRes] = await db.batch([
-            db.prepare(`SELECT id, username, email, global_role, metadata FROM users WHERE id = ? LIMIT 1`).bind(userId),
+            db.prepare(
+                `SELECT u.id, u.username, u.email, u.global_role, u.preferences AS metadata
+                 FROM users u
+                 WHERE u.id = ?
+                 LIMIT 1`
+            ).bind(userId),
             db.prepare(`SELECT role FROM site_members WHERE site_id = ? AND user_id = ? LIMIT 1`).bind(siteId, userId),
             db.prepare(`SELECT COUNT(*) as total FROM scheduled_tasks WHERE (site_id = ? OR site_id IS NULL) AND status = 'failed'`).bind(siteId)
         ]);

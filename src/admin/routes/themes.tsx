@@ -318,7 +318,7 @@ themesRouter.post('/api/fork', (c) =>
 );
 
 themesRouter.post('/api/clone-template-page', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     const body = await c.req.parseBody();
     const sourceTemplateId = String(body['sourceTemplateId'] || '').trim();
     const title = String(body['title'] || '').trim();

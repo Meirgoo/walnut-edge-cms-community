@@ -23,6 +23,7 @@ import {
     createDeleteRouteHandler,
     createBatchSoftDeleteHandler,
     createBatchFolderHandler,
+    createBatchPrefixReplaceHandler,
     createExportSelectedHandler,
     createBatchImportHandler
 } from './common';
@@ -35,11 +36,21 @@ articlesRouter.get('/trash', (c) => {
 });
 
 articlesRouter.get('/', async (c) => {
-    const activeSiteId = c.get('siteId') || 'site_default';
+    const activeSiteId = c.get('siteId') || '';
     const tDbStart = performance.now();
-    const { articles: nodes, trashCount, sites } = await findArticlesListBundle(c.env.DB, activeSiteId);
+    const {
+        articles: nodes,
+        trashCount,
+        sites,
+        templatePages,
+        mdComponents,
+        siteTaxonomy,
+        recentMedia,
+        existingRoutes
+    } = await findArticlesListBundle(c.env.DB, activeSiteId);
     c.header('Server-Timing', `db;dur=${(performance.now() - tDbStart).toFixed(2)}`);
     const ctx = await getAdminRouteContext(c, sites);
+    const siteDefaultLocale = ctx.activeSite?.default_locale || 'zh-CN';
 
     const articleRows: ArticleRow[] = nodes.map(node => {
         const metaObj = parseNodeMetadata(node.metadata);
@@ -48,7 +59,7 @@ articlesRouter.get('/', async (c) => {
             slug: node.slug,
             type: node.type,
             title: node.title,
-            locale: node.locale || 'zh-CN',
+            locale: node.locale || siteDefaultLocale,
             maturity: node.maturity,
             status: node.status,
             tags: metaObj.tags || metaObj.keywords || [],
@@ -63,6 +74,11 @@ articlesRouter.get('/', async (c) => {
         <ArtifactListPage
             nodes={articleRows}
             trashCount={trashCount}
+            templatePages={templatePages}
+            mdComponents={mdComponents}
+            siteTaxonomy={siteTaxonomy}
+            recentMedia={recentMedia}
+            existingRoutes={existingRoutes}
             {...ctx}
         />
     );
@@ -136,6 +152,7 @@ articlesRouter.post('/api/batch-soft-delete', createBatchSoftDeleteHandler());
 articlesRouter.post('/api/batch-delete', createBatchSoftDeleteHandler());
 
 articlesRouter.post('/api/batch-folder', createBatchFolderHandler());
+articlesRouter.post('/api/batch-replace-prefix', createBatchPrefixReplaceHandler());
 
 articlesRouter.get('/api/translation-groups', async (c) => c.json({ groups: await getTranslationGroupsData(c.env.DB, c.get('siteId') || '') }));
 
@@ -155,8 +172,14 @@ articlesRouter.delete('/api/translation-groups/delete/:id', async (c) => {
 articlesRouter.post('/api/translation-groups/join', async (c) => {
     const body = await c.req.parseBody();
     if (!body.node_id || !body.group_id) return c.json({ success: false, error: t(getAdminLocale(c), 'common.missing_params') }, 400);
-    await runAdminPipeline(c, 'TRANSLATION_GROUP_JOIN', { nodeId: body.node_id, groupId: body.group_id });
-    return c.json({ success: true });
+    try {
+        await runAdminPipeline(c, 'TRANSLATION_GROUP_JOIN', { nodeId: body.node_id, groupId: body.group_id });
+        return c.json({ success: true });
+    } catch (err: any) {
+        const msg = String(err?.message || 'Failed to join translation group');
+        const status = /conflict|occupied|exists|TRANSLATION_GROUP_LOCALE_CONFLICT/i.test(msg) ? 409 : 400;
+        return c.json({ success: false, error: msg }, status);
+    }
 });
 
 articlesRouter.post('/api/translation-groups/leave', async (c) => {
@@ -168,9 +191,39 @@ articlesRouter.post('/api/translation-groups/leave', async (c) => {
 
 articlesRouter.get('/api/export-selected', createExportSelectedHandler('article'));
 articlesRouter.post('/api/batch-import', createBatchImportHandler('article'));
+articlesRouter.post('/api/create-from-json', async (c) => {
+    const siteId = c.get('siteId') || '';
+    const locale = getAdminLocale(c);
+    try {
+        const body = await c.req.json();
+        const requestedSiteId = body?.expected_site_id || body?.expectedSiteId;
+        if (requestedSiteId && String(requestedSiteId) !== siteId) {
+            return c.json({ success: false, error: t(locale, 'common.site_context_mismatch') || 'Site context mismatch' }, 409);
+        }
+        const payload = (body && typeof body.payload === 'object' && body.payload !== null && !Array.isArray(body.payload))
+            ? body.payload
+            : body;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return c.json({ success: false, error: t(locale, 'articles.import_invalid_json') }, 400);
+        }
+        const grantedDomains = body?.grantedDomains ?? body?.granted_domains;
+        const result = await runAdminPipeline<any, { success: boolean; articleId: string; id: string; slug: string; title: string; status: string; editUrl: string }>(
+            c,
+            'ARTICLE_CREATE_FROM_JSON',
+            { siteId, payload, grantedDomains }
+        );
+        return c.json(result);
+    } catch (err: any) {
+        const msg = String(err?.message || 'Failed to create article from JSON');
+        const status = (msg.includes('UNAUTHORIZED') || msg.includes('FORBIDDEN'))
+            ? 403
+            : (/conflict|occupied|exists/i.test(msg) ? 409 : 400);
+        return c.json({ success: false, error: msg }, status);
+    }
+});
 
 articlesRouter.post('/api/save-chunk', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     try {
         const body = await c.req.json();
         const res = await runAdminPipeline<any, { id: string; versionId: string; chunkMode: string }>(c, 'ARTICLE_CHUNK_SAVE', {

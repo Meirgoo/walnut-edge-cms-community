@@ -3,6 +3,7 @@ import {
     buildUpsertThemeStatement,
     buildInsertThemeVersionStatement
 } from '../core/dal';
+import { resolveActiveSiteId } from './common.helper';
 
 export async function computeCodeHash(code: string): Promise<string> {
     const encoder = new TextEncoder();
@@ -29,6 +30,9 @@ export const resetComp = (comp: any, code: string, hash: string, modified: boole
     clearConflict(comp);
 };
 
+export const resolveThemeSiteId = (ctx: any): Promise<string> =>
+    resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
+
 export const getSiteId = (ctx: any) => ctx.data?.siteId || ctx.siteId || 'site_default';
 
 export const makeThemeMeta = (m: any, extra: any = {}) => ({
@@ -41,9 +45,8 @@ export const makeThemeMeta = (m: any, extra: any = {}) => ({
     layout_html: extra.layout_html || m.layout_html || '',
     color_schemes: Array.isArray(m.color_schemes) && m.color_schemes.length > 0 ? m.color_schemes : ['light', 'dark'],
     global_assets: m.global_assets || {},
-    layouts: m.layouts || [],
-    presets: m.presets || [],
-    dataset_templates: m.dataset_templates || [],
+    ...(Array.isArray(m.layouts) && m.layouts.length > 0 ? { layouts: m.layouts } : {}),
+    ...(Array.isArray(m.dataset_templates) && m.dataset_templates.length > 0 ? { dataset_templates: m.dataset_templates } : {}),
     tokens: extra.tokens || m.tokens || {},
     templates: extra.templates || m.templates || m.templateNodes || [],
     components: extra.components || m.components || m.componentNodes || [],

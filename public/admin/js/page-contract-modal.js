@@ -104,27 +104,43 @@
         return [];
     }
 
-    function detectInitialMode(templates) {
+    function readEditorOwnPageType() {
         const pageTypeEl = document.getElementById('form-page-type');
+        if (pageTypeEl && String(pageTypeEl.value || '').trim()) {
+            return String(pageTypeEl.value).trim();
+        }
+        if (typeof document.querySelector === 'function') {
+            const fallbackEl = document.querySelector('#page-edit-form input[name="meta_page_type"]');
+            if (fallbackEl && String(fallbackEl.value || '').trim()) {
+                return String(fallbackEl.value).trim();
+            }
+        }
+        const datasetsData = readJsonScript('page-datasets-data', {});
+        return datasetsData && datasetsData.currentPageType ? String(datasetsData.currentPageType).trim() : '';
+    }
+
+    function detectInitialMode(templates) {
         const tplIdEl = document.getElementById('form-template-page-id');
-        if (!pageTypeEl) return 'unspecified';
-        const pType = (pageTypeEl.value || 'single').trim();
-        if (pType === 'template') return 'template';
+        const ownPageType = readEditorOwnPageType();
+        if (!ownPageType) return 'unspecified';
+        if (ownPageType === 'template') return 'template';
         const boundTplId = tplIdEl ? (tplIdEl.value || '').trim() : '';
         if (boundTplId) {
             const match = templates.find(function(tp) { return tp.id === boundTplId || tp.slug === boundTplId; });
             return 'tpl:' + (match ? match.id : boundTplId);
         }
-        const curBlocks = readCurrentBlocks();
-        const hasChrome = curBlocks.some(function(b) { return b && (b.target_slot === 'header' || b.target_slot === 'footer'); });
-        return hasChrome ? 'standalone' : 'unspecified';
+        return 'standalone';
     }
 
     function resolveTargetContext(modeOpt, templates) {
         const selectEl = document.getElementById('page-contract-target-mode');
-        const rawMode = (modeOpt && typeof modeOpt === 'string')
-            ? modeOpt
-            : (selectEl && selectEl.value ? selectEl.value : detectInitialMode(templates));
+        const isExplicitOpt = Boolean(modeOpt && typeof modeOpt === 'string');
+        const selectVal = (!isExplicitOpt && selectEl && selectEl.value) ? String(selectEl.value).trim() : '';
+        const ownPageType = readEditorOwnPageType();
+        // Avoid stale 'unspecified' select state overriding an active Page Editor context unless explicitly requested.
+        const rawMode = isExplicitOpt
+            ? String(modeOpt)
+            : ((selectVal && !(ownPageType && selectVal === 'unspecified')) ? selectVal : detectInitialMode(templates));
 
         if (rawMode.startsWith('tpl:') || templates.some(function(tp) { return tp.id === rawMode || tp.slug === rawMode; })) {
             const lookup = rawMode.startsWith('tpl:') ? rawMode.slice(4) : rawMode;
@@ -173,6 +189,92 @@
         return { blocks: filtered, removedCount };
     };
 
+    const GRANT_DOMAIN_KEYS = ['meta', 'seo', 'blocks', 'datasets'];
+    const FORBIDDEN_AI_KEYS = new Set(['status', 'access_permission', 'access_password', 'visibility', 'site_id', 'siteId', 'robots', 'id', 'author_id']);
+
+    function readGrantDomains(ctxModeOverride, overrideObj) {
+        if (overrideObj && typeof overrideObj === 'object') {
+            return {
+                meta: Boolean(overrideObj.meta),
+                seo: Boolean(overrideObj.seo),
+                blocks: Boolean(overrideObj.blocks),
+                datasets: Boolean(overrideObj.datasets)
+            };
+        }
+        const metaEl = document.getElementById('page-contract-grant-meta');
+        const seoEl = document.getElementById('page-contract-grant-seo');
+        const blocksEl = document.getElementById('page-contract-grant-blocks');
+        const datasetsEl = document.getElementById('page-contract-grant-datasets');
+        if (metaEl || seoEl || blocksEl || datasetsEl) {
+            return {
+                meta: Boolean(metaEl && metaEl.checked),
+                seo: Boolean(seoEl && seoEl.checked),
+                blocks: Boolean(blocksEl && blocksEl.checked),
+                datasets: Boolean(datasetsEl && datasetsEl.checked)
+            };
+        }
+        const isList = ctxModeOverride === 'list';
+        return { meta: isList, seo: isList, blocks: true, datasets: true };
+    }
+
+    function getActivePageModalEl() {
+        return document.getElementById('content-transfer-modal') || document.getElementById('page-contract-modal');
+    }
+
+    function getTransferEl(unifiedId, legacyId) {
+        return document.getElementById(unifiedId) || document.getElementById(legacyId);
+    }
+
+    function applyGrantDomainDefaults(ctxMode) {
+        const isList = ctxMode === 'list';
+        const defaults = { meta: isList, seo: isList, blocks: true, datasets: true };
+        GRANT_DOMAIN_KEYS.forEach(function(key) {
+            const el = document.getElementById('page-contract-grant-' + key);
+            if (!el) return;
+            el.checked = defaults[key];
+            if (!el._contractBound) {
+                el._contractBound = true;
+                el.addEventListener('change', function() {
+                    syncExportPreview();
+                    refreshDatasetsPreview();
+                    if (typeof window.syncContentTransferPreviews === 'function') window.syncContentTransferPreviews();
+                });
+            }
+        });
+    }
+
+    function buildOutputSchemaSpec(grants) {
+        const schema = {};
+        if (grants.meta) {
+            schema.meta = {
+                title: 'Page Title',
+                slug: 'page-slug-or-docs/install',
+                page_type: 'single|template|redirect',
+                locale: 'zh-CN',
+                template_slug: '<slug from available_templates>',
+                translation_group: '<optional key e.g. "home" or from existing_routes[].translation_group>'
+            };
+        }
+        if (grants.seo) {
+            schema.seo = {
+                description: 'SEO meta description',
+                og_image: '<verified media url>',
+                canonical_url: '<optional canonical url>',
+                aliases: ['/optional-old-slug']
+            };
+        }
+        if (grants.datasets) {
+            schema.datasets = [{
+                schema: { slug: 'example-slug', name: 'Collection Name', fields: [{ key: 'k', label: 'Label', type: 'text' }] },
+                items: [{ title: 'Item Title', k: 'Field value' }]
+            }];
+        }
+        if (grants.blocks) {
+            schema.blocks = ['...'];
+        }
+        return JSON.stringify(schema).replace('"datasets":', '"datasets"?:');
+    }
+
     window.buildPageAiContextPayload = function(options) {
         const opts = options && typeof options === 'object' ? options : {};
         const rawComponents = readJsonScript('theme-components-data', []);
@@ -198,15 +300,28 @@
             });
         }
 
+        const modalCtxAttr = getActivePageModalEl()?.getAttribute('data-context');
+        const isListModal = opts.context ? opts.context === 'list' : modalCtxAttr === 'list';
+        const grants = readGrantDomains(isListModal ? 'list' : 'editor', opts.grantDomains);
+
         const targetCtx = resolveTargetContext(opts.mode, templates);
-        const currentPage = Object.assign({}, targetCtx.currentPage);
+        const editorOwnPageType = readEditorOwnPageType();
+        const resolvedCurrentPageType = editorOwnPageType || (
+            targetCtx.kind === 'template'
+                ? 'template'
+                : ((targetCtx.kind === 'template_bound' || targetCtx.kind === 'standalone') ? 'single' : '')
+        );
+        const currentPage = Object.assign({}, targetCtx.currentPage, {
+            ...(resolvedCurrentPageType ? { page_type: resolvedCurrentPageType } : {}),
+            import_mode: isListModal ? 'create_only' : 'edit_existing',
+            write_policy: isListModal ? 'no_overwrite' : 'replace_blocks_merge_fields'
+        });
         const titleInput = document.getElementById('page-title-input');
         const slugInput = document.getElementById('page-slug-input');
         if (titleInput && titleInput.value.trim()) currentPage.title = titleInput.value.trim();
         if (slugInput && slugInput.value.trim()) currentPage.slug = slugInput.value.trim();
 
-        const includeCheckbox = document.getElementById('page-contract-include-payload');
-        const isListModal = document.getElementById('page-contract-modal')?.getAttribute('data-context') === 'list';
+        const includeCheckbox = getTransferEl('transfer-ai-include-payload', 'page-contract-include-payload');
         const includePayload = typeof opts.includePagePayload === 'boolean'
             ? opts.includePagePayload
             : (includeCheckbox ? includeCheckbox.checked : !isListModal);
@@ -238,17 +353,57 @@
             }
         };
 
+        const availableTemplates = templates.map(function(tp) {
+            return {
+                slug: tp.slug,
+                title: tp.title,
+                has_page_content_slot: Boolean(tp.has_page_content_slot),
+                occupied_slots: Array.isArray(tp.occupied_slots) ? tp.occupied_slots : []
+            };
+        });
+        const existingRoutes = Array.isArray(datasetsData.existingRoutes) ? datasetsData.existingRoutes.slice(0, 60) : [];
+        const supportedLocales = Array.isArray(datasetsData.supportedLocales) && datasetsData.supportedLocales.length > 0
+            ? datasetsData.supportedLocales
+            : ['zh-CN', 'en-US'];
+
         const aiContext = {
+            grant_domains: grants,
+            hard_locked_fields: Array.from(FORBIDDEN_AI_KEYS),
+            supported_locales: supportedLocales,
             current_page: currentPage,
+            available_templates: availableTemplates,
+            existing_routes: existingRoutes,
             site_taxonomy: siteTaxonomy,
             protocol: {
                 api_sources: [
-                    '@api:dataset:collection=<slug>&limit=6',
-                    '@api:feed:types=article,micro&limit=10',
-                    '@api:articles:limit=6&tag=<tag>&folder=<folder>',
+                    '@api:dataset:collection=<slug>&sort=order&limit=6',
+                    '@api:dataset:collection=<slug>&<field>=<val>&sort=latest&pick=<field>',
+                    '@api:feed:types=article,micro&locale=auto&limit=10',
+                    '@api:articles:limit=6&tag=<tag>&folder=<folder>&maturity=<maturity>',
                     '@api:micro:limit=10&progress=<progress>&folder=<folder>&tag=<tag>',
-                    '@api:media:limit=6&folder=<folder>'
+                    '@api:media:limit=6&mime=image/&folder=<folder>',
+                    '@api:backlinks'
                 ],
+                api_protocol_spec: {
+                    pagination: 'limit=1..100 (default 20), page, offset; static build-time params only (visitor URL query ?page=/?tag= is NEVER forwarded).',
+                    scalar_pick: 'Append pick=<field> to project one scalar string (row[pick] ?? row.fields?.[pick] ?? row.metadata?.[pick]) onto ANY prop including nested objects/arrays and title/subtitle; clamps limit=1 and returns "" if missing. Multiple picks on the same base query share one D1 query.',
+                    query_fields: {
+                        dataset: ['collection|schema', 'id', 'slug', 'sort (order|latest|created)', 'any custom field_key (JSON1 exact match incl. true/false/number)'],
+                        articles: ['id', 'slug', 'folder', 'tag', 'maturity|progress', 'locale (auto|all|<code>)'],
+                        micro: ['id', 'slug', 'progress|maturity', 'folder', 'tag', 'locale (auto|all|<code>)'],
+                        media: ['id', 'mime|type (prefix e.g. image/)', 'folder'],
+                        feed: ['types (article,micro,dataset:<schema>)', 'dataset', 'folder', 'tag', 'locale (auto|all|<code>)'],
+                        backlinks: ['id', 'slug', 'locale (auto|all|<code>)', 'limit', 'page', 'offset', 'pick']
+                    },
+                    returned_fields: {
+                        articles: 'id, slug, title, summary, cover_image_url, folder, maturity, tags, url, content_raw (list queries do NOT pre-render content_html)',
+                        micro: 'id, slug, title, content_raw, content_html, progress, folder, tags (no standalone url)',
+                        dataset: 'id, slug, title, summary, sort_order + metadata & custom fields auto-flattened to top level',
+                        media: 'id, file_name, title, summary, mime_type, public_url, url, image_url, folder',
+                        feed: 'kind, type_label, date, title, summary, content_raw, content_html (micro only), url, badge, folder, progress, tags',
+                        backlinks: 'id, title, slug, url, type (article), maturity, locale (published public articles only; [] on non-article pages without id/slug)'
+                    }
+                },
                 virtual_blocks: virtualBlocks,
                 field_map_format: { '<data_slot_key>': '<schema_field_key>' },
                 data_slots_note: 'For components declaring non-empty `data_slots`, array props (e.g. `items`) support BOTH static item arrays matching `item_schema`/`data_slots` keys verbatim AND `@api:dataset:collection=<slug>&limit=6` binding strings.'
@@ -287,6 +442,7 @@
                     title: s.title || s.slug,
                     source: s.is_custom ? 'site' : 'theme',
                     item_count: Number(s.item_count || 0),
+                    ...(s.api_only ? { api_only: true } : {}),
                     fields: Array.isArray(s.fields) ? s.fields : [],
                     ...(s.sample_item ? { sample_item: s.sample_item } : {})
                 };
@@ -305,15 +461,33 @@
     window.buildPageAiContextMarkdown = function(options) {
         const ctxPayload = window.buildPageAiContextPayload(options);
         const cp = ctxPayload.current_page || { mode: 'unspecified' };
+        const grants = ctxPayload.grant_domains || { meta: false, seo: false, blocks: true, datasets: true };
+        const enabledDomains = GRANT_DOMAIN_KEYS.filter(function(k) { return grants[k]; });
+        const outputSchema = buildOutputSchemaSpec(grants);
         const rules = [
-            'Output a single valid JSON object: `{ "datasets"?: [{ "schema": { "slug": "example-slug", "name": "Collection Name", "fields": [{ "key": "k", "label": "Label", "type": "text" }] }, "items": [{ "title": "Item Title", "k": "Field value" }] }], "blocks": [...] }` (omit `"datasets"` when no new datasets are needed).',
+            'Output a single valid JSON object permitting grant_domains [' + (enabledDomains.join(', ') || 'none') + ']: `' + outputSchema + '` (omit ungranted domains; any ungranted key is stripped automatically on import).',
+            'Hard-locked forbidden fields: NEVER emit `status` (newly created pages are always forced to `draft`), `access_permission`, `access_password`, `visibility`, `site_id`, or `robots`.',
+            'Entry write semantics (`current_page.import_mode` = `' + (cp.import_mode || 'edit_existing') + '`, `write_policy` = `' + (cp.write_policy || 'replace_blocks_merge_fields') + '`): ' +
+                (cp.import_mode === 'create_only'
+                    ? 'Pages List `Create Page from JSON` (`PAGE_CREATE_FROM_JSON`) is STRICTLY `create_only` / `no_overwrite`: it ALWAYS creates a brand-new `draft` page and rejects same-locale `meta.slug` collisions against `existing_routes` with HTTP 409 (never overwrites existing pages). (By contrast, Page Editor import uses `edit_existing` / `replace_blocks_merge_fields`.)'
+                    : 'Page Editor import is `edit_existing` / `replace_blocks_merge_fields`: when `blocks` is granted, imported `blocks[]` COMPLETELY REPLACES all normal editor canvas blocks (not additive append; only an omitted `@slot:page_content` is automatically preserved/appended when editing a `page_type === "template"` page); when `meta`/`seo` are granted, only explicitly present non-forbidden keys merge onto editor form inputs and changes stay unsaved until you click Save. (Note: Pages List `Create Page from JSON` is strictly `create_only` / `no_overwrite` and rejects `existing_routes` collisions with 409.)'),
+            '`@slot:page_content` validity precondition: `@slot:page_content` is ONLY valid when `meta.page_type === "template"`. Whenever you output a reusable master template shell containing `@slot:page_content`, you MUST explicitly include `"meta": { "page_type": "template", ... }` alongside `blocks`; otherwise the importer treats omitted/default payloads as `single` pages and automatically strips `@slot:page_content`.',
+            'Datasets conflict policy (`datasets[]`): Existing `schema.slug` definitions are reused with non-destructive field appends only; existing `collection_slug` collections are reused without clearing metadata or rows; item rows import with `on_conflict: "skip"` (up to 15/batch), skipping conflicting item slugs instead of overwriting or failing.',
+            'Templates & internal links: Pick `meta.template_slug` ONLY from `available_templates[].slug` (prefer `has_page_content_slot: true`), choose a new `meta.slug` not colliding with `existing_routes`, and point internal links strictly to verified paths in `existing_routes[].path`.',
+            'Translations: To associate multi-locale versions, set the same flat lowercase `[a-z0-9_-]` key (max 64 chars) on `meta.translation_group` across siblings (e.g. `"home"`, `"about"`, `"layout-site"`, or reuse `existing_routes[].translation_group` / `available_templates[].translation_group`) with no import order requirement; omit `meta.translation_group` for standalone pages. Same-site `(translation_group, locale)` must be unique (HTTP 409) and all pages in one group must share the same `page_type`.',
+            'Root homepage slug convention: Always use `"slug": "/"` for a site\'s root homepage (avoid placeholder slugs like `"home"` or `"index"`).',
             'Block shape: `{ "id": "<id>", "component": "<slug>", "target_slot": "<slot>", "props": {...}, "field_map"?: {...} }` (`field_map` is top-level on the block, never inside `props`).',
-            'Dynamic vs. Static boundary: Use static `items` arrays in `props` for 3-4 one-off showcase items (e.g. highlights, FAQs). For reusable structured data (reading lists, projects, gear, builds), reuse existing `dataset_collections`/`schemas` first; if none fit, emit `datasets[]` alongside `blocks` and bind `"items": "@api:dataset:collection=<slug>&limit=6"` with `field_map`.',
+            'Dynamic vs. Static boundary: Use static `items` arrays in `props` for 3-4 one-off showcase items (e.g. highlights, FAQs). For reusable structured data (reading lists, projects, gear, builds), reuse existing `dataset_collections`/`schemas` first; if none fit and `datasets` grant is enabled, emit `datasets[]` alongside `blocks` and bind `"items": "@api:dataset:collection=<slug>&limit=6"` with `field_map`.',
             'Taxonomy filter redline: When passing `folder=`, `tag=`, or `progress=` to `@api:article:`, `@api:micro:`, or `@api:feed:`, you MUST ONLY pick values present in `site_taxonomy`. If no matching value exists, omit the filter parameter to fetch all items—NEVER fabricate non-existent filter values.',
             'No ghost dataset references: Every `<slug>` referenced via `@api:dataset:collection=<slug>` MUST already exist in `dataset_collections`/`schemas` OR be defined inside `datasets[]` of the same JSON payload.',
-            '`field_map` ONLY applies to dynamic datasets (`@api:dataset:collection=<slug>&limit=6` or `fetch_datasets`); STRICTLY FORBIDDEN when `items` is a static array (static item keys MUST strictly align with component `item_schema` / `data_slots` keys verbatim or render blank).',
+            'No `api_only` dataset references: Schemas/collections marked `api_only: true` are excluded from public `@api:dataset:` and `@api:feed:` SSR queries and silently return `[]`—never bind them onto public pages.',
+            'Locale & feed scope redline: `@api:article:`, `@api:micro:`, and `@api:feed:` default `locale` to `auto` (current page locale only)—pass `locale=all` explicitly when cross-locale aggregation is intended; inside `@api:feed:`, mixed `dataset:<schema>` sources only honor `folder=` (not `tag=` or `locale=`).',
+            'Static pagination & query boundary: `@api:*` supports `limit` (`1..100`, default `20`), `page`, and `offset` strictly as build-time block config; visitor URL queries (such as `?page=2` or `?tag=tech`) are NEVER forwarded to `@api:*`, so never emit SSR `?page=` pagination links.',
+            'Dataset filter, sort & scalar pick: `@api:dataset:` supports `sort=order|latest|created`, `id`/`slug`, and exact JSON1 field filters (incl. `true`/`false` and numbers). Any `@api:<kind>:` string may pass `pick=<field>` (e.g. `@api:media:folder=hero&pick=url`) on ANY prop (including nested objects/arrays and title/subtitle) to extract one scalar string with `""` fallback.',
+            '`field_map` ONLY applies to dynamic datasets (`@api:dataset:collection=<slug>&limit=6`); STRICTLY FORBIDDEN when `items` is a static array (static item keys MUST strictly align with component `item_schema` / `data_slots` keys verbatim or render blank).',
             'In `dataset_schema_spec`, `title` (plus optional `slug`/`summary`) is a built-in top-level column on each `items[]` row—only declare extra custom fields in `schema.fields` and never duplicate `title`.',
-            'Do NOT pick image-dependent split/gallery blocks with empty `image_url` unless real image URLs are provided; prefer `univers-markdown` for long prose, reviews, or narrative sections.',
+            'Do NOT pick image-dependent split/gallery blocks with empty `image_url` unless real image URLs are provided; prefer `univers-text-block` for lightweight in-page text, prose, or narrative sections.',
+            'Content modeling guidance (Articles vs. Pages): Organize deep, long-form editorial writing, tutorials, or documentation articles using the `article` type (which provides Markdown compilation, versioning, RSS feeds, and taxonomy) rather than building long-form articles as `single` pages.',
             'Media selection redline: `recent_media` provides up to 8 recent site library images (`{ url, filename, alt }`). Only reuse a `url` when `filename`/`alt` genuinely matches the block topic; otherwise omit it or use `@api:media:limit=6&folder=<folder>`—never guess URLs or reuse mismatched images.',
             '`block.id` renders as `data-block-id` rather than native HTML `id`; NEVER generate `#<block-id>` anchor jump links.',
             'Keep `main` concise at 3-6 core blocks (hero intro -> core content/data -> closing section); never pad pages with unused components or place wide banner blocks into narrow `sidebar`.',
@@ -331,7 +505,7 @@
             );
         } else if (cp.mode === 'template') {
             rules.unshift(
-                'CRITICAL (Template Page Itself): Output a reusable master template shell (including chrome slots such as `header`/`footer`), and `main` MUST include `{ "component": "@slot:page_content", "target_slot": "main", "props": {} }`.'
+                'CRITICAL (Template Page Itself): Output a reusable master template shell (including chrome slots such as `header`/`footer`), MUST explicitly set `"meta": { "page_type": "template", ... }` whenever `meta` is emitted (without it `@slot:page_content` gets stripped as `single`), and `main` MUST include `{ "id": "@slot:page_content", "component": "@slot:page_content", "target_slot": "main", "props": {} }`.'
             );
         } else {
             rules.unshift(
@@ -345,9 +519,9 @@
     };
 
     function syncExportPreview() {
-        const previewEl = document.getElementById('page-contract-export-preview');
-        const hintEl = document.getElementById('page-contract-mode-hint');
-        const modeSelect = document.getElementById('page-contract-target-mode');
+        const previewEl = getTransferEl('transfer-ai-preview', 'page-contract-export-preview');
+        const hintEl = getTransferEl('transfer-ai-mode-hint', 'page-contract-mode-hint');
+        const modeSelect = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
         if (!previewEl) return;
         const selectedMode = modeSelect ? modeSelect.value : undefined;
         previewEl.value = window.buildPageAiContextMarkdown({ mode: selectedMode });
@@ -361,7 +535,7 @@
     }
 
     function populateTargetModeSelect(ctxMode) {
-        const selectEl = document.getElementById('page-contract-target-mode');
+        const selectEl = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
         if (!selectEl) return;
         const templates = readTemplatesList();
         const initialValue = ctxMode === 'editor' ? detectInitialMode(templates) : 'unspecified';
@@ -508,13 +682,13 @@
     }
 
     function refreshDatasetsPreview() {
-        const box = document.getElementById('page-contract-datasets-box');
-        const summaryEl = document.getElementById('page-contract-datasets-summary');
-        const listEl = document.getElementById('page-contract-datasets-list');
-        const chkEl = document.getElementById('page-contract-import-datasets');
-        const ghostBox = document.getElementById('page-contract-ghost-datasets-warning');
-        const ghostText = document.getElementById('page-contract-ghost-datasets-text');
-        const textArea = document.getElementById('page-contract-import-textarea');
+        const box = getTransferEl('transfer-datasets-box', 'page-contract-datasets-box');
+        const summaryEl = getTransferEl('transfer-datasets-summary', 'page-contract-datasets-summary');
+        const listEl = getTransferEl('transfer-datasets-list', 'page-contract-datasets-list');
+        const chkEl = getTransferEl('transfer-import-datasets', 'page-contract-import-datasets');
+        const ghostBox = getTransferEl('transfer-ghost-datasets-warning', 'page-contract-ghost-datasets-warning');
+        const ghostText = getTransferEl('transfer-ghost-datasets-text', 'page-contract-ghost-datasets-text');
+        const textArea = getTransferEl('transfer-import-textarea', 'page-contract-import-textarea');
         if (!box && !ghostBox) return;
 
         const datasetsData = readJsonScript('page-datasets-data', {});
@@ -603,7 +777,9 @@
                     '</span>';
             }).join('');
         }
-        if (chkEl) chkEl.checked = true;
+        const modalCtx = getActivePageModalEl()?.getAttribute('data-context') || 'editor';
+        const grants = readGrantDomains(modalCtx);
+        if (chkEl) chkEl.checked = Boolean(grants.datasets);
         box.classList.remove('hidden');
     }
     window.previewPageContractDatasets = refreshDatasetsPreview;
@@ -778,10 +954,16 @@
     }
 
     window.openPageContractModal = function(ctxOverride, initialTab) {
+        if (document.getElementById('content-transfer-modal') && typeof window.openContentTransferModal === 'function') {
+            const mappedTab = initialTab === 'export' ? 'ai' : (initialTab || 'ai');
+            window.openContentTransferModal('page', ctxOverride, mappedTab);
+            return;
+        }
         const modal = document.getElementById('page-contract-modal');
         if (!modal) return;
         const ctxMode = ctxOverride || modal.getAttribute('data-context') || (document.getElementById('page-edit-form') ? 'editor' : 'list');
         modal.setAttribute('data-context', ctxMode);
+        applyGrantDomainDefaults(ctxMode);
 
         const includeEl = document.getElementById('page-contract-include-payload');
         if (includeEl) {
@@ -819,14 +1001,18 @@
     };
 
     window.closePageContractModal = function() {
+        if (document.getElementById('content-transfer-modal') && typeof window.closeContentTransferModal === 'function') {
+            window.closeContentTransferModal();
+            return;
+        }
         const modal = document.getElementById('page-contract-modal');
         if (modal) modal.classList.add('hidden');
     };
 
     function getOccupiedSlotsForImport(templates, parsedObj) {
-        const modal = document.getElementById('page-contract-modal');
+        const modal = getActivePageModalEl();
         const ctxMode = modal?.getAttribute('data-context') || 'editor';
-        const modeSelect = document.getElementById('page-contract-target-mode');
+        const modeSelect = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
         const selectedMode = modeSelect ? modeSelect.value : '';
 
         if (selectedMode.startsWith('tpl:')) {
@@ -850,12 +1036,119 @@
         return [];
     }
 
-    window.submitPageContractImport = async function() {
-        const modal = document.getElementById('page-contract-modal');
-        const textArea = document.getElementById('page-contract-import-textarea');
-        const filterChk = document.getElementById('page-contract-filter-chrome');
-        const datasetsChk = document.getElementById('page-contract-import-datasets');
-        const feedback = document.getElementById('page-contract-import-feedback');
+    function stripForbiddenAiFields(obj) {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+        const clean = {};
+        Object.keys(obj).forEach(function(k) {
+            if (!FORBIDDEN_AI_KEYS.has(k)) clean[k] = obj[k];
+        });
+        return clean;
+    }
+
+    function applyGrantedEditorFields(parsed, grants, templates, writeMode) {
+        let appliedCount = 0;
+        const isAppend = writeMode === 'append';
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 0;
+
+        if (grants.meta) {
+            const rawMeta = Object.assign(
+                {},
+                stripForbiddenAiFields(parsed),
+                stripForbiddenAiFields(parsed.metadata),
+                stripForbiddenAiFields(parsed.meta)
+            );
+            const titleIn = document.getElementById('page-title-input');
+            const slugIn = document.getElementById('page-slug-input');
+            if (rawMeta.title && titleIn && (!isAppend || !titleIn.value.trim())) {
+                titleIn.value = String(rawMeta.title);
+                titleIn.dispatchEvent(new Event('input', { bubbles: true }));
+                appliedCount++;
+            }
+            if (rawMeta.slug && slugIn && (!isAppend || !slugIn.value.trim())) {
+                slugIn.value = String(rawMeta.slug);
+                slugIn.dispatchEvent(new Event('input', { bubbles: true }));
+                appliedCount++;
+            }
+            if (!isAppend && rawMeta.page_type && ['single', 'template', 'redirect'].includes(String(rawMeta.page_type)) && typeof window.selectPageTypeOption === 'function') {
+                window.selectPageTypeOption(String(rawMeta.page_type));
+                appliedCount++;
+            }
+            if (!isAppend && rawMeta.locale && typeof window.selectPageLocaleOption === 'function') {
+                const locVal = String(rawMeta.locale);
+                const locItem = typeof CSS !== 'undefined' && CSS.escape
+                    ? document.querySelector('#dropdown-menu-locale [data-value="' + CSS.escape(locVal) + '"]')
+                    : null;
+                if (locItem) {
+                    window.selectPageLocaleOption(locVal, locItem.getAttribute('data-label') || locVal);
+                    appliedCount++;
+                }
+            }
+            const rawTg = rawMeta.translation_group !== undefined
+                ? rawMeta.translation_group
+                : (rawMeta.translationGroup !== undefined ? rawMeta.translationGroup : rawMeta.translation_group_id);
+            if (!isAppend && rawTg !== undefined && rawTg !== null) {
+                const cleanTg = String(rawTg).trim().toLowerCase();
+                if (!cleanTg && typeof window.unlinkPageTransGroup === 'function') {
+                    window.unlinkPageTransGroup();
+                    appliedCount++;
+                } else if (/^[a-z0-9_-]{1,64}$/.test(cleanTg) && typeof window.selectPageTransGroupOption === 'function') {
+                    window.selectPageTransGroupOption(cleanTg, cleanTg);
+                    appliedCount++;
+                }
+            }
+            const tplRef = rawMeta.template_slug || rawMeta.templateSlug || rawMeta.template_page_id || rawMeta.template_id;
+            if (!isAppend && tplRef && typeof window.selectTemplatePageOption === 'function') {
+                const tpl = (templates || []).find(function(tp) { return tp.slug === tplRef || tp.id === tplRef; });
+                if (tpl) {
+                    window.selectTemplatePageOption(tpl.id, tpl.title);
+                    appliedCount++;
+                }
+            }
+        }
+
+        if (grants.seo) {
+            const rawSeo = Object.assign(
+                {},
+                stripForbiddenAiFields(parsed.metadata),
+                stripForbiddenAiFields(parsed.seo)
+            );
+            const desc = rawSeo.description ?? rawSeo.summary ?? (parsed.summary !== undefined ? parsed.summary : undefined);
+            const summaryIn = document.getElementById('page-summary-input');
+            if (desc !== undefined && summaryIn && (!isAppend || !summaryIn.value.trim())) {
+                summaryIn.value = String(desc || '');
+                appliedCount++;
+            }
+            const canonicalIn = document.querySelector('input[name="meta_canonical_url"]');
+            if (rawSeo.canonical_url !== undefined && canonicalIn && (!isAppend || !canonicalIn.value.trim())) {
+                canonicalIn.value = String(rawSeo.canonical_url || '');
+                appliedCount++;
+            }
+            const ogIn = document.getElementById('page-og-image-input');
+            const ogPreview = document.getElementById('page-og-image-preview');
+            if (rawSeo.og_image !== undefined && ogIn && (!isAppend || !ogIn.value.trim())) {
+                ogIn.value = String(rawSeo.og_image || '');
+                if (ogPreview) {
+                    ogPreview.src = ogIn.value;
+                    ogPreview.classList.toggle('hidden', !ogIn.value);
+                }
+                appliedCount++;
+            }
+            const aliasesIn = document.querySelector('textarea[name="meta_aliases"]');
+            if (Array.isArray(rawSeo.aliases) && aliasesIn && (!isAppend || !aliasesIn.value.trim())) {
+                aliasesIn.value = rawSeo.aliases.join('\n');
+                appliedCount++;
+            }
+        }
+
+        return appliedCount;
+    }
+
+    window.submitPageContractImport = async function(writeModeOverride) {
+        const modal = getActivePageModalEl();
+        const textArea = getTransferEl('transfer-import-textarea', 'page-contract-import-textarea');
+        const filterChk = getTransferEl('transfer-page-filter-chrome', 'page-contract-filter-chrome');
+        const datasetsChk = getTransferEl('transfer-import-datasets', 'page-contract-import-datasets');
+        const feedback = getTransferEl('transfer-import-feedback', 'page-contract-import-feedback');
         const rawText = (textArea && textArea.value || '').trim();
         if (feedback) feedback.textContent = '';
         if (!rawText) {
@@ -873,8 +1166,10 @@
         const bundle = parsePageContractImportInput(parsed);
         const templates = readTemplatesList();
         const shouldFilter = Boolean(!filterChk || filterChk.checked);
-        const shouldImportDatasets = Boolean(bundle.datasets.length > 0 && (!datasetsChk || datasetsChk.checked));
         const ctxMode = modal?.getAttribute('data-context') || 'editor';
+        const writeMode = writeModeOverride || (typeof window.getContentTransferWriteMode === 'function' ? window.getContentTransferWriteMode() : 'overwrite');
+        const grants = readGrantDomains(ctxMode);
+        const shouldImportDatasets = Boolean(grants.datasets && bundle.datasets.length > 0 && (!datasetsChk || datasetsChk.checked));
 
         const applyFilterIfNeeded = function(blocks, objMeta) {
             if (!shouldFilter) return { blocks: blocks, removedCount: 0 };
@@ -884,10 +1179,28 @@
         };
 
         if (ctxMode === 'editor') {
-            if (!Array.isArray(bundle.blocks)) {
+            let incomingBlocks = bundle.blocks;
+            let metaObjForEditor = parsed;
+            if (!Array.isArray(incomingBlocks) && Array.isArray(bundle.pageItems) && bundle.pageItems.length > 0) {
+                incomingBlocks = bundle.pageItems.reduce(function(acc, item) {
+                    const itemBlocks = Array.isArray(item?.page_payload)
+                        ? item.page_payload
+                        : (Array.isArray(item?.blocks) ? item.blocks : (Array.isArray(item?.metadata?.blocks) ? item.metadata.blocks : []));
+                    return acc.concat(itemBlocks);
+                }, []);
+                metaObjForEditor = bundle.pageItems[0];
+            }
+            const hasBlocksPayload = grants.blocks && Array.isArray(incomingBlocks);
+            const hasMetaOrSeo = Boolean((grants.meta || grants.seo) && metaObjForEditor && typeof metaObjForEditor === 'object' && !Array.isArray(metaObjForEditor));
+            if (grants.blocks && !Array.isArray(incomingBlocks) && !hasMetaOrSeo && !shouldImportDatasets) {
                 if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('pages.import_invalid_blocks')) + '</span>';
                 return;
             }
+            if (!hasBlocksPayload && !hasMetaOrSeo && !shouldImportDatasets) {
+                if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('pages.import_grant_domain_empty_error')) + '</span>';
+                return;
+            }
+
             let dsStats = null;
             if (shouldImportDatasets) {
                 try {
@@ -897,10 +1210,57 @@
                     return;
                 }
             }
-            const res = applyFilterIfNeeded(bundle.blocks, parsed);
-            if (typeof window.__walnutSetPageEditorBlocks === 'function') {
-                window.__walnutSetPageEditorBlocks(res.blocks);
+
+            const appliedFieldsCount = hasMetaOrSeo ? applyGrantedEditorFields(metaObjForEditor, grants, templates, writeMode) : 0;
+            const isSlotBlock = function(b) {
+                return b && typeof b === 'object' && (b.component === '@slot:page_content' || b.component === 'slot:page_content' || b.id === '@slot:page_content');
+            };
+            // Fall back to the edited page's own page_type (instead of assuming 'single') when meta grant is left unchecked.
+            const effectivePageType = readEditorOwnPageType() || 'single';
+            const existingCanvasBlocks = readCurrentBlocks();
+            let res = { blocks: [], removedCount: 0 };
+            if (hasBlocksPayload) {
+                res = applyFilterIfNeeded(incomingBlocks, metaObjForEditor);
+                if (effectivePageType === 'template') {
+                    if (writeMode === 'overwrite' && !res.blocks.some(isSlotBlock)) {
+                        const preservedSlot = existingCanvasBlocks.find(isSlotBlock) || {
+                            id: '@slot:page_content',
+                            component: '@slot:page_content',
+                            target_slot: 'main'
+                        };
+                        res.blocks = res.blocks.concat([preservedSlot]);
+                    }
+                } else {
+                    res.blocks = res.blocks.filter(function(b) { return !isSlotBlock(b); });
+                }
+
+                let finalBlocks = res.blocks;
+                if (writeMode === 'append') {
+                    const existingIds = new Set(existingCanvasBlocks.map(function(b) { return b && b.id; }).filter(Boolean));
+                    const hasSlotAlready = existingCanvasBlocks.some(isSlotBlock);
+                    const appended = res.blocks.filter(function(b) {
+                        return !(hasSlotAlready && isSlotBlock(b));
+                    }).map(function(b, idx) {
+                        if (!b || typeof b !== 'object') return b;
+                        let bid = b.id || ('blk_' + Date.now().toString(36) + '_' + idx);
+                        if (existingIds.has(bid)) {
+                            bid = bid + '_' + Date.now().toString(36) + '_' + idx;
+                        }
+                        existingIds.add(bid);
+                        return Object.assign({}, b, { id: bid });
+                    });
+                    finalBlocks = existingCanvasBlocks.concat(appended);
+                }
+
+                if (typeof window.__walnutSetPageEditorBlocks === 'function') {
+                    window.__walnutSetPageEditorBlocks(finalBlocks);
+                }
             }
+            if (!hasBlocksPayload && appliedFieldsCount === 0 && !dsStats) {
+                if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('pages.import_grant_domain_empty_error')) + '</span>';
+                return;
+            }
+
             window.closePageContractModal();
             if (window.showToast) {
                 const msg = dsStats
@@ -910,53 +1270,129 @@
                         items: dsStats.importedItems,
                         blocks: res.blocks.length
                     })
-                    : (res.removedCount > 0
-                        ? t('pages.import_applied_filtered', { count: res.blocks.length, removed: res.removedCount })
-                        : t('pages.import_applied', { count: res.blocks.length }));
+                    : (hasBlocksPayload
+                        ? (writeMode === 'append'
+                            ? t('content_transfer.append_success')
+                            : (res.removedCount > 0
+                                ? t('pages.import_applied_filtered', { count: res.blocks.length, removed: res.removedCount })
+                                : t('pages.import_applied', { count: res.blocks.length })))
+                        : t('common.success'));
                 window.showToast(msg, 'success');
             }
             return;
         }
 
-        const titleIn = document.getElementById('page-contract-import-title')?.value?.trim() || '';
-        const slugIn = document.getElementById('page-contract-import-slug')?.value?.trim() || '';
-        const modeVal = document.getElementById('page-contract-target-mode')?.value || 'unspecified';
+        const titleIn = getTransferEl('transfer-import-title', 'page-contract-import-title')?.value?.trim() || '';
+        const slugIn = getTransferEl('transfer-import-slug', 'page-contract-import-slug')?.value?.trim() || '';
+        const modeVal = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode')?.value || 'unspecified';
         const tplIdFromSelect = modeVal.startsWith('tpl:') ? modeVal.slice(4) : '';
-        let itemsToImport = [];
+        const isWholePagePayload = Array.isArray(bundle.blocks) || (!Array.isArray(bundle.pageItems) && parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed.meta || parsed.seo));
 
-        if (Array.isArray(bundle.blocks)) {
-            const res = applyFilterIfNeeded(bundle.blocks, parsed);
-            const objMeta = (!Array.isArray(parsed) && parsed && typeof parsed === 'object') ? parsed : {};
-            const s = String(objMeta.slug || slugIn || ('page-' + Date.now().toString(36))).trim();
-            const tl = String(objMeta.title || titleIn || s).trim();
-            const mergedMeta = Object.assign({}, objMeta.metadata || {}, {
-                page_type: objMeta.page_type || objMeta.metadata?.page_type || (modeVal === 'template' ? 'template' : 'single'),
-                ...(tplIdFromSelect && !objMeta.metadata?.template_id ? { template_id: tplIdFromSelect, template_page_id: tplIdFromSelect } : {}),
-                blocks: res.blocks
-            });
-            itemsToImport = [{
-                title: tl,
-                slug: s,
-                page_type: mergedMeta.page_type,
-                content_raw: JSON.stringify(res.blocks),
-                metadata: mergedMeta
-            }];
-        } else if (Array.isArray(bundle.pageItems) && bundle.pageItems.length > 0) {
+        if (isWholePagePayload) {
+            const obj = (!Array.isArray(parsed) && parsed && typeof parsed === 'object') ? parsed : {};
+            const filteredBlocksRes = (grants.blocks && Array.isArray(bundle.blocks))
+                ? applyFilterIfNeeded(bundle.blocks, obj)
+                : { blocks: [], removedCount: 0 };
+
+            const cleanMeta = grants.meta
+                ? Object.assign(
+                    {},
+                    stripForbiddenAiFields(obj.metadata),
+                    stripForbiddenAiFields(obj.meta),
+                    {
+                        ...(titleIn ? { title: titleIn } : (obj.title && !obj.meta?.title ? { title: obj.title } : {})),
+                        ...(slugIn ? { slug: slugIn } : (obj.slug && !obj.meta?.slug ? { slug: obj.slug } : {})),
+                        ...((!obj.meta?.page_type && !obj.page_type && !obj.metadata?.page_type && modeVal === 'template') ? { page_type: 'template' } : {}),
+                        ...(tplIdFromSelect && !obj.meta?.template_slug && !obj.meta?.template_page_id && !obj.metadata?.template_id ? { template_page_id: tplIdFromSelect, template_id: tplIdFromSelect } : {})
+                    }
+                )
+                : {
+                    ...(titleIn ? { title: titleIn } : {}),
+                    ...(slugIn ? { slug: slugIn } : {})
+                };
+
+            const cleanSeo = grants.seo
+                ? Object.assign(
+                    {},
+                    stripForbiddenAiFields(obj.seo),
+                    (!obj.seo?.description && obj.summary ? { description: obj.summary } : {})
+                )
+                : undefined;
+
+            const grantedList = GRANT_DOMAIN_KEYS.filter(function(k) { return grants[k]; });
+            let dsStats = null;
+            if (shouldImportDatasets) {
+                try {
+                    dsStats = await importBundledDatasets(bundle.datasets);
+                } catch (err) {
+                    if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(err?.message || t('common.error')) + '</span>';
+                    return;
+                }
+            }
+
+            try {
+                const res = await fetch('/admin/pages/api/create-from-json', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        grantedDomains: grantedList.length > 0 ? grantedList : (titleIn || slugIn ? ['meta'] : []),
+                        payload: {
+                            ...(Object.keys(cleanMeta).length ? { meta: cleanMeta } : {}),
+                            ...(cleanSeo && Object.keys(cleanSeo).length ? { seo: cleanSeo } : {}),
+                            ...(grants.blocks ? { blocks: filteredBlocksRes.blocks } : {})
+                        }
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                    if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(data.error || t('common.error')) + '</span>';
+                    return;
+                }
+                window.closePageContractModal();
+                if (window.showToast) {
+                    const msg = dsStats
+                        ? t('pages.import_joint_list_success', {
+                            created: dsStats.created,
+                            reused: dsStats.reused,
+                            items: dsStats.importedItems,
+                            pages: 1
+                        })
+                        : t('pages.import_create_from_json_success', { title: data.title || '' });
+                    window.showToast(msg, 'success');
+                }
+                const nextUrl = data.editUrl || (data.pageId ? '/admin/pages/edit/' + data.pageId : '');
+                setTimeout(function() {
+                    if (nextUrl) window.location.href = nextUrl;
+                    else window.location.reload();
+                }, 350);
+                return;
+            } catch {
+                if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('common.network_error')) + '</span>';
+                return;
+            }
+        }
+
+        let itemsToImport = [];
+        if (Array.isArray(bundle.pageItems) && bundle.pageItems.length > 0) {
             itemsToImport = bundle.pageItems.map(function(it, idx) {
-                const blks = Array.isArray(it?.page_payload)
-                    ? it.page_payload
-                    : (Array.isArray(it?.blocks) ? it.blocks : (Array.isArray(it?.metadata?.blocks) ? it.metadata.blocks : []));
+                const blks = grants.blocks
+                    ? (Array.isArray(it?.page_payload)
+                        ? it.page_payload
+                        : (Array.isArray(it?.blocks) ? it.blocks : (Array.isArray(it?.metadata?.blocks) ? it.metadata.blocks : [])))
+                    : [];
                 const res = applyFilterIfNeeded(blks, it);
-                const s = String(it?.slug || (idx === 0 ? slugIn : '') || ('page-' + Date.now().toString(36) + '-' + idx)).trim();
-                const tl = String(it?.title || (idx === 0 ? titleIn : '') || s).trim();
-                const mergedMeta = Object.assign({}, it?.metadata || {}, {
-                    page_type: it?.page_type || it?.metadata?.page_type || (modeVal === 'template' ? 'template' : 'single'),
-                    ...(tplIdFromSelect && !it?.metadata?.template_id ? { template_id: tplIdFromSelect, template_page_id: tplIdFromSelect } : {}),
+                const cleanItMeta = grants.meta ? stripForbiddenAiFields(it?.metadata) : {};
+                const s = String((grants.meta && it?.slug) || (idx === 0 ? slugIn : '') || ('page-' + Date.now().toString(36) + '-' + idx)).trim();
+                const tl = String((grants.meta && it?.title) || (idx === 0 ? titleIn : '') || s).trim();
+                const mergedMeta = Object.assign({}, cleanItMeta, {
+                    page_type: (grants.meta && (it?.page_type || it?.metadata?.page_type)) || (modeVal === 'template' ? 'template' : 'single'),
+                    ...(tplIdFromSelect && !cleanItMeta.template_id ? { template_id: tplIdFromSelect, template_page_id: tplIdFromSelect } : {}),
                     blocks: res.blocks
                 });
-                const cleanItem = Object.assign({}, it, {
+                const cleanItem = Object.assign({}, stripForbiddenAiFields(it), {
                     title: tl,
                     slug: s,
+                    status: 'draft',
                     content_raw: JSON.stringify(res.blocks),
                     metadata: mergedMeta
                 });
@@ -1005,6 +1441,68 @@
             setTimeout(function() { window.location.reload(); }, 400);
         } catch {
             if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('common.network_error')) + '</span>';
+        }
+    };
+
+    function buildEditorPageExportObj() {
+        const titleInput = document.getElementById('page-title-input');
+        const slugInput = document.getElementById('page-slug-input');
+        const localeInput = document.getElementById('form-locale-input');
+        const pageTypeInput = document.getElementById('form-page-type');
+        const summaryInput = document.getElementById('page-summary-input');
+        const ogInput = document.getElementById('page-og-image-input');
+        const slugName = ((slugInput && slugInput.value) || 'page').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'page';
+        return {
+            filename: slugName + '-page.json',
+            data: {
+                meta: {
+                    title: titleInput ? titleInput.value.trim() : '',
+                    slug: slugInput ? slugInput.value.trim() : '',
+                    page_type: pageTypeInput ? pageTypeInput.value.trim() : 'single',
+                    locale: localeInput ? localeInput.value.trim() : 'zh-CN'
+                },
+                seo: {
+                    ...(summaryInput && summaryInput.value.trim() ? { description: summaryInput.value.trim() } : {}),
+                    ...(ogInput && ogInput.value.trim() ? { og_image: ogInput.value.trim() } : {})
+                },
+                blocks: readCurrentBlocks()
+            }
+        };
+    }
+
+    window.__WALNUT_TRANSFER_ADAPTERS__ = window.__WALNUT_TRANSFER_ADAPTERS__ || {};
+    window.__WALNUT_TRANSFER_ADAPTERS__.page = {
+        onOpen: function(ctxMode) {
+            applyGrantDomainDefaults(ctxMode);
+            populateTargetModeSelect(ctxMode);
+            const textArea = document.getElementById('transfer-import-textarea');
+            if (textArea && !textArea._pageDatasetsBound) {
+                textArea._pageDatasetsBound = true;
+                textArea.addEventListener('input', refreshDatasetsPreview);
+            }
+            refreshDatasetsPreview();
+        },
+        buildEditorExportPayload: buildEditorPageExportObj,
+        buildAiContext: function(ctxMode) {
+            const modeSelect = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
+            const hintEl = getTransferEl('transfer-ai-mode-hint', 'page-contract-mode-hint');
+            const selectedMode = modeSelect ? modeSelect.value : undefined;
+            if (hintEl) {
+                const templates = readTemplatesList();
+                const resolved = resolveTargetContext(selectedMode, templates);
+                hintEl.textContent = resolved.kind === 'template_bound' && resolved.template
+                    ? (resolved.template.title + ' [' + (resolved.template.occupied_slots.join(', ') || '-') + ']')
+                    : resolved.kind;
+            }
+            const slugInput = document.getElementById('page-slug-input');
+            const slugName = ((slugInput && slugInput.value) || 'page').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'page';
+            return {
+                filename: (ctxMode === 'editor' ? slugName : 'pages-list') + '-ai-context.md',
+                markdown: window.buildPageAiContextMarkdown({ context: ctxMode, mode: selectedMode })
+            };
+        },
+        submitImport: async function(_rawText, _ctxMode, writeMode) {
+            await window.submitPageContractImport(writeMode);
         }
     };
 })();

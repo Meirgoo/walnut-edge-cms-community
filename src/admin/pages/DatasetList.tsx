@@ -1,9 +1,9 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Dataset, DatasetCollection } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, parseJson, formatRelativeOrShortTime, getUserTimezone, extractSchemaFields } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, parseJson, formatRelativeOrShortTime, getUserTimezone, extractSchemaFields, ENGINE_CORE_VERSION } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { escapeHtmlAttr, renderEmptyTableRow, renderTrashBadgeHtml, renderNewSchemaModalHtml } from '../routes/common';
+import { escapeHtmlAttr, renderEmptyTableRow, renderTrashBadgeHtml, renderNewSchemaModalHtml, renderContentTransferModalHtml } from '../routes/common';
 
 export const DatasetListPage = async (props: {
     collections?: DatasetCollection[];
@@ -96,22 +96,32 @@ export const DatasetListPage = async (props: {
         return `<option value="${escapeHtmlAttr(col.id)}" data-schema="${escapeHtmlAttr(col.schema_key)}" data-fields="${safeJson}">${escapeHtmlAttr(col.name)} (${escapeHtmlAttr(col.slug)})</option>`;
     }).join('');
 
+    const safeCollectionOptionsHtml = collectionOptionsHtml || `<option value="">${i18n.no_collections}</option>`;
+    const contentTransferModalHtml = await renderContentTransferModalHtml({
+        module: 'dataset',
+        context: 'list',
+        locale,
+        collectionOptionsHtml: safeCollectionOptionsHtml
+    });
+
     const pageHtml = renderTemplate(listTemplate, {
         trash_badge_html: renderTrashBadgeHtml(props.trashCount),
         total_collections_text: i18n.format(i18n.total_collections_count, { count: collections.length }),
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         dataset_rows_html: rowsHtml,
         schema_options_html: schemaOptionsHtml || `<option value="">${i18n.no_schemas}</option>`,
-        collection_options_html: collectionOptionsHtml || `<option value="">${i18n.no_collections}</option>`,
+        collection_options_html: safeCollectionOptionsHtml,
         schemas_json: safeJsonStringify(schemasData),
-        modal_new_schema: modalNewSchemaHtml
+        modal_new_schema: modalNewSchemaHtml,
+        content_transfer_modal: contentTransferModalHtml,
+        engine_version: ENGINE_CORE_VERSION
     }, i18n);
 
     return (
         <AdminLayout
             title={i18n.title}
             {...props}
-            clientI18nSections={['datasets', 'schemas', 'editor']}
+            clientI18nSections={['datasets', 'schemas', 'editor', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

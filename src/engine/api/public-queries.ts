@@ -10,17 +10,20 @@ import {
     queryPublicMediaAssets,
     findSiteById,
     findSchemasBySite,
-    resolveSiteWithMemoryCache
+    resolveSiteWithMemoryCache,
+    resolveMasterSiteId,
+    resolveSitePublicName
 } from '../core/dal';
 import { createHookContext } from '../kernel';
 import { buildLocalizedRoutePath } from '../core/i18n';
+import { estimateReadingMinutes } from '../core/utils';
 import { DEFAULT_DEV_HOST, buildAbsoluteUrl, resolveEffectiveDomain } from '../core/url';
 import { extractClientIp, isSiteAdminUser, parseJson, escapeXml } from '../core/utils';
 import { queryAggregatedFeed } from '../render/api-protocol';
 
 export const publicQueriesRouter = new Hono<AppHonoEnv>();
 
-function getApiQueryEnv(c: Context<AppHonoEnv>) {
+async function getApiQueryEnv(c: Context<AppHonoEnv>) {
     const db = c.env.DB;
     if (!db) return { err: c.json({ error: 'Database unavailable' }, 500) };
 
@@ -29,7 +32,7 @@ function getApiQueryEnv(c: Context<AppHonoEnv>) {
         return { err: c.json({ error: 'Too Many Requests', message: 'Rate limit exceeded, please try again later.' }, 429) };
     }
 
-    const siteId = c.get('siteId') || c.req.query('site_id') || 'site_default';
+    const siteId = c.get('siteId') || c.req.query('site_id') || await resolveMasterSiteId(db);
     const isAuthorizedUser = isSiteAdminUser(c.get('user'));
 
     return { db, siteId, isAuthorizedUser };
@@ -116,7 +119,7 @@ function buildHeadlessSiteMeta(site: any) {
     const siteMode = (rawMode === 'internal' || rawMode === 'maintenance' || settings.routing?.maintenance_mode === 1) ? 'internal' : 'standard';
     return {
         id: site.id,
-        name: site.name,
+        name: resolveSitePublicName(site),
         primary_domain: site.primary_domain,
         default_locale: site.default_locale || 'zh-CN',
         site_mode: siteMode,
@@ -159,7 +162,7 @@ async function respondHeadlessFormatCached(
 publicQueriesRouter.get('/status', async (c) => {
     const db = c.env.DB;
     if (!db) return c.json({ status: 'error', error: 'Database unavailable' }, 500);
-    const siteId = c.get('siteId') || c.req.query('site_id') || 'site_default';
+    const siteId = c.get('siteId') || c.req.query('site_id') || await resolveMasterSiteId(db);
     const site = await findSiteById(db, siteId);
     if (!site) return c.json({ status: 'not_found', site_id: siteId }, 404);
     const siteMeta = buildHeadlessSiteMeta(site)!;
@@ -202,19 +205,25 @@ function enrichHeadlessItem(item: any, site: any, host: string): any {
         metadata: meta,
         url,
         author: {
-            name: meta.author || site?.name || 'Admin'
+            name: meta.author || resolveSitePublicName(site) || 'Admin'
         },
         seo: {
             title: meta.seo_title || item.title || '',
             description: meta.seo_description || item.summary || '',
             og_image: meta.og_image || item.cover_image_url || siteSeo.og_image || null,
             keywords: meta.keywords || meta.tags || [],
-            robots: visibility === 'api_only' ? 'noindex, nofollow' : (meta.robots || siteSeo.robots || 'index, follow'),
+            robots: visibility === 'api_only' || visibility === 'private' || visibility === 'password'
+                ? 'noindex, nofollow'
+                : (visibility === 'unlisted'
+                    ? (String(meta.robots || siteSeo.robots || '').toLowerCase().includes('noindex')
+                        ? (meta.robots || siteSeo.robots)
+                        : 'noindex, follow')
+                    : (meta.robots || siteSeo.robots || 'index, follow')),
             canonical_url: url
         },
         stats: {
             word_count: wordCount,
-            reading_time_minutes: Math.max(1, Math.ceil(wordCount / 220))
+            reading_time_minutes: estimateReadingMinutes(rawText)
         }
     };
 }
@@ -239,7 +248,7 @@ function formatHeadlessOutput(c: Context<AppHonoEnv>, data: any, format: string,
             const body = String(item.content_raw || desc);
             return `  <item>\n    <title>${escapeXml(item.title || '')}</title>\n    <link>${escapeXml(link)}</link>\n    <guid isPermaLink="false">${escapeXml(item.id || link)}</guid>\n    <pubDate>${escapeXml(pubDate)}</pubDate>\n    <description><![CDATA[${desc.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]></description>\n    <content:encoded><![CDATA[${body.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]></content:encoded>\n  </item>`;
         }).join('\n');
-        const rssXml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">\n<channel>\n  <title>${escapeXml(site?.name || 'CMS')}</title>\n  <link>${escapeXml(baseUrl)}</link>\n  <description>${escapeXml(site?.settings?.description || '')}</description>\n  <lastBuildDate>${escapeXml(new Date().toUTCString())}</lastBuildDate>\n${itemsXml}\n</channel>\n</rss>`;
+        const rssXml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">\n<channel>\n  <title>${escapeXml(resolveSitePublicName(site) || 'CMS')}</title>\n  <link>${escapeXml(baseUrl)}</link>\n  <description>${escapeXml(site?.settings?.description || '')}</description>\n  <lastBuildDate>${escapeXml(new Date().toUTCString())}</lastBuildDate>\n${itemsXml}\n</channel>\n</rss>`;
         return c.text(rssXml, 200, { 'Content-Type': 'application/rss+xml; charset=utf-8' });
     }
 
@@ -247,7 +256,7 @@ function formatHeadlessOutput(c: Context<AppHonoEnv>, data: any, format: string,
 }
 
 async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: string) {
-    const envRes = getApiQueryEnv(c);
+    const envRes = await getApiQueryEnv(c);
     if ('err' in envRes) return envRes.err;
     const { db, siteId, isAuthorizedUser } = envRes;
 
@@ -319,7 +328,7 @@ publicQueriesRouter.get('/micro', (c) => handleQueryContentList(c, 'micro'));
 publicQueriesRouter.get('/micros', (c) => handleQueryContentList(c, 'micro'));
 
 async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
-    const envRes = getApiQueryEnv(c);
+    const envRes = await getApiQueryEnv(c);
     if ('err' in envRes) return envRes.err;
     const { db, siteId, isAuthorizedUser } = envRes;
 
@@ -427,7 +436,7 @@ publicQueriesRouter.get('/dataset', handleQueryDatasetList);
 publicQueriesRouter.get('/datasets', handleQueryDatasetList);
 
 async function handleQueryMediaList(c: Context<AppHonoEnv>) {
-    const envRes = getApiQueryEnv(c);
+    const envRes = await getApiQueryEnv(c);
     if ('err' in envRes) return envRes.err;
     const { db, siteId, isAuthorizedUser } = envRes;
 
@@ -459,7 +468,7 @@ publicQueriesRouter.get('/media', handleQueryMediaList);
 publicQueriesRouter.get('/medias', handleQueryMediaList);
 
 async function handleQueryFeed(c: Context<AppHonoEnv>) {
-    const envRes = getApiQueryEnv(c);
+    const envRes = await getApiQueryEnv(c);
     if ('err' in envRes) return envRes.err;
     const { db, siteId, isAuthorizedUser } = envRes;
 

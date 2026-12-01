@@ -1,8 +1,9 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, parseJson } from '../../engine';
-import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml } from '../routes/common';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, parseJson, getSiteSupportedLocales, ENGINE_CORE_VERSION } from '../../engine';
+import { safeJsonStringify } from '../../engine/render/markdown-parser';
+import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml, renderContentTransferModalHtml } from '../routes/common';
 
 export interface MicroRow {
     id: string;
@@ -34,18 +35,25 @@ export const MicroListPage = async (props: {
     const locale = props.locale || 'zh-CN';
     const trashCount = props.trashCount || 0;
     const activeSite = props.sites.find(s => s.id === props.currentSiteId) || props.sites[0];
+    const siteDefaultLocale = activeSite?.default_locale || 'zh-CN';
     const timezone = getUserTimezone(props.currentUser, activeSite);
     const i18n = getAdminI18nSlice(locale, ['micro', 'common']);
 
     const [
         microListTemplate,
-        microRowTemplate
+        microRowTemplate,
+        contentTransferModalHtml
     ] = await Promise.all([
         fetchAsset('/admin/pages/micro-list.html'),
-        fetchAsset('/admin/snippets/micro-row.html')
+        fetchAsset('/admin/snippets/micro-row.html'),
+        renderContentTransferModalHtml({ module: 'micro', context: 'list', locale })
     ]);
 
     const distinctFolders = Array.from(new Set(props.micros.map(n => n.folder || '').filter(Boolean)));
+    const distinctTags = Array.from(new Set(props.micros.flatMap(n => {
+        const meta = parseJson<Record<string, any>>(n.metadata, {});
+        return Array.isArray(meta?.tags) ? meta.tags : [];
+    }).filter(Boolean)));
 
     const trashBadgeHtml = renderTrashBadgeHtml(trashCount);
 
@@ -78,14 +86,14 @@ export const MicroListPage = async (props: {
             return renderTemplate(microRowTemplate, {
                 id: node.id,
                 folder: node.folder || '',
-                folder_badge_html: node.folder
+                folder_badge_html: (node.folder && node.folder !== '/')
                     ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--admin-chrome)] text-[var(--admin-text-muted)]"><span class="material-symbols-outlined text-[13px] opacity-75">folder</span><span>${node.folder}</span></span>`
-                    : `<span class="text-[var(--admin-text-muted)] font-mono text-[11px]">-</span>`,
+                    : `<span class="text-stone-400 dark:text-stone-500 text-xs">${i18n.common?.uncategorized || i18n.uncategorized || ''}</span>`,
                 title: displayTitle,
                 status_badge_class: statusBadgeClass,
                 status_badge_text: statusBadgeText,
                 maturity_html: maturityHtml,
-                locale: node.locale || 'zh-CN',
+                locale: node.locale || siteDefaultLocale,
                 tags_html: tagsHtml,
                 updated_at: node.updated_at,
                 updated_at_formatted: ts.short,
@@ -105,13 +113,20 @@ export const MicroListPage = async (props: {
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         entity_name: i18n.title,
         micro_table_body: microTableBodyHtml,
+        content_transfer_modal: contentTransferModalHtml,
+        content_transfer_json: safeJsonStringify({
+            supportedLocales: getSiteSupportedLocales(activeSite),
+            folders: distinctFolders,
+            tags: distinctTags
+        }),
+        engine_version: ENGINE_CORE_VERSION
     }, i18n);
 
     return (
         <AdminLayout
             title={i18n.title}
             {...props}
-            clientI18nSections={['micro', 'fast_memo', 'editor']}
+            clientI18nSections={['micro', 'fast_memo', 'editor', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

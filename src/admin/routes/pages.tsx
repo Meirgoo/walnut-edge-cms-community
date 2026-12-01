@@ -26,6 +26,7 @@ import {
     handleSaveNode,
     createDeleteRouteHandler,
     createBatchSoftDeleteHandler,
+    createBatchPrefixReplaceHandler,
     createExportSelectedHandler,
     createBatchImportHandler
 } from './common';
@@ -33,7 +34,7 @@ import {
 export const pagesRouter = new Hono<AppHonoEnv>();
 
 pagesRouter.get('/', async (c) => {
-    const activeSiteId = c.get('siteId') || 'site_default';
+    const activeSiteId = c.get('siteId') || '';
     const tDbStart = performance.now();
     const {
         pages,
@@ -51,21 +52,11 @@ pagesRouter.get('/', async (c) => {
     c.header('Server-Timing', `db;dur=${(performance.now() - tDbStart).toFixed(2)}`);
     const ctx = await getAdminRouteContext(c, sites);
 
-    const pageMap = new Map<string, any>(pages.map(p => [p.id, p]));
-
     const computePageRoute = (p: any): string => {
         const raw = (p.slug || '').trim();
-        if (raw === '/' || raw === 'index') return '/';
-        const segments: string[] = [];
-        let curr: any = p;
-        const visited = new Set<string>();
-        while (curr && !visited.has(curr.id)) {
-            visited.add(curr.id);
-            const s = (curr.slug || '').trim().replace(/^\/+|\/+$/g, '');
-            if (s && s !== 'index') segments.unshift(s);
-            curr = curr.parent_id ? pageMap.get(curr.parent_id) : null;
-        }
-        return segments.length ? `/${segments.join('/')}` : '/';
+        if (!raw || raw === '/' || raw === 'index') return '/';
+        const clean = raw.replace(/^\/+|\/+$/g, '');
+        return clean ? `/${clean}` : '/';
     };
 
     const activeSite = sites.find((s: any) => s.id === activeSiteId) || sites[0];
@@ -99,6 +90,16 @@ pagesRouter.get('/', async (c) => {
         };
     });
 
+    const existingRoutes = pageRows
+        .filter(r => r.page_type !== 'template' && r.status === 'published')
+        .map(r => ({
+            slug: r.slug,
+            path: r.route_path || '/',
+            title: r.title,
+            locale: r.locale,
+            ...(r.translation_group_id ? { translation_group: r.translation_group_id } : {})
+        }));
+
     return c.html(
         <PagesListPage
             pages={pageRows}
@@ -110,6 +111,7 @@ pagesRouter.get('/', async (c) => {
             recentMedia={recentMedia}
             externalExtensions={externalExtensions}
             slotQuotas={slotQuotas}
+            existingRoutes={existingRoutes}
             trashCount={trashCount}
             {...ctx}
         />
@@ -130,23 +132,26 @@ pagesRouter.get('/new', async (c) => {
     ]);
 
     const srcMeta = sourceNode ? parseNodeMetadata(sourceNode.metadata) : {};
+    const sourceTgId = sourceNode ? String((sourceNode as any).translation_group_id || srcMeta.translation_group_id || '').trim() : '';
+    const effectiveTgId = tgId || sourceTgId;
     const initialMeta: Record<string, any> = {
         ...(srcMeta.template_page_id ? { template_page_id: srcMeta.template_page_id } : {}),
         ...(srcMeta.page_type ? { page_type: srcMeta.page_type } : {}),
-        ...(tgId ? { translation_group_id: tgId } : {})
+        ...(effectiveTgId ? { translation_group_id: effectiveTgId } : {})
     };
     const initialContentRaw = sourceVer?.content_raw || (Array.isArray(srcMeta.blocks) ? JSON.stringify(srcMeta.blocks) : '[]');
-    const peerTranslations = tgId
+    const siteDefaultLocale = ctx.activeSite?.default_locale || 'zh-CN';
+    const peerTranslations = effectiveTgId
         ? initData.existingPages
-            .filter((p: any) => (p.translation_group_id || parseNodeMetadata(p.metadata).translation_group_id) === tgId)
-            .map((p: any) => ({ id: p.id, title: p.title, slug: p.slug, locale: p.locale || 'zh-CN' }))
+            .filter((p: any) => (p.translation_group_id || parseNodeMetadata(p.metadata).translation_group_id) === effectiveTgId)
+            .map((p: any) => ({ id: p.id, title: p.title, slug: p.slug, locale: p.locale || siteDefaultLocale }))
         : [];
 
     return c.html(
         <PageEditorPage
             node={{
                 type: 'page',
-                locale: targetLocale || (sourceNode?.locale === 'zh-CN' ? 'en-US' : 'zh-CN'),
+                locale: targetLocale || (sourceNode ? (sourceNode.locale === 'zh-CN' ? 'en-US' : 'zh-CN') : siteDefaultLocale),
                 summary: '',
                 content_raw: initialContentRaw,
                 metadata: JSON.stringify(initialMeta)
@@ -176,10 +181,11 @@ pagesRouter.get('/edit/:id', async (c) => {
 
     const curMeta = parseNodeMetadata(pageNode.metadata);
     const tgId = (pageNode as any).translation_group_id || curMeta.translation_group_id || '';
+    const siteDefaultLocale = ctx.activeSite?.default_locale || 'zh-CN';
     const peerTranslations = tgId
         ? initData.existingPages
             .filter((p: any) => p.id !== id && (p.translation_group_id || parseNodeMetadata(p.metadata).translation_group_id) === tgId)
-            .map((p: any) => ({ id: p.id, title: p.title, slug: p.slug, locale: p.locale || 'zh-CN' }))
+            .map((p: any) => ({ id: p.id, title: p.title, slug: p.slug, locale: p.locale || siteDefaultLocale }))
         : [];
 
     return c.html(
@@ -251,7 +257,7 @@ pagesRouter.get('/api/bulk-landing-options', async (c) => {
 
 pagesRouter.post('/api/bulk-landing', async (c) => {
     if (!isFeatureEnabled('bulkLanding', c.env)) return c.notFound();
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
 
     try {
         const body = await c.req.json();
@@ -262,7 +268,7 @@ pagesRouter.post('/api/bulk-landing', async (c) => {
             blueprintPageId: body.blueprintPageId || body.blueprint_page_id,
             datasetSchemaSlug: body.datasetSchemaSlug || body.dataset_schema_slug,
             folder: body.folder,
-            parentId: body.parentId || body.parent_id || null,
+            parentId: null,
             locale: body.locale,
             status: body.status || 'published',
             slugPattern: body.slugPattern || body.slug_pattern,
@@ -281,5 +287,36 @@ pagesRouter.post('/api/bulk-landing', async (c) => {
     }
 });
 
+pagesRouter.post('/api/batch-replace-prefix', createBatchPrefixReplaceHandler());
 pagesRouter.get('/api/export-selected', createExportSelectedHandler('page'));
 pagesRouter.post('/api/batch-import', createBatchImportHandler('page'));
+pagesRouter.post('/api/create-from-json', async (c) => {
+    const siteId = c.get('siteId') || '';
+    const locale = getAdminLocale(c);
+    try {
+        const body = await c.req.json();
+        const requestedSiteId = body?.expected_site_id || body?.expectedSiteId;
+        if (requestedSiteId && String(requestedSiteId) !== siteId) {
+            return c.json({ success: false, error: t(locale, 'common.site_context_mismatch') || 'Site context mismatch' }, 409);
+        }
+        const payload = (body && typeof body.payload === 'object' && body.payload !== null && !Array.isArray(body.payload))
+            ? body.payload
+            : body;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return c.json({ success: false, error: t(locale, 'pages.import_invalid_json') }, 400);
+        }
+        const grantedDomains = body?.grantedDomains ?? body?.granted_domains;
+        const result = await runAdminPipeline<any, { success: boolean; pageId: string; id: string; slug: string; title: string; status: string; editUrl: string }>(
+            c,
+            'PAGE_CREATE_FROM_JSON',
+            { siteId, payload, grantedDomains }
+        );
+        return c.json(result);
+    } catch (err: any) {
+        const msg = String(err?.message || 'Failed to create page from JSON');
+        const status = (msg.includes('UNAUTHORIZED') || msg.includes('FORBIDDEN'))
+            ? 403
+            : (/conflict|occupied|exists/i.test(msg) ? 409 : 400);
+        return c.json({ success: false, error: msg }, status);
+    }
+});

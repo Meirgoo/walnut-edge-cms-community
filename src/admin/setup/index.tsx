@@ -23,17 +23,22 @@ import { renderStatusMessage } from '../routes/common';
 
 export const setupRouter = new Hono<AppHonoEnv>();
 
-async function resolveSetupCFAccessEmail(c: any): Promise<{ cfaEnabled: boolean; cfEmail: string }> {
+async function resolveSetupCFAccessEmail(c: any): Promise<{ cfaEnabled: boolean; cfEmail: string; cfSub: string }> {
     const cfaEnabled = isCFAccessBuildEnabled();
     let cfEmail = cfaEnabled ? (c.get('cfAccessEmail') || '') : '';
-    if (cfaEnabled && !cfEmail) {
+    let cfSub = cfaEnabled ? (c.get('cfAccessSub') || '') : '';
+    if (cfaEnabled && (!cfEmail || !cfSub)) {
         const cfIdentity = await extractCFAccessIdentity(c);
         if (cfIdentity?.email) {
             cfEmail = cfIdentity.email;
             c.set('cfAccessEmail', cfEmail);
         }
+        if (cfIdentity?.sub) {
+            cfSub = cfIdentity.sub;
+            c.set('cfAccessSub', cfSub);
+        }
     }
-    return { cfaEnabled, cfEmail };
+    return { cfaEnabled, cfEmail, cfSub };
 }
 
 setupRouter.get('/', async (c) => {
@@ -61,11 +66,16 @@ setupRouter.get('/', async (c) => {
         }, i18n));
     }
 
-    const { cfaEnabled, cfEmail } = await resolveSetupCFAccessEmail(c);
+    const { cfaEnabled, cfEmail, cfSub } = await resolveSetupCFAccessEmail(c);
 
     // Initial setup trusts verified Cloudflare Access identity when CFA build is enabled.
-    if (cfaEnabled && !cfEmail) {
-        return c.text('Forbidden: Cloudflare Access authentication required for initial setup', 403);
+    if (cfaEnabled && (!cfEmail || !cfSub)) {
+        const hintTitle = i18n.cfa_required_title || 'Cloudflare Access Required';
+        const hintDesc = i18n.cfa_required_desc || 'Forbidden: Protect /admin/setup, /admin/auth/cf-access, and /admin/root/* in Cloudflare Zero Trust Access (never lock /admin/*). Ensure CF_ACCESS_TEAM_NAME and CF_ACCESS_AUD are set.';
+        return c.html(
+            `<!DOCTYPE html><html lang="${locale}"><head><meta charset="utf-8"><title>${hintTitle}</title></head><body style="font-family:system-ui,sans-serif;max-width:560px;margin:64px auto;padding:24px;line-height:1.6"><h1>${hintTitle}</h1><p>${hintDesc}</p></body></html>`,
+            403
+        );
     }
     if (!cfaEnabled && !resolveSetupMasterSecret(c)) {
         return c.text(i18n.secret_missing_error || i18n.setup?.secret_missing_error || 'Forbidden: SESSION_SECRET or JWT_SECRET must be configured before initial setup', 403);
@@ -105,7 +115,7 @@ setupRouter.get('/', async (c) => {
     return c.html(htmlOutput);
 });
 
-setupRouter.post('/api/init', async (c) => {
+const handleSetupInit = async (c: any) => {
     const db = c.env.DB;
     const installed = await isSystemInstalled(db);
     const locale = getAdminLocale(c);
@@ -115,8 +125,8 @@ setupRouter.post('/api/init', async (c) => {
         return renderStatusMessage(c, i18n.already_initialized_warn, 'warning', 403);
     }
 
-    const { cfaEnabled, cfEmail } = await resolveSetupCFAccessEmail(c);
-    if (cfaEnabled && !cfEmail) {
+    const { cfaEnabled, cfEmail, cfSub } = await resolveSetupCFAccessEmail(c);
+    if (cfaEnabled && (!cfEmail || !cfSub)) {
         return renderStatusMessage(c, 'Forbidden: Cloudflare Access authentication required for initial setup', 'error', 403);
     }
     if (!cfaEnabled && !resolveSetupMasterSecret(c)) {
@@ -150,14 +160,14 @@ setupRouter.post('/api/init', async (c) => {
             superadminEmail: email,
             superadminUsername: username,
             superadminPassword: password || undefined,
-            cfAccessSub: cfEmail ? `cf_${email}` : undefined,
+            cfAccessSub: cfaEnabled ? (cfSub || undefined) : undefined,
             initialSiteName: siteName,
             primaryDomain: primaryDomain
         });
 
         invalidateSiteMemoryCache();
 
-        await setSessionCookie(c, result.superadminId);
+        await setSessionCookie(c, result.superadminId, 7, undefined, (cfaEnabled && cfSub) ? 'cf_access' : 'session');
 
         c.header('HX-Redirect', '/admin');
         return renderStatusMessage(c, i18n.install_success_redirect, 'success');
@@ -165,4 +175,8 @@ setupRouter.post('/api/init', async (c) => {
         console.error('Setup initialization error:', e);
         return renderStatusMessage(c, i18n.format(i18n.install_failed, { reason: e.message || 'Database error' }), 'error', 500);
     }
-});
+};
+
+// Share /admin/setup POST & /admin/setup/api/init so exact Zero Trust /admin/setup path protects both GET and form submission.
+setupRouter.post('/', handleSetupInit);
+setupRouter.post('/api/init', handleSetupInit);

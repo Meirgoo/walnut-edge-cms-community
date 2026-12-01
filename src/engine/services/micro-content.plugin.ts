@@ -16,6 +16,8 @@ import {
     invalidateSiteMemoryCache
 } from '../core/dal';
 import { processThemeMarkdownComponents } from '../render/markdown-parser';
+import { assertLocaleSupportedForSite } from '../core/i18n';
+import { parseJson } from '../core/utils';
 import {
     resolveActiveSiteId,
     assertSiteAdmin,
@@ -37,20 +39,26 @@ export async function persistMicroWithVcs(
     const authorId = user?.id || 'admin';
     const isEdit = !!(data.isEdit && data.id);
     const microId = data.id || nanoId('micro');
-    const locale = data.locale || ctx.locale || 'zh-CN';
+    const [siteRow, theme] = await Promise.all([
+        dal.findSiteById(siteId).catch(() => null),
+        findPublishedTheme(dal.db, siteId).catch(() => null)
+    ]);
+    const siteDefaultLocale = siteRow?.default_locale || 'zh-CN';
+    const locale = assertLocaleSupportedForSite(siteRow, data.locale);
     const rawProg = data.progress !== undefined ? data.progress : data.maturity;
     const progress = typeof rawProg === 'string' ? (rawProg.trim() === 'none' ? '' : rawProg.trim()) : '';
     const visibility = data.visibility || 'public';
     const status: ArticleStatus = data.status || 'published';
     const contentRaw = data.contentRaw || '';
     const commitMessage = (data.commitMessage || '').trim();
-    const metadataStr = JSON.stringify(data.metadata || {});
+    const rawMetaObj: Record<string, any> = { ...(data.metadata || {}) };
+    if (rawMetaObj.folder !== undefined) {
+        const cleanFolder = String(rawMetaObj.folder || '').trim();
+        if (!cleanFolder || cleanFolder === '/') delete rawMetaObj.folder;
+        else rawMetaObj.folder = cleanFolder;
+    }
+    let metadataStr = JSON.stringify(rawMetaObj);
 
-    const [siteRow, theme] = await Promise.all([
-        dal.findSiteById(siteId).catch(() => null),
-        findPublishedTheme(dal.db, siteId).catch(() => null)
-    ]);
-    const siteDefaultLocale = siteRow?.default_locale || 'zh-CN';
     const contentHtml = processThemeMarkdownComponents(contentRaw, theme?.metadata, {
         currentLocale: locale,
         defaultLocale: siteDefaultLocale
@@ -90,6 +98,12 @@ export async function persistMicroWithVcs(
 
         if (existing && latestVer) {
             const explicitPublishedAt = normalizePublishedAtInput(data.publishedAt ?? data.published_at, existing.published_at);
+            const existingMetaStr = typeof existing.metadata === 'string' ? existing.metadata : JSON.stringify(existing.metadata || {});
+            const existingMetaObj = parseJson<Record<string, any>>(existingMetaStr, {});
+            if (data.metadata?.folder === undefined && typeof existingMetaObj.folder === 'string' && existingMetaObj.folder.trim() && existingMetaObj.folder.trim() !== '/') {
+                rawMetaObj.folder = existingMetaObj.folder.trim();
+                metadataStr = JSON.stringify(rawMetaObj);
+            }
             const isContentUnchanged = (latestVer.content_raw || '') === contentRaw;
             const isTitleUnchanged = existing.title === title;
             const isSlugUnchanged = existing.slug === slug;
@@ -99,7 +113,6 @@ export async function persistMicroWithVcs(
             const isStatusUnchanged = existing.status === status;
             const isVisibilityUnchanged = (existing.visibility || 'public') === visibility;
             const isLocaleUnchanged = (existing.locale || 'zh-CN') === locale;
-            const existingMetaStr = typeof existing.metadata === 'string' ? existing.metadata : JSON.stringify(existing.metadata || {});
             const isMetaUnchanged = existingMetaStr === metadataStr;
             const isPublishedAtUnchanged = explicitPublishedAt === undefined || (existing.published_at || null) === explicitPublishedAt;
 
@@ -238,7 +251,7 @@ export const microPlugin: WalnutPlugin = {
             'MICRO_DELETE',
             async (ctx) => {
                 const microId = ctx.data.id;
-                const siteId = ctx.data?.siteId || ctx.siteId || 'site_default';
+                const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 await assertSiteAdmin(ctx.dal, siteId, ctx.user);
                 const isSuper = ctx.user?.global_role === 'superadmin';
                 const node = await findNodeSiteAndSlug(ctx.dal.db, microId, isSuper ? undefined : siteId);

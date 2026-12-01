@@ -1,9 +1,9 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Article, ArticleVersion } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, SUPPORTED_LOCALES, renderLocaleOptions, t, parseJson, isFeatureEnabled, getCommercialSnippet } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, t, parseJson, isFeatureEnabled, getCommercialSnippet, escapeHtmlAttr, ENGINE_CORE_VERSION, normalizeContentVisibility } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { renderPastVersionsHtml, renderNewSchemaModalHtml } from '../routes/common';
+import { renderPastVersionsHtml, renderNewSchemaModalHtml, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, formatDatetimeLocalInput } from '../routes/common';
 
 export interface WikiRelationNode {
     id: string;
@@ -22,8 +22,9 @@ export const ContentEditorPage = async (props: {
     siteNodes?: WikiRelationNode[];
     templatePages?: Array<{ id: string; title: string; slug: string }>;
     schemaNodes?: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
-    translationGroups?: Array<{ id: string; name: string }>;
+    translationGroups?: Array<{ id: string; name: string; locales?: string[]; isCustomName?: boolean }>;
     peerTranslations?: Array<{ id: string; title: string; slug: string; locale: string }>;
+    existingFolders?: string[];
     backlinks?: WikiRelationNode[];
     isEdit?: boolean;
     mdComponents?: Record<string, string>;
@@ -44,12 +45,14 @@ export const ContentEditorPage = async (props: {
 
     const [
         contentEditorTemplate,
+        editorImageModalTemplate,
         versionItemTemplate,
         schemaBuiltinTemplate,
         siteNodeItemTemplate,
         schemaCustomGroupTemplate
     ] = await Promise.all([
         fetchAsset('/admin/pages/content-editor.html'),
+        fetchAsset('/admin/modals/editor-image-modal.html'),
         fetchAsset('/admin/snippets/editor-version-item.html'),
         fetchAsset('/admin/snippets/editor-schema-builtin.html'),
         fetchAsset('/admin/snippets/editor-site-node-item.html'),
@@ -78,11 +81,11 @@ export const ContentEditorPage = async (props: {
 
     const keywords = Array.isArray(metaObj.keywords) ? metaObj.keywords.join(', ') : (metaObj.keywords || '');
     const metaSchemaType = metaObj.schema_type || 'default';
-    const currentLocale = node.locale || 'zh-CN';
-    const isCustomLocale = !['zh-CN', 'en-US', 'ja-JP', 'de-DE', 'fr-FR'].includes(currentLocale);
+    const currentLocale = normalizeLocaleCode(node.locale || activeSite?.default_locale || 'zh-CN') || (activeSite?.default_locale || 'zh-CN');
+    const siteSupportedLocales = getSiteSupportedLocales(activeSite);
     const currentProgress = (node.progress && node.progress !== 'none') ? node.progress : (node.maturity && node.maturity !== 'none' ? node.maturity : '');
     const currentMaturity = currentProgress;
-    const nodeVisibility = node.visibility || 'public';
+    const nodeVisibility = normalizeContentVisibility(node.visibility, metaObj.access_permission);
     const isPublicVis = nodeVisibility !== 'private';
     const sourceUrl = metaObj.source_url || '';
     const selectedTemplateId = metaObj.template_id || '';
@@ -93,20 +96,25 @@ export const ContentEditorPage = async (props: {
 
     const translationGroups = props.translationGroups || [];
     const peerTranslations = props.peerTranslations || [];
-    const currentTransGroup = translationGroups.find(g => g.id === node.translation_group_id);
+    const translationGroupId = String(node.translation_group_id || metaObj.translation_group_id || '').trim();
+    const currentTransGroup = translationGroups.find(g => g.id === translationGroupId);
+    const transGroupDisplayValue = resolveTranslationGroupDisplayValue(translationGroupId, peerTranslations.length, currentTransGroup?.isCustomName);
 
     const vcsVersionsMap: Record<string, string> = {};
     pastVersions.forEach(v => {
         vcsVersionsMap[v.id] = v.content_raw || '';
     });
 
-    const localeLabelMap: Record<string, string> = {
-        ...SUPPORTED_LOCALES,
-        'ja-JP': i18n.editor.locale_ja_option,
-        'de-DE': 'Deutsch',
-        'fr-FR': 'Français',
-        '__custom__': i18n.editor.custom_locale_option
-    };
+    const articleLocaleOptionsHtml = siteSupportedLocales.map(code => {
+        const label = getLocaleDisplayLabel(code, locale);
+        const safeLabel = escapeHtmlAttr(label);
+        const jsLabel = label.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        return `<div data-value="${escapeHtmlAttr(code)}" data-label="${safeLabel}" onclick="selectLocaleOption('${escapeHtmlAttr(code)}', '${jsLabel}')" class="px-2.5 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer">${escapeHtmlAttr(label)}</div>`;
+    }).join('');
+    const microLocaleOptionsHtml = siteSupportedLocales.map(code => {
+        const label = getLocaleDisplayLabel(code, locale);
+        return `<option value="${escapeHtmlAttr(code)}" ${code === currentLocale ? 'selected' : ''}>${escapeHtmlAttr(label)}</option>`;
+    }).join('');
 
     const schemaNodes = props.schemaNodes || [];
     const schemaLabelMap: Record<string, string> = {
@@ -164,7 +172,14 @@ export const ContentEditorPage = async (props: {
 
     const schemaFieldsHtml = builtinSchemaHtml + customSchemasHtml;
 
-    const transGroupsOptionsHtml = translationGroups.map(g => `<div id="trans-group-item-${g.id}" onclick="selectTransGroup('${g.id}', '${g.name}')" class="px-2.5 py-1.5 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer flex justify-between items-center"><span class="truncate font-semibold">${g.name}</span><button type="button" onclick="event.stopPropagation(); deleteTransGroup('${g.id}')" class="text-stone-400 hover:text-red-500 ml-2" title="${i18n.editor.delete_trans_group}"><span class="material-symbols-outlined text-[14px]">delete</span></button></div>`).join('');
+    const transGroupsOptionsHtml = renderTranslationGroupOptionsHtml(translationGroups, {
+        emptyLabel: i18n.editor.trans_group_not_joined,
+        deleteTitle: i18n.editor.delete_trans_group,
+        emptyHintId: 'trans-group-empty-hint',
+        itemIdPrefix: 'trans-group-item-',
+        onSelectFn: 'selectTransGroup',
+        onDeleteFn: 'deleteTransGroup'
+    });
 
     const peerTranslationsHtml = peerTranslations.length > 0 ? `<div class="space-y-1 pt-1"><div class="text-[10px] text-[var(--admin-text-muted)] font-bold uppercase tracking-wider">${i18n.editor.related_languages}</div><div class="space-y-1">${peerTranslations.map(p => `<a href="/admin/articles/edit/${p.id}" class="flex items-center justify-between p-1.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[11px] text-[var(--admin-text)] transition"><span class="truncate">${p.title}</span><span class="font-mono text-[10px] bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] px-1 rounded ml-1 shrink-0">${p.locale}</span></a>`).join('')}</div></div>` : '';
 
@@ -185,25 +200,46 @@ export const ContentEditorPage = async (props: {
 
     const isMicro = initialType === 'micro';
     const backHref = isMicro ? '/admin/micros' : '/admin/articles';
-    const nodeFolder = metaObj.folder !== undefined ? metaObj.folder : '';
+    const rawNodeFolder = metaObj.folder !== undefined ? String(metaObj.folder).trim() : '';
+    const nodeFolder = (rawNodeFolder && rawNodeFolder !== '/') ? rawNodeFolder : '';
+    const folderSet = new Set<string>(props.existingFolders || []);
+    if (nodeFolder) folderSet.add(nodeFolder);
+    const folderOptionsHtml = Array.from(folderSet)
+        .filter(f => f && f !== '/')
+        .sort((a, b) => a.localeCompare(b))
+        .map(f => {
+            const isActive = nodeFolder === f;
+            const safeVal = escapeHtmlAttr(f);
+            return `<div data-value="${safeVal}" data-search="${escapeHtmlAttr(f.toLowerCase())}" onclick="window.selectArticleFolder && window.selectArticleFolder(this.getAttribute('data-value') || '')" class="px-3 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs flex items-center justify-between gap-2 ${isActive ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] font-semibold' : 'text-[var(--admin-text)] font-medium'}"><span class="truncate">${safeVal}</span><span data-folder-check class="material-symbols-outlined text-[14px] shrink-0 ${isActive ? '' : 'hidden'}">check</span></div>`;
+        })
+        .join('');
+    const clearFolderBtnClass = nodeFolder ? '' : 'hidden';
 
     const sidebarMicroTemplate = await fetchAsset('/admin/snippets/editor-sidebar-micro.html');
     const sidebarArticleTemplate = await fetchAsset('/admin/snippets/editor-sidebar-article.html');
 
     const cleanArticleSummary = String(node.summary || '').trim();
-    const rawPubAt = String((node as any).published_at || '').trim();
-    const publishedAtTs = rawPubAt ? Date.parse(rawPubAt) : NaN;
-    const publishedAtInput = Number.isNaN(publishedAtTs) ? '' : new Date(publishedAtTs).toISOString().slice(0, 16);
+    const metaRobots = String(metaObj.robots || metaObj.meta_robots || 'index, follow').trim() || 'index, follow';
+    const publishedAtInput = formatDatetimeLocalInput((node as any).published_at);
+    const scheduledAtInput = formatDatetimeLocalInput(metaObj.scheduled_at || publishedAtInput);
     const metaAliasesText = Array.isArray(metaObj.aliases) ? metaObj.aliases.join('\n') : '';
 
     const canUseCommercialApi = props.canUseFeature ? props.canUseFeature('cms:api_token_bridge') : false;
     const visTemplateData = { vis_api_only_selected: nodeVisibility === 'api_only' ? 'selected' : '' };
-    const slotArticleApiOnly = canUseCommercialApi
-        ? (() => { const tpl = getCommercialSnippet('editor-article-api-only.html'); return tpl ? renderTemplate(tpl, visTemplateData, i18n) : ''; })()
-        : '';
     const slotMicroApiOnly = canUseCommercialApi
         ? (() => { const tpl = getCommercialSnippet('editor-micro-api-only.html'); return tpl ? renderTemplate(tpl, visTemplateData, i18n) : ''; })()
         : '';
+    const accessControlHtml = isMicro
+        ? ''
+        : await renderEditorAccessControlHtml({
+            status: node.status || 'published',
+            visibility: nodeVisibility,
+            accessPermission: metaObj.access_permission,
+            accessPassword: String(metaObj.access_password || ''),
+            scheduledAt: scheduledAtInput,
+            canUseApiOnly: canUseCommercialApi,
+            locale
+        });
 
     const inspectorSidebarHtml = isMicro
         ? renderTemplate(sidebarMicroTemplate, {
@@ -212,14 +248,19 @@ export const ContentEditorPage = async (props: {
             node_status: node.status || 'published',
             status_published_selected: (node.status || 'published') === 'published' ? 'selected' : '',
             status_draft_selected: node.status === 'draft' ? 'selected' : '',
+            status_scheduled_selected: node.status === 'scheduled' ? 'selected' : '',
+            scheduled_box_class: node.status === 'scheduled' ? '' : 'hidden',
+            scheduled_at: escapeHtmlAttr(scheduledAtInput),
             node_visibility: nodeVisibility,
             vis_public_selected: nodeVisibility === 'public' ? 'selected' : '',
             slot_micro_api_only_option: slotMicroApiOnly,
             vis_private_selected: nodeVisibility === 'private' ? 'selected' : '',
             current_locale: currentLocale,
-            locale_options_html: renderLocaleOptions(currentLocale),
+            locale_options_html: microLocaleOptionsHtml,
             published_at_input: publishedAtInput,
-            node_folder: nodeFolder,
+            node_folder: escapeHtmlAttr(nodeFolder),
+            folder_options_html: folderOptionsHtml,
+            clear_folder_btn_class: clearFolderBtnClass,
             existing_tags_string: existingTags.join(','),
             current_progress: currentProgress,
             current_maturity: currentMaturity,
@@ -232,36 +273,33 @@ export const ContentEditorPage = async (props: {
             btn_trash_item: i18n.common?.btn_move_to_trash || i18n.editor.btn_trash_article
         }, i18n)
         : renderTemplate(sidebarArticleTemplate, {
+            access_control_html: accessControlHtml,
             source_url: sourceUrl,
             current_template_label: currentTemplateLabel,
             template_options_html: templateOptionsHtml,
-            current_locale_label: localeLabelMap[currentLocale] || currentLocale,
-            custom_locale_class: isCustomLocale ? '' : 'hidden',
+            current_locale_label: escapeHtmlAttr(getLocaleDisplayLabel(currentLocale, locale)),
+            article_locale_options_html: articleLocaleOptionsHtml,
             node_slug: node.slug || '',
+            node_folder: escapeHtmlAttr(nodeFolder),
+            folder_options_html: folderOptionsHtml,
+            clear_folder_btn_class: clearFolderBtnClass,
             published_at_input: publishedAtInput,
             meta_aliases_text: metaAliasesText,
-            status_published_selected: (node.status || 'published') === 'published' ? 'selected' : '',
-            status_draft_selected: node.status === 'draft' ? 'selected' : '',
-            node_visibility: nodeVisibility,
-            vis_public_selected: nodeVisibility === 'public' ? 'selected' : '',
-            slot_article_api_only_option: slotArticleApiOnly,
-            vis_password_selected: nodeVisibility === 'password' ? 'selected' : '',
-            vis_private_selected: nodeVisibility === 'private' ? 'selected' : '',
-            password_box_class: nodeVisibility === 'password' ? '' : 'hidden',
-            access_password: String(metaObj.access_password || ''),
             domain,
             node_slug_preview: node.slug || 'slug',
             tag_chips_html: tagChipsHtml,
             node_summary: cleanArticleSummary,
             keywords,
             og_image: ogImage,
+            meta_robots: escapeHtmlAttr(metaRobots),
             og_image_preview_class: ogImage ? '' : 'hidden',
             og_use_first_image_checked: (metaObj.og_use_first_image === true || metaObj.og_use_first_image === '1') ? 'checked' : '',
             current_schema_label: schemaLabelMap[metaSchemaType] || metaSchemaType,
             schema_dropdown_options_html: schemaDropdownOptionsHtml,
             schema_fields_html: schemaFieldsHtml,
             current_trans_group_name: currentTransGroup ? currentTransGroup.name : i18n.editor.trans_group_not_joined,
-            leave_trans_group_class: node.translation_group_id ? '' : 'hidden',
+            trans_group_display_value: escapeHtmlAttr(transGroupDisplayValue),
+            leave_trans_group_class: transGroupDisplayValue ? '' : 'hidden',
             trans_groups_options_html: transGroupsOptionsHtml,
             peer_translations_html: peerTranslationsHtml,
             outgoing_count_tag: i18n.t('editor.outgoing_count_tag', { count: 0 }),
@@ -282,6 +320,44 @@ export const ContentEditorPage = async (props: {
         ? ''
         : await renderNewSchemaModalHtml(locale, props.canUseFeature, i18n.common?.cancel || '');
 
+    const contentTransferModalHtml = await renderContentTransferModalHtml({
+        module: isMicro ? 'micro' : 'article',
+        context: 'editor',
+        locale
+    });
+
+    const editorImageModalHtml = renderTemplate(editorImageModalTemplate, {}, i18n);
+
+    const articleContractDataObj: Record<string, any> = isMicro
+        ? {}
+        : {
+            availableTemplates: templatePages,
+            supportedLocales: siteSupportedLocales,
+            existingRoutes: (props.siteNodes || []).filter(n => n.type === 'article').slice(0, 60).map(n => ({
+                slug: n.slug,
+                path: `/${String(n.slug || '').replace(/^\/+/, '')}`,
+                title: n.title,
+                locale: currentLocale,
+                type: 'article',
+                ...((n as any).translation_group_id ? { translation_group: (n as any).translation_group_id } : {})
+            })),
+            siteTaxonomy: {
+                folders: props.existingFolders || [],
+                tags: existingTags,
+                categories: []
+            },
+            mdComponents: Object.keys(props.mdComponents || {}),
+            recentMedia: []
+        };
+
+    const contentTransferDataObj = isMicro
+        ? {
+            supportedLocales: siteSupportedLocales,
+            folders: props.existingFolders || [],
+            tags: existingTags
+        }
+        : articleContractDataObj;
+
     const previewLabel = i18n.articles?.preview || i18n.common?.preview || '';
     const previewTopBtnHtml = isMicro
         ? ''
@@ -293,6 +369,11 @@ export const ContentEditorPage = async (props: {
         preview_top_btn_html: previewTopBtnHtml,
         inspector_sidebar_html: inspectorSidebarHtml,
         modal_new_schema: modalNewSchemaHtml,
+        content_transfer_modal: contentTransferModalHtml,
+        editor_image_modal: editorImageModalHtml,
+        content_transfer_json: safeJsonStringify(contentTransferDataObj),
+        article_contract_json: safeJsonStringify(articleContractDataObj),
+        engine_version: ENGINE_CORE_VERSION,
         node_id: node.id || '',
         site_id: props.currentSiteId,
         is_edit: props.isEdit ? 'true' : 'false',
@@ -307,6 +388,7 @@ export const ContentEditorPage = async (props: {
         status_published_selected: (node.status || 'published') === 'published' ? 'selected' : '',
         status_draft_selected: node.status === 'draft' ? 'selected' : '',
         node_visibility: nodeVisibility,
+        meta_robots: escapeHtmlAttr(metaRobots),
         existing_tags_string: existingTags.join(','),
         translation_group_id: node.translation_group_id || '',
         node_title: node.title || '',
@@ -321,7 +403,7 @@ export const ContentEditorPage = async (props: {
         <AdminLayout
             title={props.isEdit ? `${isMicro ? (i18n.editor.title_edit_micro || '') : i18n.editor.title_edit}: ${node.title || ''}` : `${isMicro ? (i18n.editor.title_new_micro || '') : i18n.editor.title_new}`}
             {...props}
-            clientI18nSections={['editor', 'articles', 'micro', 'schemas', 'media']}
+            clientI18nSections={['editor', 'articles', 'micro', 'schemas', 'media', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

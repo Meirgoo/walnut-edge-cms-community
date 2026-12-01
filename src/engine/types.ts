@@ -21,6 +21,8 @@ export interface User {
     cf_access_sub?: string | null;
     global_role: GlobalRole;
     avatar_url?: string | null;
+    token_version?: number;
+    preferences?: Record<string, any> | string;
     created_at: string;
     updated_at: string;
 }
@@ -31,6 +33,7 @@ export interface AuthenticatedUser {
     username: string;
     global_role: GlobalRole;
     site_role?: SiteRole;
+    cf_access_sub?: string | null;
     metadata?: Record<string, any>;
     auth_provider: 'cf_access' | 'password' | 'session' | 'api_token';
     token_site_id?: string;
@@ -53,6 +56,7 @@ export interface AppContextVariables {
     user?: AuthenticatedUser;
     isSuperAdmin?: boolean;
     cfAccessEmail?: string;
+    cfAccessSub?: string;
     pluginEngine: IPluginEngine;
     dal: DAL;
     [key: string]: any;
@@ -71,8 +75,11 @@ export type AppHonoEnv = {
     Variables: AppContextVariables;
 };
 
+export type SitemapChangeFreq = 'always' | 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'never';
+
 export interface SiteSettings {
     site_name?: string;
+    brand_name?: string;
     subtitle?: string;
     description?: string;
     copyright?: string;
@@ -98,6 +105,7 @@ export interface SiteSettings {
     theme_name?: string;
     default_template_page_id?: string;
     default_template_slug?: string;
+    media_folders?: string[];
     site_mode?: 'standard' | 'internal';
     internal?: {
         status_code?: 503 | 404 | 301 | 302;
@@ -120,6 +128,7 @@ export interface SiteSettings {
         footer_scripts?: string;
         description?: string;
         sitemap_domain?: string;
+        changefreq?: SitemapChangeFreq;
     };
     appearance?: {
         theme_mode?: 'system' | 'dark' | 'light';
@@ -132,23 +141,34 @@ export interface SiteSettings {
     primary_color_dark?: string;
     routing?: {
         maintenance_mode?: number;
+        canonical_redirect_status?: 302 | 301;
+        route_source_of_truth?: boolean;
     };
     security?: {
         anti_hotlink_enabled?: boolean;
         allowed_origins?: string[];
     };
     quick_action_shortcut?: string;
+    supported_locales?: string[];
     theme_overrides?: Record<string, any>;
     [key: string]: any;
+}
+
+export interface SiteThemeConfigEntry {
+    theme_mode?: 'system' | 'dark' | 'light';
+    brand_color?: string;
+    primary_color?: string;
+    primary_color_dark?: string;
+    variants?: Record<string, any>;
 }
 
 export interface Site {
     id: string;
     name: string;
     primary_domain: string;
-    custom_domains?: string[];
     default_locale: string;
     theme_id?: string | null;
+    theme_config?: Record<string, SiteThemeConfigEntry> | string;
     license_key?: string;
     settings?: SiteSettings;
     robots_txt?: string | null;
@@ -201,7 +221,6 @@ export interface Page {
     id: string;
     site_id: string;
     slug: string;
-    parent_id?: string | null;
     locale: string;
     status: string;
     title: string;
@@ -391,21 +410,11 @@ export interface ThemeComponentManifest {
     /** Opt-in flag enabling component-scoped custom_js tab & persistence; disabled unless strictly true. */
     allow_custom_js?: boolean;
     template_path?: string;
-    schema_binding?: string;
-    hydration?: 'none' | 'instant' | 'idle' | 'visible';
-    keep_field?: string[];
     /** Optional semantic data slots exposed for PageEditor field_map binding. */
     data_slots?: ThemeComponentDataSlot[];
-    field_map?: {
-        dataset_type: string;
-        mappings: Record<string, string>;
-    };
     ui_schema?: UiSchemaField[];
     version?: number;
-    itemCardTemplate?: string;
-    backlinkItemTemplate?: string;
     schema?: any;
-    contenteditable?: boolean;
     [key: string]: any;
 }
 
@@ -451,11 +460,8 @@ export const ThemeComponentManifestZod = {
                 category: typeof obj.category === 'string' ? obj.category : 'content',
                 icon: typeof obj.icon === 'string' ? obj.icon : 'widgets',
                 description: typeof obj.description === 'string' ? obj.description : '',
-                hydration: ['none', 'instant', 'idle', 'visible'].includes(obj.hydration) ? obj.hydration : 'idle',
-                keep_field: Array.isArray(obj.keep_field) ? obj.keep_field : [],
                 ui_schema: Array.isArray(obj.ui_schema) ? obj.ui_schema : [],
-                version: typeof obj.version === 'number' ? obj.version : 1,
-                contenteditable: Boolean(obj.contenteditable)
+                version: typeof obj.version === 'number' ? obj.version : 1
             },
             error: undefined
         };
@@ -477,7 +483,6 @@ export interface ThemeManifest {
         scripts?: string[];
     };
     layouts?: any[];
-    presets?: any[];
     components?: any[];
     dataset_templates?: any[];
     [key: string]: any;
@@ -510,11 +515,10 @@ export const ThemeManifestZod = {
                     styles: Array.isArray(obj.global_assets?.styles) ? obj.global_assets.styles : [],
                     scripts: Array.isArray(obj.global_assets?.scripts) ? obj.global_assets.scripts : []
                 },
-                layouts: Array.isArray(obj.layouts) ? obj.layouts : [],
                 templates: Array.isArray(obj.templates) ? obj.templates : [],
-                presets: Array.isArray(obj.presets) ? obj.presets : [],
                 components: Array.isArray(obj.components) ? obj.components : [],
-                dataset_templates: Array.isArray(obj.dataset_templates) ? obj.dataset_templates : []
+                ...(Array.isArray(obj.layouts) && obj.layouts.length > 0 ? { layouts: obj.layouts } : {}),
+                ...(Array.isArray(obj.dataset_templates) && obj.dataset_templates.length > 0 ? { dataset_templates: obj.dataset_templates } : {})
             },
             error: undefined
         };
@@ -525,6 +529,7 @@ export const ThemeManifestSchema = ThemeManifestZod;
 export type ActionType =
     | '*'
     | 'ARTICLE_SAVE'
+    | 'ARTICLE_CREATE_FROM_JSON'
     | 'ARTICLE_CHUNK_SAVE'
     | 'ARTICLE_BATCH_IMPORT'
     | 'CONTENT_BATCH_EXPORT'
@@ -538,6 +543,7 @@ export type ActionType =
     | 'ARTICLE_RESTORE'
     | 'ARTICLE_PURGE'
     | 'PAGE_SAVE'
+    | 'PAGE_CREATE_FROM_JSON'
     | 'PAGE_DELETE'
     | 'PAGE_RESTORE'
     | 'PAGE_PURGE'
@@ -580,6 +586,7 @@ export type ActionType =
     | 'USER_CREATE'
     | 'USER_UPDATE'
     | 'USER_DELETE'
+    | 'USER_UNBIND_CF_ACCESS'
     | 'SETTINGS_UPDATE'
     | 'SETTINGS_SAVE'
     | 'TASK_CREATE'
@@ -589,7 +596,12 @@ export type ActionType =
     | 'MEDIA_PURGE'
     | 'MEDIA_BATCH_DELETE'
     | 'MEDIA_BATCH_MOVE_FOLDER'
+    | 'MEDIA_FOLDER_CREATE'
+    | 'MEDIA_FOLDER_RENAME'
+    | 'MEDIA_FOLDER_DELETE'
     | 'SYSTEM_BACKUP_TRIGGER'
+    | 'D1_SNAPSHOT_EXPORT'
+    | 'D1_SNAPSHOT_IMPORT'
     | 'THEME_IMPORT'
     | 'THEME_CHUNK_INIT'
     | 'THEME_CHUNK_ASSET'

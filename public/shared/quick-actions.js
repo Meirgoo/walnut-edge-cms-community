@@ -77,7 +77,6 @@
 
                 const data = await res.json();
                 if (!data || !data.authenticated) {
-                    try { localStorage.removeItem('edge_admin_hint'); } catch {}
                     return;
                 }
 
@@ -95,9 +94,11 @@
 
                 // Load icon font stylesheet only for authenticated admins so anonymous visitors incur zero font-CSS overhead.
                 if (document.head && !document.querySelector('link[href*="/shared/material-symbols.css"]')) {
+                    const qaScript = document.querySelector('script[src*="/shared/quick-actions.js"]');
+                    const qaQuery = qaScript && qaScript.src.includes('?') ? qaScript.src.slice(qaScript.src.indexOf('?')) : '';
                     const iconLink = document.createElement('link');
                     iconLink.rel = 'stylesheet';
-                    iconLink.href = '/shared/material-symbols.css';
+                    iconLink.href = '/shared/material-symbols.css' + qaQuery;
                     document.head.appendChild(iconLink);
                 }
 
@@ -106,8 +107,6 @@
                 this.mountFloatingActionButton();
 
                 this.bindShortcutListener();
-
-                this.bindComponentVisualHover();
 
             } catch (err) {
                 console.debug('[QuickAction] Guest access, skipping engine activation.', err);
@@ -140,7 +139,7 @@
             };
             const triggerR2Backup = async () => {
                 try {
-                    const res = await fetch('/admin/settings/api/backup', {
+                    const res = await fetch('/admin/root/backups/create', {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -160,49 +159,6 @@
             };
 
             this.availableCommands = [];
-
-            const pageMeta = window.__EDGE__;
-            if (pageMeta?.route?.targetId) {
-                const targetId = pageMeta.route.targetId;
-                const rType = pageMeta.route.type || 'single';
-                const editUrl = (rType === 'article' || rType === 'note')
-                    ? `/admin/articles/edit/${encodeURIComponent(targetId)}`
-                    : `/admin/pages/edit/${encodeURIComponent(targetId)}`;
-
-                this.availableCommands.push(
-                    {
-                        cmd: '/edit',
-                        label: (t('quick_actions.jump_edit') || '').replace('{{type}}', rType === 'article' ? t('nav.articles') : t('nav.pages')),
-                        description: (t('quick_actions.jump_edit_desc') || '').replace('{{path}}', pageMeta.route.path || '/').replace('{{id}}', targetId),
-                        category: catNav,
-                        icon: 'edit',
-                        handler: () => go(editUrl)
-                    },
-                    {
-                        cmd: '/purge-current-cache',
-                        label: t('quick_actions.cmd_purge_current_label'),
-                        description: t('quick_actions.cmd_purge_current_desc'),
-                        category: catOps,
-                        icon: 'cached',
-                        handler: () => purgeCacheReq(window.location.pathname)
-                    },
-                    {
-                        cmd: '/copy-link',
-                        label: t('quick_actions.cmd_copy_link_label'),
-                        description: t('quick_actions.cmd_copy_link_desc'),
-                        category: catOps,
-                        icon: 'content_copy',
-                        handler: async () => {
-                            try {
-                                await navigator.clipboard.writeText(window.location.href);
-                                window.showToast(t('quick_actions.link_copied'), 'success');
-                            } catch {
-                                window.showToast(t('quick_actions.req_error'), 'error');
-                            }
-                        }
-                    }
-                );
-            }
 
             this.availableCommands.push(
                 {
@@ -852,166 +808,10 @@
             window.showToast(t('quick_actions.cmd_dispatched', { cmd: comm.cmd }), 'success');
         }
 
-        bindComponentVisualHover() {
-            const editableWrappers = document.querySelectorAll('[data-edge-editable="true"]');
-            if (editableWrappers.length === 0) return;
-
-            editableWrappers.forEach(wrapper => {
-                wrapper.classList.add('relative', 'edge-editable-boundary');
-
-                let badge = wrapper.querySelector('.edge-edit-inspect-badge');
-                if (!badge) {
-                    badge = document.createElement('div');
-                    badge.className = 'edge-edit-inspect-badge hidden absolute top-3 right-3 z-40 bg-stone-900/90 hover:bg-black text-white px-3 py-1.5 rounded-full text-xs font-bold shadow-xl border border-stone-700/80 backdrop-blur-md cursor-pointer flex items-center space-x-1.5 transition select-none';
-                    badge.innerHTML = `<span class="material-symbols-outlined text-[14px]">edit</span><span>${t('quick_actions.visual_inspect_badge')}</span>`;
-                    wrapper.appendChild(badge);
-
-                    badge.addEventListener('click', (e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        this.openComponentEditCard(wrapper);
-                    });
-                }
-
-                wrapper.addEventListener('mouseenter', () => {
-                    badge.classList.remove('hidden');
-                    wrapper.classList.add('ring-2', 'ring-amber-500/40', 'rounded-2xl');
-                });
-
-                wrapper.addEventListener('mouseleave', () => {
-                    badge.classList.add('hidden');
-                    wrapper.classList.remove('ring-2', 'ring-amber-500/40', 'rounded-2xl');
-                });
-            });
-        }
-
-        async openComponentEditCard(wrapper) {
-            this.closeActiveModal();
-
-            const compSlug = wrapper.getAttribute('data-edge-component') || 'component';
-            const schemaSlug = wrapper.getAttribute('data-edge-schema') || compSlug;
-            const entityId = wrapper.getAttribute('data-edge-entity-id') || '';
-
-            let existingItem = null;
-            if (entityId) {
-                try {
-                    const res = await fetch(`/api/quick-actions/dataset-item/${encodeURIComponent(entityId)}`);
-                    if (res.ok) {
-                        const json = await res.json();
-                        existingItem = json.item;
-                    }
-                } catch {}
-            }
-
-            const defaultFields = ['title', 'summary', 'content'];
-            const fields = existingItem?.fields ? Object.keys(existingItem.fields) : defaultFields;
-
-            const modal = document.createElement('div');
-            modal.id = 'edge-visual-edit-modal';
-            modal.className = 'fixed inset-0 z-[100000] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 select-none';
-
-            const fieldsHtml = fields.map(f => {
-                const val = existingItem?.fields?.[f] || '';
-                return `
-                    <div>
-                        <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1 capitalize">${f}</label>
-                        <textarea
-                            data-field="${f}"
-                            rows="2"
-                            class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 rounded-xl px-3 py-2 text-xs text-stone-800 dark:text-stone-100 outline-none focus:border-amber-500"
-                        >${val}</textarea>
-                    </div>
-                `;
-            }).join('');
-
-            modal.innerHTML = `
-                <div class="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-3xl shadow-2xl max-w-lg w-full p-6 space-y-4">
-                    <div class="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
-                        <div class="flex items-center space-x-2">
-                            <span class="material-symbols-outlined text-[20px] text-amber-500">edit_note</span>
-                            <h3 class="text-sm font-bold text-stone-900 dark:text-white">${(t('quick_actions.visual_modal_title') || '').replace('{{slug}}', compSlug)}</h3>
-                        </div>
-                        <button type="button" id="edit-modal-close" class="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 text-lg cursor-pointer">&times;</button>
-                    </div>
-
-                    <div class="space-y-3">
-                        <div>
-                            <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">${t('quick_actions.item_title')}</label>
-                            <input
-                                type="text"
-                                id="edit-title-input"
-                                value="${existingItem?.title || (t('quick_actions.item_default_title') || '').replace('{{slug}}', compSlug)}"
-                                class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 rounded-xl px-3.5 py-2 text-xs text-stone-800 dark:text-stone-100 outline-none focus:border-amber-500"
-                            />
-                        </div>
-                        ${fieldsHtml}
-                    </div>
-
-                    <div class="flex items-center justify-between pt-2 border-t border-stone-100 dark:border-stone-800">
-                        <span class="text-[11px] text-stone-400">${t('quick_actions.save_refresh_tip')}</span>
-                        <div class="flex space-x-2">
-                            <button type="button" id="edit-cancel-btn" class="h-8 px-3.5 rounded-lg text-xs font-semibold text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] cursor-pointer">${t('common.cancel')}</button>
-                            <button type="button" id="edit-submit-btn" class="h-8 px-4 rounded-lg text-[13px] font-semibold bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] shadow-sm cursor-pointer">${t('quick_actions.save_sync')}</button>
-                        </div>
-                    </div>
-                </div>
-            `;
-
-            document.body.appendChild(modal);
-            this.activeModal = modal;
-
-            document.getElementById('edit-modal-close')?.addEventListener('click', () => this.closeActiveModal());
-            document.getElementById('edit-cancel-btn')?.addEventListener('click', () => this.closeActiveModal());
-
-            document.getElementById('edit-submit-btn')?.addEventListener('click', async () => {
-                const title = (document.getElementById('edit-title-input')?.value || '').trim();
-                const payloadData = {};
-                modal.querySelectorAll('textarea[data-field]').forEach(el => {
-                    const fieldName = el.getAttribute('data-field');
-                    if (fieldName) payloadData[fieldName] = el.value.trim();
-                });
-
-                const submitBtn = document.getElementById('edit-submit-btn');
-                if (submitBtn) submitBtn.innerText = t('quick_actions.saving_sync');
-
-                try {
-                    const res = await fetch('/api/quick-actions/dataset-item', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-Admin-CSRF-Token': 'edge-admin-csrf-valid-token'
-                        },
-                        body: JSON.stringify({
-                            id: existingItem?.id || entityId || undefined,
-                            schemaSlug,
-                            title,
-                            data: payloadData,
-                            siteId: this.state?.siteId
-                        })
-                    });
-
-                    const json = await res.json();
-                    if (!res.ok || json.error) {
-                        window.showToast((t('quick_actions.save_failed') || '').replace('{{error}}', json.error || 'Unknown error'), 'error');
-                        if (submitBtn) submitBtn.innerText = t('quick_actions.save_sync');
-                        return;
-                    }
-
-                    window.showToast(t('quick_actions.sync_success'), 'success');
-                    this.closeActiveModal();
-                    setTimeout(() => window.location.reload(), 600);
-                } catch (e) {
-                    window.showToast(t('quick_actions.req_error'), 'error');
-                    if (submitBtn) submitBtn.innerText = t('quick_actions.save_sync');
-                }
-            });
-        }
-
         onPageTransition() {
             if (!this.state || !this.state.authenticated) return;
             this.mountFloatingActionButton();
             this.buildAvailableCommands();
-            this.bindComponentVisualHover();
         }
     }
 

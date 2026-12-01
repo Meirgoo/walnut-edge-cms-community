@@ -293,12 +293,12 @@
         return wrapper;
     }
 
-    function createBlockFieldsBody(block, schema, onUpdate, _compName) {
+    function createBlockFieldsBody(block, schema, onUpdate, _compName, fieldsSubset) {
         const body = document.createElement('div');
         body.className = 'grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-1';
         const blockProps = ensureBlockDefaultProps(block, schema);
 
-        const fields = schema.fields || [];
+        const fields = Array.isArray(fieldsSubset) ? fieldsSubset : (schema.fields || []);
         if (fields.length === 0) {
             const tip = document.createElement('div');
             tip.className = 'col-span-full text-[11px] text-stone-400 italic py-1';
@@ -790,8 +790,8 @@
                 imgWrap.appendChild(pickBtn);
                 fieldBox.appendChild(imgWrap);
             } else {
-                const isDataSourceField = fieldKey === 'items' || fieldKey === 'dataSource' || fieldKey === 'data_source'
-                    || (typeof fieldVal === 'string' && fieldVal.trim().startsWith('@api:dataset:'));
+                const isDataSourceField = fieldKey === 'items' || fieldKey === 'backlinks'
+                    || (typeof fieldVal === 'string' && fieldVal.trim().startsWith('@api:'));
                 if (isDataSourceField) {
                     fieldBox.className = 'col-span-full space-y-1.5';
                 }

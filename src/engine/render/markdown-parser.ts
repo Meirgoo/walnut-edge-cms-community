@@ -34,9 +34,82 @@ export function sanitizeUrlAttr(rawUrl: string): string {
     return escapeHtmlAttr(trimmed);
 }
 
+const GFM_TABLE_SEP_RE = /^\s*(?:\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)+\|?|\|\s*:?-{1,}:?\s*\|)\s*$/;
+const BLOCK_START_RE = /^(?:#{1,6}\s|(?:-{3,}|\*{3,}|_{3,})$|&gt;(?:$|\s)|[-*+]\s|\d+\.\s|\x00MDSRVCODEBLK\d+\x00$)/;
+
+function splitTableRowCells(row: string): string[] {
+    let clean = row.trim();
+    if (clean.startsWith('|')) clean = clean.slice(1);
+    if (clean.endsWith('|') && !clean.endsWith('\\|')) clean = clean.slice(0, -1);
+
+    const cells: string[] = [];
+    let buf = '';
+    let inBackticks = false;
+    let wikiDepth = 0;
+
+    for (let i = 0; i < clean.length; i++) {
+        const ch = clean[i];
+        const next = clean[i + 1];
+        if (ch === '\\' && next === '|') {
+            buf += '|';
+            i++;
+            continue;
+        }
+        if (ch === '`') {
+            inBackticks = !inBackticks;
+            buf += ch;
+            continue;
+        }
+        if (!inBackticks) {
+            if (ch === '[' && next === '[') {
+                wikiDepth++;
+                buf += '[[';
+                i++;
+                continue;
+            }
+            if (ch === ']' && next === ']' && wikiDepth > 0) {
+                wikiDepth--;
+                buf += ']]';
+                i++;
+                continue;
+            }
+            if (ch === '|' && wikiDepth === 0) {
+                cells.push(buf.trim());
+                buf = '';
+                continue;
+            }
+        }
+        buf += ch;
+    }
+    cells.push(buf.trim());
+    return cells;
+}
+
+function parseTableAlignments(sepLine: string): Array<'left' | 'center' | 'right' | ''> {
+    return splitTableRowCells(sepLine).map((cell) => {
+        const s = cell.trim();
+        const left = s.startsWith(':');
+        const right = s.endsWith(':');
+        if (left && right) return 'center';
+        if (left) return 'left';
+        if (right) return 'right';
+        return '';
+    });
+}
+
+function isGfmTableStart(lines: string[], idx: number): boolean {
+    if (idx + 1 >= lines.length) return false;
+    const header = lines[idx]?.trim() || '';
+    const sep = lines[idx + 1]?.trim() || '';
+    if (!header || !header.includes('|')) return false;
+    if (/^\x00MDSRVCODEBLK\d+\x00$/.test(header)) return false;
+    return GFM_TABLE_SEP_RE.test(sep);
+}
+
 export function renderMarkdownToHtml(md: string, wikiOpts?: MarkdownWikiLinkOptions): string {
     if (!md || typeof md !== 'string') return '';
-    const trimmed = md.trim();
+    // Normalize CRLF/CR upfront so browser textarea submissions match line-anchored block rules.
+    const trimmed = md.replace(/\r\n?/g, '\n').trim();
     if (!trimmed || trimmed.startsWith('[{') || trimmed === '[]') return '';
 
     const resolveWikiHref = (rawTarget: string): string => {
@@ -50,41 +123,144 @@ export function renderMarkdownToHtml(md: string, wikiOpts?: MarkdownWikiLinkOpti
         return sanitizeUrlAttr('/' + cleanSlug);
     };
 
-    const codeBlockTokens: string[] = [];
-    const inlineCodeTokens: string[] = [];
-
-    // Tokenize fenced and inline code first so [[wikilinks]] and markdown inside code stay unparsed.
-    let html = trimmed.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-        .replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, l, c) => {
-            const idx = codeBlockTokens.length;
-            codeBlockTokens.push(`<pre><code class="language-${l || 'text'}">${c.trim()}</code></pre>`);
-            return `\n\n\x00MDSRVCODEBLK${idx}\x00\n\n`;
-        })
-        .replace(/`([^`\n]+)`/g, (_, c) => {
+    const parseInline = (text: string): string => {
+        const inlineCodeTokens: string[] = [];
+        let out = text.replace(/`([^`\n]+)`/g, (_, c) => {
             const idx = inlineCodeTokens.length;
             inlineCodeTokens.push(`<code>${c}</code>`);
             return `\x00MDSRVINLCODE${idx}\x00`;
-        })
-        .replace(/^(#{1,4})\s+(.+)$/gm, (_, h, t) => `<h${h.length}>${t}</h${h.length}>`)
-        .replace(/^&gt;\s+(.+)$/gm, '<blockquote>$1</blockquote>')
-        .replace(/!\[([^\[\]\n]*)\]\(([^)\n]+)\)/g, (_, a, s) => `<img src="${sanitizeUrlAttr(s)}" alt="${escapeHtmlAttr(a)}" />`)
-        .replace(/\[([^\[\]\n]+)\]\(([^)\n]+)\)/g, (_, t, h) => `<a href="${sanitizeUrlAttr(h)}">${t}</a>`)
-        .replace(/\[\[([^\[\]\n|]+)\|([^\[\]\n]+)\]\]/g, (_, target, label) => `<a href="${resolveWikiHref(target)}">${label}</a>`)
-        .replace(/\[\[([^\[\]\n]+)\]\]/g, (_, target) => `<a href="${resolveWikiHref(target)}">${target}</a>`)
-        .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-        .replace(/\x00MDSRVINLCODE(\d+)\x00/g, (_, idx) => inlineCodeTokens[Number(idx)] || '')
-        .replace(/\x00MDSRVCODEBLK(\d+)\x00/g, (_, idx) => codeBlockTokens[Number(idx)] || '');
+        });
+        out = out
+            .replace(/!\[([^\[\]\n]*)\]\(([^)\n]+)\)/g, (_, a, s) => `<img src="${sanitizeUrlAttr(s)}" alt="${escapeHtmlAttr(a)}" />`)
+            .replace(/\[([^\[\]\n]+)\]\(([^)\n]+)\)/g, (_, t, h) => `<a href="${sanitizeUrlAttr(h)}">${t}</a>`)
+            .replace(/\[\[([^\[\]\n|]+)\|([^\[\]\n]+)\]\]/g, (_, target, label) => `<a href="${resolveWikiHref(target)}">${label}</a>`)
+            .replace(/\[\[([^\[\]\n]+)\]\]/g, (_, target) => `<a href="${resolveWikiHref(target)}">${target}</a>`)
+            .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+            .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+            .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+        return out.replace(/\x00MDSRVINLCODE(\d+)\x00/g, (_, idx) => inlineCodeTokens[Number(idx)] || '');
+    };
 
-    return html.split(/\n{2,}/).map(blk => {
-        const b = blk.trim();
-        return !b ? '' : (/^<(h[1-6]|pre|blockquote|div|img)/i.test(b) ? b : `<p>${b.replace(/\n/g, '<br />')}</p>`);
-    }).join('\n');
+    const codeBlockTokens: string[] = [];
+    // Escape HTML before extracting fenced code so raw <script> tags inside or outside fences remain neutralized.
+    const escaped = trimmed.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/```([a-zA-Z0-9_-]*)[ \t]*\n([\s\S]*?)```/g, (_, l, c) => {
+            const idx = codeBlockTokens.length;
+            codeBlockTokens.push(`<pre><code class="language-${l || 'text'}">${c.trim()}</code></pre>`);
+            return `\n\n\x00MDSRVCODEBLK${idx}\x00\n\n`;
+        });
+
+    const lines = escaped.split('\n');
+    const htmlParts: string[] = [];
+    let i = 0;
+
+    while (i < lines.length) {
+        const rawLine = lines[i];
+        const lineTrimmed = rawLine.trim();
+        if (!lineTrimmed) {
+            i++;
+            continue;
+        }
+
+        const cbMatch = lineTrimmed.match(/^\x00MDSRVCODEBLK(\d+)\x00$/);
+        if (cbMatch) {
+            htmlParts.push(codeBlockTokens[Number(cbMatch[1])] || '');
+            i++;
+            continue;
+        }
+
+        const headingMatch = lineTrimmed.match(/^(#{1,6})\s+(.+)$/);
+        if (headingMatch) {
+            const lvl = headingMatch[1].length;
+            htmlParts.push(`<h${lvl}>${parseInline(headingMatch[2].trim())}</h${lvl}>`);
+            i++;
+            continue;
+        }
+
+        if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(lineTrimmed)) {
+            htmlParts.push('<hr />');
+            i++;
+            continue;
+        }
+
+        if (isGfmTableStart(lines, i)) {
+            const headers = splitTableRowCells(lines[i]);
+            const aligns = parseTableAlignments(lines[i + 1]);
+            i += 2;
+            const bodyRows: string[][] = [];
+            while (i < lines.length) {
+                const rowTrimmed = lines[i].trim();
+                if (!rowTrimmed || !rowTrimmed.includes('|') || /^\x00MDSRVCODEBLK\d+\x00$/.test(rowTrimmed)) {
+                    break;
+                }
+                bodyRows.push(splitTableRowCells(lines[i]));
+                i++;
+            }
+            const colCount = Math.max(headers.length, aligns.length);
+            const alignAttr = (idx: number) => (aligns[idx] ? ` style="text-align:${aligns[idx]}"` : '');
+            const headHtml = Array.from({ length: colCount }, (_, idx) => `<th${alignAttr(idx)}>${parseInline(headers[idx] || '')}</th>`).join('');
+            const bodyHtml = bodyRows
+                .map((row) => `<tr>${Array.from({ length: colCount }, (_, idx) => `<td${alignAttr(idx)}>${parseInline(row[idx] || '')}</td>`).join('')}</tr>`)
+                .join('');
+            htmlParts.push(`<table><thead><tr>${headHtml}</tr></thead>${bodyHtml ? `<tbody>${bodyHtml}</tbody>` : ''}</table>`);
+            continue;
+        }
+
+        if (/^&gt;(?:$|\s)/.test(lineTrimmed)) {
+            const qLines: string[] = [];
+            while (i < lines.length && /^\s*&gt;(?:$|\s)/.test(lines[i])) {
+                const qText = lines[i].replace(/^\s*&gt;[ \t]?/, '').trim();
+                qLines.push(qText ? parseInline(qText) : '');
+                i++;
+            }
+            htmlParts.push(`<blockquote>${qLines.join('<br />')}</blockquote>`);
+            continue;
+        }
+
+        if (/^[-*+]\s+/.test(lineTrimmed)) {
+            const items: string[] = [];
+            while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+                const itemText = lines[i].replace(/^\s*[-*+]\s+/, '').trim();
+                items.push(`<li>${parseInline(itemText)}</li>`);
+                i++;
+            }
+            htmlParts.push(`<ul>${items.join('')}</ul>`);
+            continue;
+        }
+
+        if (/^\d+\.\s+/.test(lineTrimmed)) {
+            const items: string[] = [];
+            while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+                const itemText = lines[i].replace(/^\s*\d+\.\s+/, '').trim();
+                items.push(`<li>${parseInline(itemText)}</li>`);
+                i++;
+            }
+            htmlParts.push(`<ol>${items.join('')}</ol>`);
+            continue;
+        }
+
+        const pLines: string[] = [];
+        while (i < lines.length) {
+            const curTrimmed = lines[i].trim();
+            if (pLines.length > 0 && (!curTrimmed || BLOCK_START_RE.test(curTrimmed) || isGfmTableStart(lines, i))) {
+                break;
+            }
+            pLines.push(parseInline(lines[i].trimEnd()));
+            i++;
+        }
+        if (pLines.length > 0) {
+            const body = pLines.join('<br />');
+            htmlParts.push(pLines.length === 1 && /^<img\b[^>]*>$/i.test(body) ? body : `<p>${body}</p>`);
+        }
+    }
+
+    return htmlParts.join('\n');
 }
 
 export function processThemeMarkdownComponents(contentRaw: string, themeMeta?: any, wikiOpts?: MarkdownWikiLinkOptions): string {
     if (!contentRaw || typeof contentRaw !== 'string') return '';
-    const trimmed = contentRaw.trim();
+    const normalizedRaw = contentRaw.replace(/\r\n?/g, '\n');
+    const trimmed = normalizedRaw.trim();
     if (trimmed.startsWith('[{') || trimmed === '[]') return '';
 
     const themeMdComps: Record<string, string> = {
@@ -92,13 +268,13 @@ export function processThemeMarkdownComponents(contentRaw: string, themeMeta?: a
     };
 
     if (Object.keys(themeMdComps).length === 0) {
-        return renderMarkdownToHtml(contentRaw, wikiOpts);
+        return renderMarkdownToHtml(normalizedRaw, wikiOpts);
     }
 
     const placeholders: string[] = [];
     const getCompTpl = (k: string) => themeMdComps[k] || themeMdComps[k.toLowerCase()];
 
-    let processed = contentRaw;
+    let processed = normalizedRaw;
 
     const compTagNames = Array.from(new Set(Object.keys(themeMdComps).flatMap(k => [k, k.toLowerCase(), k.replace(/[-_]/g, '')])));
     if (compTagNames.length > 0) {

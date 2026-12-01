@@ -2,6 +2,7 @@ import type { WalnutPlugin, IPluginEngine, Site } from '../types';
 import { buildAbsoluteUrl, resolveEffectiveDomain } from '../core/url';
 import { escapeHtml } from '../core/utils';
 import { buildLocalizedRoutePath } from '../core/i18n';
+import { resolveSitePublicName } from '../core/dal/sites.dal';
 import { safeJsonStringify } from '../render/markdown-parser';
 
 export interface SeoTargetEntity {
@@ -35,6 +36,7 @@ export interface SeoMetadataPayload {
     authorName?: string;
     keywords?: string[];
     structuredData?: Record<string, any>;
+    breadcrumbList?: Record<string, any>;
     customMeta?: Record<string, string>;
 }
 
@@ -135,16 +137,35 @@ function extractFirstImageUrl(rawContent?: string): string {
     return '';
 }
 
+function toIso8601Timestamp(raw?: string | Date | null): string | undefined {
+    if (!raw) return undefined;
+    if (raw instanceof Date) {
+        return Number.isNaN(raw.getTime()) ? undefined : raw.toISOString();
+    }
+    const trimmed = String(raw).trim();
+    if (!trimmed) return undefined;
+    // Preserve valid ISO-8601 timestamps that already carry 'T' and a timezone designator without adding .000 ms.
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed) && !Number.isNaN(Date.parse(trimmed))) {
+        return trimmed;
+    }
+    // Treat timezone-less SQLite timestamps ('YYYY-MM-DD HH:MM:SS') as UTC before converting to ISO-8601.
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+        ? `${trimmed.replace(' ', 'T')}Z`
+        : (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed) ? `${trimmed}Z` : trimmed);
+    const parsed = new Date(normalized);
+    return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+}
+
 export class SeoPlugin {
     // Precedence rules: content > page > site for TDK/canonical; most-restrictive wins for robots.
     public assembleSeoMetadata(
         site: Site,
         contentNode?: Partial<SeoTargetEntity> | null,
-        optionsOrPage?: { currentUrl: string; rawContent?: string; pageNode?: Partial<SeoTargetEntity>; authorName?: string } | Partial<SeoTargetEntity>,
+        optionsOrPage?: { currentUrl: string; rawContent?: string; pageNode?: Partial<SeoTargetEntity>; authorName?: string; breadcrumbs?: Array<{ title: string; url: string; exists: boolean; isCurrent?: boolean }> } | Partial<SeoTargetEntity>,
         legacyOptions?: { currentUrl: string; rawContent?: string }
     ): SeoMetadataPayload {
         let pageNode: Partial<SeoTargetEntity> | undefined = undefined;
-        let options: { currentUrl: string; rawContent?: string; authorName?: string } | undefined = undefined;
+        let options: { currentUrl: string; rawContent?: string; authorName?: string; breadcrumbs?: Array<{ title: string; url: string; exists: boolean; isCurrent?: boolean }> } | undefined = undefined;
 
         if (optionsOrPage && 'currentUrl' in optionsOrPage) {
             options = optionsOrPage as { currentUrl: string; rawContent?: string; authorName?: string };
@@ -154,11 +175,18 @@ export class SeoPlugin {
             options = legacyOptions;
         }
 
-        const siteName = site.settings?.whitelabel?.brand_name || site.settings?.whitelabel?.system_title || site.name || 'Content Management System';
+        const siteName = resolveSitePublicName(site);
         const isArticle = contentNode?.type === 'article';
 
         const contentMeta = parseMeta(contentNode);
         const pageMeta = parseMeta(pageNode);
+        // Treat layout templates (DB page_type=template or theme blueprints) strictly as structural chrome; never inherit their title/summary/OG copy.
+        const isTemplatePageNode = Boolean(
+            pageNode && (
+                pageNode.type === 'template'
+                || pageMeta.page_type === 'template'
+            )
+        );
         const siteSeo = site.settings?.seo || {};
 
         const rawCandidate = options?.rawContent || (typeof contentNode?.summary === 'string' ? contentNode.summary : '');
@@ -167,16 +195,32 @@ export class SeoPlugin {
         const autoExtracted = extractSmartTdkFromContent(rawContent);
 
         const contentTitleCandidate = contentMeta.meta_title || contentMeta.seo_title || contentNode?.title || autoExtracted.extractedTitle;
-        const pageTitleCandidate = pageMeta.meta_title || pageMeta.seo_title || pageNode?.title;
+        const pageTitleCandidate = isTemplatePageNode ? undefined : (pageMeta.meta_title || pageMeta.seo_title || pageNode?.title);
         const baseTitle = contentTitleCandidate || pageTitleCandidate;
-        const titleTemplate = site.settings?.title_template || '%s - ' + siteName;
+        const rawTitleTemplate = String(site.settings?.title_template || '').trim();
+        const isAutoLegacySiteTemplate = Boolean(
+            rawTitleTemplate
+            && site.name
+            && siteName !== site.name
+            && rawTitleTemplate === `%s - ${site.name}`
+        );
+        const titleTemplate = (rawTitleTemplate && !isAutoLegacySiteTemplate) ? rawTitleTemplate : `%s - ${siteName}`;
 
-        const title = baseTitle
-            ? (titleTemplate.includes('%s') ? titleTemplate.replace('%s', baseTitle) : `${baseTitle} - ${siteName}`)
-            : (site.settings?.site_name || siteName);
+        const trimmedBaseTitle = String(baseTitle || '').trim();
+        const trimmedBrandName = String(siteName || '').trim();
+        const baseAlreadyHasBrand = Boolean(
+            trimmedBaseTitle
+            && trimmedBrandName
+            && trimmedBaseTitle.toLowerCase().includes(trimmedBrandName.toLowerCase())
+        );
+        const title = trimmedBaseTitle
+            ? (baseAlreadyHasBrand
+                ? trimmedBaseTitle
+                : (titleTemplate.includes('%s') ? titleTemplate.replace('%s', trimmedBaseTitle) : `${trimmedBaseTitle} - ${siteName}`))
+            : siteName;
 
         const contentDescCandidate = sanitizeDirtySeoText(contentMeta.meta_description || contentMeta.seo_description) || sanitizeDirtySeoText(contentNode?.summary) || autoExtracted.extractedSummary;
-        const pageDescCandidate = sanitizeDirtySeoText(pageMeta.meta_description || pageMeta.seo_description) || sanitizeDirtySeoText(pageNode?.summary);
+        const pageDescCandidate = isTemplatePageNode ? '' : (sanitizeDirtySeoText(pageMeta.meta_description || pageMeta.seo_description) || sanitizeDirtySeoText(pageNode?.summary));
         const siteDescCandidate = sanitizeDirtySeoText(site.settings?.description || siteSeo.description) || siteName;
         const description = contentDescCandidate || pageDescCandidate || siteDescCandidate;
 
@@ -189,7 +233,7 @@ export class SeoPlugin {
         };
 
         const contentKws = parseKeywords(contentMeta.meta_keywords || contentMeta.keywords);
-        const pageKws = parseKeywords(pageMeta.meta_keywords || pageMeta.keywords);
+        const pageKws = isTemplatePageNode ? [] : parseKeywords(pageMeta.meta_keywords || pageMeta.keywords);
         const autoKws = autoExtracted.extractedKeywords || [];
         const siteKws = parseKeywords(siteSeo.keywords);
 
@@ -197,7 +241,7 @@ export class SeoPlugin {
         else if (autoKws.length > 0) keywords = autoKws;
         else if (pageKws.length > 0) keywords = pageKws;
         else if (siteKws.length > 0) keywords = siteKws;
-        else keywords = site.name ? [site.name] : ['Content', 'Blog'];
+        else keywords = [];
 
         const contentRobots = contentMeta.robots || contentMeta.meta_robots;
         const pageRobots = pageMeta.robots || pageMeta.meta_robots;
@@ -210,7 +254,7 @@ export class SeoPlugin {
         }
         const effectiveHost = resolveEffectiveDomain(site.primary_domain, currentUrlHost);
         const contentCanonical = contentMeta.canonical_url || contentMeta.meta_canonical_url;
-        const pageCanonical = pageMeta.canonical_url || pageMeta.meta_canonical_url;
+        const pageCanonical = isTemplatePageNode ? undefined : (pageMeta.canonical_url || pageMeta.meta_canonical_url);
         const defaultCanonical = options?.currentUrl || buildAbsoluteUrl('/', effectiveHost);
         const rawCanonical = contentCanonical || pageCanonical || defaultCanonical;
         const canonicalUrl = buildAbsoluteUrl(rawCanonical, effectiveHost);
@@ -224,17 +268,20 @@ export class SeoPlugin {
         const rawOgImage = contentMeta.og_image
             || contentNode?.cover_image_url
             || firstContentImage
-            || pageMeta.og_image
+            || (isTemplatePageNode ? undefined : pageMeta.og_image)
             || siteSeo.og_image
             || site.settings?.logo_url
-            || '/shared/og-default.svg';
+            || '/shared/og-default.png';
         const ogImage = rawOgImage ? buildAbsoluteUrl(rawOgImage, effectiveHost) : '';
-        const ogTitle = contentMeta.og_title || pageMeta.og_title || baseTitle || siteName;
-        const ogDescription = sanitizeDirtySeoText(contentMeta.og_description || pageMeta.og_description) || description;
+        const ogTitle = contentMeta.og_title || (isTemplatePageNode ? undefined : pageMeta.og_title) || baseTitle || siteName;
+        const ogDescription = sanitizeDirtySeoText(contentMeta.og_description || (isTemplatePageNode ? undefined : pageMeta.og_description)) || description;
 
         const isHome = !contentNode || (contentNode.type === 'page' && (contentNode.slug === '/' || contentNode.slug === 'index'));
         const authorName = options?.authorName || contentMeta.author || (contentNode as any)?.author || siteName;
-        const publishedTime = contentNode?.published_at || contentNode?.created_at || (isArticle ? (contentNode?.updated_at || new Date().toISOString()) : undefined);
+        const publishedTime = isArticle
+            ? toIso8601Timestamp(contentNode?.published_at || contentNode?.created_at || contentNode?.updated_at || new Date())
+            : undefined;
+        const modifiedTime = toIso8601Timestamp(contentNode?.updated_at);
 
         const structuredData: Record<string, any> = isArticle
             ? {
@@ -245,7 +292,7 @@ export class SeoPlugin {
                 "description": description,
                 "url": canonicalUrl,
                 "datePublished": publishedTime,
-                ...(contentNode?.updated_at ? { "dateModified": contentNode.updated_at } : {}),
+                ...(modifiedTime ? { "dateModified": modifiedTime } : {}),
                 "author": {
                     "@type": "Person",
                     "name": authorName
@@ -272,6 +319,22 @@ export class SeoPlugin {
                 ...(ogImage ? { "image": ogImage } : {})
             };
 
+        const validBreadcrumbs = Array.isArray(options?.breadcrumbs)
+            ? options!.breadcrumbs.filter(b => b && b.exists && Boolean(b.url))
+            : [];
+        const breadcrumbList = validBreadcrumbs.length > 1
+            ? {
+                "@context": "https://schema.org",
+                "@type": "BreadcrumbList",
+                "itemListElement": validBreadcrumbs.map((b, idx) => ({
+                    "@type": "ListItem",
+                    "position": idx + 1,
+                    "name": b.title,
+                    "item": buildAbsoluteUrl(b.url, effectiveHost)
+                }))
+            }
+            : undefined;
+
         return {
             title,
             description,
@@ -282,9 +345,10 @@ export class SeoPlugin {
             ogDescription,
             ogType: isArticle ? 'article' : 'website',
             publishedTime,
-            modifiedTime: contentNode?.updated_at,
+            modifiedTime,
             keywords,
-            structuredData
+            structuredData,
+            ...(breadcrumbList ? { breadcrumbList } : {})
         };
     }
 
@@ -294,7 +358,7 @@ export class SeoPlugin {
         hreflangs?: HreflangLink[],
         locale?: string
     ): string {
-        const googleVerification = site.settings?.seo?.google_site_verification || site.settings?.google_analytics_id;
+        const googleVerification = site.settings?.seo?.google_site_verification || '';
 
         const hreflangTags = (hreflangs || []).map(link => {
             return `<link rel="alternate" hreflang="${escapeHtml(link.locale || '')}" href="${escapeHtml(link.url || '')}" />`;
@@ -314,12 +378,14 @@ export class SeoPlugin {
         const safeDesc = escapeHtml(seo.description || '');
         const safeCanonical = escapeHtml(seo.canonicalUrl || '');
         const safeRobots = escapeHtml(seo.robots || '');
-        const safeSiteName = escapeHtml(site.settings?.whitelabel?.brand_name || site.settings?.whitelabel?.system_title || site.name || 'Content Management System');
+        const safeSiteName = escapeHtml(resolveSitePublicName(site));
         const safeOgTitle = escapeHtml(seo.ogTitle || seo.title || '');
         const safeOgDesc = escapeHtml(seo.ogDescription || seo.description || '');
         const safeOgType = escapeHtml(seo.ogType || 'website');
         const safeOgImage = escapeHtml(seo.ogImage || '');
-        const safePubTime = escapeHtml(seo.publishedTime || '');
+        const safePubTime = (seo.ogType === 'article' && seo.publishedTime)
+            ? escapeHtml(toIso8601Timestamp(seo.publishedTime) || '')
+            : '';
         const safeKeywords = seo.keywords && seo.keywords.length > 0 ? escapeHtml(seo.keywords.join(', ')) : '';
         const safeGoogleVer = escapeHtml(googleVerification || '');
 
@@ -350,7 +416,8 @@ export class SeoPlugin {
             `<meta name="twitter:description" content="${safeOgDesc}">`,
             safeOgImage && `<meta name="twitter:image" content="${safeOgImage}">`,
             safeGoogleVer && `<meta name="google-site-verification" content="${safeGoogleVer}">`,
-            `<script type="application/ld+json">${safeJsonLdStr}</script>`
+            `<script type="application/ld+json">${safeJsonLdStr}</script>`,
+            seo.breadcrumbList && `<script type="application/ld+json">${safeJsonStringify(seo.breadcrumbList)}</script>`
         ].filter(Boolean).join('\n');
     }
 }

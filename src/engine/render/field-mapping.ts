@@ -1,9 +1,9 @@
 import type { Site } from '../types';
 import { renderTemplate, sweepTemplateVariables } from './template';
-import { DEFAULT_DEV_HOST, buildAbsoluteUrl } from '../core/url';
-import { resolveSiteBrandInfo } from '../core/dal/sites.dal';
-import { t, formatSafeLocaleDate } from '../core/i18n';
-import { escapeHtmlAttr, parseJson } from '../core/utils';
+import { DEFAULT_DEV_HOST, buildAbsoluteUrl, resolveEffectiveDomain } from '../core/url';
+import { resolveSiteBrandInfo, resolveSitePublicName } from '../core/dal/sites.dal';
+import { t, formatSafeLocaleDate, buildLocalizedRoutePath } from '../core/i18n';
+import { escapeHtmlAttr, parseJson, estimateReadingMinutes } from '../core/utils';
 import { sanitizeUrlAttr } from './markdown-parser';
 
 export { renderTemplate, sweepTemplateVariables };
@@ -61,6 +61,7 @@ export interface PoweredByInfo {
 
 export interface BuiltinSiteFields {
     name: string;
+    home_url?: string;
     slogan: string;
     description: string;
     logo: string;
@@ -72,6 +73,15 @@ export interface BuiltinSiteFields {
     assetsBase?: string;
     default_locale?: string;
     powered_by: PoweredByInfo;
+}
+
+export interface BreadcrumbNode {
+    title: string;
+    slug: string;
+    url: string;
+    exists: boolean;
+    isCurrent: boolean;
+    isHome?: boolean;
 }
 
 export interface BuiltinPageFields {
@@ -93,6 +103,12 @@ export interface BuiltinPageFields {
     tags: string[];
     category: string;
     locale: string;
+    requested_locale: string;
+    resolved_locale: string;
+    translation_fallback: boolean;
+    has_translations: boolean;
+    breadcrumbs: BreadcrumbNode[];
+    breadcrumbs_json: string;
     year: number;
     type: string;
     status: string;
@@ -106,7 +122,8 @@ export interface BuiltinRenderContext {
 export function resolveBuiltinSiteFields(
     site: Site,
     host: string = DEFAULT_DEV_HOST,
-    themeSlug: string = ''
+    themeSlug: string = '',
+    locale?: string
 ): BuiltinSiteFields {
     let settings: any = {};
     if (typeof site.settings === 'string') {
@@ -120,11 +137,13 @@ export function resolveBuiltinSiteFields(
     const appearance = settings.appearance || {};
     const currentYear = new Date().getFullYear();
 
-    const rawName = site.name || brandInfo.brandName || 'Content Management System';
+    const rawName = resolveSitePublicName(site);
     const name = escapeHtmlAttr(rawName);
+    const defaultLocale = site.default_locale || 'zh-CN';
+    const home_url = buildLocalizedRoutePath('/', locale || defaultLocale, defaultLocale);
     const slogan = escapeHtmlAttr(settings.subtitle || settings.slogan || '');
     const description = escapeHtmlAttr(settings.description || settings.seo?.description || '');
-    const logo = sanitizeUrlAttr(settings.logo_url || whitelabel.logo_url || '/shared/logo.svg');
+    const logo = sanitizeUrlAttr(settings.logo_url || whitelabel.logo_url || (brandInfo.isCustomWhitelabel ? '' : '/shared/logo.png'));
     const favicon = sanitizeUrlAttr(settings.favicon_url || whitelabel.favicon_url || '/favicon.ico');
     const domain = escapeHtmlAttr(site.primary_domain || host || DEFAULT_DEV_HOST);
 
@@ -181,6 +200,7 @@ export function resolveBuiltinSiteFields(
 
     return {
         name,
+        home_url,
         slogan,
         description,
         logo,
@@ -201,17 +221,20 @@ export function resolveBuiltinPageFields(
     host: string,
     locale: string,
     site: Site,
-    processedContent: string = ''
+    processedContent: string = '',
+    localeFlags?: { requestedLocale?: string; translationFallback?: boolean; hasTranslations?: boolean; breadcrumbs?: BreadcrumbNode[] }
 ): BuiltinPageFields {
     const node = targetNodeData?.node;
     const version = targetNodeData?.version;
 
     const meta = parseJson<Record<string, any>>(node?.metadata, {});
 
-    const title = escapeHtmlAttr(node?.title || (rawPath === '/' ? site.name : 'Untitled'));
+    const publicSiteName = resolveSitePublicName(site);
+    const title = escapeHtmlAttr(node?.title || (rawPath === '/' ? publicSiteName : 'Untitled'));
     const slug = escapeHtmlAttr(node?.slug || rawPath.replace(/^\//, '') || 'home');
     const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
-    const url = buildAbsoluteUrl(path, host);
+    const targetDomain = resolveEffectiveDomain(site.primary_domain, host);
+    const url = buildAbsoluteUrl(path, targetDomain);
 
     const nodeType = node?.type || 'single';
     const isPageNode = nodeType === 'page' || nodeType === 'single' || nodeType === 'template' || nodeType === 'redirect';
@@ -238,26 +261,27 @@ export function resolveBuiltinPageFields(
     const published_at = publishedAtDate.toISOString();
     const updated_at = updatedAtDate.toISOString();
 
-    const brandInfoForAuthor = resolveSiteBrandInfo(site);
-    const author = escapeHtmlAttr(meta.author || meta.author_name || brandInfoForAuthor.brandName || site.name || 'Editorial Team');
+    const author = escapeHtmlAttr(meta.author || meta.author_name || resolveSitePublicName(site) || 'Editorial Team');
     const curator_name = author;
 
-    // Approximate reading time at 300 chars/min; themes append localized units via {{i18n.reading_unit}}.
-    const rawLen = content_raw.length;
-    const minutes = Math.max(1, Math.ceil(rawLen / 300));
+    // Combine CJK char rate (~300/min) and non-CJK word rate (~200/min); themes append localized units via {{i18n.reading_unit}}.
+    const minutes = estimateReadingMinutes(content_raw);
     const reading_time = String(minutes);
 
     const rawCover = meta.cover_image || meta.og_image || meta.preview_image || '';
     const cover_image = rawCover ? sanitizeUrlAttr(rawCover) : '';
     const tags = Array.isArray(meta.tags)
-        ? meta.tags.map((x: any) => escapeHtmlAttr(String(x)))
-        : (typeof meta.tags === 'string' ? meta.tags.split(',').map((s: string) => escapeHtmlAttr(s.trim())) : []);
-    const category = escapeHtmlAttr(meta.category || node?.type || 'General');
+        ? meta.tags.map((x: any) => escapeHtmlAttr(String(x ?? '').trim())).filter(Boolean)
+        : (typeof meta.tags === 'string'
+            ? meta.tags.split(',').map((s: string) => escapeHtmlAttr(s.trim())).filter(Boolean)
+            : []);
+    const category = meta.category ? escapeHtmlAttr(String(meta.category).trim()) : '';
 
     const type = node?.type || 'single';
     const status = node?.status || 'published';
     const year = now.getFullYear();
 
+    const breadcrumbs = Array.isArray(localeFlags?.breadcrumbs) ? localeFlags!.breadcrumbs : [];
     return {
         title,
         slug,
@@ -277,6 +301,12 @@ export function resolveBuiltinPageFields(
         tags,
         category,
         locale: effectiveLocale,
+        requested_locale: localeFlags?.requestedLocale || locale || effectiveLocale,
+        resolved_locale: effectiveLocale,
+        translation_fallback: Boolean(localeFlags?.translationFallback),
+        has_translations: Boolean(localeFlags?.hasTranslations),
+        breadcrumbs,
+        breadcrumbs_json: JSON.stringify(breadcrumbs),
         year,
         type,
         status
@@ -294,6 +324,7 @@ export function buildTemplateScope(
         page,
 
         site_name: site.name,
+        home_url: site.home_url || '/',
         slogan: site.slogan,
         site_slogan: site.slogan,
         site_description: site.description,
@@ -333,6 +364,12 @@ export function buildTemplateScope(
         tags: page.tags,
         category: page.category,
         locale: page.locale,
+        requested_locale: page.requested_locale,
+        resolved_locale: page.resolved_locale,
+        translation_fallback: page.translation_fallback,
+        has_translations: page.has_translations,
+        breadcrumbs: page.breadcrumbs,
+        breadcrumbs_json: page.breadcrumbs_json,
         current_year: page.year,
         year: page.year,
 

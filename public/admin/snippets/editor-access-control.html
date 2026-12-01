@@ -1,0 +1,68 @@
+<div class="space-y-3" data-walnut-access-control="1">
+    <div class="grid grid-cols-2 gap-2.5">
+        <div class="space-y-1.5 min-w-0">
+            <label class="block font-bold text-[var(--admin-text)] text-[11px] truncate">{{editor.field_status}}</label>
+            <edge-select
+                id="inspector-status-select"
+                class="w-full h-8 bg-[var(--admin-surface)] text-[var(--admin-text)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-medium"
+                value="{{node_status}}"
+                onchange="window.handleContentStatusChange ? window.handleContentStatusChange(this.value) : (document.getElementById('form-status-input') && (document.getElementById('form-status-input').value = this.value));"
+            >
+                <option value="published" {{status_published_selected}}>{{common.status_published}}</option>
+                <option value="draft" {{status_draft_selected}}>{{common.status_draft}}</option>
+                <option value="scheduled" {{status_scheduled_selected}}>{{common.status_scheduled}}</option>
+            </edge-select>
+        </div>
+
+        <div class="space-y-1.5 min-w-0">
+            <label class="block font-bold text-[var(--admin-text)] text-[11px] truncate">{{common.field_visibility}}</label>
+            <edge-select
+                id="inspector-visibility-select"
+                class="w-full h-8 bg-[var(--admin-surface)] text-[var(--admin-text)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-medium"
+                value="{{node_visibility}}"
+                onchange="window.handleContentVisibilityChange ? window.handleContentVisibilityChange(this.value) : (document.getElementById('form-visibility-input') && (document.getElementById('form-visibility-input').value = this.value));"
+            >
+                <option value="public" {{vis_public_selected}}>{{common.vis_public}}</option>
+                <option value="unlisted" {{vis_unlisted_selected}}>{{common.vis_unlisted}}</option>
+                {{slot_api_only_option}}
+                <option value="password" {{vis_password_selected}}>{{common.vis_password}}</option>
+                <option value="private" {{vis_private_selected}}>{{common.vis_private}}</option>
+            </edge-select>
+        </div>
+    </div>
+
+    <div id="field-box-scheduled-at" class="{{scheduled_box_class}} space-y-1.5">
+        <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{common.field_scheduled_time}}</label>
+        <input
+            type="datetime-local"
+            name="meta_scheduled_at"
+            value="{{scheduled_at}}"
+            oninput="window.handleScheduledTimeChange && window.handleScheduledTimeChange(this.value)"
+            onchange="window.handleScheduledTimeChange && window.handleScheduledTimeChange(this.value)"
+            class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+        />
+    </div>
+
+    <div id="access-password-box" class="{{password_box_class}} space-y-1.5">
+        <label class="block font-bold text-[var(--admin-text)] text-[11px]" for="article-access-password-input">{{editor.access_password_label}}</label>
+        <div class="flex items-center gap-1.5">
+            <input
+                type="text"
+                id="article-access-password-input"
+                name="meta_access_password"
+                value="{{access_password}}"
+                maxlength="32"
+                placeholder="{{editor.access_password_placeholder}}"
+                class="flex-1 min-w-0 h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-mono tracking-wider text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+            />
+            <button
+                type="button"
+                onclick="window.regenerateAccessPassword && window.regenerateAccessPassword()"
+                class="h-8 w-8 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                title="{{editor.btn_regenerate_password}}"
+            >
+                <span class="material-symbols-outlined text-[15px] leading-none">refresh</span>
+            </button>
+        </div>
+    </div>
+</div>

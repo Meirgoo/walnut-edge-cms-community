@@ -233,7 +233,7 @@ export async function extractCFAccessIdentity(c: Context<any>): Promise<CFAccess
         console.warn('[CF Access] Warning: ALLOW_INSECURE_DEV_CF_ACCESS is enabled for local debugging.');
         return {
             email: devEmail,
-            sub: 'dev-sub',
+            sub: `dev-sub:${devEmail.toLowerCase()}`,
             name: 'Dev User',
             rawJwt: jwtAssertion || ''
         };
@@ -257,13 +257,15 @@ export async function extractCFAccessIdentity(c: Context<any>): Promise<CFAccess
         }
 
         const payload = await verifyCFAccessJWT(jwtAssertion, teamName, expectedAud);
-        if (!payload || !payload.email) {
+        const email = String(payload?.email || '').trim();
+        const sub = String(payload?.sub || '').trim();
+        if (!payload || !email || !sub) {
             return null;
         }
 
         return {
-            email: payload.email,
-            sub: payload.sub,
+            email,
+            sub,
             name: payload.name || payload.common_name,
             rawJwt: jwtAssertion
         };

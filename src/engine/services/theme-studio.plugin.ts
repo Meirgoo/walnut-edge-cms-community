@@ -13,7 +13,7 @@ import {
     computeCodeHash,
     clearConflict,
     resetComp,
-    getSiteId
+    resolveThemeSiteId
 } from './theme-sync.helper';
 
 export async function markThemeSitesDirty(db: any, themeId: string, themeSlug?: string, fallbackSiteId?: string): Promise<void> {
@@ -73,7 +73,7 @@ async function mutateThemeComponent(
     fn: (targetComp: any, comps: any[], meta: any) => any,
     requireExisting = true
 ) {
-    const siteId = getSiteId(ctx);
+    const siteId = await resolveThemeSiteId(ctx);
     const theme = await findThemeById(ctx.dal.db, ctx.data.themeId, siteId);
     if (!theme) throw new Error('THEME_NOT_FOUND');
     const meta = typeof theme.metadata === 'string' ? JSON.parse(theme.metadata) : (theme.metadata || {});
@@ -95,7 +95,7 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
     engine.registerService<{
         siteId?: string; name: string; slug: string; author?: string; description?: string;
     }, { success: boolean; theme: any }>('THEME_CREATE', async (ctx) => {
-        const siteId = getSiteId(ctx);
+        const siteId = await resolveThemeSiteId(ctx);
         const cleanSlug = ctx.data.slug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
         await assertThemeSlugAvailable(ctx.dal.db, siteId, cleanSlug);
 
@@ -118,7 +118,7 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
     engine.registerService<{
         siteId?: string; sourceThemeId: string; name: string; slug: string; author?: string; description?: string;
     }, { success: boolean; theme: any }>('THEME_FORK', async (ctx) => {
-        const siteId = getSiteId(ctx);
+        const siteId = await resolveThemeSiteId(ctx);
         const cleanSlug = ctx.data.slug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
 
         const sourceTheme = await findThemeById(ctx.dal.db, ctx.data.sourceThemeId, siteId);
@@ -168,7 +168,7 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
         author?: string;
         description?: string;
     }, { success: boolean; theme: any }>('THEME_UPDATE_METADATA', async (ctx) => {
-        const siteId = getSiteId(ctx);
+        const siteId = await resolveThemeSiteId(ctx);
         const theme = await findThemeById(ctx.dal.db, ctx.data.themeId, siteId);
         if (!theme) {
             throw new Error('THEME_NOT_FOUND');

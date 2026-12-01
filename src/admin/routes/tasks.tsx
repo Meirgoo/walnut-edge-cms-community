@@ -74,7 +74,7 @@ tasksRouter.post('/api/save', async (c) => {
                 cronIntervalMinutes,
                 nextRunAt,
                 payload,
-                emitActivity: true
+                emit_activity: true
             },
             effectiveSiteId
         );

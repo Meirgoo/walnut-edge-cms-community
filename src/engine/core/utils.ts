@@ -134,3 +134,27 @@ export class ServerTimingRecorder {
         return this.entries.join(', ');
     }
 }
+
+export const SITEMAP_CHANGEFREQS = ['always', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'never'] as const;
+
+export function normalizeSitemapChangefreq(
+    raw: unknown,
+    fallback: (typeof SITEMAP_CHANGEFREQS)[number] = 'weekly'
+): (typeof SITEMAP_CHANGEFREQS)[number] {
+    const val = String(raw || '').trim().toLowerCase();
+    return (SITEMAP_CHANGEFREQS as readonly string[]).includes(val)
+        ? (val as (typeof SITEMAP_CHANGEFREQS)[number])
+        : fallback;
+}
+
+const CJK_CHAR_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/g;
+
+/** Estimate reading duration using ~300 CJK chars/min and ~200 non-CJK words/min combined. */
+export function estimateReadingMinutes(text: string): number {
+    if (!text || typeof text !== 'string') return 1;
+    const cjkMatches = text.match(CJK_CHAR_RE);
+    const cjkCount = cjkMatches ? cjkMatches.length : 0;
+    const nonCjk = text.replace(CJK_CHAR_RE, ' ').trim();
+    const nonCjkWords = nonCjk ? nonCjk.split(/\s+/).filter(Boolean).length : 0;
+    return Math.max(1, Math.ceil(cjkCount / 300 + nonCjkWords / 200));
+}

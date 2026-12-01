@@ -33,7 +33,7 @@ usersRouter.post('/api/create', async (c) => {
     const isSuperAdmin = c.get('isSuperAdmin');
     const locale = getAdminLocale(c);
 
-    if (user && user.site_role === 'visitor' && !isSuperAdmin) {
+    if (!isSuperAdmin && user?.global_role !== 'superadmin' && user?.site_role !== 'admin') {
         return htmlError(c, t(locale, 'users.no_permission_create'), 403);
     }
 
@@ -42,7 +42,7 @@ usersRouter.post('/api/create', async (c) => {
     const password = (formData.password as string || '').trim();
     const role: SiteRole = (formData.role as string || 'admin') === 'visitor' ? 'visitor' : 'admin';
 
-    if (!username || !email || !password) {
+    if (!username || !email) {
         return htmlError(c, t(locale, 'users.validation_incomplete'), 400);
     }
 
@@ -66,15 +66,17 @@ usersRouter.post('/api/edit', async (c) => {
     const isSuperAdmin = c.get('isSuperAdmin');
     const locale = getAdminLocale(c);
 
-    if (!isSuperAdmin && currentUser?.global_role !== 'superadmin') {
-        return htmlError(c, t(locale, 'users.superadmin_only_edit'), 403);
+    if (!isSuperAdmin && currentUser?.global_role !== 'superadmin' && currentUser?.site_role !== 'admin') {
+        return htmlError(c, t(locale, 'users.no_permission_edit'), 403);
     }
 
     const userId = (formData.user_id as string || '').trim();
     const username = (formData.username as string || '').trim();
     const email = (formData.email as string || '').trim();
     const role = (formData.role as string || 'admin') === 'visitor' ? 'visitor' : 'admin';
-    const globalRole = (formData.global_role as string || 'user');
+    const globalRole = isSuperAdmin || currentUser?.global_role === 'superadmin'
+        ? (formData.global_role as string || 'user')
+        : 'user';
     const newPassword = (formData.password as string || '').trim();
 
     if (currentUser && currentUser.id === userId) {
@@ -108,7 +110,7 @@ usersRouter.delete('/api/delete/:id', async (c) => {
         return htmlError(c, t(locale, 'users.cannot_delete_self'), 400);
     }
 
-    if (currentUser && currentUser.site_role === 'visitor' && currentUser.global_role !== 'superadmin') {
+    if (currentUser && currentUser.global_role !== 'superadmin' && currentUser.site_role !== 'admin') {
         return htmlError(c, t(locale, 'users.no_permission_delete'), 403);
     }
 
@@ -122,6 +124,38 @@ usersRouter.delete('/api/delete/:id', async (c) => {
 
 usersRouter.get('/profile', (c) => c.redirect('/admin/profile'));
 usersRouter.route('/profile', profileRouter);
+
+usersRouter.post('/api/unbind-cfa', async (c) => {
+    const currentUser = c.get('user');
+    const siteId = c.get('siteId') || '';
+    const locale = getAdminLocale(c);
+
+    if (!currentUser || (currentUser.global_role !== 'superadmin' && currentUser.site_role !== 'admin')) {
+        return c.json({ success: false, error: t(locale, 'users.no_permission_edit') }, 403);
+    }
+
+    let userId = '';
+    const ct = c.req.header('content-type') || '';
+    if (ct.includes('application/json')) {
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+        userId = String(body.user_id || body.userId || '').trim();
+    } else {
+        const formData = (await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
+        userId = String(formData.user_id || formData.userId || '').trim();
+    }
+    if (!userId) {
+        return c.json({ success: false, error: t(locale, 'users.fill_required') }, 400);
+    }
+
+    try {
+        await runAdminPipeline(c, 'USER_UNBIND_CF_ACCESS', { userId, siteId }, siteId);
+        return c.json({ success: true, message: t(locale, 'users.unbind_cfa_success') });
+    } catch (err: any) {
+        const msg = String(err?.message || 'Unbind failed');
+        const status = msg.includes('FORBIDDEN') ? 403 : 400;
+        return c.json({ success: false, error: t(locale, 'users.unbind_cfa_failed', { reason: msg }) }, status);
+    }
+});
 
 usersRouter.post('/api/batch-delete', async (c) => {
     try {

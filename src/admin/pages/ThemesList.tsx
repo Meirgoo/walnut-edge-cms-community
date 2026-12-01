@@ -1,12 +1,14 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Theme, BrokenComponentsDiagnostic } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, t, parseJson, escapeHtmlAttr } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, t, parseJson, escapeHtmlAttr, ENGINE_CORE_VERSION } from '../../engine';
 import { processThemeMarkdownComponents } from '../../engine/render';
 
-export function buildThemePreviewIframeSrcdoc(contentHtml: string, themeAssetPrefix = '', isComp = false, rawMode = false): string {
-    const themeCssLink = themeAssetPrefix ? `<link rel="stylesheet" href="${themeAssetPrefix}/assets/css/style.css">` : '';
-    const html = `<!DOCTYPE html><html class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=${isComp ? 1080 : 1280}"><link rel="stylesheet" href="/shared/app.css"><link rel="stylesheet" href="/shared/material-symbols.css">${themeCssLink}<style>*{box-sizing:border-box}html,body{margin:0;padding:0;overflow-x:hidden;font-family:ui-sans-serif,system-ui,sans-serif}.fixed,.sticky{position:relative!important}[id*="mobile"],[class*="mobile"],[class*="drawer"],[class*="backdrop"],.fixed.inset-0,[x-cloak]{display:none!important}${isComp ? 'body{min-height:auto;padding:12px 16px!important}body>*{width:100%}.h-screen,.min-h-screen{height:480px!important;min-height:480px!important}' : ''}</style><script>function __applyDocTheme(isDark){if(isDark){document.documentElement.classList.add('dark');if(document.body){document.body.classList.remove('bg-white','text-stone-900');document.body.classList.add('bg-[#0b1120]','text-stone-100');}}else{document.documentElement.classList.remove('dark');if(document.body){document.body.classList.remove('bg-[#0b1120]','text-stone-100');document.body.classList.add('bg-white','text-stone-900');}}}try{var p=window.parent;if(p&&p.document&&p.document.documentElement){var isDark=p.document.documentElement.classList.contains('dark')||p.document.documentElement.getAttribute('data-theme-mode')==='dark';if(!isDark){__applyDocTheme(false);}}}catch(_){}window.addEventListener('message',function(e){if(e.data&&e.data.type==='walnut:theme_mode'&&typeof e.data.isDark==='boolean'){__applyDocTheme(e.data.isDark);}});${isComp ? "window.addEventListener('load',function(){try{window.parent?.adaptThemeComponentHeight?.(window.frameElement)}catch(_){}});" : ''}</script></head><body class="bg-[#0b1120] text-stone-100 p-6 antialiased">${contentHtml}</body></html>`;
+export function buildThemePreviewIframeSrcdoc(contentHtml: string, themeAssetPrefix = '', isComp = false, rawMode = false, themeVersion = ''): string {
+    const coreVer = encodeURIComponent(ENGINE_CORE_VERSION);
+    const cssVer = encodeURIComponent(themeVersion || ENGINE_CORE_VERSION);
+    const themeCssLink = themeAssetPrefix ? `<link rel="stylesheet" href="${themeAssetPrefix}/assets/css/style.css?v=${cssVer}">` : '';
+    const html = `<!DOCTYPE html><html class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=${isComp ? 1080 : 1280}"><link rel="stylesheet" href="/shared/app.css?v=${coreVer}"><link rel="stylesheet" href="/shared/material-symbols.css?v=${coreVer}">${themeCssLink}<style>*{box-sizing:border-box}html,body{margin:0;padding:0;overflow-x:hidden;font-family:ui-sans-serif,system-ui,sans-serif}.fixed,.sticky{position:relative!important}[id*="mobile"],[class*="mobile"],[class*="drawer"],[class*="backdrop"],.fixed.inset-0,[x-cloak]{display:none!important}${isComp ? 'body{min-height:auto;padding:12px 16px!important}body>*{width:100%}.h-screen,.min-h-screen{height:480px!important;min-height:480px!important}' : ''}</style><script>function __applyDocTheme(isDark){if(isDark){document.documentElement.classList.add('dark');if(document.body){document.body.classList.remove('bg-white','text-stone-900');document.body.classList.add('bg-[#0b1120]','text-stone-100');}}else{document.documentElement.classList.remove('dark');if(document.body){document.body.classList.remove('bg-[#0b1120]','text-stone-100');document.body.classList.add('bg-white','text-stone-900');}}}try{var p=window.parent;if(p&&p.document&&p.document.documentElement){var isDark=p.document.documentElement.classList.contains('dark')||p.document.documentElement.getAttribute('data-theme-mode')==='dark';if(!isDark){__applyDocTheme(false);}}}catch(_){}window.addEventListener('message',function(e){if(e.data&&e.data.type==='walnut:theme_mode'&&typeof e.data.isDark==='boolean'){__applyDocTheme(e.data.isDark);}});${isComp ? "window.addEventListener('load',function(){try{window.parent?.adaptThemeComponentHeight?.(window.frameElement)}catch(_){}});" : ''}</script></head><body class="bg-[#0b1120] text-stone-100 p-6 antialiased">${contentHtml}</body></html>`;
     return rawMode ? html : escapeHtmlAttr(html);
 }
 
@@ -131,8 +133,9 @@ export const ThemesListPage = async (props: {
     }
 
     const themeAssetPrefix = activeTheme?.slug ? `/theme/${activeTheme.slug}` : '';
-    const buildTemplateIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, false);
-    const buildComponentIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, true);
+    const activeThemeVer = String(themeMeta.version || activeTheme?.version || ENGINE_CORE_VERSION);
+    const buildTemplateIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, false, false, activeThemeVer);
+    const buildComponentIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, true, false, activeThemeVer);
 
     const templateNodesContentHtml = gridWrap(
         props.templateNodes,

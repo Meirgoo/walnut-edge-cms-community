@@ -23,12 +23,12 @@
                 <label class="block font-bold text-[var(--admin-text)] text-[11px] truncate">{{field_status}}</label>
                 <edge-select
                     class="w-full h-8 bg-[var(--admin-surface)] text-[var(--admin-text)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-medium"
-                    name="status"
                     value="{{node_status}}"
-                    onchange="document.getElementById('form-status-input').value = this.value"
+                    onchange="window.handleContentStatusChange ? window.handleContentStatusChange(this.value) : (document.getElementById('form-status-input') && (document.getElementById('form-status-input').value = this.value));"
                 >
                     <option value="published" {{status_published_selected}}>{{common.status_published}}</option>
                     <option value="draft" {{status_draft_selected}}>{{common.status_draft}}</option>
+                    <option value="scheduled" {{status_scheduled_selected}}>{{common.status_scheduled}}</option>
                 </edge-select>
             </div>
 
@@ -36,7 +36,6 @@
                 <label class="block font-bold text-[var(--admin-text)] text-[11px] truncate">{{common.field_visibility}}</label>
                 <edge-select
                     class="w-full h-8 bg-[var(--admin-surface)] text-[var(--admin-text)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-medium"
-                    name="visibility"
                     value="{{node_visibility}}"
                     onchange="const visInput = document.getElementById('form-visibility-input'); if (visInput) visInput.value = this.value;"
                 >
@@ -45,6 +44,18 @@
                     <option value="private" {{vis_private_selected}}>{{common.vis_private}}</option>
                 </edge-select>
             </div>
+        </div>
+
+        <div id="field-box-scheduled-at" class="{{scheduled_box_class}} space-y-1.5">
+            <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{common.field_scheduled_time}}</label>
+            <input
+                type="datetime-local"
+                name="meta_scheduled_at"
+                value="{{scheduled_at}}"
+                oninput="window.handleScheduledTimeChange && window.handleScheduledTimeChange(this.value)"
+                onchange="window.handleScheduledTimeChange && window.handleScheduledTimeChange(this.value)"
+                class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+            />
         </div>
 
         <div class="space-y-1.5">
@@ -86,14 +97,49 @@
         </div>
 
         <div class="space-y-1.5">
-            <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{field_folder}}</label>
-            <input
-                type="text"
-                name="meta_folder"
-                value="{{node_folder}}"
-                placeholder="{{micro.catalog_placeholder}}"
-                class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)] font-medium"
-            />
+            <label class="block font-bold text-[var(--admin-text)] text-[11px]" for="micro-folder-input">{{field_folder}}</label>
+            <div id="folder-combobox-wrap" class="relative">
+                <div class="flex items-center bg-[var(--admin-surface)] border border-[var(--admin-border)] focus-within:border-[var(--admin-accent)] rounded-lg h-8 transition">
+                    <input
+                        type="text"
+                        id="micro-folder-input"
+                        name="meta_folder"
+                        value="{{node_folder}}"
+                        placeholder="{{micro.catalog_placeholder}}"
+                        autocomplete="off"
+                        role="combobox"
+                        aria-expanded="false"
+                        aria-controls="dropdown-menu-folder"
+                        onfocus="window.openFolderMenu && window.openFolderMenu()"
+                        oninput="window.onFolderComboboxInput && window.onFolderComboboxInput(this.value)"
+                        onkeydown="if(event.key==='Enter'){event.preventDefault();window.commitFolderCombobox && window.commitFolderCombobox();}else if(event.key==='Escape'){window.closeFolderMenu && window.closeFolderMenu();}"
+                        class="flex-1 min-w-0 h-full bg-transparent px-2.5 text-[13px] text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none font-medium"
+                    />
+                    <button
+                        type="button"
+                        id="btn-clear-folder"
+                        onclick="window.selectArticleFolder && window.selectArticleFolder('')"
+                        class="h-full px-1 text-[var(--admin-text-muted)] hover:text-red-500 inline-flex items-center justify-center shrink-0 cursor-pointer {{clear_folder_btn_class}}"
+                        title="{{common.clear}}"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">close</span>
+                    </button>
+                    <button
+                        type="button"
+                        onclick="window.toggleFolderMenu && window.toggleFolderMenu()"
+                        class="h-full px-1.5 text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    >
+                        <span class="material-symbols-outlined text-[16px]">expand_more</span>
+                    </button>
+                </div>
+                <div id="dropdown-menu-folder" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs max-h-48 overflow-y-auto divide-y divide-[var(--admin-border)]">
+                    <div id="folder-create-row" class="hidden px-3 py-1.5 bg-[var(--admin-accent-soft)] hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs font-semibold text-[var(--admin-accent-text)] flex items-center gap-1.5" onclick="window.commitFolderCombobox && window.commitFolderCombobox()">
+                        <span class="material-symbols-outlined text-[14px]">add</span>
+                        <span id="folder-create-label" class="truncate font-mono"></span>
+                    </div>
+                    {{folder_options_html}}
+                </div>
+            </div>
         </div>
 
         <div class="space-y-2">
@@ -109,8 +155,12 @@
                 id="tag-input-field"
                 placeholder="{{tags_input_placeholder}}"
                 onkeydown="window.handleTagInputKey(event)"
+                oninput="window.handleTagInputChange && window.handleTagInputChange(this)"
+                onpaste="window.handleTagInputPaste && window.handleTagInputPaste(event)"
+                onblur="window.handleTagInputBlur && window.handleTagInputBlur(this)"
                 class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
             />
+            <p class="text-[11px] text-[var(--admin-text-muted)] leading-snug">{{tag_multi_hint}}</p>
         </div>
         </div>
 

@@ -12,12 +12,14 @@ import {
 } from '../../engine';
 import { UserProfilePage } from '../pages/UserProfile';
 import { getAdminRouteContext, runAdminPipeline, renderStatusMessage } from './common';
+import { verifyRootAccess } from './root';
 
 export const profileRouter = new Hono<AppHonoEnv>();
 
 profileRouter.get('/', async (c) => {
     const ctx = await getAdminRouteContext(c);
     const cfAccessEmail = c.get('cfAccessEmail');
+    const cfAccessSub = c.get('cfAccessSub');
 
     if (!ctx.user) {
         return c.redirect('/admin/login');
@@ -35,6 +37,7 @@ profileRouter.get('/', async (c) => {
         <UserProfilePage
             {...ctx}
             cfAccessEmail={cfAccessEmail}
+            cfAccessSub={cfAccessSub}
             userMeta={userMeta}
             recentLogs={recentLogs}
         />
@@ -67,7 +70,8 @@ profileRouter.post('/api/change-password', async (c) => {
     }
 
     if (authMode === 'cf_access') {
-        const isCfVerified = isSuperAdmin && Boolean(cfAccessEmail) && currentUser.auth_provider === 'cf_access';
+        const rootCheck = await verifyRootAccess(c);
+        const isCfVerified = rootCheck.allowed && currentUser.auth_provider === 'cf_access';
         if (!isCfVerified) {
             return renderStatusMessage(c, t(locale, 'profile.cf_access_only_superadmin'), 'error', 403);
         }
@@ -125,5 +129,31 @@ profileRouter.post('/api/preferences', async (c) => {
         return renderStatusMessage(c, t(locale, 'profile.preferences_saved'), 'success');
     } catch (err: any) {
         return renderStatusMessage(c, t(locale, 'profile.preferences_save_failed', { reason: err.message }), 'error', 400);
+    }
+});
+
+profileRouter.post('/api/unbind-cfa', async (c) => {
+    const currentUser = c.get('user');
+    const siteId = c.get('siteId') || '';
+    const locale = getAdminLocale(c);
+
+    if (!currentUser) {
+        return c.json({ success: false, error: t(locale, 'profile.unauthenticated') }, 401);
+    }
+
+    try {
+        await runAdminPipeline(c, 'USER_UNBIND_CF_ACCESS', { userId: currentUser.id, siteId }, siteId);
+        if (c.req.header('HX-Request')) {
+            c.header('HX-Refresh', 'true');
+            return c.body(null, 200);
+        }
+        return c.json({ success: true, message: t(locale, 'users.unbind_cfa_success') });
+    } catch (err: any) {
+        const msg = String(err?.message || 'Unbind failed');
+        const status = msg.includes('FORBIDDEN') ? 403 : 400;
+        if (c.req.header('HX-Request')) {
+            return renderStatusMessage(c, t(locale, 'users.unbind_cfa_failed', { reason: msg }), 'error', status);
+        }
+        return c.json({ success: false, error: t(locale, 'users.unbind_cfa_failed', { reason: msg }) }, status);
     }
 });

@@ -16,6 +16,64 @@
     let PAGE_DATASETS_DATA = { collections: [], schemas: [], externalExtensions: [], extIslandEnabled: false, slotQuotas: {} };
     let currentBlocks = [];
 
+    const BUILTIN_COMP_GROUP_KEYS = {
+        content: 'pages.comp_group_content',
+        style: 'pages.comp_group_style',
+        advanced: 'pages.comp_group_advanced'
+    };
+
+    function normalizeExplicitGroup(rawGroup) {
+        const g = typeof rawGroup === 'string' ? rawGroup.trim() : '';
+        return (g && g !== 'General') ? g : '';
+    }
+
+    function resolveCompGroupLabel(groupKey) {
+        const key = String(groupKey || '').trim();
+        const i18nKey = BUILTIN_COMP_GROUP_KEYS[key.toLowerCase()];
+        return i18nKey ? t(i18nKey) : key;
+    }
+
+    function buildBlockTabDefinitions(schema) {
+        const fields = Array.isArray(schema && schema.fields) ? schema.fields : [];
+        const allowCustomJs = schema && schema.allow_custom_js === true;
+        const hasExplicitGroup = fields.some(function(f) {
+            return f && normalizeExplicitGroup(f.group) !== '';
+        });
+
+        if (!hasExplicitGroup && !allowCustomJs) {
+            return [];
+        }
+
+        const tabs = [];
+        if (!hasExplicitGroup) {
+            tabs.push({ key: 'props', label: t('pages.comp_tab_props'), kind: 'fields', fields: fields });
+        } else {
+            const buckets = new Map();
+            fields.forEach(function(f) {
+                if (!f) return;
+                const raw = normalizeExplicitGroup(f.group);
+                const lower = raw.toLowerCase();
+                const bucketKey = !raw
+                    ? 'content'
+                    : (BUILTIN_COMP_GROUP_KEYS[lower] ? lower : raw);
+                if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
+                buckets.get(bucketKey).push(f);
+            });
+            if (buckets.has('content')) {
+                tabs.push({ key: 'content', label: resolveCompGroupLabel('content'), kind: 'fields', fields: buckets.get('content') });
+            }
+            buckets.forEach(function(groupFields, bucketKey) {
+                if (bucketKey === 'content') return;
+                tabs.push({ key: bucketKey, label: resolveCompGroupLabel(bucketKey), kind: 'fields', fields: groupFields });
+            });
+        }
+
+        if (allowCustomJs) {
+            tabs.push({ key: 'custom_js', label: t('pages.comp_tab_custom_js'), kind: 'custom_js' });
+        }
+        return tabs;
+    }
+
     function mergeComponentFields(comp, meta) {
         const uiList = Array.isArray(comp.ui_schema) && comp.ui_schema.length > 0
             ? comp.ui_schema
@@ -41,7 +99,7 @@
                 widget: sf.widget || (type === 'array' ? 'list' : (type === 'boolean' ? 'switch' : type)),
                 default: sf.default !== undefined ? sf.default : (fallback[key] !== undefined ? fallback[key] : (type === 'array' ? [] : '')),
                 placeholder: sf.placeholder || '',
-                group: sf.group || t('pages.comp_group_basic'),
+                group: normalizeExplicitGroup(sf.group),
                 options: Array.isArray(sf.options) ? sf.options : undefined,
                 item_fields: sf.item_fields || sf.itemFields,
                 item_schema: sf.item_schema || sf.items
@@ -63,7 +121,7 @@
                     widget: widget,
                     default: uf.default !== undefined ? uf.default : prev.default,
                     placeholder: uf.placeholder || prev.placeholder || (prev.default !== undefined && typeof prev.default !== 'boolean' ? String(prev.default) : ''),
-                    group: uf.group || prev.group || t('pages.comp_group_basic'),
+                    group: normalizeExplicitGroup(uf.group) || prev.group || '',
                     options: Array.isArray(uf.options) && uf.options.length > 0 ? uf.options : prev.options,
                     item_fields: uf.item_fields || uf.itemFields || prev.item_fields,
                     item_schema: uf.item_schema || uf.items || prev.item_schema
@@ -79,7 +137,7 @@
                     widget: widget,
                     default: defVal,
                     placeholder: uf.placeholder || (defVal !== undefined && typeof defVal !== 'boolean' ? String(defVal) : ''),
-                    group: uf.group || t('pages.comp_group_basic'),
+                    group: normalizeExplicitGroup(uf.group),
                     options: Array.isArray(uf.options) ? uf.options : undefined,
                     item_fields: uf.item_fields || uf.itemFields,
                     item_schema: uf.item_schema || uf.items
@@ -92,15 +150,15 @@
             Object.keys(fallback).forEach(function(key) {
                 if (key === 'items' || key.includes('_html')) return;
                 const val = fallback[key];
-                const type = Array.isArray(val) ? 'array' : (typeof val === 'boolean' ? 'boolean' : (typeof val === 'number' ? 'number' : 'text'));
+                const valType = Array.isArray(val) ? 'array' : (typeof val === 'boolean' ? 'boolean' : (typeof val === 'number' ? 'number' : 'text'));
                 map.set(key, {
                     key: key,
                     label: key.replace(/_/g, ' ').replace(/\b\w/g, function(l) { return l.toUpperCase(); }),
-                    type: type,
-                    widget: type === 'array' ? 'list' : (type === 'boolean' ? 'switch' : (type === 'number' ? 'number' : (String(val).length > 35 ? 'textarea' : 'text'))),
+                    type: valType,
+                    widget: valType === 'array' ? 'list' : (valType === 'boolean' ? 'switch' : (valType === 'number' ? 'number' : (String(val).length > 35 ? 'textarea' : 'text'))),
                     default: val,
                     placeholder: '',
-                    group: t('pages.comp_group_props')
+                    group: ''
                 });
             });
         }
@@ -127,7 +185,6 @@
                         const summary = comp.summary || comp.description || meta.summary || meta.description || '';
                         const category = comp.category || meta.category || t('pages.comp_general_category');
                         const fields = mergeComponentFields(comp, meta);
-                        const isContainer = !!(comp.isContainer || meta.isContainer);
                         const rawSlots = comp.slots || meta.slots || (comp.slot ? [comp.slot] : (meta.slot ? [meta.slot] : ['main']));
                         const slots = Array.isArray(rawSlots) && rawSlots.length > 0 ? rawSlots : ['main'];
                         const rawDataSlots = Array.isArray(comp.data_slots)
@@ -147,7 +204,6 @@
                             icon: icon,
                             summary: summary,
                             category: category,
-                            isContainer: isContainer,
                             allow_custom_js: allowCustomJs,
                             fields: fields,
                             slots: slots,
@@ -207,7 +263,7 @@
     }
 
     function getComponentSchema(compName) {
-        if (!compName) return { name: '', slug: '', title: '', icon: 'widgets', summary: '', category: 'General', isContainer: false, fields: [] };
+        if (!compName) return { name: '', slug: '', title: '', icon: 'widgets', summary: '', category: 'General', fields: [] };
         const lower = String(compName).toLowerCase();
         if (lower === '@ext:island' || lower === 'ext:island') {
             if (PAGE_DATASETS_DATA.extIslandEnabled) {
@@ -237,7 +293,6 @@
                     icon: 'extension',
                     summary: t('pages.ext_island_desc'),
                     category: 'System',
-                    isContainer: false,
                     slots: ['main', 'sidebar', 'footer', 'header', 'subnav'],
                     fields: [
                         slugField,
@@ -253,7 +308,6 @@
                 icon: 'extension',
                 summary: '',
                 category: 'System',
-                isContainer: false,
                 fields: []
             };
         }
@@ -272,7 +326,6 @@
             icon: 'error',
             summary: '',
             category: 'Theme',
-            isContainer: false,
             isMissing: true,
             fields: []
         };
@@ -334,7 +387,6 @@
 
     const expandedBlockIds = new Set();
     const blockActiveTabMap = new Map();
-    let draggingBlockIndex = -1;
 
     function escapeHtmlText(str) {
         return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -470,7 +522,6 @@
             const isMissingComponent = Boolean(schema.isMissing);
 
             const card = document.createElement('div');
-            card.draggable = true;
             card.dataset.blockIndex = String(index);
             if (isMissingComponent) card.setAttribute('data-invalid-component', compName);
             card.className = isMissingComponent
@@ -478,29 +529,6 @@
                 : (isSuspended
                     ? 'relative bg-amber-50/40 dark:bg-stone-800/50 rounded-xl border-2 border-dashed border-amber-400 dark:border-amber-500/80 shadow-xs opacity-75 transition-colors duration-75'
                     : 'relative bg-white dark:bg-stone-800 rounded-xl border border-stone-200/80 dark:border-stone-700 shadow-xs transition-colors duration-75 hover:border-amber-500/40');
-
-            card.addEventListener('dragstart', function(e) {
-                draggingBlockIndex = index;
-                if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-                card.classList.add('opacity-50');
-            });
-            card.addEventListener('dragend', function() {
-                draggingBlockIndex = -1;
-                card.classList.remove('opacity-50');
-            });
-            card.addEventListener('dragover', function(e) {
-                e.preventDefault();
-                if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-            });
-            card.addEventListener('drop', function(e) {
-                e.preventDefault();
-                if (draggingBlockIndex < 0 || draggingBlockIndex === index) return;
-                const moved = currentBlocks.splice(draggingBlockIndex, 1)[0];
-                currentBlocks.splice(index, 0, moved);
-                draggingBlockIndex = -1;
-                syncBlocksToTextarea();
-                window.renderVisualBlocks();
-            });
 
             if (isMissingComponent) {
                 const missingBanner = document.createElement('div');
@@ -527,7 +555,6 @@
                 : '';
 
             headerLeft.innerHTML = `
-                <span class="material-symbols-outlined text-[16px] text-stone-300 dark:text-stone-600 cursor-grab shrink-0">drag_indicator</span>
                 <div class="w-7 h-7 rounded-lg ${isMissingComponent ? 'bg-red-100 text-red-600 border-red-300 dark:bg-red-950/60 dark:text-red-400 dark:border-red-800' : 'bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] border-[var(--admin-border)]'} border flex items-center justify-center shrink-0">
                     <span class="material-symbols-outlined text-[16px]">${schema.icon || 'widgets'}</span>
                 </div>
@@ -596,53 +623,60 @@
 
             const bodyWrap = document.createElement('div');
             bodyWrap.className = (isExpanded ? 'p-4' : 'hidden p-4');
-            if (schema.allow_custom_js === true) {
-                const activeTab = blockActiveTabMap.get(block.id) || 'props';
+            if (schema.allow_custom_js !== true) {
+                if (block.custom_js !== undefined) delete block.custom_js;
+                if (block.props && block.props.custom_js !== undefined) delete block.props.custom_js;
+                if (block.data && block.data.custom_js !== undefined) delete block.data.custom_js;
+            }
+            const tabDefs = buildBlockTabDefinitions(schema);
+            if (tabDefs.length > 0) {
+                const storedTab = blockActiveTabMap.get(block.id);
+                const initialTab = tabDefs.some(function(tb) { return tb.key === storedTab; }) ? storedTab : tabDefs[0].key;
                 const tabBar = document.createElement('div');
-                tabBar.className = 'flex items-center space-x-1.5 pb-3 mb-3 border-b border-stone-100 dark:border-stone-700/80';
+                tabBar.className = 'flex flex-wrap items-center gap-1.5 pb-3 mb-3 border-b border-stone-100 dark:border-stone-700/80';
 
-                const propsPane = typeof getFieldsMod().createBlockFieldsBody === 'function'
-                    ? getFieldsMod().createBlockFieldsBody(block, schema, function() { syncBlocksToTextarea(); }, compName)
-                    : document.createElement('div');
-                const jsPane = typeof getFieldsMod().createBlockCustomJsPane === 'function'
-                    ? getFieldsMod().createBlockCustomJsPane(block, function() { syncBlocksToTextarea(); })
-                    : document.createElement('div');
-
-                const btnProps = document.createElement('button');
-                btnProps.type = 'button';
-                btnProps.textContent = t('pages.comp_tab_props');
-
-                const btnJs = document.createElement('button');
-                btnJs.type = 'button';
-                btnJs.textContent = t('pages.comp_tab_custom_js');
+                const tabEntries = tabDefs.map(function(tb) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.textContent = tb.label;
+                    let pane;
+                    if (tb.kind === 'custom_js') {
+                        pane = typeof getFieldsMod().createBlockCustomJsPane === 'function'
+                            ? getFieldsMod().createBlockCustomJsPane(block, function() { syncBlocksToTextarea(); })
+                            : document.createElement('div');
+                    } else {
+                        pane = typeof getFieldsMod().createBlockFieldsBody === 'function'
+                            ? getFieldsMod().createBlockFieldsBody(block, schema, function() { syncBlocksToTextarea(); }, compName, tb.fields)
+                            : document.createElement('div');
+                    }
+                    tabBar.appendChild(btn);
+                    return { key: tb.key, btn: btn, pane: pane };
+                });
 
                 const syncSubTabs = function(nextTab) {
                     blockActiveTabMap.set(block.id, nextTab);
                     const activeCls = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#B45309] text-white shadow-xs cursor-pointer transition-colors duration-75';
                     const idleCls = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-900 hover:bg-stone-200 dark:hover:bg-stone-700 cursor-pointer transition-colors duration-75';
-                    btnProps.className = nextTab === 'props' ? activeCls : idleCls;
-                    btnJs.className = nextTab === 'custom_js' ? activeCls : idleCls;
-                    if (nextTab === 'props') {
-                        propsPane.classList.remove('hidden');
-                        jsPane.classList.add('hidden');
-                    } else {
-                        propsPane.classList.add('hidden');
-                        jsPane.classList.remove('hidden');
-                    }
+                    tabEntries.forEach(function(entry) {
+                        const isActive = entry.key === nextTab;
+                        entry.btn.className = isActive ? activeCls : idleCls;
+                        if (isActive) {
+                            entry.pane.classList.remove('hidden');
+                        } else {
+                            entry.pane.classList.add('hidden');
+                        }
+                    });
                 };
 
-                btnProps.onclick = function() { syncSubTabs('props'); };
-                btnJs.onclick = function() { syncSubTabs('custom_js'); };
-                tabBar.appendChild(btnProps);
-                tabBar.appendChild(btnJs);
+                tabEntries.forEach(function(entry) {
+                    entry.btn.onclick = function() { syncSubTabs(entry.key); };
+                });
                 bodyWrap.appendChild(tabBar);
-                bodyWrap.appendChild(propsPane);
-                bodyWrap.appendChild(jsPane);
-                syncSubTabs(activeTab);
+                tabEntries.forEach(function(entry) {
+                    bodyWrap.appendChild(entry.pane);
+                });
+                syncSubTabs(initialTab);
             } else {
-                if (block.custom_js !== undefined) delete block.custom_js;
-                if (block.props && block.props.custom_js !== undefined) delete block.props.custom_js;
-                if (block.data && block.data.custom_js !== undefined) delete block.data.custom_js;
                 const body = typeof getFieldsMod().createBlockFieldsBody === 'function'
                     ? getFieldsMod().createBlockFieldsBody(block, schema, function() { syncBlocksToTextarea(); }, compName)
                     : document.createElement('div');
@@ -827,7 +861,7 @@
 
         const templateBox = document.getElementById('field-box-page-template');
         const slugBox = document.getElementById('field-box-page-slug');
-        const parentBox = document.getElementById('dropdown-box-parent');
+        const folderBox = document.getElementById('field-box-page-folder');
         const localeBox = document.getElementById('dropdown-box-locale');
         const redirectBox = document.getElementById('field-box-page-redirect');
         const seoSection = document.getElementById('page-inspector-tab-seo');
@@ -835,24 +869,36 @@
         if (val === 'single') {
             templateBox?.classList.remove('hidden');
             slugBox?.classList.remove('hidden');
-            parentBox?.classList.remove('hidden');
+            folderBox?.classList.remove('hidden');
             localeBox?.classList.remove('hidden');
             redirectBox?.classList.add('hidden');
             seoSection?.classList.remove('hidden');
         } else if (val === 'template') {
             templateBox?.classList.add('hidden');
             slugBox?.classList.add('hidden');
-            parentBox?.classList.add('hidden');
+            folderBox?.classList.add('hidden');
             localeBox?.classList.remove('hidden');
             redirectBox?.classList.add('hidden');
             seoSection?.classList.add('hidden');
             if (!document.getElementById('page-inspector-panel-seo')?.classList.contains('hidden')) {
                 window.switchPageInspectorTab('props');
             }
+            const hasContentSlot = currentBlocks.some(function(b) {
+                return b && (b.component === '@slot:page_content' || b.component === 'slot:page_content' || b.id === '@slot:page_content');
+            });
+            if (!hasContentSlot) {
+                currentBlocks.push({
+                    id: '@slot:page_content',
+                    component: '@slot:page_content',
+                    target_slot: 'main'
+                });
+                syncBlocksToTextarea();
+                if (typeof window.renderVisualBlocks === 'function') window.renderVisualBlocks();
+            }
         } else if (val === 'redirect') {
             templateBox?.classList.add('hidden');
             slugBox?.classList.remove('hidden');
-            parentBox?.classList.add('hidden');
+            folderBox?.classList.remove('hidden');
             localeBox?.classList.add('hidden');
             redirectBox?.classList.remove('hidden');
             seoSection?.classList.add('hidden');
@@ -885,23 +931,13 @@
     };
     window.selectLocaleOption = window.selectPageLocaleOption;
 
-    window.selectParentPageOption = function(val, label, slug) {
-        const input = document.getElementById('form-parent-id');
-        const labelElem = document.getElementById('parent-selected-label');
-        if (input) input.value = val;
-        if (labelElem) labelElem.textContent = label;
-
-        const cleanParent = slug ? slug.replace(/^\/+|\/+$/g, '') : '';
-        window._currentParentSlug = cleanParent;
-        updatePageSlugPreview();
-        document.getElementById('dropdown-menu-parent')?.classList.add('hidden');
-    };
-
     window.selectRedirectCodeOption = function(val, label) {
         const input = document.getElementById('page-redirect-code-input');
         const labelElem = document.getElementById('redirect-code-selected-label');
+        const warnBox = document.getElementById('page-redirect-301-warning');
         if (input) input.value = val;
         if (labelElem) labelElem.textContent = label;
+        if (warnBox) warnBox.classList.toggle('hidden', val !== '301');
         document.getElementById('dropdown-menu-redirect-code')?.classList.add('hidden');
     };
 
@@ -911,28 +947,6 @@
         if (input) input.value = val;
         if (labelElem) labelElem.textContent = val;
         document.getElementById('dropdown-menu-robots')?.classList.add('hidden');
-    };
-
-    window.selectPageStatusOption = function(val, label) {
-        const input = document.getElementById('form-status-input');
-        const labelElem = document.getElementById('page-status-selected-label');
-        if (input) input.value = val;
-        if (labelElem) labelElem.textContent = label;
-
-        const scheduledBox = document.getElementById('field-box-scheduled-at');
-        if (scheduledBox) {
-            if (val === 'scheduled') scheduledBox.classList.remove('hidden');
-            else scheduledBox.classList.add('hidden');
-        }
-        document.getElementById('dropdown-menu-page-status')?.classList.add('hidden');
-    };
-
-    window.selectPagePermissionOption = function(val, label) {
-        const input = document.getElementById('form-permission-input');
-        const labelElem = document.getElementById('page-permission-selected-label');
-        if (input) input.value = val;
-        if (labelElem) labelElem.textContent = label;
-        document.getElementById('dropdown-menu-page-permission')?.classList.add('hidden');
     };
 
     function inspectSpecialRouteSlug(rawVal, fullPath) {
@@ -964,17 +978,7 @@
 
         const rawVal = slugInput.value;
         const normSlug = normalizeSlugInputValue(rawVal);
-        const parentSlug = window._currentParentSlug !== undefined ? window._currentParentSlug : '';
-        const cleanParent = (parentSlug && parentSlug !== '/') ? parentSlug.replace(/^\/+|\/+$/g, '') : '';
-
-        let fullPath;
-        if (normSlug === '/' || !normSlug) {
-            fullPath = cleanParent ? ('/' + cleanParent) : '/';
-        } else if (cleanParent) {
-            fullPath = '/' + cleanParent + '/' + normSlug;
-        } else {
-            fullPath = '/' + normSlug;
-        }
+        const fullPath = (normSlug === '/' || !normSlug) ? '/' : ('/' + normSlug);
         previewPath.textContent = fullPath;
 
         if (!rawVal.trim()) {
@@ -1022,11 +1026,7 @@
         if (slugInput && currentPageType !== 'template') {
             const rawBeforeNorm = slugInput.value;
             const norm = normalizeSlugInputValue(rawBeforeNorm);
-            const parentSlug = window._currentParentSlug !== undefined ? window._currentParentSlug : '';
-            const cleanParent = (parentSlug && parentSlug !== '/') ? parentSlug.replace(/^\/+|\/+$/g, '') : '';
-            const fullPath = (norm === '/' || !norm)
-                ? (cleanParent ? ('/' + cleanParent) : '/')
-                : (cleanParent ? ('/' + cleanParent + '/' + norm) : ('/' + norm));
+            const fullPath = (norm === '/' || !norm) ? '/' : ('/' + norm);
 
             const specialCheck = inspectSpecialRouteSlug(rawBeforeNorm, fullPath);
             if (specialCheck.level === 'forbidden') {
@@ -1105,26 +1105,169 @@
         }
     };
 
-    function syncPageTransGroupUi(tgId, tgName) {
+    const TRANSLATION_GROUP_KEY_RE = /^[a-z0-9_-]{1,64}$/;
+
+    function syncPageTransGroupUi(tgId) {
+        const cleanId = String(tgId || '').trim().toLowerCase();
         const input = document.getElementById('form-page-trans-group-id');
-        const label = document.getElementById('page-trans-group-label');
+        const combobox = document.getElementById('page-trans-group-combobox');
         const leaveBtn = document.getElementById('btn-leave-page-trans-group');
+        const invalidHint = document.getElementById('page-tg-invalid-hint');
         const addLink = document.getElementById('btn-add-page-translation');
-        const joined = Boolean(tgId);
-        if (input) input.value = tgId || '';
-        if (label) label.textContent = joined ? tgName : t('editor.trans_group_not_joined');
+        const pageId = document.getElementById('form-page-id')?.value || '';
+        const joined = Boolean(cleanId);
+        if (input) input.value = cleanId;
+        if (combobox) combobox.value = cleanId;
         if (leaveBtn) leaveBtn.classList.toggle('hidden', !joined);
+        if (invalidHint) invalidHint.classList.add('hidden');
         if (addLink) {
-            if (joined) {
-                const pageId = document.getElementById('form-page-id')?.value || '';
-                addLink.href = '/admin/pages/new?translation_group_id=' + encodeURIComponent(tgId) + '&source_id=' + encodeURIComponent(pageId);
+            if (pageId) {
+                addLink.href = joined
+                    ? ('/admin/pages/new?translation_group_id=' + encodeURIComponent(cleanId) + '&source_id=' + encodeURIComponent(pageId))
+                    : ('/admin/pages/new?source_id=' + encodeURIComponent(pageId));
             }
-            addLink.classList.toggle('hidden', !joined);
+            addLink.classList.toggle('hidden', !pageId);
         }
     }
 
-    window.selectPageTransGroupOption = function(tgId, tgName) { syncPageTransGroupUi(tgId, tgName); };
-    window.unlinkPageTransGroup = function() { syncPageTransGroupUi('', ''); };
+    function filterPageTransGroupMenu(rawQuery) {
+        const menu = document.getElementById('dropdown-menu-page-tg');
+        const createRow = document.getElementById('page-tg-create-row');
+        const createKeyEl = document.getElementById('page-tg-create-key');
+        const invalidHint = document.getElementById('page-tg-invalid-hint');
+        if (!menu) return;
+        const norm = String(rawQuery || '').trim().toLowerCase();
+        const isInvalid = Boolean(norm) && !TRANSLATION_GROUP_KEY_RE.test(norm);
+        if (invalidHint) invalidHint.classList.toggle('hidden', !isInvalid);
+
+        let exactMatch = false;
+        const rows = menu.querySelectorAll('[data-value]');
+        rows.forEach(function(row) {
+            const val = (row.getAttribute('data-value') || '').toLowerCase();
+            if (!val) {
+                row.classList.toggle('hidden', Boolean(norm));
+                return;
+            }
+            if (val === norm) exactMatch = true;
+            const hay = (row.getAttribute('data-search') || val).toLowerCase();
+            row.classList.toggle('hidden', Boolean(norm) && !hay.includes(norm));
+        });
+
+        if (createRow && createKeyEl) {
+            const canOfferCreate = Boolean(norm) && !isInvalid && !exactMatch;
+            createKeyEl.textContent = norm;
+            createRow.classList.toggle('hidden', !canOfferCreate);
+        }
+    }
+
+    window.openPageTransGroupMenu = function() {
+        const menu = document.getElementById('dropdown-menu-page-tg');
+        const combobox = document.getElementById('page-trans-group-combobox');
+        if (!menu) return;
+        menu.classList.remove('hidden');
+        if (combobox) combobox.setAttribute('aria-expanded', 'true');
+        filterPageTransGroupMenu('');
+    };
+
+    window.closePageTransGroupMenu = function() {
+        const menu = document.getElementById('dropdown-menu-page-tg');
+        const combobox = document.getElementById('page-trans-group-combobox');
+        if (menu) menu.classList.add('hidden');
+        if (combobox) combobox.setAttribute('aria-expanded', 'false');
+    };
+
+    window.onPageTransGroupComboboxInput = function(rawVal) {
+        const menu = document.getElementById('dropdown-menu-page-tg');
+        const combobox = document.getElementById('page-trans-group-combobox');
+        const hiddenInput = document.getElementById('form-page-trans-group-id');
+        const leaveBtn = document.getElementById('btn-leave-page-trans-group');
+        if (menu) menu.classList.remove('hidden');
+        if (combobox) combobox.setAttribute('aria-expanded', 'true');
+        const norm = String(rawVal || '').trim().toLowerCase();
+        if (!norm) {
+            if (hiddenInput) hiddenInput.value = '';
+            if (leaveBtn) leaveBtn.classList.add('hidden');
+        } else if (TRANSLATION_GROUP_KEY_RE.test(norm)) {
+            if (hiddenInput) hiddenInput.value = norm;
+            if (leaveBtn) leaveBtn.classList.remove('hidden');
+        }
+        filterPageTransGroupMenu(norm);
+    };
+
+    window.commitPageTransGroupCombobox = function() {
+        const combobox = document.getElementById('page-trans-group-combobox');
+        const norm = combobox ? combobox.value.trim().toLowerCase() : '';
+        if (!norm) {
+            syncPageTransGroupUi('');
+            window.closePageTransGroupMenu();
+            return;
+        }
+        if (!TRANSLATION_GROUP_KEY_RE.test(norm)) {
+            const invalidHint = document.getElementById('page-tg-invalid-hint');
+            if (invalidHint) invalidHint.classList.remove('hidden');
+            if (window.showToast) window.showToast(t('editor.trans_group_key_invalid_hint'), 'warning');
+            return;
+        }
+        syncPageTransGroupUi(norm);
+        window.closePageTransGroupMenu();
+    };
+
+    if (!document.__walnutPageTgOutsideBound) {
+        document.__walnutPageTgOutsideBound = true;
+        document.addEventListener('click', function(e) {
+            const wrap = document.getElementById('page-tg-combobox-wrap');
+            if (wrap && !wrap.contains(e.target)) {
+                window.closePageTransGroupMenu();
+            }
+        });
+    }
+
+    window.selectPageTransGroupOption = function(tgId) {
+        syncPageTransGroupUi(tgId);
+        window.closePageTransGroupMenu();
+    };
+    window.unlinkPageTransGroup = function() {
+        syncPageTransGroupUi('');
+        window.closePageTransGroupMenu();
+    };
+
+    window.fillPageTransGroupFromSlug = function() {
+        const slugInput = document.getElementById('page-slug-input');
+        const rawSlug = slugInput ? slugInput.value : '';
+        const key = typeof window.extractSlugLastSegmentForTransGroup === 'function'
+            ? window.extractSlugLastSegmentForTransGroup(rawSlug)
+            : '';
+        if (!key || !TRANSLATION_GROUP_KEY_RE.test(key)) {
+            if (window.showToast) window.showToast(t('editor.trans_group_from_slug_empty'), 'warning');
+            return;
+        }
+        syncPageTransGroupUi(key);
+        window.closePageTransGroupMenu();
+    };
+
+    window.deletePageTransGroup = async function(groupId) {
+        const doDelete = async function() {
+            try {
+                const res = await fetch('/admin/articles/api/translation-groups/delete/' + encodeURIComponent(groupId), { method: 'DELETE' });
+                if (!res.ok) {
+                    if (window.showToast) window.showToast(t('common.error'), 'error');
+                    return;
+                }
+                const input = document.getElementById('form-page-trans-group-id');
+                if (input && input.value === groupId) syncPageTransGroupUi('');
+                const item = document.getElementById('page-tg-item-' + groupId);
+                if (item) item.remove();
+                if (window.showToast) window.showToast(t('common.success'), 'success');
+            } catch (e) {
+                if (window.showToast) window.showToast(t('common.error'), 'error');
+            }
+        };
+        if (window.showConfirmDialog) {
+            window.showConfirmDialog({ title: t('editor.delete_trans_group'), message: t('common.prompt_confirm'), onConfirm: doDelete });
+        } else {
+            doDelete();
+        }
+    };
 
     function initPageEditor() {
         initThemeMetadata();
@@ -1165,16 +1308,6 @@
                 this.value = normalizeSlugInputValue(this.value);
                 updatePageSlugPreview();
             });
-
-            const parentInput = document.getElementById('form-parent-id');
-            const parentMenu = document.getElementById('dropdown-menu-parent');
-            if (parentInput && parentMenu && parentInput.value) {
-                const opt = parentMenu.querySelector('[data-value="' + parentInput.value + '"]');
-                const slugSpan = opt ? opt.querySelector('.font-mono') : null;
-                if (slugSpan) {
-                    window._currentParentSlug = slugSpan.textContent.replace(/^\/+|\/+$/g, '');
-                }
-            }
             updatePageSlugPreview();
             window.addEventListener('walnut:i18n-loaded', updatePageSlugPreview);
         }
@@ -1262,6 +1395,13 @@
                 if (res.ok) window.location.href = '/admin/pages';
             }
         });
+    };
+
+    window.__EDGE_RUNTIME__ = window.__EDGE_RUNTIME__ || {};
+    window.__EDGE_RUNTIME__.pageEditorTabs = {
+        mergeComponentFields: mergeComponentFields,
+        buildBlockTabDefinitions: buildBlockTabDefinitions,
+        resolveCompGroupLabel: resolveCompGroupLabel
     };
 
     if (document.readyState === 'loading') {

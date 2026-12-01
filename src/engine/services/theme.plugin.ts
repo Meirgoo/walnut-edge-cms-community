@@ -38,11 +38,11 @@ import {
     fetchRepoThemeData
 } from './theme-repo';
 
-import { assertAdminUser } from './common.helper';
+import { assertAdminUser, resolveActiveSiteId } from './common.helper';
 
 import {
     computeCodeHash,
-    getSiteId,
+    resolveThemeSiteId,
     makeThemeMeta,
     makeThemeUpsertBatch,
     mergeThemeComponentsThreeWay,
@@ -69,7 +69,7 @@ export const themePlugin: WalnutPlugin = {
         engine.registerService<{ pkg: Record<string, any> }, { themeNodeId: string; success: boolean }>(
             'THEME_IMPORT',
             async (ctx) => {
-                const siteId = ctx.siteId || 'site_default';
+                const siteId = await resolveActiveSiteId(ctx.dal, ctx.siteId);
                 const authorId = ctx.user?.id || 'admin';
                 const pkg: Record<string, any> = ctx.data.pkg || {};
 
@@ -203,7 +203,7 @@ export const themePlugin: WalnutPlugin = {
             const matchingSites = slug
                 ? await findSiteIdsUsingTheme(ctx.dal.db, `theme_${slug}`, slug)
                 : [];
-            const siteIds = matchingSites.length > 0 ? matchingSites : [ctx.siteId || 'site_default'];
+            const siteIds = matchingSites.length > 0 ? matchingSites : [await resolveActiveSiteId(ctx.dal, ctx.siteId)];
             const assetPath = ctx.result.r2Key.startsWith('/') ? ctx.result.r2Key : `/${ctx.result.r2Key}`;
             for (const sId of siteIds) {
                 await purgeEdgeAndZoneCache(ctx.dal.db, sId, [assetPath]);
@@ -313,7 +313,7 @@ export const themePlugin: WalnutPlugin = {
             },
             { success: boolean; themeId: string; themeNodeId: string; version: string }
         >('THEME_REPO_IMPORT', async (ctx) => {
-            const siteId = getSiteId(ctx);
+            const siteId = await resolveThemeSiteId(ctx);
             const authorId = ctx.user?.id || 'admin';
             const envSecret = ctx.env.SESSION_SECRET || 'edge_default_session_secret_2026';
 
@@ -392,7 +392,7 @@ export const themePlugin: WalnutPlugin = {
             { siteId?: string; themeId: string; force?: boolean; fetchFn?: typeof fetch; repoUrl?: string; token?: string },
             { success: boolean; updated: boolean; alreadyLatest?: boolean; version: string; versionNumber?: number }
         >('THEME_UPDATE', async (ctx) => {
-            const siteId = getSiteId(ctx);
+            const siteId = await resolveThemeSiteId(ctx);
             const themeId = ctx.data.themeId;
             const envSecret = ctx.env.SESSION_SECRET || 'edge_default_session_secret_2026';
             const authorId = ctx.user?.id || 'admin';
@@ -500,7 +500,7 @@ export const themePlugin: WalnutPlugin = {
             { siteId?: string; themeId: string; targetVersionId?: string; targetVersionNumber?: number },
             { success: boolean; themeId: string; rolledBackToVersion: string }
         >('THEME_ROLLBACK', async (ctx) => {
-            const siteId = getSiteId(ctx);
+            const siteId = await resolveThemeSiteId(ctx);
             const themeId = ctx.data.themeId;
 
             const theme = await findThemeById(ctx.dal.db, themeId, siteId);
@@ -535,7 +535,7 @@ export const themePlugin: WalnutPlugin = {
         });
 
         const handleThemeSwitch = async (ctx: HookContext<{ themeId: string }>) => {
-            const siteId = ctx.siteId || 'site_default';
+            const siteId = await resolveThemeSiteId(ctx);
             const themeId = ctx.data.themeId;
 
             const theme = await findThemeById(ctx.dal.db, themeId, siteId);
@@ -569,7 +569,7 @@ export const themePlugin: WalnutPlugin = {
         engine.registerService<{ siteId?: string; themeId: string }, { success: boolean; themeId: string }>(
             'THEME_DELETE',
             async (ctx) => {
-                const siteId = getSiteId(ctx);
+                const siteId = await resolveThemeSiteId(ctx);
                 const themeId = ctx.data.themeId;
 
                 const activeCount = await countActiveThemesBySite(ctx.dal.db, siteId);
@@ -582,8 +582,7 @@ export const themePlugin: WalnutPlugin = {
                     throw new Error('THEME_NOT_FOUND');
                 }
 
-                const isCurrentlyActive = theme.is_active === 1 ||
-                    await isThemeActiveOnAnySite(ctx.dal.db, theme.id, theme.slug);
+                const isCurrentlyActive = await isThemeActiveOnAnySite(ctx.dal.db, theme.id, theme.slug);
 
                 if (isCurrentlyActive) {
                     throw new Error('CANNOT_DELETE_ACTIVE_THEME');
@@ -600,7 +599,7 @@ export const themePlugin: WalnutPlugin = {
         engine.registerService<{ siteId?: string; themeId: string }, { success: boolean; themeId: string }>(
             'THEME_RESTORE',
             async (ctx) => {
-                const siteId = getSiteId(ctx);
+                const siteId = await resolveThemeSiteId(ctx);
                 const themeId = ctx.data.themeId;
 
                 await ctx.dal.batch([
@@ -614,7 +613,7 @@ export const themePlugin: WalnutPlugin = {
         engine.registerService<{ siteId?: string; themeId: string }, { success: boolean; themeId: string }>(
             'THEME_PURGE',
             async (ctx) => {
-                const siteId = getSiteId(ctx);
+                const siteId = await resolveThemeSiteId(ctx);
                 const themeId = ctx.data.themeId;
 
                 const row = await findThemeRawById(ctx.dal.db, themeId, siteId);

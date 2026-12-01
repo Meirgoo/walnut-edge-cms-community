@@ -69,7 +69,9 @@
                 return;
             }
             if (window.showToast) window.showToast(t('datasets.collection_created'), 'success');
-            setTimeout(function() { window.location.reload(); }, 400);
+            document.getElementById('dataset-create-collection-modal')?.classList.add('hidden');
+            if (window.refreshAdminListView) window.refreshAdminListView();
+            else window.location.reload();
         } catch (e) {
             if (window.showToast) window.showToast(t('common.network_error'), 'error');
         }
@@ -88,7 +90,8 @@
             const data = await res.json();
             if (res.ok && data.success) {
                 if (window.showToast) window.showToast(t('datasets.collection_deleted'), 'success');
-                setTimeout(function() { window.location.reload(); }, 400);
+                if (window.refreshAdminListView) window.refreshAdminListView();
+                else window.location.reload();
             } else if (window.showToast) {
                 window.showToast((data && data.error) || t('common.delete_failed'), 'error');
             }
@@ -115,7 +118,8 @@
             const data = await res.json();
             if (res.ok && data.success) {
                 if (window.showToast) window.showToast(t('datasets.collection_deleted'), 'success');
-                setTimeout(function() { window.location.reload(); }, 400);
+                if (window.refreshAdminListView) window.refreshAdminListView();
+                else window.location.reload();
             } else if (window.showToast) {
                 window.showToast((data && data.error) || t('common.delete_failed'), 'error');
             }
@@ -133,11 +137,19 @@
             if (window.showToast) window.showToast(t('common.no_nodes_selected'), 'warning');
             return;
         }
+        if (document.getElementById('content-transfer-modal') && typeof window.openContentTransferModal === 'function') {
+            window.openContentTransferModal('dataset', 'list', 'export');
+            return;
+        }
         const ids = selected.map(function(el) { return el.getAttribute('data-id'); }).filter(Boolean);
         window.location.href = '/admin/datasets/api/collections/export-selected?ids=' + ids.join(',');
     };
 
     window.openDatasetImportModal = function() {
+        if (document.getElementById('content-transfer-modal') && typeof window.openContentTransferModal === 'function') {
+            window.openContentTransferModal('dataset', 'list', 'import');
+            return;
+        }
         const modal = document.getElementById('dataset-import-modal');
         const feedback = document.getElementById('import-validation-feedback');
         const submitBtn = document.getElementById('btn-submit-dataset-import');
@@ -273,7 +285,13 @@
                 }
             }
             if (window.showToast) window.showToast(t('datasets.import_success', { count: totalImported }), 'success');
-            setTimeout(function() { window.location.reload(); }, 600);
+            document.getElementById('dataset-import-modal')?.classList.add('hidden');
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">check</span><span>' + t('datasets.btn_confirm_import') + '</span>';
+            }
+            if (window.refreshAdminListView) window.refreshAdminListView();
+            else window.location.reload();
         } catch (e) {
             if (window.showToast) window.showToast(t('common.network_error'), 'error');
             if (submitBtn) {
@@ -721,15 +739,22 @@
             }
 
             const right = document.createElement('div');
-            right.className = 'shrink-0 flex items-center gap-2';
+            right.className = 'shrink-0 flex items-center gap-1.5';
+            const copyOneBtn = document.createElement('button');
+            copyOneBtn.type = 'button';
+            copyOneBtn.className = 'h-7 px-2 rounded-lg text-[11px] font-semibold text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-chrome)] border border-[var(--admin-border)] transition cursor-pointer whitespace-nowrap';
+            copyOneBtn.textContent = t('common.copy');
+            copyOneBtn.onclick = function() {
+                window.copySchemaContractJson && window.copySchemaContractJson(s);
+            };
             const exportOneBtn = document.createElement('button');
             exportOneBtn.type = 'button';
-            exportOneBtn.className = 'h-7 px-2 rounded-lg text-[11px] font-semibold text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-chrome)] border border-[var(--admin-border)] transition cursor-pointer';
+            exportOneBtn.className = 'h-7 px-2 rounded-lg text-[11px] font-semibold text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-chrome)] border border-[var(--admin-border)] transition cursor-pointer whitespace-nowrap';
             exportOneBtn.textContent = t('schemas.btn_export_one');
             exportOneBtn.onclick = function() {
                 window.exportSchemaContractJson && window.exportSchemaContractJson(s);
             };
-            right.appendChild(exportOneBtn);
+            right.append(copyOneBtn, exportOneBtn);
             const depCount = Number(s.dependent_count || 0);
             if (!s.is_custom) {
                 const locked = document.createElement('span');
@@ -779,24 +804,46 @@
         };
     }
 
+    function buildAllSiteSchemasExportPayload() {
+        const jsonEl = document.getElementById('dataset-schemas-data');
+        let schemas = [];
+        try { schemas = jsonEl ? JSON.parse(jsonEl.textContent || '[]') : []; } catch (e) {}
+        return {
+            exported_at: new Date().toISOString(),
+            schemas: schemas.map(toExportableSchema)
+        };
+    }
+
     window.exportSchemaContractJson = function(schemaObj) {
         if (!schemaObj) return;
         triggerSchemaJsonDownload('schema-' + (schemaObj.slug || 'contract') + '.json', toExportableSchema(schemaObj));
     };
 
+    window.copySchemaContractJson = async function(schemaObj) {
+        if (!schemaObj) return;
+        const json = JSON.stringify(toExportableSchema(schemaObj), null, 2);
+        if (window.walnutCopyText) {
+            await window.walnutCopyText(json, t('common.copy_clipboard_success'), t('common.error'));
+        }
+    };
+
     window.exportAllSiteSchemasJson = function() {
-        const jsonEl = document.getElementById('dataset-schemas-data');
-        let schemas = [];
-        try { schemas = jsonEl ? JSON.parse(jsonEl.textContent || '[]') : []; } catch (e) {}
-        triggerSchemaJsonDownload('site-schemas.json', {
-            exported_at: new Date().toISOString(),
-            schemas: schemas.map(toExportableSchema)
-        });
+        triggerSchemaJsonDownload('site-schemas.json', buildAllSiteSchemasExportPayload());
+    };
+
+    window.copyAllSiteSchemasJson = async function() {
+        const ta = document.getElementById('export-schema-textarea');
+        const text = (ta && ta.value) || JSON.stringify(buildAllSiteSchemasExportPayload(), null, 2);
+        if (window.walnutCopyText) {
+            await window.walnutCopyText(text, t('common.copy_clipboard_success'), t('common.error'));
+        }
     };
 
     window.openManageSchemasModal = function() {
         const importPanel = document.getElementById('import-schema-panel');
+        const exportPanel = document.getElementById('export-schema-panel');
         if (importPanel) importPanel.classList.add('hidden');
+        if (exportPanel) exportPanel.classList.add('hidden');
         window.renderManageSchemasList();
         const modal = document.getElementById('manage-schemas-modal');
         if (modal) modal.classList.remove('hidden');
@@ -804,21 +851,56 @@
 
     window.toggleImportSchemaPanel = function() {
         const panel = document.getElementById('import-schema-panel');
+        const exportPanel = document.getElementById('export-schema-panel');
         const feedback = document.getElementById('import-schema-feedback');
         if (!panel) return;
+        if (exportPanel) exportPanel.classList.add('hidden');
         if (feedback) feedback.innerHTML = '';
         panel.classList.toggle('hidden');
     };
 
-    window.handleSchemaJsonFileSelected = function(fileInput) {
-        const file = fileInput && fileInput.files && fileInput.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = function(ev) {
-            const ta = document.getElementById('import-schema-textarea');
-            if (ta) ta.value = String((ev && ev.target && ev.target.result) || '');
+    window.toggleExportSchemaPanel = function() {
+        const panel = document.getElementById('export-schema-panel');
+        const importPanel = document.getElementById('import-schema-panel');
+        const ta = document.getElementById('export-schema-textarea');
+        if (!panel) return;
+        if (importPanel) importPanel.classList.add('hidden');
+        const willOpen = panel.classList.contains('hidden');
+        panel.classList.toggle('hidden');
+        if (willOpen && ta) {
+            ta.value = JSON.stringify(buildAllSiteSchemasExportPayload(), null, 2);
+        }
+    };
+
+    window.handleSchemaJsonFileSelected = async function(fileInput) {
+        const files = fileInput && fileInput.files ? Array.from(fileInput.files) : [];
+        if (!files.length) return;
+        const readOne = function(f) {
+            return new Promise(function(resolve) {
+                const reader = new FileReader();
+                reader.onload = function(ev) {
+                    resolve(String((ev && ev.target && ev.target.result) || ''));
+                };
+                reader.readAsText(f);
+            });
         };
-        reader.readAsText(file);
+        const contents = await Promise.all(files.map(readOne));
+        const ta = document.getElementById('import-schema-textarea');
+        if (!ta) return;
+        if (files.length === 1) {
+            ta.value = contents[0];
+            return;
+        }
+        const merged = [];
+        contents.forEach(function(raw) {
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) parsed.forEach(function(s) { merged.push(s); });
+                else if (parsed && Array.isArray(parsed.schemas)) parsed.schemas.forEach(function(s) { merged.push(s); });
+                else if (parsed && typeof parsed === 'object') merged.push(parsed);
+            } catch {}
+        });
+        ta.value = JSON.stringify(merged, null, 2);
     };
 
     function appendImportedSchemaToUi(slug, title, summary, fields, id) {
@@ -1067,4 +1149,145 @@
             }
         });
     };
+
+    if (!document.getElementById('collection-schema-data')) {
+        function buildDatasetListAiContext() {
+            const schemasData = (() => {
+                try {
+                    const el = document.getElementById('dataset-schemas-data');
+                    return el && el.textContent ? JSON.parse(el.textContent) : [];
+                } catch { return []; }
+            })();
+            const targetSel = document.getElementById('transfer-dataset-target-collection');
+            const collectionsSummary = [];
+            if (targetSel) {
+                Array.from(targetSel.querySelectorAll ? targetSel.querySelectorAll('option') : []).forEach(function(opt) {
+                    const val = opt.getAttribute('value');
+                    if (!val) return;
+                    collectionsSummary.push({
+                        collection_id: val,
+                        label: (opt.textContent || '').trim(),
+                        schema_slug: opt.getAttribute('data-schema') || ''
+                    });
+                });
+            }
+            const payload = {
+                module: 'dataset',
+                context_mode: 'list',
+                collections: collectionsSummary,
+                schemas: schemasData.map(function(s) {
+                    return {
+                        slug: s.slug,
+                        title: s.title,
+                        fields: Array.isArray(s.fields) ? s.fields : []
+                    };
+                })
+            };
+            const rules = [
+                'Output ONLY a valid JSON array matching the target collection schema.',
+                '`title` (required) plus optional `slug`, `summary`, and `sort_order` are built-in item fields; custom properties map to `fields[]` keys.',
+                'List-mode AI context includes schema contracts only without concrete row data.'
+            ];
+            return {
+                filename: 'datasets-schemas-ai-context.md',
+                markdown: '# Walnut Datasets AI Context\n\n## Output Rules\n' +
+                    rules.map(function(r) { return '- ' + r; }).join('\n') +
+                    '\n\n```json\n' + JSON.stringify(payload, null, 2) + '\n```\n'
+            };
+        }
+
+        function validateDatasetListItems(rawText) {
+            const selectEl = document.getElementById('transfer-dataset-target-collection');
+            const colId = selectEl ? selectEl.value : '';
+            const selectedOpt = selectEl && selectEl.querySelector
+                ? Array.from(selectEl.querySelectorAll('option')).find(function(o) { return o.getAttribute('value') === colId; })
+                : null;
+            const rawMeta = selectedOpt ? selectedOpt.getAttribute('data-fields') : null;
+            let schemaFields = [];
+            if (rawMeta) {
+                try {
+                    const parsedMeta = JSON.parse(decodeURIComponent(rawMeta));
+                    schemaFields = parsedMeta.fields || parsedMeta.schema?.fields || [];
+                } catch {}
+            }
+            const parsed = JSON.parse(rawText);
+            const items = Array.isArray(parsed)
+                ? parsed
+                : (parsed && typeof parsed === 'object' && Array.isArray(parsed.items) ? parsed.items : null);
+            if (!Array.isArray(items) || items.length === 0) {
+                throw new Error(t('datasets.import_empty_or_not_array'));
+            }
+            const errors = [];
+            items.forEach(function(item, idx) {
+                const fields = (item && (item.fields || item.data)) || item || {};
+                if (!item || (!item.title && !item.name && !fields.title && !fields.name)) {
+                    errors.push(t('datasets.import_err_missing_title', { row: idx + 1 }));
+                }
+                schemaFields.forEach(function(f) {
+                    const val = fields[f.key] !== undefined ? fields[f.key] : item[f.key];
+                    if (f.required && (val === undefined || val === null || val === '')) {
+                        errors.push(t('datasets.import_err_missing_field', { row: idx + 1, field: f.label || f.key }));
+                    }
+                });
+            });
+            return { colId: colId, items: items, errors: errors };
+        }
+
+        window.__WALNUT_TRANSFER_ADAPTERS__ = window.__WALNUT_TRANSFER_ADAPTERS__ || {};
+        window.__WALNUT_TRANSFER_ADAPTERS__.dataset = {
+            buildAiContext: function() {
+                return buildDatasetListAiContext();
+            },
+            submitImport: async function(rawText) {
+                const feedback = document.getElementById('transfer-import-feedback');
+                const skipEl = document.getElementById('transfer-import-skip-conflicts');
+                const onConflict = (skipEl && skipEl.checked) ? 'skip' : 'error';
+                let validated;
+                try {
+                    validated = validateDatasetListItems(rawText);
+                } catch (err) {
+                    if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + (err.message || t('datasets.import_invalid_json')) + '</span>';
+                    return;
+                }
+                if (validated.errors.length > 0) {
+                    if (feedback) {
+                        feedback.innerHTML = '<div class="text-red-500 font-bold mb-1">' + t('datasets.import_validation_failed', { errors: validated.errors.length }) + '</div>' +
+                            validated.errors.map(function(e) { return '<div>&bull; ' + e + '</div>'; }).join('');
+                    }
+                    return;
+                }
+                if (!validated.colId) {
+                    if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + t('datasets.no_collections') + '</span>';
+                    return;
+                }
+                try {
+                    let totalImported = 0;
+                    for (let i = 0; i < validated.items.length; i += 10) {
+                        const slice = validated.items.slice(i, i + 10);
+                        const res = await fetch('/admin/datasets/api/batch-import', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                collection_id: validated.colId,
+                                on_conflict: onConflict,
+                                items: slice
+                            })
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.success) {
+                            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + ((data && data.error) || t('datasets.import_failed')) + '</span>';
+                            return;
+                        }
+                        totalImported += Number(data.count || slice.length);
+                    }
+                    if (window.closeContentTransferModal) window.closeContentTransferModal();
+                    if (window.showToast) window.showToast(t('datasets.import_success', { count: totalImported }), 'success');
+                    if (window.refreshAdminListView) window.refreshAdminListView();
+                    else window.location.reload();
+                } catch {
+                    if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + t('common.network_error') + '</span>';
+                }
+            }
+        };
+    }
 })();

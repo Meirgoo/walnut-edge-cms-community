@@ -89,12 +89,14 @@
 | `default_props` | `Record<string, any>` | ❌ | Explicit `""` in user props overrides non-empty defaults verbatim |
 | `ui_schema` | `UiField[]` | ❌ | Visual property editor field definitions |
 | `data_slots` | `Array<{ key: string; label?: string; required?: boolean }>` | ❌ | Semantic item fields exposed for visual dataset `field_map` projection |
-| `dataSource` | `string \| { pipelineName: string; params?: object }` | ❌ | Default `@api:` string or built-in pipeline fallback |
 | `allow_custom_js` | `boolean` | ❌ | Strictly `false` by default; must be `true` to allow `props.custom_js` |
-| `hydration` | `'none' \| 'instant' \| 'idle' \| 'visible'` | ❌ | Default `'idle'` |
 
-### `ui_schema[]` Field Types & Nested Lists
+### `ui_schema[]` Field Types, Tab Grouping & Nested Lists
 - Standard types: `'text'`, `'textarea'`, **`'markdown'`**, `'number'`, `'boolean'` (`'switch'`), `'select'` (`options: string[] | { label, value }[]`), `'image'`, `'url'`, `'json'`.
+- **Tab Grouping (`group?: string`)**:
+  - Optional grouping key controlling PageEditor block card sub-tabs. Built-in keys `'content'`, `'style'`, and `'advanced'` automatically map to localized tab labels; any other non-empty string renders verbatim as a custom tab label.
+  - **On-Demand Tabs**: When no field in `ui_schema` declares a non-empty `group` (and `allow_custom_js !== true`), the editor renders a single flat form without tabs. As soon as at least one field specifies `group`, ungrouped fields default to `'content'`, followed by explicit groups in order of first appearance (plus `'custom_js'` when `allow_custom_js === true`).
+  - **SSR Boundary**: Runtime resolution acts strictly by field **`type`** (e.g. `url`, `markdown`, `image`), never by `group`; whether a prop renders into HTML attributes/markup or inline CSS variables is decided solely by the component template.
 - **List Fields**: The property editor triggers the repeatable list + `@api:` toggle UI when **`widget: "list"`** (preferred canonical form: **`type: "json", widget: "list"`**; compatible aliases: `type: "array"` or `widget: "array"` — avoid bare `type: "list"` without `widget`). Subfields reuse standard `{ key, label, type, options?, placeholder?, default? }` objects under `item_fields` (or `item_schema`):
 ```json
 {
@@ -120,17 +122,19 @@
   "id": "blk_hero_1",
   "component": "my-hero",
   "target_slot": "main",
-  "props": { "heading": "Hello" },
-  "field_map": { "title": "name", "description": "summary" },
-  "dataSource": "@api:dataset:collection=projects&limit=6"
+  "props": {
+    "heading": "Hello",
+    "items": "@api:dataset:collection=projects&limit=6"
+  },
+  "field_map": { "title": "name", "description": "summary" }
 }
 ```
 - **`TemplateBlueprint` (`manifest.templates[]`)**:
   - Fields: `id`, `slug` (required), `name` / `title`, `description?`, `layout?` (default `'default'`), `blocks: PageBlock[]` (or `template_path?` / `layout_html?`).
   - **Clone Blueprints vs. Master Pages & Homepage (`/`)**: Activating/importing a theme only switches the active theme pointer—it **never** auto-generates `/` or any pages by magic slug, nor inspects `@slot:page_content` to separate `manifest.templates[]` entries. Instead, every blueprint in `manifest.templates[]` can be manually cloned into a `page_type: "single"` page (e.g. slug `/`) by the admin, **or** auto-selected as the article master when `slug` contains `'article'`; wrapping child page `main` blocks via `@slot:page_content` applies when a page binds a `page_type: "template"` master page in the admin.
-  - **`@slot:page_content` Placement**: Inside reusable single-page master templates (when converted/saved as `page_type: "template"`), insert this block inside `blocks[]` (NOT in `layout.html`) where bound page `main` blocks should expand:
+  - **`@slot:page_content` Placement**: Every single-page master template (`page_type: "template"`) must include `@slot:page_content` inside its `blocks[]` (NOT in `layout.html`) so bound single pages can expand their `main` blocks into the layout (`PAGE_CREATE` defaults empty new template pages to include this block):
     `{ "id": "slot_main", "component": "@slot:page_content", "target_slot": "main" }`
-  - **Default Article Master Rule**: When rendering an article without an explicit bound template, the runtime automatically falls back to the first `manifest.templates[]` entry whose **`slug` contains `'article'`** (e.g. `"tpl-mytheme-article"`), then to the site's default template page.
+  - **Default Article Master Rule**: When rendering an article without an explicit bound `template_page_id`, the runtime automatically falls back first to the site's `settings.default_template_page_id`, then to the first `manifest.templates[]` entry whose **`slug` contains `'article'`** (e.g. `"tpl-mytheme-article"`).
 ```json
 {
   "id": "tpl-mytheme-article",
@@ -140,7 +144,7 @@
   "blocks": [
     { "id": "art-nav", "component": "my-navbar", "target_slot": "header", "props": {} },
     { "id": "art-body", "component": "my-article-view", "target_slot": "main", "props": {} },
-    { "id": "art-side", "component": "my-toc-sidebar", "target_slot": "sidebar", "dataSource": "fetch_backlinks", "props": {} },
+    { "id": "art-side", "component": "my-toc-sidebar", "target_slot": "sidebar", "props": { "backlinks": "@api:backlinks" } },
     { "id": "art-foot", "component": "my-footer", "target_slot": "footer", "props": {} }
   ]
 }
@@ -181,24 +185,21 @@
 
 ---
 
-## 5. `@api:` Data Protocol, Built-in Pipelines & Returned Fields
+## 5. `@api:` Data Protocol & Returned Fields
 
-Bind `@api:<kind>:<query>` to a non-copy `props.<customKey>` (such as `items`, `cards`, `posts`) or `dataSource`.
-- Skipped static copy keys: `title`, `subtitle`, `gallery_subtitle`, `feed_subtitle`, `section_subtitle`, `heading`, `text`, `label`, `description`, `summary`.
+Bind `@api:<kind>:<query>` inside `block.props.<customKey>` (such as `items`, `cards`, `posts`, `backlinks`), OR pass `pick=<field>` on **any** prop (including `title`/`subtitle` or nested objects/array elements) to project a single scalar string (`row[pick] ?? row.fields?.[pick] ?? row.metadata?.[pick]`, forcing effective `limit=1` while respecting `offset`/`page`, falling back to `""`).
+- Skipped static copy keys (when **`pick=` is NOT present**): `title`, `subtitle`, `gallery_subtitle`, `feed_subtitle`, `section_subtitle`, `heading`, `text`, `label`, `description`, `summary`.
 - **Static Config Only (Important)**: All `@api:*` parameters (`limit`, `page`, `offset`, `tag`, `folder`, `progress`) are **fixed query parameters compiled from block configuration**; visitor request URL query strings (such as `?page=2&tag=tech`) are **NOT** forwarded to `@api:*`. Do NOT generate fake `?page=2` or `?tag=...` anchor links expecting dynamic SSR re-querying—either rely on client-side filtering/pagination or pre-built static routes. If interactive tag filtering or archive pagination is needed, configure a suitable static `limit` (max 100) and implement client-side filtering/pagination inside `assets/js/` (listening to both `DOMContentLoaded` and `htmx:afterSettle`).
 - Pagination bounds: `limit` (`1..100`, default `20`), `page`, `offset`.
 
 | Prefix | Supported Params | Notes |
 | :--- | :--- | :--- |
-| `@api:article[s]:` | `id`, `slug`, `folder`, `locale` (`auto\|all\|<code>`), `tag`, `limit`, `page`, `offset` | Published public articles only; sorted by `COALESCE(published_at, created_at) DESC`; injects localized `url` |
-| `@api:micro[s]:` | `id`, `slug`, `progress`, `folder`, `locale`, `tag`, `limit`, `page`, `offset` | Published public micro posts sorted by `COALESCE(published_at, created_at) DESC` (`url` stays `""`) |
-| `@api:dataset[s]:` | `collection`, `schema`, `sort` (`order\|latest`, default `order`), `limit`, `page`, `offset`, plus `[a-zA-Z0-9_]` JSON filters | Excludes `api_only` schemas; sorts by `sort_order DESC, updated_at DESC` (`order`) or `updated_at DESC` (`latest`); flattens `metadata` & `fields` |
-| `@api:media[s]:` | `id`, `mime`, `folder`, `limit`, `page`, `offset` | Public media assets only (stores relative `/content/...`; prefixes `PUBLIC_ASSETS_DOMAIN` at output time if configured) |
-| `@api:feed[s]:` | `types` (`article,micro,dataset:<schema>`), `dataset`, `folder`, `tag`, `locale`, `limit`, `page`, `offset` | Merges & sorts chronologically by `published_at \|\| created_at` into unified `FeedItem[]` |
-
-### Built-in `dataSource` Pipeline Boundary
-- New themes only need **`fetch_backlinks`** (built-in `fetch_latest_nodes` and `fetch_datasets` are legacy equivalents superseded by `@api:feed:` and `@api:dataset:`).
-- **`fetch_backlinks` Returned Items** (writes to `{{items}}` and `{{backlinks}}`): each entry contains `{ id, title, slug, type ('article' | 'micro'), maturity }`, plus loop-derived `url`, `text`, and `progress`.
+| `@api:article[s]:` | `id`, `slug`, `folder`, `maturity\|progress`, `locale` (`auto\|all\|<code>`), `tag`, `limit`, `page`, `offset`, `pick` | Published public articles only; sorted by `COALESCE(published_at, created_at) DESC`; injects localized `url` |
+| `@api:micro[s]:` | `id`, `slug`, `progress\|maturity`, `folder`, `locale`, `tag`, `limit`, `page`, `offset`, `pick` | Published public micro posts sorted by `COALESCE(published_at, created_at) DESC` (`url` stays `""`) |
+| `@api:dataset[s]:` | `collection\|schema`, `id`, `slug`, `sort` (`order\|latest\|created`, default `order`), `limit`, `page`, `offset`, `pick`, plus `[a-zA-Z0-9_]` JSON1 exact filters (incl. `true`/`false`/numbers) | Excludes `api_only` schemas; sorts by `sort_order DESC, updated_at DESC` (`order`), `updated_at DESC` (`latest`), or `created_at DESC` (`created`); flattens `metadata` & `fields` |
+| `@api:media[s]:` | `id`, `mime\|type` (prefix), `folder`, `limit`, `page`, `offset`, `pick` | Public media assets only (stores relative `/content/...`; prefixes `PUBLIC_ASSETS_DOMAIN` at output time if configured) |
+| `@api:feed[s]:` | `types` (`article,micro,dataset:<schema>`), `dataset`, `folder`, `tag`, `locale`, `limit`, `page`, `offset`, `pick` | Merges & sorts chronologically by `published_at \|\| created_at` into unified `FeedItem[]` (`dataset` inside feed honors `folder` only) |
+| `@api:backlink[s]` | Optional `id`, `slug`, `locale` (`auto\|all\|<code>`, default `auto`), `limit`, `page`, `offset`, `pick` (may be written bare as `@api:backlinks`) | Defaults to current article (`precomputed.backlinks` zero-extra-query reuse when `locale=auto` without explicit `id`/`slug`); excludes drafts, `private`/`password`/`api_only` sources, and routeless `micro` items; safely returns `[]` (`""` with `pick=`) on non-article pages without explicit `id`/`slug` |
 
 ### Returned Item Fields Quick Reference
 - **Articles**: `id`, `slug`, `type`, `locale`, `title`, `summary`, `cover_image_url`, `progress`, `folder`, `metadata` (with `tags: string[]`, `author`, `og_image`, `aliases?: string[]`), raw Markdown `content_raw`, `url`, `published_at`, `created_at`, `updated_at` (list queries do NOT pre-render `content_html` / `content`).
@@ -206,6 +207,7 @@ Bind `@api:<kind>:<query>` to a non-copy `props.<customKey>` (such as `items`, `
 - **Datasets**: `id`, `collection_id`, `schema_slug`, `slug`, `title`, `summary`, `sort_order` (integer weight descending), plus flattened custom `fields` and `metadata` keys at item top level.
 - **Media**: `id`, `file_name`, `title`, `summary`, `file_size`, `mime_type`, `public_url`, `url`, `image_url` (all three URLs point to public asset URL), `folder`, `created_at`.
 - **Feed (`@api:feed:`)**: Normalized `kind` (`'article' | 'micro' | 'dataset'`), `type_label`, `date` (derived from `published_at || created_at`), `title`, `summary` (for `'micro'` items, `summary` carries raw `content_raw` alongside optional `content_raw` & precompiled `content_html`), `url`, `badge`, `published_at`, `created_at`, plus optional `id`, `folder`, `progress`, `locale`, `tags` (`string[]` on article/micro), `cover_image_url`, `author`, `seo`.
+- **Backlinks (`@api:backlinks`)**: `{ id, title, slug, url, type ('article'), maturity, locale }`.
 
 > **Rendering Micro / Feed Body Content**: Prefer **`{{{content_html}}}`** on `@api:micro:` and micro `FeedItem` entries to render precompiled Markdown HTML cleanly (legacy `{{content_raw}}` / `{{summary}}` remains available as raw text). Use `{{summary}}` for `article` and `dataset` feed entries.
 
@@ -215,9 +217,8 @@ Bind `@api:<kind>:<query>` to a non-copy `props.<customKey>` (such as `items`, `
 
 ### Block Props & Data Binding Scope
 Inside any component `template_html`:
-1. **`block.props.foo`** -> Merged with `default_props` and flattened directly into top-level scope as **`{{foo}}`** (do NOT prefix with `props.`; system-protected keys `powered_by`, `translations`, and `translations_json` cannot be overwritten).
-2. **`block.dataSource`** (or component `dataSource` fallback) -> Resolved array binds to **`{{items}}`** for `{{#each items}}` whenever static `rawProps.items` is empty or non-array (`fetch_backlinks` also populates `{{backlinks}}`).
-3. **`block.props.<customKey>: "@api:..."`** (any non-copy prop key) -> Resolved array binds to **`{{<customKey>}}`** for `{{#each <customKey>}}`, and automatically mirrors into **`{{items}}`** if `mergedProps.items` is not already an array. When a single component binds multiple `@api:*` keys in `props`, the template MUST explicitly use `{{#each <customKey>}}` for each key and NOT rely on the auto-mirrored `{{items}}`.
+1. **`block.props.foo`** -> Merged with structural `ui_schema` defaults and flattened directly into top-level scope as **`{{foo}}`** (do NOT prefix with `props.`; system-protected keys `powered_by`, `translations`, and `translations_json` cannot be overwritten).
+2. **`block.props.<customKey>: "@api:..."`** (any non-copy prop key, or any prop with `pick=`) -> For list queries, binds the resolved array to **`{{<customKey>}}`** for `{{#each <customKey>}}`, and automatically mirrors into **`{{items}}`** if `mergedProps.items` is not already an array. When a single component binds multiple list `@api:*` keys in `props`, the template MUST explicitly use `{{#each <customKey>}}` for each key and NOT rely on the auto-mirrored `{{items}}`. Scalar `pick=` bindings only populate `<customKey>` and never mirror into `{{items}}`.
 
 ### Syntax & Escaping Rules
 - `{{key}}` vs. `{{{key}}}`:
@@ -238,10 +239,14 @@ Inside any component `template_html`:
 - ❌ No custom helper functions or parent-scope traversal (`../`, `@first`, `@last`, `@key`).
 
 ### Built-in Template Variables
-- **`site.*` (and top-level aliases)**: `site.name` (`site_name`, `brand_name`), `site.slogan` (`slogan`), `site.description` (`site_description`), `site.logo` (`logo_url`), `site.favicon`, `site.domain`, `site.copyright`, `site.email`, `site.socials` (`{ name, url, icon }[]`), `site.assetsBase`, `site.default_locale`, `powered_by` (`{ enabled, label, url }`).
+- **`site.*` (and top-level aliases)**: `site.name` (`site_name`, `brand_name`, resolves `sites.settings.brand_name` -> `sites.name` for public output), `site.home_url` (`home_url`, locale-aware root href such as `/` or `/zh`), `site.slogan` (`slogan`), `site.description` (`site_description`), `site.logo` (`logo_url`), `site.favicon`, `site.domain`, `site.copyright`, `site.email`, `site.socials` (`{ name, url, icon }[]`), `site.assetsBase`, `site.default_locale`, `powered_by` (`{ enabled, label, url }`).
   - **`site.socials[].icon` Note**: `icon` resolves to a **Material Symbols ligature keyword** (`'code'`, `'chat'`, `'mail'`, `'play_circle'`, `'menu_book'`, `'share'`). Because `{{edge_head}}` does NOT load Material Symbols for visitors, do NOT print `{{icon}}` as raw text unless your theme explicitly loads Material Symbols; prefer rendering `{{name}}` or mapping inline SVGs.
-- **`page.*` (and top-level aliases)**: `page.title` (`title`), `page.slug`, `page.path`, `page.url`, `page.summary` (`summary`), `page.content` (`content`, `content_html`), `page.content_raw`, `page.published_date`, `page.updated_date`, `page.author`, `page.reading_time`, `page.cover_image`, `page.tags` (`string[]`), `page.category`, `page.locale`, `page.year`.
-- **i18n & Translations**: `i18n.<key>` resolves through **`theme.locales[page.locale]` -> `theme.locales[requestLocale]` -> `theme.locales['zh-CN']` -> system built-in locale dict (`public/locales/<locale>.json` -> `'zh-CN'`) -> `""`** (`manifest.default_locale` is not queried as a dictionary fallback key, and themes may omit `locales` entirely in favor of direct copy). `translations` (`{ locale, url, isCurrent }[]`) populates only when `> 1` published peer translations exist.
+- **`page.*` (and top-level aliases)**: `page.title` (`title`), `page.slug`, `page.path`, `page.url`, `page.summary` (`summary`), `page.content` (`content`, `content_html`), `page.content_raw`, `page.published_date`, `page.updated_date`, `page.author`, `page.reading_time`, `page.cover_image`, `page.tags` (`string[]`), `page.category`, `page.locale`, `page.requested_locale` (`requested_locale`), `page.resolved_locale` (`resolved_locale`), `page.translation_fallback` (`translation_fallback`, `boolean`), `page.has_translations` (`has_translations`, `boolean`), `page.breadcrumbs` (`breadcrumbs`: `{ segment, path, url, title, exists, isCurrent }[]`), `page.breadcrumbs_json`, `page.year`.
+  - **Virtual Path Segments & Breadcrumb/Sidebar SEO Rule**: Multi-segment routes (e.g. `docs/guides/deploy`) probe existing same-locale published entities for each intermediate prefix (`docs`, `docs/guides`). Missing intermediate prefixes (`docs/guides` when uncreated) return `404` if visited directly, have **`exists: false` and `url: ""` in `breadcrumbs`**, and are **NEVER** emitted with `<a href>` or JSON-LD `BreadcrumbList` `item` URLs. Components rendering breadcrumbs (`{{#each breadcrumbs}}`) should render `<a href="{{url}}">` only when `{{#if exists}}` (and not `isCurrent`), render plain non-clickable `<span>{{title}}</span>` (or skip when configured) for virtual segments (`!exists`), and render sidebar doc trees with virtual intermediate segments as collapsible plain headers without navigation.
+- **i18n, Translations & Missing-Translation Fallback**: `i18n.<key>` resolves through **`theme.locales[requestLocale]` -> `theme.locales[page.locale]` -> `theme.locales['zh-CN']` -> system built-in locale dict (`public/locales/<locale>.json` -> `'zh-CN'`) -> `""`** (keeping shell chrome and fallback notices in the visitor's requested locale during fallback; `manifest.default_locale` is not queried as a dictionary fallback key, and themes may omit `locales` entirely in favor of direct copy). `translations` (`{ locale, url, isCurrent }[]`) populates only when `> 1` published peer translations exist.
+  - **Recommended Architecture**: Group multilingual pages and articles via translation groups (`translation_group_id`) and let standard core routing (`translations`, `buildLocalizedRoutePath`, and automatic in-site prop URL localization) handle bilingual navigation—avoid hardcoding locale URL prefixes or duplicating client-side routing logic inside themes.
+  - **In-Site Link Locale Preservation**: Root-relative navigation/CTA links in component props (e.g. `nav_links`, `footer_links`, `cta_link`, `cta_url`) are automatically normalized to preserve the active visitor locale prefix via `buildLocalizedRoutePath` (leaving `/admin/*`, `/api/*`, `/theme/*`, `/content/*`, anchors, and external URLs untouched).
+  - **Missing Translation Fallback Signal**: Whenever a visitor requests either a prefixed route (e.g. `/zh/about` on an `en-US` primary site) or an unprefixed default-locale route (e.g. `/docs/domain` lacking `en-US`) whose page or article lacks a translation in `requested_locale`, the backend falls back in-place (`200` with `<link rel="canonical">` pointing to the resolved entity's canonical URL, `<meta name="robots" content="noindex, follow">`, and `X-Robots-Tag: noindex, follow`), selecting templates/chrome preferentially in `requested_locale` while setting **`page.translation_fallback = true`** (template-accessible via `{{#if page.translation_fallback}}...{{/if}}` or `{{#if translation_fallback}}...{{/if}}`), **`page.requested_locale`**, **`page.resolved_locale`**, and **`page.has_translations`**; theme templates or JS should handle all user-facing fallback notices using these flags.
 
 ---
 
@@ -266,5 +271,4 @@ Inside any component `template_html`:
   }
   ```
 - **Global Scripts (`assets/js/main.js`) & HTMX Transitions**: Global theme scripts load with `defer`; because `hx-boost` swaps `<body>` without full reloads, initialize widgets on both **`DOMContentLoaded`** and **`htmx:afterSettle`** / **`htmx:load`** (using idempotent `data-*` guards).
-- **Visual Hover Edit Attributes** *(optional)*: Wrapping rendered dataset/component items with `data-edge-editable="true"`, `data-edge-component="<slug>"`, optional `data-edge-schema="<schema>"`, and optional `data-edge-entity-id="<itemId>"` enables inline quick-edit overlays for authenticated site admins.
-- **Read-Only Runtime Context**: `window.__EDGE__` exposes `{ site, route, color_schemes, powered_by, blocks, blocksMap }` (never mutating or exposing `custom_js`).
+- **Read-Only Runtime Context**: `window.__EDGE__` exposes `{ site, route, color_schemes, powered_by, blocks, blocksMap }` (never mutating or exposing `custom_js`), where `route` includes `{ path, type, targetId, requested_locale, resolved_locale, translation_fallback, has_translations }` so theme JS can inspect missing-translation fallback state directly.

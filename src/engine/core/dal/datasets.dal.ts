@@ -152,18 +152,6 @@ export async function findDatasetsBySite(
     return results || [];
 }
 
-export async function findPublishedDatasetsBySchema(
-    db: D1Database,
-    siteId: string,
-    schemaSlug: string,
-    limit: number = 20
-): Promise<Array<{ id: string; slug: string; title: string; summary: string; metadata: string }>> {
-    const { results } = await db.prepare(
-        `SELECT id, slug, title, summary, metadata FROM datasets WHERE site_id = ? AND schema_slug = ? AND status = 'published' AND deleted_at IS NULL ORDER BY created_at DESC LIMIT ?`
-    ).bind(siteId, schemaSlug, limit).all<{ id: string; slug: string; title: string; summary: string; metadata: string }>();
-    return results || [];
-}
-
 export async function findDatasetCollectionsBySite(
     db: D1Database,
     siteId: string
@@ -258,9 +246,9 @@ export async function findDatasetsListBundle(
             SELECT t.metadata FROM themes t
             LEFT JOIN sites s ON s.id = ?
             WHERE t.deleted_at IS NULL
-            ORDER BY CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 WHEN t.site_id = ? AND t.is_active = 1 THEN 2 WHEN t.is_active = 1 THEN 3 ELSE 4 END ASC, t.updated_at DESC
+            ORDER BY CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 2 END ASC, t.updated_at DESC
             LIMIT 1
-        `).bind(siteId, siteId),
+        `).bind(siteId),
         db.prepare(`SELECT * FROM sites WHERE status = 'active' ORDER BY created_at ASC`)
     ]);
     const collections = (colRes.results || []) as DatasetCollection[];
@@ -333,13 +321,15 @@ export async function queryDatasetsJson1FromDb(
     bindValues: any[],
     limit: number,
     offset: number,
-    sortMode: 'order' | 'latest' = 'order'
+    sortMode: 'order' | 'latest' | 'created' = 'order'
 ): Promise<{ items: Dataset[]; total: number }> {
     const countRow = await db.prepare(`SELECT count(*) as total FROM datasets WHERE ${whereSql}`).bind(...bindValues).first<{ total: number }>();
     const total = countRow?.total || 0;
     const orderClause = sortMode === 'latest'
         ? 'ORDER BY updated_at DESC, created_at DESC'
-        : 'ORDER BY sort_order DESC, updated_at DESC, created_at DESC';
+        : (sortMode === 'created'
+            ? 'ORDER BY created_at DESC, updated_at DESC'
+            : 'ORDER BY sort_order DESC, updated_at DESC, created_at DESC');
 
     const querySql = `
         SELECT id, site_id, schema_slug, slug, title, summary, metadata, status, sort_order, updated_at, created_at
@@ -365,7 +355,7 @@ export async function queryDatasetsWithJson1Filter(
     offset = 0,
     onlyPublished = false,
     excludeApiOnly = false,
-    sortMode: 'order' | 'latest' = 'order'
+    sortMode: 'order' | 'latest' | 'created' = 'order'
 ): Promise<{ items: Dataset[]; total: number }> {
     const safeLimit = Math.max(1, Math.min(100, Number(limit) || 50));
     const safeOffset = Math.max(0, Number(offset) || 0);
@@ -411,6 +401,14 @@ export async function queryDatasetsWithJson1Filter(
             } else if (key === 'schema_slug') {
                 whereParts.push(`schema_slug = ?`);
                 bindValues.push(value);
+            } else if (value === 'true' || value === 'false') {
+                // SQLite json_extract stores JSON true/false as integer 1/0; match both native JSON booleans and stringified values.
+                whereParts.push(`(json_extract(metadata, '$.fields.${key}') = ? OR json_extract(metadata, '$.fields.${key}') = ?)`);
+                bindValues.push(value === 'true' ? 1 : 0, value);
+            } else if (/^-?(?:\d+|\d+\.\d+)$/.test(value) && Number.isFinite(Number(value))) {
+                // Match both numeric JSON scalars (e.g. 42) and stringified numbers ("42") cleanly under NONE affinity.
+                whereParts.push(`(json_extract(metadata, '$.fields.${key}') = ? OR json_extract(metadata, '$.fields.${key}') = ?)`);
+                bindValues.push(Number(value), value);
             } else {
                 whereParts.push(`json_extract(metadata, '$.fields.${key}') = ?`);
                 bindValues.push(value);

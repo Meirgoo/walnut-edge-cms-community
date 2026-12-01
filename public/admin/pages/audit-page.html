@@ -9,6 +9,10 @@
     <div class="flex items-center justify-between gap-4 border-b border-[var(--admin-border)] text-xs font-semibold shrink-0 overflow-x-auto no-scrollbar">
         <div class="flex space-x-2">
             {{slot_commercial_audit_tab_buttons}}
+            <button type="button" onclick="switchAuditSubTab('tab-tasks')" id="btn-tab-tasks" class="{{tab_tasks_btn_class}}">
+                <span class="material-symbols-outlined text-[18px]">schedule</span>
+                <span>{{tab_tasks_label}}</span>
+            </button>
             <button type="button" onclick="switchAuditSubTab('tab-users')" id="btn-tab-users" class="{{tab_users_btn_class}}">
                 <span class="material-symbols-outlined text-[18px]">group</span>
                 <span>{{tab_users_label}}</span>
@@ -22,7 +26,7 @@
     </div>
 
     <div id="tab-tasks" style="{{tab_tasks_style}}" class="space-y-4">
-        {{slot_audit_tasks_content}}
+        {{tasks_tab_content}}
     </div>
 
     <div id="tab-webhooks" style="{{tab_webhooks_style}}" class="space-y-4">
@@ -49,5 +53,5 @@
         {{users_tab_content}}
     </div>
 </div>
-<script src="/admin/js/admin-tables.js" defer></script>
-<script src="/admin/js/ops-modals.js" defer></script>
+<script src="/admin/js/admin-tables.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/ops-modals.js?v={{engine_version}}" defer></script>

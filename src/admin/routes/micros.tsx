@@ -114,6 +114,7 @@ microsRouter.post('/api/convert-to-article/:id', async (c) => {
 
         const metaObj = parseNodeMetadata(node.metadata);
         const folder = extractNodeFolder(metaObj, node.slug, 'article');
+        const siteDefaultLocale = ctx.activeSite?.default_locale || 'zh-CN';
 
         const newSlug = `article-${Date.now().toString(36)}`;
         const createArticleCtx = createHookContext({
@@ -122,7 +123,7 @@ microsRouter.post('/api/convert-to-article/:id', async (c) => {
                 siteId: ctx.activeSiteId,
                 slug: newSlug,
                 type: 'article',
-                locale: node.locale || 'zh-CN',
+                locale: node.locale || siteDefaultLocale,
                 title: node.title || t(ctx.locale, 'articles.untitled'),
                 summary: '',
                 contentRaw: contentRaw,
@@ -147,7 +148,7 @@ microsRouter.post('/api/convert-to-article/:id', async (c) => {
                 siteId: ctx.activeSiteId,
                 slug: node.slug,
                 type: 'micro',
-                locale: node.locale || 'zh-CN',
+                locale: node.locale || siteDefaultLocale,
                 title: node.title,
                 contentRaw: contentRaw,
                 progress: node.progress || node.maturity || '',

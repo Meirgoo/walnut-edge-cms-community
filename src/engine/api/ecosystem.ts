@@ -4,7 +4,8 @@ import {
     checkQueryRateLimit,
     computeTokenSha256,
     findApiTokenByHash,
-    touchApiTokenLastUsed
+    touchApiTokenLastUsed,
+    resolveMasterSiteId
 } from '../core/dal';
 import { ALLOWED_ECOSYSTEM_APPS, ECOSYSTEM_APP_HEADERS } from '../services/ecosystem-bridge.plugin';
 import { resolveCurrentUser } from '../core/auth';
@@ -30,7 +31,7 @@ ecosystemRouter.post('/ecosystem/pair', async (c) => {
     if (!ALLOWED_ECOSYSTEM_APPS.has(appName)) {
         return c.json({ error: 'Unsupported ecosystem app', code: 'UNSUPPORTED_ECOSYSTEM_APP' }, 403);
     }
-    const siteId = body.siteId || c.get('siteId') || 'site_default';
+    const siteId = body.siteId || c.get('siteId') || await resolveMasterSiteId(db);
     const pluginEngine = c.get('pluginEngine');
     const txContext = createHookContext({
         action: 'ECOSYSTEM_ISSUE_CODE',
@@ -73,7 +74,7 @@ ecosystemRouter.post('/ecosystem/exchange', async (c) => {
             action: 'ECOSYSTEM_EXCHANGE_TOKEN',
             data: { code, app: appHeader || undefined },
             c,
-            siteId: c.get('siteId') || 'site_default'
+            siteId: c.get('siteId') || await resolveMasterSiteId(db)
         });
         const result = await pluginEngine.runPipeline(txContext);
         return c.json(result);
@@ -106,7 +107,7 @@ ecosystemRouter.post('/ecosystem/sync', async (c) => {
         return c.json({ error: 'Missing Bearer token', code: 'TOKEN_REQUIRED' }, 401);
     }
     const tokenHash = await computeTokenSha256(rawToken);
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || await resolveMasterSiteId(db);
     const tokenRow = await findApiTokenByHash(db, tokenHash, siteId);
     if (!tokenRow) {
         return c.json({ error: 'Invalid ecosystem token', code: 'UNAUTHORIZED_TOKEN' }, 401);
@@ -168,7 +169,7 @@ async function handleCommercialV1Gateway(c: Context<AppHonoEnv>, resource: 'node
     if (!pluginEngine) {
         return c.json({ error: 'Commercial license required for Open REST API (/api/v1/*)', code: 'COMMERCIAL_REQUIRED' }, 403);
     }
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || (c.env.DB ? await resolveMasterSiteId(c.env.DB) : 'site_default');
     const method = c.req.method.toUpperCase();
     const body = (method === 'POST' || method === 'PUT' || method === 'PATCH')
         ? await c.req.json().catch(() => ({}))

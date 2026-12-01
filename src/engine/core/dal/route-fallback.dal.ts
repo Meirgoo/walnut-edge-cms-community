@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { escapeXml } from '../utils';
+import { ENGINE_CORE_VERSION } from '../../version';
 
 export interface SpecialRouteCheckResult {
     normPath: string;
@@ -130,5 +131,6 @@ export function renderFallbackErrorHtml(
     const safeTitle = escapeXml(customTitle?.trim() || c.t);
     const safeMessage = escapeXml(customMessage?.trim() || c.s);
     const safeSiteName = escapeXml(siteName);
-    return `<!DOCTYPE html><html lang="${escapeXml(locale)}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${safeTitle} - ${safeSiteName}</title><link rel="stylesheet" href="/shared/app.css" /></head><body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen flex items-center justify-center p-6 text-center font-sans antialiased"><div class="max-w-md w-full space-y-4 bg-white dark:bg-slate-900 p-8 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm"><h1 class="text-5xl font-black ${c.col} tracking-tight">${statusCode}</h1><h2 class="text-lg font-bold text-slate-900 dark:text-white">${safeTitle}</h2><p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed whitespace-pre-line">${safeMessage}</p><div class="pt-3"><a href="/" class="inline-block bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold shadow-sm transition">&larr; Return Home</a></div></div></body></html>`;
+    const appCssVer = encodeURIComponent(ENGINE_CORE_VERSION);
+    return `<!DOCTYPE html><html lang="${escapeXml(locale)}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>${safeTitle} - ${safeSiteName}</title><link rel="stylesheet" href="/shared/app.css?v=${appCssVer}" /></head><body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen flex items-center justify-center p-6 text-center font-sans antialiased"><div class="max-w-md w-full space-y-4 bg-white dark:bg-slate-900 p-8 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm"><h1 class="text-5xl font-black ${c.col} tracking-tight">${statusCode}</h1><h2 class="text-lg font-bold text-slate-900 dark:text-white">${safeTitle}</h2><p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed whitespace-pre-line">${safeMessage}</p><div class="pt-3"><a href="/" class="inline-block bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold shadow-sm transition">&larr; Return Home</a></div></div></body></html>`;
 }

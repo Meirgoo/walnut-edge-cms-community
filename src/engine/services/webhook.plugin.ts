@@ -3,13 +3,12 @@ import { nanoId } from '../kernel';
 import {
     findSiteById,
     findSiteSettings,
-    buildUpdateSiteSettingsOnlyStatement,
     findWebhooksBySite,
     buildUpsertWebhookStatement,
     buildDeleteWebhookStatement
 } from '../core/dal';
 import { parseJson } from '../core/utils';
-import { assertAdminUser } from './common.helper';
+import { assertAdminUser, resolveActiveSiteId } from './common.helper';
 
 const CONTENT_CHANGE_ACTIONS = new Set([
     'ARTICLE_SAVE',
@@ -149,7 +148,7 @@ export function sanitizeCoreWebhookFields(rawFields: Record<string, unknown> | u
 }
 
 export async function dispatchCoreWebhookSubmit(ctx: HookContext<any, any>): Promise<any> {
-    const siteId = ctx.siteId || ctx.data?.siteId || 'site_default';
+    const siteId = await resolveActiveSiteId(ctx.dal, ctx.siteId || ctx.data?.siteId);
     const formId = String(ctx.data?.formId || 'default').trim();
     const rawFields = ctx.data?.fields || {};
     if (rawFields && typeof rawFields === 'object' && ('_honeypot' in rawFields || '_gotcha' in rawFields) && (rawFields._honeypot || rawFields._gotcha)) {
@@ -157,10 +156,21 @@ export async function dispatchCoreWebhookSubmit(ctx: HookContext<any, any>): Pro
     }
 
     const fields = sanitizeCoreWebhookFields(rawFields);
-    const settings = await findSiteSettings(ctx.dal.db, siteId);
-    const selfHosts = await resolveSiteSelfHosts(ctx.dal.db, siteId, ctx.host);
-    const rules: any[] = Array.isArray(settings.webhooks) ? settings.webhooks : [];
-    const activeRules = rules.filter((r) => r.is_active !== 0 && (!r.form_id || r.form_id === formId || r.form_id === '*'));
+    const [tableRows, settings, selfHosts] = await Promise.all([
+        findWebhooksBySite(ctx.dal.db, siteId),
+        findSiteSettings(ctx.dal.db, siteId),
+        resolveSiteSelfHosts(ctx.dal.db, siteId, ctx.host)
+    ]);
+    const activeRules: any[] = tableRows
+        .filter((r) => r.is_active !== 0 && (!r.form_id || r.form_id === formId || r.form_id === '*'))
+        .map((r) => ({ id: r.id, form_webhook_url: r.url }));
+    if (activeRules.length === 0 && Array.isArray(settings.webhooks)) {
+        for (const r of settings.webhooks) {
+            if (r.is_active !== 0 && (!r.form_id || r.form_id === formId || r.form_id === '*')) {
+                activeRules.push(r);
+            }
+        }
+    }
     if (activeRules.length === 0 && settings.form_webhook_url) {
         activeRules.push({ id: 'whk_default', form_webhook_url: settings.form_webhook_url });
     }
@@ -204,7 +214,7 @@ export const webhookCorePlugin: WalnutPlugin = {
         engine.registerService<any, any>('WEBHOOK_CONFIG_SAVE', async (ctx) => {
             assertAdminUser(ctx);
             const data = ctx.data || {};
-            const siteId = data.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, data.siteId || ctx.siteId);
             const name = String(data.name || '').trim();
             const formId = String(data.form_id || 'default').trim() || 'default';
             const rawUrl = String(data.form_webhook_url || data.url || '').trim();
@@ -218,9 +228,6 @@ export const webhookCorePlugin: WalnutPlugin = {
             const secret = data.form_webhook_secret || data.secret ? String(data.form_webhook_secret || data.secret).trim() : null;
             const eventsJson = JSON.stringify(Array.isArray(data.events) ? data.events : [formId]);
 
-            const settings = await findSiteSettings(ctx.dal.db, siteId);
-            const list: any[] = Array.isArray(settings.webhooks) ? [...settings.webhooks] : [];
-            const idx = list.findIndex((item) => item.id === id);
             const nextItem = {
                 id,
                 form_id: formId,
@@ -230,15 +237,12 @@ export const webhookCorePlugin: WalnutPlugin = {
                 is_active: isActive,
                 updated_at: new Date().toISOString()
             };
-            if (idx >= 0) list[idx] = { ...list[idx], ...nextItem };
-            else list.push({ ...nextItem, created_at: new Date().toISOString() });
-            settings.webhooks = list;
 
             await ctx.dal.batch([
-                buildUpdateSiteSettingsOnlyStatement(ctx.dal.db, siteId, JSON.stringify(settings)),
                 buildUpsertWebhookStatement(ctx.dal.db, {
                     id,
                     siteId,
+                    formId,
                     name,
                     url: rawUrl,
                     eventsJson,
@@ -252,16 +256,11 @@ export const webhookCorePlugin: WalnutPlugin = {
 
         engine.registerService<{ id: string }, { success: boolean }>('WEBHOOK_CONFIG_DELETE', async (ctx) => {
             assertAdminUser(ctx);
-            const siteId = (ctx.data as any)?.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, (ctx.data as any)?.siteId || ctx.siteId);
             const id = String(ctx.data?.id || '').trim();
             if (!id) throw new Error('VALIDATION_FAILED');
 
-            const settings = await findSiteSettings(ctx.dal.db, siteId);
-            if (Array.isArray(settings.webhooks)) {
-                settings.webhooks = settings.webhooks.filter((w: any) => w.id !== id);
-            }
             await ctx.dal.batch([
-                buildUpdateSiteSettingsOnlyStatement(ctx.dal.db, siteId, JSON.stringify(settings)),
                 buildDeleteWebhookStatement(ctx.dal.db, siteId, id)
             ]);
             return { success: true };
@@ -285,7 +284,7 @@ export const webhookCorePlugin: WalnutPlugin = {
             if (!CONTENT_CHANGE_ACTIONS.has(ctx.action)) return;
             if ((ctx.result as any)?.unchanged === true || (ctx.result as any)?.success === false) return;
 
-            const siteId = (ctx.data as any)?.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, (ctx.data as any)?.siteId || ctx.siteId);
             const tableRows = await findWebhooksBySite(ctx.dal.db, siteId);
             const settings = await findSiteSettings(ctx.dal.db, siteId);
             const selfHosts = await resolveSiteSelfHosts(ctx.dal.db, siteId, ctx.host);

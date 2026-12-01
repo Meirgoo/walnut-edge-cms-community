@@ -1,4 +1,4 @@
-<tr id="article-row-{{id}}" data-folder="{{folder}}" class="h-11 hover:bg-stone-50/60 dark:hover:bg-stone-700/30 transition-colors duration-75 ease-out">
+<tr id="article-row-{{id}}" data-folder="{{folder}}" data-slug="{{slug}}" class="h-11 hover:bg-stone-50/60 dark:hover:bg-stone-700/30 transition-colors duration-75 ease-out">
     <td class="w-12 px-4 py-2 text-center">
         <input
             type="checkbox"
@@ -11,10 +11,7 @@
         {{title_html}}
     </td>
     <td class="px-6 py-2 text-center col-folder whitespace-nowrap" data-col="folder">
-        <span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap">
-            <span class="material-symbols-outlined text-[13px] text-amber-500">folder</span>
-            <span>{{folder}}</span>
-        </span>
+        {{folder_badge_html}}
     </td>
     <td class="px-6 py-2 text-center col-trans-group hidden max-w-[160px] truncate" data-col="trans-group">
         {{trans_group_badge_html}}
@@ -49,8 +46,7 @@
         <button
             type="button"
             hx-delete="/admin/articles/api/delete/{{id}}"
-            hx-target="#article-row-{{id}}"
-            hx-swap="outerHTML"
+            hx-swap="none"
             hx-confirm="{{confirm_delete}}"
             title="{{btn_move_to_trash}}"
             class="p-1 rounded-md list-action-trash cursor-pointer inline-flex items-center justify-center align-middle"

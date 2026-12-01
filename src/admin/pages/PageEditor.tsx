@@ -1,10 +1,10 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Page, PageVersion } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, SUPPORTED_LOCALES, ENGINE_CORE_VERSION, t, parseJson, getCommercialSnippet } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, ENGINE_CORE_VERSION, t, parseJson, getCommercialSnippet, buildExistingPageRoutesSummary, escapeHtmlAttr, normalizeContentVisibility } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
 import { buildThemePreviewIframeSrcdoc } from './ThemesList';
-import { renderPastVersionsHtml, serializePageContractContext } from '../routes/common';
+import { renderPastVersionsHtml, serializePageContractContext, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, formatDatetimeLocalInput } from '../routes/common';
 
 export const PageEditorPage = async (props: {
     node?: Page | Partial<Page> | any;
@@ -24,7 +24,7 @@ export const PageEditorPage = async (props: {
     slotQuotas?: Record<string, number | null>;
     activeThemeId?: string;
     activeThemeSlug?: string;
-    translationGroups?: Array<{ id: string; name: string }>;
+    translationGroups?: Array<{ id: string; name: string; locales?: string[]; isCustomName?: boolean }>;
     peerTranslations?: Array<{ id: string; title: string; slug: string; locale: string }>;
     sites: Site[];
     currentSiteId: string;
@@ -52,10 +52,11 @@ export const PageEditorPage = async (props: {
         })
         : '';
 
-    const [pageEditorTemplate, nestedCompPickerModalTemplate, versionItemTemplate] = await Promise.all([
+    const [pageEditorTemplate, nestedCompPickerModalTemplate, versionItemTemplate, contentTransferModalHtml] = await Promise.all([
         fetchAsset('/admin/pages/page-editor.html'),
         fetchAsset('/admin/modals/nested-comp-picker-modal.html'),
-        fetchAsset('/admin/snippets/editor-version-item.html')
+        fetchAsset('/admin/snippets/editor-version-item.html'),
+        renderContentTransferModalHtml({ module: 'page', context: 'editor', locale })
     ]);
 
     const sites = props.sites || [];
@@ -64,41 +65,49 @@ export const PageEditorPage = async (props: {
     const domain = currentSite?.primary_domain || DEFAULT_DEV_HOST;
     const metaObj = parseJson<Record<string, any>>(node.metadata, {});
 
-    const pageLocale = node.locale || 'zh-CN';
-    const parentId = node.parent_id || '';
+    const pageLocale = normalizeLocaleCode(node.locale || currentSite?.default_locale || 'zh-CN') || (currentSite?.default_locale || 'zh-CN');
+    const siteSupportedLocales = getSiteSupportedLocales(currentSite);
+    const pageFolder = typeof metaObj.folder === 'string' && metaObj.folder.trim() !== '/' ? metaObj.folder.trim() : '';
     const pageStatus = node.status || 'published';
     const pageType = metaObj.page_type || 'single';
     const redirectUrl = metaObj.redirect_url || '';
-    const redirectCode = metaObj.redirect_code || '301';
+    const redirectCode = metaObj.redirect_code || '302';
     const canonicalUrl = metaObj.canonical_url || '';
     const metaRobots = metaObj.robots || 'index, follow';
     const ogImage = metaObj.og_image || '';
-    const accessPermission = metaObj.access_permission || 'public';
+    const nodeVisibility = normalizeContentVisibility((node as any).visibility, metaObj.access_permission);
     const templatePageId = metaObj.template_page_id || metaObj.template_id || metaObj.template_slug || '';
-    const translationGroupId = metaObj.translation_group_id || '';
+    const translationGroupId = String((node as any).translation_group_id || metaObj.translation_group_id || '').trim();
     const translationGroups = props.translationGroups || [];
     const peerTranslations = props.peerTranslations || [];
     const currentTransGroup = translationGroups.find(g => g.id === translationGroupId);
-    const transGroupsOptionsHtml = translationGroups.length === 0
-        ? `<div class="px-3 py-2 text-xs text-stone-400 italic">${i18n.editor.trans_group_not_joined}</div>`
-        : translationGroups.map(g =>
-            `<div data-value="${g.id}" data-label="${g.name}" onclick="selectPageTransGroupOption('${g.id}', '${g.name.replace(/'/g, "\\'")}')" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer text-xs font-medium">${g.name}</div>`
-        ).join('');
+    const transGroupDisplayValue = resolveTranslationGroupDisplayValue(translationGroupId, peerTranslations.length, currentTransGroup?.isCustomName);
+    const transGroupsOptionsHtml = renderTranslationGroupOptionsHtml(translationGroups, {
+        emptyLabel: i18n.editor.trans_group_not_joined,
+        deleteTitle: i18n.editor.delete_trans_group,
+        emptyHintId: 'page-tg-empty-hint',
+        itemIdPrefix: 'page-tg-item-',
+        onSelectFn: 'selectPageTransGroupOption',
+        onDeleteFn: 'deletePageTransGroup'
+    });
     const peerTranslationsHtml = peerTranslations.length === 0
         ? `<div class="text-[11px] text-stone-400 italic py-1">${i18n.editor.trans_peers_empty || i18n.editor.trans_group_not_joined}</div>`
         : peerTranslations.map(p =>
             `<a href="/admin/pages/edit/${p.id}" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-stone-50 dark:bg-stone-900 border border-stone-200/70 dark:border-stone-700 hover:border-amber-500 text-xs transition-colors duration-75"><span class="truncate font-semibold text-stone-800 dark:text-stone-200">${p.title}</span><span class="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 font-mono text-[10px] font-bold shrink-0 ml-2">${p.locale}</span></a>`
         ).join('');
-    const addTranslationUrl = `/admin/pages/new?translation_group_id=${encodeURIComponent(translationGroupId)}&source_id=${encodeURIComponent(node.id || '')}`;
-    // Only master layouts with @slot:page_content can wrap single pages; blueprint pages without the slot are excluded from the dropdown.
+    const addTranslationUrl = translationGroupId
+        ? `/admin/pages/new?translation_group_id=${encodeURIComponent(translationGroupId)}&source_id=${encodeURIComponent(node.id || '')}`
+        : `/admin/pages/new?source_id=${encodeURIComponent(node.id || '')}`;
+    // Show all published template pages and visually flag ones missing @slot:page_content instead of hiding them silently.
     const hasPageContentSlot = (p: any): boolean => {
         const m = parseJson<Record<string, any>>(p.metadata, {});
         const blks = Array.isArray(p.blocks) ? p.blocks : (Array.isArray(m.blocks) ? m.blocks : parseJson<any[]>(p.content_raw, []));
         return Array.isArray(blks) && blks.some((b: any) => b && (b.component === '@slot:page_content' || b.component === 'slot:page_content' || b.id === '@slot:page_content'));
     };
-    const eligibleTemplatePages = templatePages.filter(p => (!node?.id || p.id !== node.id) && hasPageContentSlot(p));
+    const eligibleTemplatePages = templatePages.filter(p => (!node?.id || p.id !== node.id) && (!p.status || p.status === 'published'));
 
     const noTemplateLabel = t(locale, 'pages.no_template_standalone');
+    const missingSlotTag = t(locale, 'pages.template_missing_slot_tag');
     const currentTplPage = eligibleTemplatePages.find(p => p.id === templatePageId || p.slug === templatePageId);
     const templatePageLabel = currentTplPage ? `${currentTplPage.title} (/${currentTplPage.slug})` : noTemplateLabel;
 
@@ -108,7 +117,7 @@ export const PageEditorPage = async (props: {
         if (isPage && blks.length === 0 && typeof x.content_raw === 'string' && x.content_raw.trim().startsWith('[')) {
             blks = parseJson(x.content_raw, []);
         }
-        return { id: x.id || x.slug, slug: x.slug, title: x.title || x.name || x.slug, layout: x.layout || m.layout || 'default', blocks: blks };
+        return { id: x.id || x.slug, slug: x.slug, title: x.title || x.name || x.slug, layout: x.layout || m.layout || 'default', blocks: blks, hasSlot: hasPageContentSlot({ ...x, blocks: blks }) };
     });
     const allEditorTemplates = mapTpl(eligibleTemplatePages, true);
 
@@ -118,35 +127,42 @@ export const PageEditorPage = async (props: {
         redirect: i18n.pages.type_redirect_option || i18n.pages.type_redirect || ''
     };
 
-    const pageLocaleOptionsHtml = Object.entries(SUPPORTED_LOCALES).map(([val, label]) => `
-        <div data-value="${val}" data-label="${label}" onclick="selectPageLocaleOption('${val}', '${label}')" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer">${label}</div>
-    `).join('');
+    const pageLocaleOptionsHtml = siteSupportedLocales.map(code => {
+        const label = getLocaleDisplayLabel(code, locale);
+        const safeLabel = escapeHtmlAttr(label);
+        const jsLabel = label.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        return `<div data-value="${escapeHtmlAttr(code)}" data-label="${safeLabel}" onclick="selectPageLocaleOption('${escapeHtmlAttr(code)}', '${jsLabel}')" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer">${escapeHtmlAttr(label)}</div>`;
+    }).join('');
 
-    // Exclude template and redirect pages so only single pages can serve as parent routes.
-    const eligibleParentPages = existingPages.filter(p => {
-        const meta = parseJson<Record<string, any>>(p.metadata, {});
-        const pType = meta.page_type || 'single';
-        return pType === 'single';
-    });
-
-    const currentParentPage = eligibleParentPages.find(p => p.id === parentId);
-    const parentLabel = currentParentPage ? `${currentParentPage.title} (/${currentParentPage.slug})` : i18n.pages.no_parent;
-    const parentSlugPrefix = currentParentPage && currentParentPage.slug ? `/${currentParentPage.slug.replace(/^\/+|\/+$/g, '')}` : '';
+    const existingFolderSet = new Set<string>();
+    for (const ep of existingPages) {
+        const epMeta = parseJson<Record<string, any>>(ep.metadata, {});
+        if (typeof epMeta.folder === 'string') {
+            const cf = epMeta.folder.trim();
+            if (cf && cf !== '/') existingFolderSet.add(cf);
+        }
+    }
+    const pageFolderOptionsHtml = Array.from(existingFolderSet)
+        .sort()
+        .map(f => `<option value="${escapeHtmlAttr(f)}"></option>`)
+        .join('');
 
     const optRow = (val: string, label: string, sub = '', fn = 'selectTemplatePageOption', subClass = 'text-stone-400', extraArg = '') =>
         `<div data-value="${val}" data-label="${label}" onclick="${fn}('${val}', '${label}'${extraArg ? `, '${extraArg}'` : ''})" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer flex items-center justify-between"><span class="truncate font-medium">${label}</span>${sub ? `<span class="text-[10px] font-mono ${subClass}">${sub}</span>` : ''}</div>`;
 
     const tplSection = (title: string, list: any[], isTheme = false) => list.length === 0 ? '' :
         `<div class="px-3 pt-2 pb-1 text-[10px] font-black text-stone-400 uppercase tracking-wider border-t border-stone-100 dark:border-stone-700/60">${title}</div>` +
-        list.map(t => optRow(t.id, t.title, `/${t.slug}`, 'selectTemplatePageOption', isTheme ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-stone-400')).join('');
+        list.map(t => {
+            const missingSlot = !isTheme && !hasPageContentSlot(t);
+            const subLabel = missingSlot ? `/${t.slug} · ${missingSlotTag}` : `/${t.slug}`;
+            const rowCls = missingSlot ? 'text-stone-400 opacity-75' : (isTheme ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-stone-400');
+            return `<div data-value="${t.id}" data-label="${t.title}" onclick="selectTemplatePageOption('${t.id}', '${t.title}')" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer flex items-center justify-between ${missingSlot ? 'opacity-75 text-stone-400 dark:text-stone-500' : ''}"><span class="truncate font-medium">${t.title}</span><span class="text-[10px] font-mono ${rowCls} shrink-0 ml-2">${subLabel}</span></div>`;
+        }).join('');
 
     const templatePageOptionsHtml = `<div data-value="" data-label="${noTemplateLabel}" onclick="selectTemplatePageOption('', '${noTemplateLabel}')" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer font-bold text-amber-700 dark:text-amber-400">${noTemplateLabel}</div>`
         + (eligibleTemplatePages.length > 0
             ? tplSection(t(locale, 'pages.type_template_option'), eligibleTemplatePages, false)
             : `<div class="px-3 py-2 text-[11px] text-stone-400 dark:text-stone-500 italic border-t border-stone-100 dark:border-stone-700/60">${t(locale, 'pages.no_template_pages_hint')}</div>`);
-
-    const parentOptionsHtml = `<div data-value="" data-label="${i18n.pages.no_parent}" onclick="selectParentPageOption('', '${i18n.pages.no_parent}', '')" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer font-bold text-amber-700 dark:text-amber-400">${i18n.pages.no_parent}</div>`
-        + eligibleParentPages.map(p => optRow(p.id, p.title, `/${p.slug}`, 'selectParentPageOption', 'text-stone-400', p.slug)).join('');
 
     const rawSlug = node.slug || '';
     let nodeSlug: string;
@@ -158,14 +174,8 @@ export const PageEditorPage = async (props: {
         nodeSlug = rawSlug.replace(/^\/+/, '');
     }
 
-    const cleanParent = parentSlugPrefix ? parentSlugPrefix.replace(/^\/+|\/+$/g, '') : '';
     const cleanSelf = (nodeSlug === '/' || !nodeSlug) ? '' : nodeSlug.replace(/^\/+|\/+$/g, '');
-    const fullPreviewPath = pageType === 'template' ? `/${nodeSlug}` : (cleanParent ? (cleanSelf ? `/${cleanParent}/${cleanSelf}` : `/${cleanParent}`) : (cleanSelf ? `/${cleanSelf}` : '/'));
-
-    let accessPermissionLabel = i18n.pages.perm_public;
-    if (accessPermission === 'members_only') accessPermissionLabel = i18n.pages.perm_members;
-    else if (accessPermission === 'password_protected') accessPermissionLabel = i18n.pages.perm_password;
-    else if (accessPermission === 'admin_only') accessPermissionLabel = i18n.pages.perm_admin_option;
+    const fullPreviewPath = pageType === 'template' ? `/${nodeSlug}` : (cleanSelf ? `/${cleanSelf}` : '/');
 
     const nestedCompPickerModalHtml = renderTemplate(nestedCompPickerModalTemplate, {}, i18n);
 
@@ -200,6 +210,9 @@ export const PageEditorPage = async (props: {
         externalExtensions: hasPublicExtensions ? (props.externalExtensions || []) : [],
         extIslandEnabled: hasPublicExtensions,
         slotQuotas: props.slotQuotas || {},
+        existingRoutes: buildExistingPageRoutesSummary(existingPages, currentSite?.default_locale || 'zh-CN'),
+        supportedLocales: siteSupportedLocales,
+        currentPageType: pageType,
         includeTemplateHtmlAndPreview: true,
         themeAssetPrefix,
         buildPreviewSrcdoc: (h, prefix) => buildThemePreviewIframeSrcdoc(h, prefix, true, true)
@@ -218,10 +231,15 @@ export const PageEditorPage = async (props: {
     });
     const pastVersionsHtml = renderPastVersionsHtml(pastVersions, versionItemTemplate, locale, timezone, i18n.editor, i18n.common.delete);
 
-    const pageContractModalTemplate = await fetchAsset('/admin/modals/page-contract-modal.html');
-    const pageContractModalHtml = renderTemplate(pageContractModalTemplate, {
-        page_contract_ctx_mode: 'editor'
-    }, i18n);
+    const accessControlHtml = await renderEditorAccessControlHtml({
+        status: pageStatus,
+        visibility: nodeVisibility,
+        accessPermission: metaObj.access_permission,
+        accessPassword: String(metaObj.access_password || ''),
+        scheduledAt: formatDatetimeLocalInput(metaObj.scheduled_at || publishedAtInput),
+        canUseApiOnly: false,
+        locale
+    });
 
     const pageHtml = renderTemplate(pageEditorTemplate, {
         node_id: node.id || '',
@@ -229,11 +247,13 @@ export const PageEditorPage = async (props: {
         is_edit: props.isEdit ? 'true' : 'false',
         page_type: pageType,
         template_page_id: templatePageId,
-        parent_id: parentId,
         page_locale: pageLocale,
+        page_folder: escapeHtmlAttr(pageFolder),
+        page_folder_options_html: pageFolderOptionsHtml,
         page_status: pageStatus,
         meta_robots: metaRobots,
-        access_permission: accessPermission,
+        node_visibility: nodeVisibility,
+        access_control_html: accessControlHtml,
         node_title: node.title || '',
         btn_save_page: props.isEdit ? i18n.pages.btn_save_page : i18n.pages.btn_create_page,
         page_summary: initialBlocksJson,
@@ -242,12 +262,9 @@ export const PageEditorPage = async (props: {
         template_page_label: templatePageLabel,
         template_page_options_html: templatePageOptionsHtml,
         locale_box_class: pageType === 'redirect' ? 'hidden' : '',
-        page_locale_label: (SUPPORTED_LOCALES as Record<string, string>)[pageLocale] || pageLocale,
+        page_locale_label: escapeHtmlAttr(getLocaleDisplayLabel(pageLocale, locale)),
         page_locale_options_html: pageLocaleOptionsHtml,
-        parent_box_class: (pageType === 'template' || pageType === 'redirect') ? 'hidden' : '',
-        parent_label: parentLabel,
-        parent_options_html: parentOptionsHtml,
-        parent_slug_prefix: parentSlugPrefix,
+        folder_box_class: pageType === 'template' ? 'hidden' : '',
         slug_box_class: pageType === 'template' ? 'hidden' : '',
         node_slug: nodeSlug,
         domain: domain,
@@ -257,28 +274,25 @@ export const PageEditorPage = async (props: {
         redirect_box_class: pageType === 'redirect' ? '' : 'hidden',
         redirect_url: redirectUrl,
         redirect_code: redirectCode,
-        redirect_code_label: redirectCode === '302' ? i18n.pages.redirect_302 : i18n.pages.redirect_301,
+        redirect_code_label: redirectCode === '301' ? i18n.pages.redirect_301 : i18n.pages.redirect_302,
+        redirect_301_warning_class: redirectCode === '301' ? '' : 'hidden',
         seo_section_class: (pageType === 'template' || pageType === 'redirect') ? 'hidden' : '',
         node_summary: cleanSeoSummary,
         canonical_url: canonicalUrl,
         og_image: ogImage,
         og_image_preview_class: ogImage ? '' : 'hidden',
-        page_status_label: pageStatus === 'published' ? i18n.pages.status_online : (pageStatus === 'scheduled' ? i18n.pages.status_scheduled : i18n.pages.status_hidden),
-        scheduled_option_class: isCommercial ? '' : 'hidden',
-        scheduled_box_class: (isCommercial && pageStatus === 'scheduled') ? '' : 'hidden',
-        meta_scheduled_at: metaObj.scheduled_at || '',
-        access_permission_label: accessPermissionLabel,
         nested_comp_picker_modal: nestedCompPickerModalHtml,
         translation_group_id: translationGroupId,
+        trans_group_display_value: escapeHtmlAttr(transGroupDisplayValue),
         current_trans_group_name: currentTransGroup ? currentTransGroup.name : i18n.editor.trans_group_not_joined,
-        leave_trans_group_class: translationGroupId ? '' : 'hidden',
+        leave_trans_group_class: transGroupDisplayValue ? '' : 'hidden',
         trans_groups_options_html: transGroupsOptionsHtml,
         peer_translations_html: peerTranslationsHtml,
         add_translation_url: addTranslationUrl,
-        add_translation_btn_class: translationGroupId ? '' : 'hidden',
+        add_translation_btn_class: (props.isEdit && node.id) ? '' : 'hidden',
         theme_components_json: safeJsonStringify(enrichedThemeComponents),
         theme_templates_json: safeJsonStringify(serializedTemplates),
-        page_contract_modal: pageContractModalHtml,
+        content_transfer_modal: contentTransferModalHtml,
         slot_ext_island_card: slotExtIslandCard,
         versions_count: i18n.t('editor.versions_count', { count: pastVersions.length }),
         past_versions_html: pastVersionsHtml,
@@ -292,7 +306,7 @@ export const PageEditorPage = async (props: {
         <AdminLayout
             title={props.isEdit ? `${i18n.pages.edit_title}: ${node.title || ''}` : `${i18n.pages.new_title}`}
             {...props}
-            clientI18nSections={['pages', 'editor']}
+            clientI18nSections={['pages', 'editor', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

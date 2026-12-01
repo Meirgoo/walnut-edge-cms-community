@@ -1,9 +1,9 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION, t, getCommercialSnippet, isFeatureEnabled } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION, t, getCommercialSnippet, isFeatureEnabled } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { escapeHtmlAttr, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml, serializePageContractContext } from '../routes/common';
+import { escapeHtmlAttr, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml, serializePageContractContext, renderContentTransferModalHtml } from '../routes/common';
 
 export interface PageRow {
     id: string;
@@ -30,6 +30,7 @@ export const PagesListPage = async (props: {
     recentMedia?: Array<{ url: string; filename: string; alt: string }>;
     externalExtensions?: Array<{ slug: string; name: string }>;
     slotQuotas?: Record<string, number | null>;
+    existingRoutes?: Array<{ slug: string; path: string; title: string; locale: string }>;
     trashCount?: number;
     sites: Site[];
     currentSiteId: string;
@@ -49,14 +50,14 @@ export const PagesListPage = async (props: {
     const [
         pagesListTemplate,
         pageRowTemplate,
-        pageContractModalTemplate
+        contentTransferModalHtml
     ] = await Promise.all([
         fetchAsset('/admin/pages/pages-list.html'),
         fetchAsset('/admin/snippets/page-row.html'),
-        fetchAsset('/admin/modals/page-contract-modal.html')
+        renderContentTransferModalHtml({ module: 'page', context: 'list', locale })
     ]);
 
-    const distinctFolders = Array.from(new Set(props.pages.map(p => p.folder || '/'))).filter(Boolean);
+    const distinctFolders = Array.from(new Set(props.pages.map(p => (p.folder || '').trim()).filter(f => f && f !== '/')));
 
     const folderChipsHtml = renderFolderChips(distinctFolders, 'pages-table', 'pages-folder-chips');
 
@@ -91,7 +92,7 @@ export const PagesListPage = async (props: {
 
     const siteDefaultLocale = normalizeLocaleCode(activeSite?.default_locale || 'zh-CN');
 
-    const renderPageRow = (page: PageRow, groupItems?: PageRow[]) => {
+    const renderPageRow = (page: PageRow, groupItems?: PageRow[], treeOpts?: { depth: number; barePath: string; parentPath: string; hasChildren: boolean }) => {
         const { badgeClass: statusClass, badgeText: statusText } = formatStatusBadgeInfo(page.status, i18n);
 
         const isTemplate = page.page_type === 'template';
@@ -130,10 +131,31 @@ export const PagesListPage = async (props: {
         const searchText = Array.from(searchTokens).join(' ');
 
         const ts = formatRelativeOrShortTime(page.updated_at, locale, timezone);
+        const folderVal = (page.folder && page.folder !== '/') ? page.folder.trim() : '';
+        const folderBadgeHtml = folderVal
+            ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap"><span class="material-symbols-outlined text-[13px] text-amber-500">folder</span><span>${escapeHtmlAttr(folderVal)}</span></span>`
+            : `<span class="text-stone-400 dark:text-stone-500 text-xs">${escapeHtmlAttr(i18n.common?.uncategorized || i18n.uncategorized || '')}</span>`;
+
+        const treeDepth = treeOpts?.depth || 0;
+        const barePath = treeOpts?.barePath || '';
+        const parentPath = treeOpts?.parentPath || '';
+        const hasChildren = Boolean(treeOpts?.hasChildren && barePath);
+        const safeJsBarePath = escapeHtmlAttr(barePath).replace(/'/g, "\\'");
+        const treeToggleHtml = hasChildren
+            ? `<button type="button" onclick="event.stopPropagation(); window.togglePathTreeGroup && window.togglePathTreeGroup('${safeJsBarePath}')" class="p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-[var(--admin-text-muted)] shrink-0 cursor-pointer flex items-center justify-center"><span class="material-symbols-outlined text-[16px] transition-transform path-tree-chevron" data-group-chevron="${escapeHtmlAttr(barePath)}">expand_more</span></button>`
+            : (treeDepth > 0 ? `<span class="w-4 shrink-0 inline-block"></span>` : '');
+        const treeIndentStyle = treeDepth > 0 ? `padding-left: ${treeDepth * 18}px;` : '';
 
         return renderTemplate(pageRowTemplate, {
             id: page.id,
-            folder: page.folder || '/',
+            folder: escapeHtmlAttr(folderVal),
+            folder_badge_html: folderBadgeHtml,
+            bare_path: escapeHtmlAttr(barePath),
+            parent_path: escapeHtmlAttr(parentPath),
+            self_group_attr: hasChildren ? escapeHtmlAttr(barePath) : '',
+            tree_depth: String(treeDepth),
+            tree_indent_style: treeIndentStyle,
+            tree_toggle_html: treeToggleHtml,
             title: escapeHtmlAttr(page.title || ''),
             slug: page.slug,
             route_path: normRoute,
@@ -157,15 +179,100 @@ export const PagesListPage = async (props: {
         });
     };
 
+    interface PathTrieNode {
+        segment: string;
+        prefix: string;
+        entries: Array<{ primary: PageRow; items: PageRow[]; isGroup: boolean }>;
+        childOrder: string[];
+        children: Map<string, PathTrieNode>;
+    }
+
+    const rootTrie: PathTrieNode = { segment: '', prefix: '', entries: [], childOrder: [], children: new Map() };
+    groupedEntries.forEach((entry, idx) => {
+        const primaryItem = entry.isGroup && entry.items.length > 1
+            ? (entry.items.find(it => normalizeLocaleCode(it.locale) === siteDefaultLocale) || entry.items[0])
+            : entry.items[0];
+        const cleanBare = primaryItem.page_type === 'template'
+            ? ''
+            : String(primaryItem.slug || '').trim().replace(/^\/+|\/+$/g, '');
+        if (!cleanBare || cleanBare === 'index' || primaryItem.slug.trim() === '/') {
+            const leafKey = `__leaf_${idx}`;
+            rootTrie.childOrder.push(leafKey);
+            rootTrie.children.set(leafKey, {
+                segment: leafKey,
+                prefix: '',
+                entries: [{ primary: primaryItem, items: entry.items, isGroup: entry.isGroup }],
+                childOrder: [],
+                children: new Map()
+            });
+            return;
+        }
+        const segs = cleanBare.split('/').filter(Boolean);
+        let cur = rootTrie;
+        let acc = '';
+        for (const seg of segs) {
+            acc = acc ? `${acc}/${seg}` : seg;
+            let child = cur.children.get(seg);
+            if (!child) {
+                child = { segment: seg, prefix: acc, entries: [], childOrder: [], children: new Map() };
+                cur.children.set(seg, child);
+                cur.childOrder.push(seg);
+            }
+            cur = child;
+        }
+        cur.entries.push({ primary: primaryItem, items: entry.items, isGroup: entry.isGroup });
+    });
+
+    const virtualGroupBadge = escapeHtmlAttr(i18n.pages.badge_virtual_path_group || 'Path Group Only');
+    const renderVirtualGroupRow = (node: PathTrieNode, depth: number, parentPath: string): string => {
+        const safeJsPath = escapeHtmlAttr(node.prefix).replace(/'/g, "\\'");
+        const indentPx = depth * 18;
+        return `<tr class="virtual-path-group-row h-10 bg-stone-50/70 dark:bg-stone-800/40 hover:bg-stone-100/80 dark:hover:bg-stone-700/40 transition-colors cursor-pointer select-none" data-path-group="${escapeHtmlAttr(node.prefix)}" data-parent-path="${escapeHtmlAttr(parentPath)}" data-depth="${depth}" onclick="window.togglePathTreeGroup && window.togglePathTreeGroup('${safeJsPath}')">`
+            + `<td class="w-12 px-4 py-2 text-center"></td>`
+            + `<td class="px-6 py-2 text-left" data-col="title" data-sort-val="${escapeHtmlAttr(node.prefix)}">`
+            + `<div class="flex items-center space-x-2 min-w-0" style="padding-left: ${indentPx}px;">`
+            + `<span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] transition-transform path-tree-chevron shrink-0" data-group-chevron="${escapeHtmlAttr(node.prefix)}">expand_more</span>`
+            + `<span class="material-symbols-outlined text-[15px] text-[var(--admin-text-muted)] shrink-0">folder</span>`
+            + `<span class="font-semibold text-sm text-[var(--admin-text)] truncate">${escapeHtmlAttr(node.segment)}</span>`
+            + `<code class="text-[11px] font-mono text-[var(--admin-text-muted)] bg-[var(--admin-chrome)] px-1.5 py-0.5 rounded shrink-0">/${escapeHtmlAttr(node.prefix)}</code>`
+            + `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-stone-200/80 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap shrink-0">${virtualGroupBadge}</span>`
+            + `</div></td>`
+            + `<td class="px-6 py-2 text-center col-folder hidden whitespace-nowrap" data-col="folder"></td>`
+            + `<td class="px-6 py-2 text-center col-template" data-col="template"></td>`
+            + `<td class="px-6 py-2 text-center col-locale" data-col="locale"></td>`
+            + `<td class="px-6 py-2 text-center col-status" data-col="status"></td>`
+            + `<td class="px-6 py-2 text-center col-updated" data-col="updated"></td>`
+            + `<td class="px-6 py-2 text-center col-actions" data-col="actions"></td>`
+            + `</tr>`;
+    };
+
+    const flattenTrieRows = (node: PathTrieNode, depth: number, parentPath: string): string[] => {
+        const out: string[] = [];
+        for (const key of node.childOrder) {
+            const child = node.children.get(key)!;
+            const hasChildren = child.childOrder.length > 0;
+            if (child.entries.length > 0) {
+                child.entries.forEach((ent, eIdx) => {
+                    out.push(renderPageRow(ent.primary, ent.isGroup && ent.items.length > 1 ? ent.items : undefined, {
+                        depth,
+                        barePath: child.prefix,
+                        parentPath,
+                        hasChildren: hasChildren && eIdx === 0
+                    }));
+                });
+            } else if (hasChildren) {
+                out.push(renderVirtualGroupRow(child, depth, parentPath));
+            }
+            if (hasChildren) {
+                out.push(...flattenTrieRows(child, depth + 1, child.prefix));
+            }
+        }
+        return out;
+    };
+
     const pagesTableBodyHtml = props.pages.length === 0
         ? renderEmptyTableRow('8', i18n.empty)
-        : groupedEntries.map(entry => {
-            if (entry.isGroup && entry.items.length > 1) {
-                const primaryItem = entry.items.find(it => normalizeLocaleCode(it.locale) === siteDefaultLocale) || entry.items[0];
-                return renderPageRow(primaryItem, entry.items);
-            }
-            return renderPageRow(entry.items[0]);
-        }).join('');
+        : flattenTrieRows(rootTrie, 0, '').join('');
 
     let bulkLandingButtonHtml = '';
     if (isCommercial && isFeatureEnabled('bulkLanding')) {
@@ -201,12 +308,10 @@ export const PagesListPage = async (props: {
         externalExtensions: hasPublicExtensions ? (props.externalExtensions || []) : [],
         extIslandEnabled: hasPublicExtensions,
         slotQuotas: props.slotQuotas || {},
+        existingRoutes: props.existingRoutes || [],
+        supportedLocales: getSiteSupportedLocales(activeSite),
         includeTemplateHtmlAndPreview: false
     });
-    const pageContractModalHtml = renderTemplate(pageContractModalTemplate, {
-        page_contract_ctx_mode: 'list'
-    }, i18n);
-
     const pageHtml = renderTemplate(pagesListTemplate, {
         trash_badge_html: renderTrashBadgeHtml(props.trashCount),
         slot_bulk_landing_button: bulkLandingButtonHtml,
@@ -215,7 +320,7 @@ export const PagesListPage = async (props: {
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         entity_name: t(locale, 'nav.pages'),
         pages_table_body: pagesTableBodyHtml,
-        page_contract_modal: pageContractModalHtml,
+        content_transfer_modal: contentTransferModalHtml,
         theme_components_json: safeJsonStringify(contractComponents),
         theme_templates_json: safeJsonStringify(contractTemplates),
         page_datasets_json: safeJsonStringify(contractDatasets),
@@ -226,7 +331,7 @@ export const PagesListPage = async (props: {
         <AdminLayout
             title={i18n.pages.title}
             {...props}
-            clientI18nSections={['pages', 'editor']}
+            clientI18nSections={['pages', 'editor', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

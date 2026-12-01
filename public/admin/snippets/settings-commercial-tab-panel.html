@@ -1,0 +1,83 @@
+<div id="settings-panel-commercial" class="settings-tab-panel hidden space-y-8">
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-8 border-b border-[var(--admin-border)]">
+        <div class="space-y-1.5">
+            <div class="flex items-center space-x-2">
+                <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">verified</span>
+                <h2 class="text-sm font-bold text-[var(--admin-text)]">{{sec_license}}</h2>
+            </div>
+            <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{sec_license_desc}}</p>
+            <span class="inline-block text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full {{license_status_badge_class}}">
+                {{license_status_text}}
+            </span>
+        </div>
+
+        <div class="lg:col-span-2 space-y-4">
+            <div class="{{license_detail_editor_class}}">
+                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_license_key}}</label>
+                <textarea name="license_key" placeholder="{{placeholder_license_key}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] h-24 resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed">{{license_key}}</textarea>
+                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_license}}</span>
+            </div>
+            <div class="text-xs font-semibold text-[var(--admin-accent-text)] bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] rounded-lg px-4 py-3 {{license_managed_notice_class}}">
+                {{license_managed_notice_text}}
+            </div>
+        </div>
+    </section>
+
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-4 {{whitelabel_section_class}}">
+        <div class="space-y-1.5">
+            <div class="flex items-center space-x-2">
+                <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">branding_watermark</span>
+                <h2 class="text-sm font-bold text-[var(--admin-text)]">{{sec_whitelabel}}</h2>
+            </div>
+            <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{sec_whitelabel_desc}}</p>
+            <div class="flex items-center flex-wrap gap-1.5 pt-1">
+                <span class="inline-flex items-center gap-1 text-[10px] font-semibold bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2 py-0.5 rounded-full font-mono {{wl_enforced_badge_class}}">
+                    <span class="material-symbols-outlined text-[12px]">lock</span><span>{{settings.badge_oem_enforced}}</span>
+                </span>
+                <span class="text-[10px] font-semibold bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] border border-[var(--admin-border)] px-2 py-0.5 rounded-full font-mono">
+                    {{settings.badge_agency_pro}}
+                </span>
+            </div>
+        </div>
+
+        <div class="lg:col-span-2 space-y-4">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_wl_title}}</label>
+                    <input type="text" name="wl_system_title" value="{{wl_system_title}}" {{wl_readonly_attr}} placeholder="{{settings.ph_brand_name}}" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_wl_provider}}</label>
+                    <input type="text" name="wl_provider_name" value="{{wl_provider_name}}" {{wl_readonly_attr}} placeholder="{{settings.ph_provider_name}}" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_wl_logo}}</label>
+                    <input type="text" name="wl_logo_url" value="{{wl_logo_url}}" {{wl_readonly_attr}} placeholder="https://..." class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_wl_favicon}}</label>
+                    <input type="text" name="wl_favicon_url" value="{{wl_favicon_url}}" {{wl_readonly_attr}} placeholder="https://.../favicon.ico" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_wl_banner}}</label>
+                    <input type="text" name="wl_login_banner_url" value="{{wl_login_banner_url}}" {{wl_readonly_attr}} placeholder="https://..." class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{settings.field_wl_support_url}}</label>
+                    <input type="text" name="wl_support_url" value="{{wl_support_url}}" {{wl_readonly_attr}} placeholder="https://support.yourstudio.com" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                </div>
+            </div>
+
+            <div>
+                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_wl_copyright}}</label>
+                <input type="text" name="wl_copyright" value="{{wl_copyright}}" {{wl_readonly_attr}} placeholder="{{settings.ph_copyright}}" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+            </div>
+        </div>
+    </section>
+</div>

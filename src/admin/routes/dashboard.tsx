@@ -40,7 +40,7 @@ dashboardRouter.get('/', async (c) => {
 dashboardRouter.post('/api/rebuild-dirty-routes', async (c) => {
     try {
         const ctx = await getAdminRouteContext(c);
-        const activeSiteId = ctx.activeSite?.id || ctx.siteId || 'site_default';
+        const activeSiteId = ctx.activeSite?.id || ctx.siteId || '';
         const res = await recompileDirtySiteRoutes(ctx.db, activeSiteId, 50);
         return c.json({
             success: true,

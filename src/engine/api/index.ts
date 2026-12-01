@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import type { AppHonoEnv, MediaAsset } from '../types';
-import { findSiteById, resolveSiteWithMemoryCache } from '../core/dal';
+import { findSiteById, resolveSiteWithMemoryCache, resolveMasterSiteId } from '../core/dal';
 import { resolveCurrentUser } from '../core/auth';
 import { createHookContext } from '../kernel';
 import { t, getAdminLocale } from '../core/i18n';
@@ -80,18 +80,22 @@ export async function handleMediaUpload(c: Context<AppHonoEnv>) {
             }
         }
 
-        const siteId = c.get('siteId') || 'site_default';
+        const siteId = c.get('siteId') || (c.env.DB ? await resolveMasterSiteId(c.env.DB) : 'site_default');
         const pluginEngine = c.get('pluginEngine');
+        const folder = typeof body['folder'] === 'string'
+            ? body['folder']
+            : (c.req.query('folder') || '');
 
         const txContext = createHookContext<
-            { file: File; siteId: string; uploaderId?: string },
+            { file: File; siteId: string; uploaderId?: string; folder?: string },
             MediaAsset
         >({
             action: 'MEDIA_UPLOAD',
             data: {
                 file,
                 siteId,
-                uploaderId: user.id
+                uploaderId: user.id,
+                folder
             },
             c,
             user,
@@ -113,7 +117,8 @@ export async function handleMediaUpload(c: Context<AppHonoEnv>) {
 }
 
 apiApp.post('/upload', async (c) => {
-    const originCheck = verifySameOriginRequest(c, DEFAULT_DEV_HOST);
+    const expectedHost = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
+    const originCheck = verifySameOriginRequest(c, expectedHost);
     if (!originCheck.valid) {
         return c.json({ success: false, error: originCheck.error || 'Forbidden' }, 403);
     }
@@ -151,7 +156,7 @@ async function handleWebhookSubmit(c: Context<AppHonoEnv>) {
             rawPayload = Object.fromEntries(new URLSearchParams(rawText).entries());
         }
 
-        const siteId = (rawPayload.siteId || rawPayload.site_id || c.get('siteId') || 'site_default') as string;
+        const siteId = (rawPayload.siteId || rawPayload.site_id || c.get('siteId') || (c.env.DB ? await resolveMasterSiteId(c.env.DB) : 'site_default')) as string;
         const db = c.env.DB;
         if (db) {
             const host = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;

@@ -13,6 +13,7 @@ export interface UserRow {
     email: string;
     global_role: string;
     site_role?: string;
+    cf_access_sub?: string | null;
     folder?: string;
     created_at: string;
 }
@@ -141,8 +142,14 @@ export function buildUserRowsHtml(
         const folder = u.folder || u.global_role || 'member';
 
         const editBtn = `<button type="button" onclick='openEditUserModal(${userJson})' class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition">${i18n.edit}</button>`;
+        const unbindCfaBtn = u.cf_access_sub
+            ? `<button type="button" onclick="window.unbindUserCfAccess && window.unbindUserCfAccess('${escapeHtml(u.id)}', '${escapeHtml(u.username)}')" class="text-xs font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer ml-2">${i18n.btn_unbind_cfa || 'Unbind CFA'}</button>`
+            : '';
         const deleteBtn = !isSelf ? `<button type="button" hx-delete="/admin/users/api/delete/${u.id}" hx-target="#user-row-${u.id}" hx-swap="outerHTML" hx-confirm="${i18n.format(i18n.confirm_delete, { username: u.username })}" class="p-1 rounded-md list-action-trash cursor-pointer ml-1.5 inline-flex items-center justify-center align-middle" title="${i18n.delete}"><span class="material-symbols-outlined text-[16px]">delete</span></button>` : '';
-        const currentUserBadgeHtml = isSelf ? `<span class="list-pill list-pill-locale-active">${i18n.current_user_badge}</span>` : '';
+        const cfaBadgeHtml = u.cf_access_sub
+            ? `<span class="list-pill list-pill-locale" title="${escapeHtml(u.cf_access_sub)}">${i18n.cfa_bound_badge || 'CFA'}</span>`
+            : '';
+        const currentUserBadgeHtml = `${isSelf ? `<span class="list-pill list-pill-locale-active">${i18n.current_user_badge}</span>` : ''}${cfaBadgeHtml}`;
         const globalRoleBadgeClass = u.global_role === 'superadmin' ? 'list-pill list-pill-locale-active' : 'list-pill list-pill-draft';
         const siteRoleBadgeClass = u.site_role === 'admin' ? 'list-pill list-pill-locale' : 'list-pill list-pill-draft';
 
@@ -161,7 +168,7 @@ export function buildUserRowsHtml(
             site_role_text: u.site_role === 'admin' ? i18n.role_admin : i18n.role_visitor,
             created_at: u.created_at,
             created_at_formatted: formatSiteDateTime(u.created_at, locale, timezone),
-            actions_html: `${editBtn}${deleteBtn}`
+            actions_html: `${editBtn}${unbindCfaBtn}${deleteBtn}`
         });
     }).join('');
 }
@@ -318,7 +325,7 @@ export function buildBackupRowsHtml(
         const siteLabel = s.siteId || 'all';
 
         const actionHtml = isCfAccess
-            ? `<a href="/admin/audit/api/backups/download?key=${encodeURIComponent(s.key)}" class="inline-flex items-center space-x-1 text-xs font-bold text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 transition cursor-pointer"><span class="material-symbols-outlined text-[15px]">download</span><span>${i18n.audit.download_backup}</span></a>`
+            ? `<div class="inline-flex items-center justify-end gap-3"><button type="button" data-backup-key="${escapeHtml(s.key)}" onclick="window.restoreBackupSnapshot && window.restoreBackupSnapshot(this.getAttribute('data-backup-key'))" class="inline-flex items-center space-x-1 text-xs font-bold text-stone-600 dark:text-stone-300 hover:text-amber-600 dark:hover:text-amber-400 transition cursor-pointer"><span class="material-symbols-outlined text-[15px]">settings_backup_restore</span><span>${i18n.audit.restore_backup}</span></button><a href="/admin/root/backups/download?key=${encodeURIComponent(s.key)}" class="inline-flex items-center space-x-1 text-xs font-bold text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 transition cursor-pointer"><span class="material-symbols-outlined text-[15px]">download</span><span>${i18n.audit.download_backup}</span></a></div>`
             : `<span class="inline-flex items-center space-x-1 text-xs font-medium text-stone-400 dark:text-stone-500 cursor-not-allowed" title="${i18n.audit.cf_access_required}"><span class="material-symbols-outlined text-[15px]">lock</span><span>${i18n.audit.read_only_locked}</span></span>`;
 
         const td = (cls: string, content: string, title = '') =>

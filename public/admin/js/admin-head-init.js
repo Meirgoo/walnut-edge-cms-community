@@ -1,7 +1,6 @@
 (function() {
     // Lock sidebar collapsed state before first paint to prevent initial layout jump.
     try {
-        localStorage.setItem('edge_admin_hint', '1');
         const isEditorRoute = /^\/admin\/(articles|pages|micro)\/(new|edit)(\/|$)/.test(window.location.pathname);
         const cachedCollapsed = localStorage.getItem('walnut_sidebar_collapsed');
         const shouldCollapse = isEditorRoute ? true : (cachedCollapsed !== null ? cachedCollapsed === 'true' : (window.innerWidth < 768));

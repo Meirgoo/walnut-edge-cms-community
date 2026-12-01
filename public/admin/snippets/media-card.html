@@ -1,5 +1,8 @@
 <div
     id="media-card-{{id}}"
+    draggable="true"
+    data-media-id="{{id}}"
+    data-folder-path="{{folder_path}}"
     class="media-card-item group bg-[var(--admin-surface)] rounded-xl border border-[var(--admin-border)] overflow-hidden shadow-sm hover:shadow-md transition flex flex-col justify-between relative cursor-pointer"
     onclick="openMediaModal({{asset_json}})"
 >

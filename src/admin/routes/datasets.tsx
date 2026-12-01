@@ -22,7 +22,7 @@ import { getAdminRouteContext, runAdminPipeline, parseNodeMetadata } from './com
 const datasetRouter = new Hono<AppHonoEnv>();
 
 datasetRouter.get('/', async (c) => {
-    const activeSiteId = c.get('siteId') || 'site_default';
+    const activeSiteId = c.get('siteId') || '';
     const tDbStart = performance.now();
     const { collections, datasets, schemas, trashCount, sites } = await findDatasetsListBundle(c.env.DB, activeSiteId);
     c.header('Server-Timing', `db;dur=${(performance.now() - tDbStart).toFixed(2)}`);
@@ -40,7 +40,7 @@ datasetRouter.get('/', async (c) => {
 });
 
 datasetRouter.post('/api/collections/create', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     try {
         const body = await c.req.json();
         const result = await runAdminPipeline(
@@ -62,7 +62,7 @@ datasetRouter.post('/api/collections/create', async (c) => {
 });
 
 datasetRouter.post('/api/collections/update', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     try {
         const body = await c.req.json();
         const result = await runAdminPipeline(
@@ -84,7 +84,7 @@ datasetRouter.post('/api/collections/update', async (c) => {
 });
 
 datasetRouter.post('/api/collections/batch-delete', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     try {
         const body = await c.req.json();
         const ids = Array.isArray(body.ids) ? body.ids.filter(Boolean) : [];
@@ -101,7 +101,7 @@ datasetRouter.post('/api/collections/batch-delete', async (c) => {
 });
 
 datasetRouter.delete('/api/collections/:id', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     const id = c.req.param('id');
     try {
         await runAdminPipeline(
@@ -110,7 +110,7 @@ datasetRouter.delete('/api/collections/:id', async (c) => {
             { siteId, ids: [id] },
             siteId
         );
-        c.header('HX-Refresh', 'true');
+        c.header('HX-Trigger', 'walnut:refresh-list');
         return c.text('OK');
     } catch (e: any) {
         return c.json({ success: false, error: e.message }, 400);
@@ -119,7 +119,7 @@ datasetRouter.delete('/api/collections/:id', async (c) => {
 
 datasetRouter.get('/api/collections/export-selected', async (c) => {
     const db = c.env.DB;
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     const idsQuery = c.req.query('ids') || '';
     const ids = idsQuery.split(',').filter(Boolean);
     if (ids.length === 0) return c.text('No collections selected', 400);
@@ -173,7 +173,7 @@ datasetRouter.get('/collection/:collectionRef', async (c) => {
 });
 
 datasetRouter.post('/api/collection-save', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     try {
         const body = await c.req.json();
         const collectionId = String(body.collection_id || '').trim() || undefined;
@@ -265,7 +265,7 @@ datasetRouter.get('/edit/:id', async (c) => {
 });
 
 datasetRouter.post('/api/save', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
 
     try {
         const body = await c.req.json();
@@ -319,7 +319,7 @@ datasetRouter.post('/api/save', async (c) => {
 
 datasetRouter.delete('/api/delete/:id', async (c) => {
     const id = c.req.param('id');
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
 
     await runAdminPipeline<{ id: string }, { success: boolean }>(
         c,
@@ -328,12 +328,12 @@ datasetRouter.delete('/api/delete/:id', async (c) => {
         siteId
     );
 
-    c.header('HX-Refresh', 'true');
+    c.header('HX-Trigger', 'walnut:refresh-list');
     return c.text('OK');
 });
 
 datasetRouter.post('/api/batch-import', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     const locale = getAdminLocale(c);
     const i18n = getAdminI18nSlice(locale, 'datasets');
 
@@ -342,6 +342,7 @@ datasetRouter.post('/api/batch-import', async (c) => {
         const collectionId = String(body.collection_id || '').trim() || undefined;
         const schemaSlug = (body.schema_slug || '').trim();
         const onConflict = body.on_conflict === 'skip' ? 'skip' : 'error';
+        const clearExisting = Boolean(body.clear_existing);
         const items = Array.isArray(body.items)
             ? body.items
             : (body && !Array.isArray(body) && body.items && Array.isArray(body.items.items) ? body.items.items : null);
@@ -354,12 +355,12 @@ datasetRouter.post('/api/batch-import', async (c) => {
         }
 
         const { count, skippedCount } = await runAdminPipeline<
-            { siteId: string; collectionId?: string; schemaSlug?: string; onConflict: 'error' | 'skip'; items: any[] },
+            { siteId: string; collectionId?: string; schemaSlug?: string; onConflict: 'error' | 'skip'; clearExisting?: boolean; items: any[] },
             { count: number; skippedCount: number; success: boolean }
         >(
             c,
             'DATASET_BATCH_IMPORT',
-            { siteId, collectionId, schemaSlug, onConflict, items },
+            { siteId, collectionId, schemaSlug, onConflict, clearExisting, items },
             siteId
         );
 
@@ -375,7 +376,7 @@ datasetRouter.post('/api/batch-import', async (c) => {
 
 datasetRouter.get('/api/export-selected', async (c) => {
     const db = c.env.DB;
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     const idsQuery = c.req.query('ids') || '';
     const ids = idsQuery.split(',').filter(Boolean);
 

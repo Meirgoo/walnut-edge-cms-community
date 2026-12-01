@@ -1,31 +1,24 @@
 import { Hono } from 'hono';
 import type { ScheduledEvent, ExecutionContext } from '@cloudflare/workers-types';
-import type { AppHonoEnv } from './engine';
+import type { AppHonoEnv } from './engine/types';
 import { commercialPlugins } from './commercial';
+import { getSharedPluginEngine, forwardWorkerBridgeProxy } from './engine/kernel';
+import { DAL } from './engine/dal';
+import { coreServicePlugins } from './engine/services';
+import type { TaskPlugin } from './engine/services/task.plugin';
+import { visitorApp, handleSpecialRouteFallback } from './engine/visitor';
+import { resolveSiteWithMemoryCache } from './engine/core/dal/sites.dal';
+import { probeScheduledCronWork } from './engine/core/dal/tasks.dal';
+import { loadAdminLocales, resolveLocaleFromPathSegment } from './engine/core/i18n';
+import { DEFAULT_DEV_HOST, sanitizeHostHeader } from './engine/core/url';
+import { resolveCurrentUser, isLocalDevCFAccessBypassEnabled } from './engine/core/auth';
 import {
-    DAL,
-    TaskPlugin,
-    visitorApp,
-    apiApp,
-    resolveSiteWithMemoryCache,
-    loadAdminLocales,
-    handleSpecialRouteFallback,
-    getSharedPluginEngine,
-    createHookContext,
-    coreServicePlugins,
-    DEFAULT_DEV_HOST,
     ServerTimingRecorder,
-    recoverZombieRunningTasks,
-    hasDueOrScheduledWork,
     extractClientIp,
     getCookieValue,
-    sanitizeHostHeader,
-    isLocalDevCFAccessBypassEnabled,
-    resolveCurrentUser,
     isSiteAdminUser,
-    forwardWorkerBridgeProxy,
     parseJson
-} from './engine';
+} from './engine/core/utils';
 
 const app = new Hono<AppHonoEnv>();
 
@@ -60,6 +53,7 @@ const serveStaticAsset = async (c: any) => {
     return c.notFound();
 };
 
+app.get('/favicon.ico', serveStaticAsset);
 app.get('/shared/*', serveStaticAsset);
 app.get('/admin/js/*', serveStaticAsset);
 app.get('/admin/palettes.css', serveStaticAsset);
@@ -151,6 +145,7 @@ app.use('*', async (c, next) => {
         const isPublicAdminAuthPath =
             rawPathname === '/admin/login' ||
             rawPathname === '/admin/api/login' ||
+            rawPathname === '/admin/auth/cf-access' ||
             rawPathname.startsWith('/admin/setup') ||
             rawPathname.startsWith('/admin/switch-locale');
         if (!isPublicAdminAuthPath) {
@@ -169,18 +164,13 @@ app.use('*', async (c, next) => {
     const host = sanitizeHostHeader(c.req.header('host') || url.host || DEFAULT_DEV_HOST);
     c.set('host', host);
 
-    const LOCALE_PREFIX_MAP: Record<string, string> = {
-        'en': 'en-US',
-        'en-US': 'en-US',
-        'zh': 'zh-CN',
-        'zh-CN': 'zh-CN'
-    };
     const pathParts = url.pathname.split('/').filter(Boolean);
     let locale = '';
     let actualPath = url.pathname;
 
-    if (pathParts.length > 0 && LOCALE_PREFIX_MAP[pathParts[0]]) {
-        locale = LOCALE_PREFIX_MAP[pathParts[0]];
+    const matchedPathLocale = pathParts.length > 0 ? resolveLocaleFromPathSegment(pathParts[0]) : '';
+    if (matchedPathLocale) {
+        locale = matchedPathLocale;
         actualPath = '/' + pathParts.slice(1).join('/');
         if (actualPath === '') actualPath = '/';
     }
@@ -220,13 +210,15 @@ app.use('*', async (c, next) => {
         } catch {}
     }
 
-    const isAdminRoute = url.pathname.startsWith('/admin');
-    const isQuickActionsState = url.pathname === '/api/quick-actions/state';
-    const isApiRoute = url.pathname.startsWith('/api') && !isQuickActionsState;
+    const isAdminRoute = rawPathname === '/admin' || rawPathname.startsWith('/admin/');
+    const isQuickActionsState = rawPathname === '/api/quick-actions/state';
+    const isApiPathRoute = rawPathname === '/api' || rawPathname.startsWith('/api/');
+    const isApiRoute = isApiPathRoute && !isQuickActionsState;
+    const isExtRoute = rawPathname === '/ext' || rawPathname.startsWith('/ext/');
     const hasSessionOrAccess = hasValidFormatSession || hasCfAccess;
 
     // Defer i18n dictionary loading unless serving an authenticated admin route, login, or setup.
-    if (isAdminRoute && (hasSessionOrAccess || url.pathname === '/admin/login' || url.pathname.startsWith('/admin/setup'))) {
+    if (isAdminRoute && (hasSessionOrAccess || rawPathname === '/admin/login' || rawPathname === '/admin/auth/cf-access' || rawPathname.startsWith('/admin/setup'))) {
         await loadAdminLocales(c.env);
     }
 
@@ -248,12 +240,15 @@ app.use('*', async (c, next) => {
         timing.add('site', performance.now() - tSiteStart);
     }
 
-    c.set('dal', new DAL({
-        DB: c.env.DB,
-        BUCKET: c.env.BUCKET,
-        BUCKET_BACKUP: (c.env as any).BUCKET_BACKUP
-    }));
-    c.set('pluginEngine', pluginEngine);
+    // Skip DAL allocation on visitor routes; visitorApp only uses lightweight DAL helpers directly.
+    if (isAdminRoute || isApiPathRoute || isExtRoute) {
+        c.set('dal', new DAL({
+            DB: c.env.DB,
+            BUCKET: c.env.BUCKET,
+            BUCKET_BACKUP: (c.env as any).BUCKET_BACKUP
+        }));
+        c.set('pluginEngine', pluginEngine);
+    }
 
     await next();
 
@@ -266,6 +261,8 @@ app.use('*', async (c, next) => {
         } catch {}
     }
 });
+
+const subAppVarsMap = new WeakMap<Request, Record<string, any>>();
 
 let cachedAdminWrapper: Hono<AppHonoEnv> | null = null;
 const dispatchAdminApp = async (c: any) => {
@@ -281,7 +278,31 @@ const dispatchAdminApp = async (c: any) => {
 };
 app.all('/admin', dispatchAdminApp);
 app.all('/admin/*', dispatchAdminApp);
-app.route('/api', apiApp);
+
+let cachedApiWrapper: Hono<AppHonoEnv> | null = null;
+const dispatchApiApp = async (c: any) => {
+    if (!cachedApiWrapper) {
+        const { apiApp } = await import('./engine/api');
+        const wrapper = new Hono<AppHonoEnv>();
+        wrapper.use('*', async (subC, next) => {
+            const inherited = subAppVarsMap.get(subC.req.raw);
+            if (inherited) {
+                for (const [k, v] of Object.entries(inherited)) {
+                    subC.set(k as any, v);
+                }
+            }
+            await next();
+        });
+        wrapper.route('/api', apiApp);
+        cachedApiWrapper = wrapper;
+    }
+    subAppVarsMap.set(c.req.raw, { ...(c.var || {}) });
+    let execCtx: any;
+    try { execCtx = c.executionCtx; } catch { execCtx = undefined; }
+    return cachedApiWrapper.fetch(c.req.raw, c.env, execCtx);
+};
+app.all('/api', dispatchApiApp);
+app.all('/api/*', dispatchApiApp);
 
 const handlePublicExtProxy = async (c: any) => {
     if (!pluginEngine.hasService('WORKER_BRIDGE_PROXY')) {
@@ -337,13 +358,18 @@ export default {
         const nowIso = new Date(nowMs).toISOString();
         const zombieCutoffIso = new Date(nowMs - 2 * 60_000).toISOString();
 
-        await recoverZombieRunningTasks(db, zombieCutoffIso);
+        // Probe read-only before running any D1 write updates or loading TaskPlugin.
+        const probe = await probeScheduledCronWork(db, nowIso, zombieCutoffIso);
+        if (!probe.hasZombie && !probe.hasWork) return;
 
-        // Bail out before instantiating TaskPlugin when no scheduled tasks or posts are due.
-        const hasWork = await hasDueOrScheduledWork(db, nowIso);
-        if (!hasWork) return;
+        if (probe.hasZombie) {
+            const { recoverZombieRunningTasks } = await import('./engine/core/dal/tasks.dal');
+            await recoverZombieRunningTasks(db, zombieCutoffIso);
+        }
+        if (!probe.hasWork) return;
 
         if (!taskPluginInstance) {
+            const { TaskPlugin } = await import('./engine/services/task.plugin');
             taskPluginInstance = new TaskPlugin();
         }
         await taskPluginInstance.handleScheduled(

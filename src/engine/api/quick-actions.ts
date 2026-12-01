@@ -2,9 +2,9 @@ import { Hono } from 'hono';
 import type { AppHonoEnv, Site } from '../types';
 import { resolveCurrentUser, getSessionUserId, isLocalDevCFAccessBypassEnabled } from '../core/auth';
 import { createHookContext, FEATURE_FLAGS, isFeatureEnabled } from '../kernel';
-import { resolveSiteWithMemoryCache, findSiteById, resolveSiteBrandInfo } from '../core/dal';
+import { resolveSiteWithMemoryCache, findSiteById, resolveSiteBrandInfo, resolveMasterSiteId } from '../core/dal';
 import { findSiteMemberRole } from '../core/dal';
-import { findDatasetById, searchQuickActionNodes, markSiteRoutesDirty, recompileDirtySiteRoutes, countFailedTasks, findQuickActionStateBatch } from '../core/dal';
+import { searchQuickActionNodes, markSiteRoutesDirty, recompileDirtySiteRoutes, countFailedTasks, findQuickActionStateBatch } from '../core/dal';
 import { t as translateLocale, loadAdminLocales, getAdminI18nSlice } from '../core/i18n';
 import { DEFAULT_DEV_HOST } from '../core/url';
 import { isPreviewRequest, verifySameOriginRequest, getCookieValue, isSiteAdminUser, parseJson } from '../core/utils';
@@ -28,12 +28,12 @@ async function assertAuthorizedAdmin(c: any) {
 }
 
 async function resolveScopedSiteId(c: any, user: any, requestedSiteId?: string | null): Promise<string | null> {
-    const baseSiteId = c.get('siteId') || 'site_default';
+    const db = c.env?.DB;
+    const baseSiteId = c.get('siteId') || (db ? await resolveMasterSiteId(db) : 'site_default');
     const targetSiteId = (requestedSiteId || '').trim() || baseSiteId;
     if (targetSiteId === baseSiteId || user?.global_role === 'superadmin') {
         return targetSiteId;
     }
-    const db = c.env?.DB;
     if (!db) return null;
     const role = await findSiteMemberRole(db, targetSiteId, user.id);
     return role === 'admin' ? targetSiteId : null;
@@ -47,9 +47,6 @@ function getCachedCmdAliasMap(env?: any): Record<string, string> {
             '/new-article': `${translateLocale('zh-CN', 'quick_actions.cmd_new_article_label')} ${translateLocale('en-US', 'quick_actions.cmd_new_article_label')}`,
             '/new-page': `${translateLocale('zh-CN', 'quick_actions.cmd_new_page_label')} ${translateLocale('en-US', 'quick_actions.cmd_new_page_label')}`,
             '/upload': `${translateLocale('zh-CN', 'quick_actions.cmd_upload_label')} ${translateLocale('en-US', 'quick_actions.cmd_upload_label')}`,
-            '/edit': `${translateLocale('zh-CN', 'quick_actions.jump_edit')} ${translateLocale('en-US', 'quick_actions.jump_edit')}`,
-            '/purge-current-cache': `${translateLocale('zh-CN', 'quick_actions.cmd_purge_current_label')} ${translateLocale('en-US', 'quick_actions.cmd_purge_current_label')}`,
-            '/copy-link': `${translateLocale('zh-CN', 'quick_actions.cmd_copy_link_label')} ${translateLocale('en-US', 'quick_actions.cmd_copy_link_label')}`,
             '/admin': `${translateLocale('zh-CN', 'quick_actions.nav_admin')} ${translateLocale('en-US', 'quick_actions.nav_admin')}`,
             '/articles': `${translateLocale('zh-CN', 'quick_actions.nav_articles')} ${translateLocale('en-US', 'quick_actions.nav_articles')}`,
             '/pages': `${translateLocale('zh-CN', 'quick_actions.cmd_pages_label')} ${translateLocale('en-US', 'quick_actions.cmd_pages_label')}`,
@@ -111,7 +108,7 @@ quickActionsRouter.get('/state', async (c) => {
         } catch {}
     }
 
-    const targetSiteId = site?.id || 'site_default';
+    const targetSiteId = site?.id || (db ? await resolveMasterSiteId(db) : 'site_default');
     let user: any = null;
     let failedTasksCount = 0;
 
@@ -250,7 +247,7 @@ async function runQuickActionPipeline(c: any, user: any, action: string, data: a
     if (!pluginEngine) {
         return c.json({ error: 'PluginEngine unavailable' }, 500);
     }
-    const siteId = data.siteId || c.get('siteId') || 'site_default';
+    const siteId = data.siteId || c.get('siteId') || (c.env?.DB ? await resolveMasterSiteId(c.env.DB) : 'site_default');
     try {
         const txContext = createHookContext({
             action,
@@ -290,70 +287,7 @@ quickActionsRouter.post('/micro', async (c) => {
         visibility: body.visibility || 'public',
         type: 'micro',
         status: 'published',
-        siteId: c.get('siteId') || body.siteId || 'site_default',
+        siteId: c.get('siteId') || body.siteId || (c.env?.DB ? await resolveMasterSiteId(c.env.DB) : undefined),
         commitMessage: 'Quick action flash memo'
     }, 'Micro content memo persisted with VCS version snapshot');
-});
-
-quickActionsRouter.get('/dataset-item/:id', async (c) => {
-    const user = await assertAuthorizedAdmin(c);
-    if (!user) {
-        return c.json({ error: 'Unauthorized' }, 403);
-    }
-
-    const db = c.env.DB;
-    if (!db) return c.json({ error: 'Database unavailable' }, 500);
-
-    const id = c.req.param('id');
-    const row = await findDatasetById(db, id);
-
-    if (!row) {
-        return c.json({ error: 'Dataset item not found' }, 404);
-    }
-
-    // Enforce multi-tenant isolation so site admins cannot read dataset items from other sites.
-    if (user.global_role !== 'superadmin') {
-        const memberRole = await findSiteMemberRole(db, row.site_id, user.id);
-        if (memberRole !== 'admin') {
-            return c.json({ error: 'Forbidden: Cross-tenant dataset access denied', code: 'FORBIDDEN_CROSS_TENANT' }, 403);
-        }
-    }
-
-    let parsedMeta: any = {};
-    try {
-        parsedMeta = typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata || {});
-    } catch {}
-
-    return c.json({
-        success: true,
-        item: {
-            id: row.id,
-            siteId: row.site_id,
-            schemaSlug: row.schema_slug,
-            title: row.title,
-            summary: row.summary,
-            fields: parsedMeta.fields || {},
-            status: row.status
-        }
-    });
-});
-
-quickActionsRouter.post('/dataset-item', async (c) => {
-    const user = await assertAuthorizedAdmin(c);
-    if (!user) {
-        return c.json({ error: 'Unauthorized: Admin privileges required' }, 403);
-    }
-
-    const body = await c.req.json().catch(() => ({}));
-    const id = body.id || undefined;
-    return runQuickActionPipeline(c, user, 'DATASET_SAVE', {
-        id,
-        siteId: c.get('siteId') || body.siteId || 'site_default',
-        schemaSlug: body.schemaSlug || body.schema || 'general',
-        title: (body.title || '').trim() || 'Untitled Item',
-        summary: body.summary || '',
-        data: body.data || body.fields || {},
-        status: 'published',
-        commitMessage: id ? 'Quick edit dataset item' : 'Quick add dataset item'
-    }, 'Dataset atomically updated with version control');
 });

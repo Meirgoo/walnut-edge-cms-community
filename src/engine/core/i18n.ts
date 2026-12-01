@@ -16,14 +16,148 @@ export const SUPPORTED_LOCALES: Record<string, string> = {
     'en-US': 'English'
 };
 
+export interface SiteLocaleMeta {
+    code: string;
+    nativeLabel: string;
+    zhLabel: string;
+    enLabel: string;
+    prefix: string;
+}
+
+export const SITE_LOCALE_CATALOG: readonly SiteLocaleMeta[] = [
+    { code: 'zh-CN', nativeLabel: '简体中文', zhLabel: '简体中文', enLabel: 'Simplified Chinese', prefix: 'zh' },
+    { code: 'en-US', nativeLabel: 'English', zhLabel: '英语', enLabel: 'English', prefix: 'en' },
+    { code: 'zh-TW', nativeLabel: '繁體中文', zhLabel: '繁体中文', enLabel: 'Traditional Chinese', prefix: 'zh-tw' },
+    { code: 'ja-JP', nativeLabel: '日本語', zhLabel: '日语', enLabel: 'Japanese', prefix: 'ja' },
+    { code: 'ko-KR', nativeLabel: '한국어', zhLabel: '韩语', enLabel: 'Korean', prefix: 'ko' },
+    { code: 'de-DE', nativeLabel: 'Deutsch', zhLabel: '德语', enLabel: 'German', prefix: 'de' },
+    { code: 'fr-FR', nativeLabel: 'Français', zhLabel: '法语', enLabel: 'French', prefix: 'fr' },
+    { code: 'es-ES', nativeLabel: 'Español', zhLabel: '西班牙语', enLabel: 'Spanish', prefix: 'es' },
+    { code: 'pt-BR', nativeLabel: 'Português', zhLabel: '葡萄牙语', enLabel: 'Portuguese', prefix: 'pt' },
+    { code: 'ru-RU', nativeLabel: 'Русский', zhLabel: '俄语', enLabel: 'Russian', prefix: 'ru' },
+    { code: 'ar-SA', nativeLabel: 'العربية', zhLabel: '阿拉伯语', enLabel: 'Arabic', prefix: 'ar' }
+];
+
+const SITE_LOCALE_BY_CODE = new Map<string, SiteLocaleMeta>(
+    SITE_LOCALE_CATALOG.map(m => [m.code, m])
+);
+const SITE_LOCALE_BY_LOWER = new Map<string, SiteLocaleMeta>();
+for (const meta of SITE_LOCALE_CATALOG) {
+    SITE_LOCALE_BY_LOWER.set(meta.code.toLowerCase(), meta);
+    if (!SITE_LOCALE_BY_LOWER.has(meta.prefix)) {
+        SITE_LOCALE_BY_LOWER.set(meta.prefix, meta);
+    }
+}
+
 export function normalizeLocaleCode(loc?: string | null): string {
     const raw = String(loc || '').trim();
     if (!raw) return '';
     const hyphenated = raw.replace(/_/g, '-');
-    const lower = hyphenated.toLowerCase();
-    if (lower === 'zh' || lower === 'zh-cn') return 'zh-CN';
-    if (lower === 'en' || lower === 'en-us') return 'en-US';
+    const matched = SITE_LOCALE_BY_LOWER.get(hyphenated.toLowerCase());
+    if (matched) return matched.code;
     return hyphenated;
+}
+
+export function resolveLocaleFromPathSegment(segment?: string | null): string {
+    const clean = String(segment || '').trim().toLowerCase();
+    if (!clean) return '';
+    return SITE_LOCALE_BY_LOWER.get(clean)?.code || '';
+}
+
+export function isCatalogLocaleCode(loc?: string | null): boolean {
+    const norm = normalizeLocaleCode(loc);
+    return Boolean(norm && SITE_LOCALE_BY_CODE.has(norm));
+}
+
+export function getLocaleDisplayLabel(code: string, uiLocale: string = 'zh-CN'): string {
+    const norm = normalizeLocaleCode(code);
+    const meta = SITE_LOCALE_BY_CODE.get(norm);
+    if (!meta) return code;
+    const isZh = String(uiLocale || 'zh-CN').toLowerCase().startsWith('zh');
+    if (isZh) {
+        return meta.zhLabel === meta.nativeLabel
+            ? `${meta.nativeLabel} (${meta.code})`
+            : `${meta.zhLabel} · ${meta.nativeLabel} (${meta.code})`;
+    }
+    return meta.enLabel === meta.nativeLabel
+        ? `${meta.nativeLabel} (${meta.code})`
+        : `${meta.enLabel} · ${meta.nativeLabel} (${meta.code})`;
+}
+
+export function getSiteSupportedLocales(site?: { default_locale?: string | null; settings?: unknown } | null): string[] {
+    const defaultLoc = normalizeLocaleCode(site?.default_locale || 'zh-CN') || 'zh-CN';
+    let settingsObj: Record<string, any> = {};
+    if (site?.settings) {
+        if (typeof site.settings === 'string') {
+            try { settingsObj = JSON.parse(site.settings) || {}; } catch { settingsObj = {}; }
+        } else if (typeof site.settings === 'object') {
+            settingsObj = site.settings as Record<string, any>;
+        }
+    }
+    const rawList = settingsObj.supported_locales;
+    if (Array.isArray(rawList) && rawList.length > 0) {
+        const cleaned: string[] = [];
+        for (const item of rawList) {
+            const norm = normalizeLocaleCode(String(item || ''));
+            if (norm && (SITE_LOCALE_BY_CODE.has(norm) || norm === defaultLoc) && !cleaned.includes(norm)) {
+                cleaned.push(norm);
+            }
+        }
+        if (cleaned.length > 0) {
+            if (!cleaned.includes(defaultLoc)) cleaned.unshift(defaultLoc);
+            return cleaned;
+        }
+    }
+    return Array.from(new Set([defaultLoc, 'zh-CN', 'en-US']));
+}
+
+export function normalizeSupportedLocalesInput(rawInput: unknown, defaultLocale: string = 'zh-CN'): string[] {
+    const normDefault = normalizeLocaleCode(defaultLocale) || 'zh-CN';
+    if (!SITE_LOCALE_BY_CODE.has(normDefault)) {
+        throw new Error(`UNSUPPORTED_LOCALE: "${defaultLocale}" is not a supported locale`);
+    }
+    let items: string[] = [];
+    if (Array.isArray(rawInput)) {
+        items = rawInput.map(v => String(v || '').trim());
+    } else if (typeof rawInput === 'string') {
+        const trimmed = rawInput.trim();
+        if (trimmed.startsWith('[')) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                if (Array.isArray(parsed)) items = parsed.map(v => String(v || '').trim());
+            } catch {}
+        }
+        if (items.length === 0 && trimmed) {
+            items = trimmed.split(/[,，\s]+/).map(v => v.trim());
+        }
+    }
+    const result: string[] = [];
+    for (const item of items) {
+        if (!item) continue;
+        const norm = normalizeLocaleCode(item);
+        if (!SITE_LOCALE_BY_CODE.has(norm)) {
+            throw new Error(`UNSUPPORTED_LOCALE: "${item}" is not a supported locale`);
+        }
+        if (!result.includes(norm)) result.push(norm);
+    }
+    if (!result.includes(normDefault)) {
+        result.unshift(normDefault);
+    }
+    return result;
+}
+
+export function assertLocaleSupportedForSite(
+    site: { default_locale?: string | null; settings?: unknown } | null | undefined,
+    rawLocale?: string | null
+): string {
+    const defaultLoc = normalizeLocaleCode(site?.default_locale || 'zh-CN') || 'zh-CN';
+    const supported = getSiteSupportedLocales(site);
+    const trimmed = String(rawLocale || '').trim();
+    const candidate = trimmed ? normalizeLocaleCode(trimmed) : defaultLoc;
+    if (!candidate || !supported.includes(candidate)) {
+        throw new Error(`UNSUPPORTED_LOCALE: "${trimmed || candidate}" is not enabled for this site (${supported.join(', ')})`);
+    }
+    return candidate;
 }
 
 export function formatSafeLocaleDate(dateInput: Date | string | number, rawLocale?: string | null): string {
@@ -45,6 +179,8 @@ export function formatSafeLocaleDate(dateInput: Date | string | number, rawLocal
 export function getLocaleShortPrefix(locale?: string | null): string {
     const norm = normalizeLocaleCode(locale);
     if (!norm) return '';
+    const meta = SITE_LOCALE_BY_CODE.get(norm);
+    if (meta) return meta.prefix;
     return norm.split('-')[0].toLowerCase();
 }
 
@@ -53,14 +189,16 @@ export function buildLocalizedRoutePath(
     targetLocale: string,
     siteDefaultLocale: string = 'zh-CN'
 ): string {
-    const cleanSlug = String(rawSlug || '').replace(/^\/+/, '');
-    const isDefault = normalizeLocaleCode(targetLocale) === normalizeLocaleCode(siteDefaultLocale);
+    const cleanSlug = String(rawSlug || '').trim().replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
+    const effectiveSlug = cleanSlug === 'index' ? '' : cleanSlug;
+    const effectiveTarget = targetLocale || siteDefaultLocale;
+    const isDefault = normalizeLocaleCode(effectiveTarget) === normalizeLocaleCode(siteDefaultLocale);
     if (isDefault) {
-        return cleanSlug === '' ? '/' : `/${cleanSlug}`;
+        return effectiveSlug === '' ? '/' : `/${effectiveSlug}`;
     }
-    const prefix = getLocaleShortPrefix(targetLocale);
-    if (!prefix) return cleanSlug === '' ? '/' : `/${cleanSlug}`;
-    return cleanSlug === '' ? `/${prefix}` : `/${prefix}/${cleanSlug}`;
+    const prefix = getLocaleShortPrefix(effectiveTarget);
+    if (!prefix) return effectiveSlug === '' ? '/' : `/${effectiveSlug}`;
+    return effectiveSlug === '' ? `/${prefix}` : `/${prefix}/${effectiveSlug}`;
 }
 
 export function renderLocaleOptions(selectedLocale: string): string {
@@ -267,14 +405,46 @@ export function getClientJsI18nSlice(
     return clientDict;
 }
 
+const PUBLIC_VISITOR_COMMON_KEYS = [
+    'copy',
+    'copied',
+    'copy_clipboard_success',
+    'loading',
+    'success',
+    'error',
+    'network_error',
+    'theme_switched_toast',
+    'theme_system',
+    'theme_light',
+    'theme_dark',
+    'close',
+    'confirm',
+    'cancel'
+] as const;
+
 // Inline JSON script avoids extra network round-trips and prevents FOUC.
 export function getInlineI18nScript(
     locale = 'zh-CN',
     clientSlice?: Record<string, any>,
-    brandReplacement?: string
+    brandReplacement?: string,
+    options?: { visitorOnly?: boolean }
 ): string {
     const full = ADMIN_LOCALES[locale] || ADMIN_LOCALES['zh-CN'] || {};
-    const base: Record<string, any> = { common: full.common || {} };
+    let commonPayload: Record<string, any> = full.common || {};
+    if (options?.visitorOnly) {
+        const filteredCommon: Record<string, string> = {};
+        for (const key of PUBLIC_VISITOR_COMMON_KEYS) {
+            const val = full.common?.[key];
+            if (typeof val === 'string' && val) filteredCommon[key] = val;
+        }
+        const fillReq = full.common?.fill_required ?? full.forms?.fill_required;
+        if (typeof fillReq === 'string' && fillReq) {
+            filteredCommon.fill_required = fillReq;
+        }
+        commonPayload = filteredCommon;
+    }
+
+    const base: Record<string, any> = { common: commonPayload };
     if (clientSlice) {
         for (const [k, v] of Object.entries(clientSlice)) {
             if (v && typeof v === 'object' && !Array.isArray(v) && k !== 'nav' && k !== 't' && k !== 'format') {

@@ -6,11 +6,15 @@ import {
     clearSessionCookie,
     getAdminLocale,
     getAdminI18nSlice,
+    t,
     resolveSiteBrandInfo,
     getSystemMetaValue,
     extractCFAccessIdentity,
     isCFAccessBuildEnabled,
-    findSessionUserWithRole
+    findSessionUserWithRole,
+    findAndBindCFAccessUser,
+    findSiteMemberRole,
+    findUserAdminSites
 } from '../../engine';
 import { LoginPage } from '../pages/Login';
 import { runAdminPipeline, renderStatusMessage } from './common';
@@ -22,6 +26,10 @@ authRouter.get('/login', async (c) => {
     const cfEmail = cfaEnabled ? c.get('cfAccessEmail') : undefined;
     const cfConfigured = cfaEnabled && Boolean(cfEmail || c.env?.CF_ACCESS_TEAM_NAME);
     const locale = getAdminLocale(c);
+    const cfaErrorCode = (c.req.query('cfa_error') || '').trim();
+    const errorMsg = cfaErrorCode === 'missing_header'
+        ? t(locale, 'login.cfa_missing_header_hint')
+        : (cfaErrorCode === 'user_not_found' ? t(locale, 'login.cfa_user_not_found_hint') : '');
     const site = c.get('site');
     let oemSealRaw: string | null = null;
     try {
@@ -29,11 +37,15 @@ authRouter.get('/login', async (c) => {
     } catch {}
     const brandInfo = resolveSiteBrandInfo(site, oemSealRaw);
     return c.html(await LoginPage({
+        error: errorMsg,
         cfEmail,
         cfEnabled: cfConfigured,
         locale,
         systemTitle: brandInfo.systemTitle,
-        providerName: brandInfo.providerName
+        providerName: brandInfo.providerName,
+        logoUrl: brandInfo.logoUrl,
+        faviconUrl: brandInfo.faviconUrl,
+        isCustomWhitelabel: brandInfo.isCustomWhitelabel
     }));
 });
 
@@ -43,14 +55,14 @@ authRouter.get('/auth/cf-access', async (c) => {
     }
     deleteCookie(c, 'edge_no_auto_cfa', { path: '/' });
     const cfIdentity = await extractCFAccessIdentity(c);
-    if (!cfIdentity?.email || !c.env?.DB) {
-        return c.redirect('/admin/login');
+    if (!cfIdentity?.email || !cfIdentity?.sub || !c.env?.DB) {
+        return c.redirect('/admin/login?cfa_error=missing_header');
     }
-    const userRecord = await findSessionUserWithRole(c.env.DB, { email: cfIdentity.email }, c.get('siteId'));
+    const userRecord = await findAndBindCFAccessUser(c.env.DB, { sub: cfIdentity.sub, email: cfIdentity.email }, c.get('siteId'));
     if (!userRecord) {
-        return c.redirect('/admin/login');
+        return c.redirect('/admin/login?cfa_error=user_not_found');
     }
-    await setSessionCookie(c, userRecord.id);
+    await setSessionCookie(c, userRecord.id, 7, undefined, 'cf_access');
     return c.redirect('/admin');
 });
 
@@ -81,6 +93,16 @@ authRouter.post('/api/login', async (c) => {
     if (result.success && result.user) {
         deleteCookie(c, 'edge_no_auto_cfa', { path: '/' });
         await setSessionCookie(c, result.user.id);
+        const loginSiteId = c.get('siteId') || '';
+        if (result.user.global_role !== 'superadmin' && c.env.DB) {
+            const role = loginSiteId ? await findSiteMemberRole(c.env.DB, loginSiteId, result.user.id) : null;
+            if (role !== 'admin') {
+                const adminSites = await findUserAdminSites(c.env.DB, result.user.id);
+                if (adminSites.length > 0) {
+                    setCookie(c, 'edge_active_site', adminSites[0].id, { path: '/', httpOnly: true, sameSite: 'Lax' });
+                }
+            }
+        }
         c.header('HX-Redirect', '/admin');
         if (!c.req.header('HX-Request')) {
             return c.redirect('/admin');

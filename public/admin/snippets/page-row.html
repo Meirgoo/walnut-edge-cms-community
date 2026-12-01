@@ -1,4 +1,4 @@
-<tr id="page-row-{{id}}" data-folder="{{folder}}" data-search-text="{{search_text}}" class="h-11 hover:bg-stone-50/60 dark:hover:bg-stone-700/30 transition-colors duration-75 ease-out">
+<tr id="page-row-{{id}}" data-folder="{{folder}}" data-slug="{{slug}}" data-page-path="{{bare_path}}" data-parent-path="{{parent_path}}" data-path-group="{{self_group_attr}}" data-depth="{{tree_depth}}" data-search-text="{{search_text}}" class="h-11 hover:bg-stone-50/60 dark:hover:bg-stone-700/30 transition-colors duration-75 ease-out">
     <td class="w-12 px-4 py-2 text-center">
         <input
             type="checkbox"
@@ -8,16 +8,14 @@
         />
     </td>
     <td class="px-6 py-2 text-left" data-col="title" data-sort-val="{{title}}">
-        <div class="flex items-center space-x-2 min-w-0">
+        <div class="flex items-center space-x-2 min-w-0" style="{{tree_indent_style}}">
+            {{tree_toggle_html}}
             <a href="/admin/pages/edit/{{id}}" class="font-bold text-stone-900 dark:text-white hover:text-amber-700 dark:hover:text-amber-400 truncate">{{title}}</a>
             {{route_path_html}}
         </div>
     </td>
     <td class="px-6 py-2 text-center col-folder hidden whitespace-nowrap" data-col="folder">
-        <span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap">
-            <span class="material-symbols-outlined text-[13px] text-amber-500">folder</span>
-            <span>{{folder}}</span>
-        </span>
+        {{folder_badge_html}}
     </td>
     <td class="px-6 py-2 text-center col-template max-w-[160px] truncate" data-col="template" title="{{template_name}}">
         <span class="font-mono text-xs px-2.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-300 font-medium inline-block max-w-[140px] truncate align-middle">
@@ -43,8 +41,7 @@
         <button
             type="button"
             hx-delete="/admin/pages/api/delete/{{id}}"
-            hx-target="#page-row-{{id}}"
-            hx-swap="outerHTML"
+            hx-swap="none"
             hx-confirm="{{confirm_delete}}"
             title="{{btn_move_to_trash}}"
             class="p-1 rounded-md list-action-trash cursor-pointer inline-flex items-center justify-center align-middle"

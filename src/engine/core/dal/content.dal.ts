@@ -6,6 +6,7 @@ import {
     mapContentEntityRow,
     normalizePagination
 } from './content-common';
+import { normalizeLocaleCode, buildLocalizedRoutePath, t } from '../i18n';
 
 export * from './content-common';
 export * from './articles.dal';
@@ -14,6 +15,122 @@ export * from './micro-contents.dal';
 export * from './relations.dal';
 export * from './trash.dal';
 export * from './dashboard.dal';
+
+export interface BreadcrumbItem {
+    title: string;
+    slug: string;
+    url: string;
+    exists: boolean;
+    isCurrent: boolean;
+    isHome?: boolean;
+}
+
+function formatVirtualSegmentTitle(segment: string): string {
+    const clean = String(segment || '').trim().replace(/[-_]+/g, ' ');
+    if (!clean) return '';
+    return clean.replace(/\b[a-z]/g, ch => ch.toUpperCase());
+}
+
+/**
+ * Probe ancestor prefix slugs in a single D1 IN query so existing entities get clickable links
+ * while missing intermediate directory segments remain linkless plain text (zero 404 breadcrumb links).
+ */
+export async function findPublishedBreadcrumbAncestors(
+    db: D1Database,
+    siteId: string,
+    rawBarePath: string,
+    locale: string,
+    siteDefaultLocale: string,
+    currentTitle?: string,
+    currentUrl?: string
+): Promise<BreadcrumbItem[]> {
+    const cleanBare = (rawBarePath || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!cleanBare || cleanBare === 'index') return [];
+
+    const parts = cleanBare.split('/').filter(Boolean);
+    const effectiveLocale = locale || siteDefaultLocale || 'zh-CN';
+    const normEffectiveLocale = normalizeLocaleCode(effectiveLocale).toLowerCase();
+    const prefixSlugs = parts.length > 1
+        ? parts.slice(0, -1).map((_, idx) => parts.slice(0, idx + 1).join('/'))
+        : [];
+
+    const matchedBySlug = new Map<string, { title: string; slug: string }>();
+    if (prefixSlugs.length > 0) {
+        const lowerSlugs = prefixSlugs.map(s => s.toLowerCase());
+        const ph = lowerSlugs.map(() => '?').join(', ');
+        const nowIso = new Date().toISOString();
+        const { results } = await db.prepare(`
+            SELECT slug, title, locale FROM pages
+            WHERE site_id = ? AND LOWER(TRIM(slug, '/')) IN (${ph})
+              AND status = 'published' AND (visibility = 'public' OR visibility IS NULL)
+              AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)
+              AND (metadata NOT LIKE '%"page_type":"template"%' OR metadata IS NULL)
+              AND (metadata NOT LIKE '%"page_type":"redirect"%' OR metadata IS NULL)
+              AND deleted_at IS NULL
+            UNION ALL
+            SELECT slug, title, locale FROM articles
+            WHERE site_id = ? AND LOWER(TRIM(slug, '/')) IN (${ph})
+              AND status = 'published' AND (visibility = 'public' OR visibility IS NULL)
+              AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)
+              AND deleted_at IS NULL
+        `).bind(
+            siteId, ...lowerSlugs, nowIso,
+            siteId, ...lowerSlugs, nowIso
+        ).all<{ slug: string; title: string; locale?: string | null }>();
+
+        for (const row of results || []) {
+            const rowLocaleNorm = normalizeLocaleCode(row.locale || siteDefaultLocale).toLowerCase();
+            if (rowLocaleNorm !== normEffectiveLocale) continue;
+            const key = String(row.slug || '').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+            if (key && !matchedBySlug.has(key)) {
+                matchedBySlug.set(key, { title: String(row.title || key), slug: key });
+            }
+        }
+    }
+
+    const items: BreadcrumbItem[] = [
+        {
+            title: t(effectiveLocale, 'common.home') || 'Home',
+            slug: '/',
+            url: buildLocalizedRoutePath('/', effectiveLocale, siteDefaultLocale),
+            exists: true,
+            isCurrent: false,
+            isHome: true
+        }
+    ];
+
+    for (let i = 0; i < prefixSlugs.length; i++) {
+        const prefixSlug = prefixSlugs[i];
+        const hit = matchedBySlug.get(prefixSlug.toLowerCase());
+        if (hit) {
+            items.push({
+                title: hit.title,
+                slug: prefixSlug,
+                url: buildLocalizedRoutePath(`/${prefixSlug}`, effectiveLocale, siteDefaultLocale),
+                exists: true,
+                isCurrent: false
+            });
+        } else {
+            items.push({
+                title: formatVirtualSegmentTitle(parts[i]),
+                slug: prefixSlug,
+                url: '',
+                exists: false,
+                isCurrent: false
+            });
+        }
+    }
+
+    items.push({
+        title: String(currentTitle || formatVirtualSegmentTitle(parts[parts.length - 1])),
+        slug: cleanBare,
+        url: currentUrl || buildLocalizedRoutePath(`/${cleanBare}`, effectiveLocale, siteDefaultLocale),
+        exists: true,
+        isCurrent: true
+    });
+
+    return items;
+}
 
 export async function findNodeById(
     db: D1Database,
@@ -41,30 +158,47 @@ export async function findPublishedNodeBySlug(
     siteId: string,
     slug: string,
     locale?: string,
-    includePassword: boolean | 'all' = false
+    includePassword: boolean | 'all' = false,
+    includeDrafts = false,
+    strictLocale = false,
+    fallbackDefaultLocale?: string
 ): Promise<Node | null> {
     const bareSlug = (slug || '').trim().replace(/^\/+|\/+$/g, '');
     const slashSlug = bareSlug ? `/${bareSlug}` : '/';
     const candidates = bareSlug === '' ? ['/', 'index', ''] : [bareSlug, slashSlug];
     const placeholders = candidates.map(() => '?').join(', ');
     const targets = [['pages', 'page'], ['articles', 'article'], ...(bareSlug ? [['micros', 'micro']] : [])] as const;
+    const statusClause = includeDrafts
+        ? `(status IN ('published', 'draft', 'scheduled') OR status IS NULL)`
+        : `status = 'published'`;
     const visClause = includePassword === 'all'
         ? `1=1`
         : (includePassword
-            ? `(visibility = 'public' OR visibility IS NULL OR visibility = 'password')`
+            ? `(visibility = 'public' OR visibility IS NULL OR visibility = 'password' OR visibility = 'unlisted')`
             : `(visibility = 'public' OR visibility IS NULL)`);
     const nowIso = new Date().toISOString();
-    const pubGateClause = includePassword === 'all' ? '' : ` AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)`;
+    const pubGateClause = (includePassword === 'all' || includeDrafts) ? '' : ` AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)`;
+    const normTargetLocale = locale ? normalizeLocaleCode(locale) : '';
+    const normFallbackDefault = fallbackDefaultLocale ? normalizeLocaleCode(fallbackDefaultLocale) : '';
 
     for (const [table, type] of targets) {
-        const sql = locale
-            ? `SELECT *, '${type}' as type FROM ${table} WHERE site_id = ? AND slug IN (${placeholders}) AND status = 'published' AND ${visClause}${pubGateClause} AND deleted_at IS NULL ORDER BY CASE WHEN locale = ? THEN 0 ELSE 1 END ASC LIMIT 1`
-            : `SELECT *, '${type}' as type FROM ${table} WHERE site_id = ? AND slug IN (${placeholders}) AND status = 'published' AND ${visClause}${pubGateClause} AND deleted_at IS NULL LIMIT 1`;
-        const bindArgs = includePassword === 'all'
-            ? (locale ? [siteId, ...candidates, locale] : [siteId, ...candidates])
-            : (locale ? [siteId, ...candidates, nowIso, locale] : [siteId, ...candidates, nowIso]);
-        const row = await db.prepare(sql).bind(...bindArgs).first<any>();
-        if (row) return mapContentEntityRow(row, type);
+        const sql = `SELECT *, '${type}' as type FROM ${table} WHERE site_id = ? AND slug IN (${placeholders}) AND ${statusClause} AND ${visClause}${pubGateClause} AND deleted_at IS NULL ORDER BY updated_at DESC, created_at DESC LIMIT 20`;
+        const bindArgs = (includePassword === 'all' || includeDrafts)
+            ? [siteId, ...candidates]
+            : [siteId, ...candidates, nowIso];
+        const { results } = await db.prepare(sql).bind(...bindArgs).all<any>();
+        const rows = results || [];
+        if (rows.length === 0) continue;
+        if (normTargetLocale) {
+            const exact = rows.find(r => normalizeLocaleCode(r.locale || '') === normTargetLocale);
+            if (exact) return mapContentEntityRow(exact, type);
+            if (strictLocale) continue;
+        }
+        if (normFallbackDefault) {
+            const defaultRow = rows.find(r => normalizeLocaleCode(r.locale || '') === normFallbackDefault);
+            if (defaultRow) return mapContentEntityRow(defaultRow, type);
+        }
+        return mapContentEntityRow(rows[0], type);
     }
     return null;
 }
@@ -185,34 +319,6 @@ export async function queryNodesWithFilters(
     isAuthorizedUser?: boolean
 ) {
     return await queryNodesWithFiltersFromDb(db, params, !!isAuthorizedUser);
-}
-
-export async function fetchLatestNodesForVisitor(
-    db: D1Database,
-    siteId: string,
-    limit: number,
-    locale?: string
-): Promise<Node[]> {
-    const hasLocale = Boolean(locale && locale !== 'all');
-    const nowIso = new Date().toISOString();
-    const sql = hasLocale
-        ? `
-        SELECT id, slug, 'article' as type, locale, title, summary, cover_image_url, maturity, metadata, updated_at, published_at
-        FROM articles
-        WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL AND locale = ?
-        ORDER BY COALESCE(published_at, created_at) DESC, created_at DESC
-        LIMIT ?
-    `
-        : `
-        SELECT id, slug, 'article' as type, locale, title, summary, cover_image_url, maturity, metadata, updated_at, published_at
-        FROM articles
-        WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
-        ORDER BY COALESCE(published_at, created_at) DESC, created_at DESC
-        LIMIT ?
-    `;
-    const stmt = hasLocale ? db.prepare(sql).bind(siteId, nowIso, locale, limit) : db.prepare(sql).bind(siteId, nowIso, limit);
-    const { results } = await stmt.all<any>();
-    return (results || []).map(r => mapContentEntityRow(r, 'article'));
 }
 
 export async function findPublishedNodeAndVersionBySlug(
@@ -352,23 +458,34 @@ export async function findNodeSiteAndSlug(
     `).bind(nodeId, nodeId, nodeId, nodeId).first<{ site_id: string; slug: string; type: 'article' | 'page' | 'micro' | 'dataset' }>();
 }
 
+export interface NodeFolderMoveRow {
+    id: string;
+    site_id: string;
+    slug: string;
+    locale: string;
+    status: string;
+    visibility: string | null;
+    type: 'article' | 'page' | 'micro';
+    metadata?: string;
+}
+
 export async function findNodeMetadataById(
     db: D1Database,
     nodeId: string,
     siteId?: string
-): Promise<{ metadata?: string } | null> {
+): Promise<NodeFolderMoveRow | null> {
     if (siteId) {
         return await db.prepare(`
-            SELECT metadata FROM articles WHERE id = ? AND site_id = ?
-            UNION ALL SELECT metadata FROM pages WHERE id = ? AND site_id = ?
-            UNION ALL SELECT metadata FROM micros WHERE id = ? AND site_id = ? LIMIT 1
-        `).bind(nodeId, siteId, nodeId, siteId, nodeId, siteId).first<{ metadata?: string }>();
+            SELECT id, site_id, slug, locale, status, visibility, 'article' as type, metadata FROM articles WHERE id = ? AND site_id = ?
+            UNION ALL SELECT id, site_id, slug, locale, status, visibility, 'page' as type, metadata FROM pages WHERE id = ? AND site_id = ?
+            UNION ALL SELECT id, site_id, slug, locale, status, visibility, 'micro' as type, metadata FROM micros WHERE id = ? AND site_id = ? LIMIT 1
+        `).bind(nodeId, siteId, nodeId, siteId, nodeId, siteId).first<NodeFolderMoveRow>();
     }
     return await db.prepare(`
-        SELECT metadata FROM articles WHERE id = ?
-        UNION ALL SELECT metadata FROM pages WHERE id = ?
-        UNION ALL SELECT metadata FROM micros WHERE id = ? LIMIT 1
-    `).bind(nodeId, nodeId, nodeId).first<{ metadata?: string }>();
+        SELECT id, site_id, slug, locale, status, visibility, 'article' as type, metadata FROM articles WHERE id = ?
+        UNION ALL SELECT id, site_id, slug, locale, status, visibility, 'page' as type, metadata FROM pages WHERE id = ?
+        UNION ALL SELECT id, site_id, slug, locale, status, visibility, 'micro' as type, metadata FROM micros WHERE id = ? LIMIT 1
+    `).bind(nodeId, nodeId, nodeId).first<NodeFolderMoveRow>();
 }
 
 export async function findLatestVersionIdsForNode(
@@ -397,26 +514,70 @@ export async function findRestoredNodeById(
 ): Promise<any | null> {
     if (siteId) {
         return await db.prepare(`
-            SELECT id, site_id, slug, status, title, locale, NULL as parent_id, metadata, 'article' as type FROM articles WHERE id = ? AND site_id = ?
+            SELECT id, site_id, slug, status, title, locale, metadata, 'article' as type FROM articles WHERE id = ? AND site_id = ?
             UNION ALL
-            SELECT id, site_id, slug, status, title, locale, parent_id, metadata, 'page' as type FROM pages WHERE id = ? AND site_id = ?
+            SELECT id, site_id, slug, status, title, locale, metadata, 'page' as type FROM pages WHERE id = ? AND site_id = ?
             UNION ALL
-            SELECT id, site_id, slug, status, title, locale, NULL as parent_id, metadata, 'micro' as type FROM micros WHERE id = ? AND site_id = ?
+            SELECT id, site_id, slug, status, title, locale, metadata, 'micro' as type FROM micros WHERE id = ? AND site_id = ?
             UNION ALL
-            SELECT id, site_id, slug, status, title, 'zh-CN' as locale, NULL as parent_id, metadata, 'dataset' as type FROM datasets WHERE id = ? AND site_id = ?
+            SELECT id, site_id, slug, status, title, 'zh-CN' as locale, metadata, 'dataset' as type FROM datasets WHERE id = ? AND site_id = ?
             LIMIT 1
         `).bind(nodeId, siteId, nodeId, siteId, nodeId, siteId, nodeId, siteId).first<any>();
     }
     return await db.prepare(`
-        SELECT id, site_id, slug, status, title, locale, NULL as parent_id, metadata, 'article' as type FROM articles WHERE id = ?
+        SELECT id, site_id, slug, status, title, locale, metadata, 'article' as type FROM articles WHERE id = ?
         UNION ALL
-        SELECT id, site_id, slug, status, title, locale, parent_id, metadata, 'page' as type FROM pages WHERE id = ?
+        SELECT id, site_id, slug, status, title, locale, metadata, 'page' as type FROM pages WHERE id = ?
         UNION ALL
-        SELECT id, site_id, slug, status, title, locale, NULL as parent_id, metadata, 'micro' as type FROM micros WHERE id = ?
+        SELECT id, site_id, slug, status, title, locale, metadata, 'micro' as type FROM micros WHERE id = ?
         UNION ALL
-        SELECT id, site_id, slug, status, title, 'zh-CN' as locale, NULL as parent_id, metadata, 'dataset' as type FROM datasets WHERE id = ?
+        SELECT id, site_id, slug, status, title, 'zh-CN' as locale, metadata, 'dataset' as type FROM datasets WHERE id = ?
         LIMIT 1
     `).bind(nodeId, nodeId, nodeId, nodeId).first<any>();
+}
+
+export interface NodePrefixReplaceRow extends NodeFolderMoveRow {
+    title: string;
+    translation_group_id?: string | null;
+}
+
+export async function findNodesForPrefixReplace(
+    db: D1Database,
+    nodeIds: string[],
+    siteId?: string
+): Promise<NodePrefixReplaceRow[]> {
+    const cleanIds = Array.from(new Set(nodeIds.map(id => String(id || '').trim()).filter(Boolean)));
+    if (cleanIds.length === 0) return [];
+    const ph = cleanIds.map(() => '?').join(',');
+    const siteFilter = siteId ? ' AND site_id = ?' : '';
+    const artBinds = siteId ? [...cleanIds, siteId] : cleanIds;
+    const pageBinds = siteId ? [...cleanIds, siteId] : cleanIds;
+    const microBinds = siteId ? [...cleanIds, siteId] : cleanIds;
+    const { results } = await db.prepare(`
+        SELECT id, site_id, slug, locale, status, visibility, 'article' as type, metadata, title, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as translation_group_id
+        FROM articles WHERE id IN (${ph}) AND deleted_at IS NULL${siteFilter}
+        UNION ALL
+        SELECT id, site_id, slug, locale, status, visibility, 'page' as type, metadata, title, COALESCE(NULLIF(translation_group_id, ''), json_extract(metadata, '$.translation_group_id')) as translation_group_id
+        FROM pages WHERE id IN (${ph}) AND deleted_at IS NULL${siteFilter}
+        UNION ALL
+        SELECT id, site_id, slug, locale, status, visibility, 'micro' as type, metadata, title, NULL as translation_group_id
+        FROM micros WHERE id IN (${ph}) AND deleted_at IS NULL${siteFilter}
+    `).bind(...artBinds, ...pageBinds, ...microBinds).all<NodePrefixReplaceRow>();
+    return results || [];
+}
+
+export function buildUpdateNodeSlugAndMetaStatement(
+    db: D1Database,
+    type: 'article' | 'page' | 'micro',
+    nodeId: string,
+    newSlug: string,
+    metadataJson: string,
+    siteId: string
+): D1PreparedStatement {
+    const table = type === 'page' ? 'pages' : (type === 'micro' ? 'micros' : 'articles');
+    return db.prepare(
+        `UPDATE ${table} SET slug = ?, metadata = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND site_id = ?`
+    ).bind(newSlug, metadataJson, nodeId, siteId);
 }
 
 export function buildMoveNodeFolderStatements(

@@ -47,9 +47,19 @@
                     </div>
                     <div class="bg-[var(--admin-surface)] px-3.5 py-2.5 rounded-lg border border-[var(--admin-border)]">
                         <span class="text-[var(--admin-text-muted)] block text-[10px] uppercase">{{cf_access_binding}}</span>
-                        <span class="font-bold text-[var(--admin-text)] text-xs mt-1 block truncate" title="{{cf_access_email}}">
-                            {{cf_access_display}}
-                        </span>
+                        <div class="flex items-center justify-between gap-2 mt-1">
+                            <span class="font-bold text-[var(--admin-text)] text-xs truncate" title="{{cf_access_email}}">
+                                {{cf_access_display}}
+                            </span>
+                            <button
+                                type="button"
+                                id="btn-profile-unbind-cfa"
+                                hx-post="/admin/profile/api/unbind-cfa"
+                                hx-confirm="{{confirm_unbind_cfa}}"
+                                hx-swap="none"
+                                class="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer {{unbind_cfa_btn_class}}"
+                            >{{btn_unbind_cfa}}</button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -259,4 +269,4 @@
         </section>
     </div>
 </div>
-<script src="/admin/js/shortcut-recorder.js" defer></script>
+<script src="/admin/js/shortcut-recorder.js?v={{engine_version}}" defer></script>

@@ -15,6 +15,7 @@
     <input type="hidden" id="form-schema-input" name="meta_schema_type" value="{{meta_schema_type}}" />
     <input type="hidden" id="form-status-input" name="status" value="{{node_status}}" />
     <input type="hidden" id="form-visibility-input" name="visibility" value="{{node_visibility}}" />
+    <input type="hidden" id="form-robots-input" name="meta_robots" value="{{meta_robots}}" />
     <input type="hidden" id="form-tags-input" name="meta_tags" value="{{existing_tags_string}}" />
     <input type="hidden" id="form-translation-group-id" name="translation_group_id" value="{{translation_group_id}}" />
 
@@ -46,11 +47,21 @@
         </div>
 
         <div class="flex items-center space-x-2 shrink-0">
+            <span id="editor-local-draft-status" class="hidden xl:inline-flex items-center text-[11px] font-mono text-[var(--admin-text-muted)] px-2 py-1 rounded-md bg-[var(--admin-surface)] border border-[var(--admin-border)]"></span>
             <div id="editor-view-toggle" class="h-8 inline-flex items-center p-0.5 rounded-lg bg-[var(--admin-surface)] border border-[var(--admin-border)] shrink-0">
                 <button type="button" data-mode="edit" onclick="window.setEditorViewMode && window.setEditorViewMode('edit')" class="h-full px-2.5 rounded-md text-[13px] font-semibold transition-colors cursor-pointer bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] flex items-center">{{view_mode_edit}}</button>
                 <button type="button" data-mode="split" onclick="window.setEditorViewMode && window.setEditorViewMode('split')" class="h-full px-2.5 rounded-md text-[13px] font-semibold transition-colors cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] flex items-center">{{view_mode_split}}</button>
             </div>
 
+            <button
+                type="button"
+                id="btn-open-content-transfer"
+                onclick="window.openContentTransferModal && window.openContentTransferModal()"
+                class="h-8 bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] font-semibold text-xs px-2.5 rounded-lg border border-[var(--admin-border)] transition-colors duration-75 flex items-center space-x-1.5 cursor-pointer"
+            >
+                <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">auto_awesome</span>
+                <span class="hidden md:inline">{{content_transfer.btn_entry}}</span>
+            </button>
             {{preview_top_btn_html}}
 
             <button
@@ -81,7 +92,7 @@
             <div class="flex-1 flex min-h-0 relative overflow-hidden">
                 <div id="editor-pane-source" class="w-full min-w-0 h-full flex flex-col overflow-hidden relative bg-[var(--admin-canvas)]">
                     <div id="editor-source-inner" class="w-full max-w-4xl mx-auto flex-1 flex flex-col min-h-0 px-4 md:px-8 pt-4 md:pt-6 pb-4 gap-3 md:gap-4">
-                        <div class="w-fit max-w-full mx-auto h-[38px] p-1 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)] flex items-center flex-nowrap gap-[2px] text-[var(--admin-text-muted)] select-none shrink-0 overflow-x-auto thin-scrollbar">
+                        <div id="editor-format-toolbar" onmousedown="if(event.target && event.target.closest && event.target.closest('button')){event.preventDefault();}" class="w-fit max-w-full mx-auto h-[38px] p-1 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)] flex items-center flex-nowrap gap-[2px] text-[var(--admin-text-muted)] select-none shrink-0 overflow-x-auto thin-scrollbar">
                             <button type="button" onclick="insertFormat('**', '**')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md text-sm font-semibold leading-none cursor-pointer" title="{{format_bold}}">B</button>
                             <button type="button" onclick="insertFormat('*', '*')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md text-sm font-semibold italic font-serif leading-none cursor-pointer" title="{{format_italic}}">I</button>
                             <button type="button" onclick="insertFormat('~~', '~~')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md text-sm font-semibold line-through leading-none cursor-pointer" title="{{format_strikethrough}}">S</button>
@@ -100,24 +111,51 @@
                             <span class="w-px h-4 bg-[var(--admin-border)] mx-0.5 shrink-0"></span>
                             <button type="button" onclick="insertTable()" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_table}}"><span class="material-symbols-outlined text-[16px]">table_chart</span></button>
                             <button type="button" onclick="insertFormat('\n---\n')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_hr}}"><span class="material-symbols-outlined text-[16px]">horizontal_rule</span></button>
-                            <button type="button" onclick="insertFormat('[]( ', ')')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_link}}"><span class="material-symbols-outlined text-[16px]">link</span></button>
-                            <button type="button" onclick="insertFormat('![]( ', ')')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_image}}"><span class="material-symbols-outlined text-[16px]">image</span></button>
+                            <button type="button" onclick="window.openEditorLinkModal && window.openEditorLinkModal()" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_link}}"><span class="material-symbols-outlined text-[16px]">link</span></button>
+                            <button type="button" onclick="window.openEditorImageModal && window.openEditorImageModal()" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_image}}"><span class="material-symbols-outlined text-[16px]">image</span></button>
                             <button type="button" onclick="insertFormat('[[', ']]')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-accent-text)] rounded-md cursor-pointer transition-colors" title="{{format_wiki}}"><span class="material-symbols-outlined text-[16px]">hub</span></button>
                         </div>
 
-                        <textarea
-                            id="editor-core"
-                            name="content_raw"
-                            placeholder="{{placeholder_content}}"
-                            spellcheck="false"
-                            class="w-full flex-1 font-mono text-sm leading-[1.75] outline-none resize-none bg-transparent text-[var(--admin-text)] placeholder-stone-400 dark:placeholder-stone-600 overflow-y-auto thin-scrollbar"
-                        >{{latest_content_raw}}</textarea>
+                        <div id="editor-local-draft-banner" class="hidden w-full px-3 py-2 rounded-lg border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                            <div class="flex items-center space-x-2 min-w-0 text-amber-800 dark:text-amber-300">
+                                <span class="material-symbols-outlined text-[16px] shrink-0">restore</span>
+                                <span id="editor-local-draft-banner-text" class="truncate font-medium"></span>
+                            </div>
+                            <div class="flex items-center space-x-2 shrink-0">
+                                <button type="button" id="btn-restore-local-draft" onclick="window.restoreEditorLocalDraft && window.restoreEditorLocalDraft()" class="px-2.5 py-1 rounded-md bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] font-semibold transition cursor-pointer">{{editor.btn_restore_local_draft}}</button>
+                                <button type="button" id="btn-discard-local-draft" onclick="window.discardEditorLocalDraft && window.discardEditorLocalDraft()" class="px-2 py-1 rounded-md border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] font-medium transition cursor-pointer">{{editor.btn_discard_local_draft}}</button>
+                            </div>
+                        </div>
+
+                        <div id="editor-textarea-wrap" class="relative flex-1 min-h-0 w-full overflow-hidden">
+                            <div
+                                id="editor-highlight-backdrop"
+                                aria-hidden="true"
+                                class="pointer-events-none absolute inset-0 w-full h-full font-mono text-sm leading-[1.75] whitespace-pre-wrap break-words text-transparent select-none overflow-y-auto overflow-x-hidden no-scrollbar"
+                            ></div>
+                            <textarea
+                                id="editor-core"
+                                name="content_raw"
+                                placeholder="{{placeholder_content}}"
+                                spellcheck="false"
+                                class="relative z-10 w-full h-full font-mono text-sm leading-[1.75] outline-none resize-none bg-transparent text-[var(--admin-text)] caret-[var(--admin-text)] whitespace-pre-wrap break-words placeholder-stone-400 dark:placeholder-stone-600 overflow-y-auto overflow-x-hidden no-scrollbar"
+                            >{{latest_content_raw}}</textarea>
+                            <button
+                                type="button"
+                                id="editor-alt-warning-bar"
+                                onclick="window.jumpToFirstMissingAltImage && window.jumpToFirstMissingAltImage()"
+                                class="hidden absolute bottom-2 right-2 z-20 max-w-[calc(100%-1rem)] flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-[var(--admin-surface)]/95 hover:bg-red-500/10 backdrop-blur-sm border border-red-500/25 text-[11px] text-red-600 dark:text-red-400 shadow-sm transition cursor-pointer text-left"
+                            >
+                                <span class="material-symbols-outlined text-[14px] shrink-0">warning</span>
+                                <span id="editor-alt-warning-text" class="truncate"></span>
+                            </button>
+                        </div>
                     </div>
                 </div>
 
                 <div
                     id="preview-core"
-                    class="hidden w-1/2 min-w-0 h-full px-10 lg:px-12 pt-[78px] pb-6 walnut-prose overflow-y-auto thin-scrollbar bg-[var(--admin-canvas)] text-[var(--admin-text)] border-l border-[var(--admin-border)]"
+                    class="hidden w-1/2 min-w-0 h-full px-10 lg:px-12 pt-[78px] pb-6 walnut-prose overflow-y-auto no-scrollbar bg-[var(--admin-canvas)] text-[var(--admin-text)] border-l border-[var(--admin-border)]"
                 ></div>
 
                 <div id="vcs-diff-banner" class="hidden absolute top-3 right-6 bg-[var(--admin-surface)] text-[var(--admin-text)] text-xs px-4 py-2 rounded-xl shadow-xl border border-[var(--admin-border)] flex items-center space-x-3 z-20">
@@ -142,7 +180,13 @@
 <script type="application/json" id="theme-md-components-data">WALNUT_MD_COMPONENTS_JSON_PLACEHOLDER</script>
 <input type="hidden" id="msg-no-outgoing-links" value="{{no_outgoing_links}}" />
 
-<script src="/admin/js/md-preview.js" defer></script>
+<script src="/admin/js/md-preview.js?v={{engine_version}}" defer></script>
 {{modal_new_schema}}
-<script src="/admin/js/editor.js"></script>
+{{content_transfer_modal}}
+{{editor_image_modal}}
+<script type="application/json" id="content-transfer-data">{{content_transfer_json}}</script>
+<script type="application/json" id="article-contract-data">{{article_contract_json}}</script>
+<script src="/admin/js/editor.js?v={{engine_version}}"></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
+<script src="/admin/js/article-contract-modal.js?v={{engine_version}}"></script>
 <script src="/admin/js/datasets-schemas.js?v={{engine_version}}" defer></script>

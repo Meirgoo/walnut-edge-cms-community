@@ -4,12 +4,14 @@ import {
     querySiteUsers,
     queryAuditLogsWithUsers,
     findTasksBySite,
+    findWebhooksBySite,
     getAdminLocale,
     t,
     isFeatureEnabled
 } from '../../engine';
 import { getAdminRouteContext, runAdminPipeline, renderStatusMessage } from './common';
 import { fetchWebhookLogs, extractWebhookConfigsFromSettings } from './webhooks';
+import { hasAdminRootSession } from './root';
 import {
     AuditListPage,
     type D1SnapshotListItem,
@@ -32,30 +34,30 @@ auditRouter.get('/', async (c) => {
     const activeSiteId = activeSite?.id || ctx.siteId || '';
 
     let users: UserRow[] = [];
-    try {
-        users = (await querySiteUsers(ctx.db, activeSiteId)) as UserRow[];
-    } catch {
-        users = [];
-    }
+    let tasks: ScheduledTask[] = [];
+    const [usersRes, tasksAlwaysRes] = await Promise.all([
+        querySiteUsers(ctx.db, activeSiteId).catch(() => []),
+        findTasksBySite(ctx.db, activeSiteId, ctx.isSuperAdmin).catch(() => [])
+    ]);
+    users = usersRes as UserRow[];
+    tasks = tasksAlwaysRes;
 
     // Skip commercial queries in community edition to avoid unnecessary D1/pipeline overhead.
     const isCommercial = ctx.canUseFeature ? ctx.canUseFeature('cms:*') : false;
     let logs: AuditLogRow[] = [];
-    let tasks: ScheduledTask[] = [];
     let webhookConfigs: WebhookConfigItem[] = [];
     let webhookLogs: WebhookLogItem[] = [];
     let backups: D1SnapshotListItem[] = [];
     let blocklist: any[] = [];
     let traffic: any = null;
-    const isCfAccess = ctx.user?.auth_provider === 'cf_access';
+    const isCfAccess = await hasAdminRootSession(c);
 
     const trafficEnabled = isFeatureEnabled('trafficAnalytics', c.env);
 
     if (isCommercial) {
-        webhookConfigs = extractWebhookConfigsFromSettings(activeSite?.settings);
-        const [logsRes, tasksRes, whLogsRes, listRes, blRes, trRes] = await Promise.all([
+        const [dbWebhooks, logsRes, whLogsRes, listRes, blRes, trRes] = await Promise.all([
+            findWebhooksBySite(ctx.db, activeSiteId).catch(() => []),
             queryAuditLogsWithUsers(ctx.db, activeSiteId, 100, ctx.isSuperAdmin).catch(() => []),
-            findTasksBySite(ctx.db, activeSiteId, ctx.isSuperAdmin).catch(() => []),
             fetchWebhookLogs(ctx.db, activeSiteId, 100).catch(() => []),
             runAdminPipeline<{ siteId?: string }, { snapshots: D1SnapshotListItem[] }>(
                 c,
@@ -75,8 +77,8 @@ auditRouter.get('/', async (c) => {
                 ).catch(() => null)
                 : Promise.resolve(null),
         ]);
+        webhookConfigs = extractWebhookConfigsFromSettings(activeSite?.settings, dbWebhooks);
         logs = logsRes;
-        tasks = tasksRes;
         webhookLogs = whLogsRes;
         backups = listRes?.snapshots || [];
         blocklist = blRes?.blocklist || [];
@@ -142,65 +144,8 @@ auditRouter.post('/api/traffic/sync', async (c) => {
     return renderStatusMessage(c, 'Traffic metrics synchronized', 'success');
 });
 
-auditRouter.post('/api/backups/create', async (c) => {
-    const ctx = await getAdminRouteContext(c);
-    const locale = getAdminLocale(c);
-
-    // Backup snapshots strictly require Cloudflare Access; password-authenticated superadmins are denied.
-    if (ctx.user?.auth_provider !== 'cf_access') {
-        return renderStatusMessage(c, t(locale, 'audit.cf_access_required'), 'error', 403);
-    }
-
-    const activeSiteId = ctx.activeSite?.id || ctx.siteId || '';
-    try {
-        await runAdminPipeline(c, 'D1_SNAPSHOT_EXPORT', { siteId: activeSiteId });
-        c.header('HX-Refresh', 'true');
-        return renderStatusMessage(c, t(locale, 'audit.backup_created_success'), 'success');
-    } catch {
-        return renderStatusMessage(c, t(locale, 'common.error'), 'error', 500);
-    }
-});
-
-auditRouter.get('/api/backups/download', async (c) => {
-    const ctx = await getAdminRouteContext(c);
-    const locale = getAdminLocale(c);
-
-    // Backup downloads strictly require Cloudflare Access; password-authenticated superadmins are denied.
-    if (ctx.user?.auth_provider !== 'cf_access') {
-        return renderStatusMessage(c, t(locale, 'audit.cf_access_required'), 'error', 403);
-    }
-
-    const key = c.req.query('key');
-    if (!key || (!key.startsWith('database-snapshots/') && !key.startsWith('backups/d1/'))) {
-        return renderStatusMessage(c, t(locale, 'common.not_found'), 'error', 400);
-    }
-
-    const dal = c.get('dal');
-    if (!dal) {
-        return renderStatusMessage(c, t(locale, 'common.not_found'), 'error', 404);
-    }
-
-    const object = await dal.getBackupObject(key);
-    if (!object) {
-        return renderStatusMessage(c, t(locale, 'common.not_found'), 'error', 404);
-    }
-
-    const ownerSiteId = object.customMetadata?.siteId;
-    if (!ctx.isSuperAdmin && ownerSiteId !== ctx.activeSiteId) {
-        return renderStatusMessage(c, t(locale, 'common.forbidden'), 'error', 403);
-    }
-
-    const filename = key.split('/').pop() || 'd1-backup.json';
-    return new Response(object.body, {
-        headers: {
-            'Content-Type': 'application/json',
-            'Content-Disposition': `attachment; filename="${filename}"`
-        }
-    });
-});
-
 auditRouter.get('/api/workers', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     try {
         const res = await runAdminPipeline(c, 'WORKER_BRIDGE_LIST', { siteId }, siteId);
         return c.json(res);
@@ -210,7 +155,7 @@ auditRouter.get('/api/workers', async (c) => {
 });
 
 auditRouter.post('/api/workers/save', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     try {
         const body = await c.req.json();
         const res = await runAdminPipeline(c, 'WORKER_BRIDGE_SAVE', { ...body, siteId }, siteId);
@@ -221,7 +166,7 @@ auditRouter.post('/api/workers/save', async (c) => {
 });
 
 auditRouter.delete('/api/workers/:id', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     const id = c.req.param('id');
     try {
         const res = await runAdminPipeline(c, 'WORKER_BRIDGE_DELETE', { id, siteId }, siteId);

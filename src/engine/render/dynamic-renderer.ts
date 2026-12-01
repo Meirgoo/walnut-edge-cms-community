@@ -1,9 +1,9 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Site, AuthenticatedUser, ThemeComponentManifest } from '../types';
-import { SeoPlugin } from '../services';
+import { SeoPlugin, resolveMostRestrictiveRobots } from '../services';
 import { ENGINE_CORE_VERSION, getSharedPluginEngine, createHookContext } from '../kernel';
 import { renderTemplate, fetchAsset } from './template';
-import { renderFallbackErrorHtml, resolveSiteBrandInfo, normalizeRoutePath } from '../core/dal';
+import { renderFallbackErrorHtml, resolveSiteBrandInfo, resolveSitePublicName, normalizeRoutePath } from '../core/dal';
 import { buildAbsoluteUrl, resolveEffectiveDomain } from '../core/url';
 import { sanitizeRedirectTarget, sanitizeHexColor, isSiteAdminUser } from '../core/utils';
 import { getInlineI18nScript, buildLocalizedRoutePath, normalizeLocaleCode } from '../core/i18n';
@@ -12,12 +12,17 @@ import {
     findLatestActiveVersion,
     findPublishedThemeBundle,
     getPeerTranslationLinks,
+    getNodeBacklinks,
     findNodeById,
     findSiteRouteByPath,
     findTranslatedTemplatePage,
-    findPageSlugById,
+    findPageLookupTargetBySlug,
+    findPreferredArticleTemplatePage,
+    findPublishedBreadcrumbAncestors,
     findSiteMemberRole,
-    isRestrictedAccess
+    isRestrictedAccess,
+    normalizeContentVisibility,
+    resolveSiteThemeConfig
 } from '../core/dal';
 import {
     EXT_ISLAND_SLUG_RE,
@@ -82,11 +87,14 @@ type DynamicRenderResult = {
     redirectUrl?: string;
     entityId?: string;
     entityType?: string;
+    visibility?: string;
     title?: string;
+    locale?: string;
     dependencies?: string[];
     robots?: string;
     passwordRequired?: boolean;
     noCache?: boolean;
+    skipSiteRoutesPersist?: boolean;
     translationGroupId?: string;
 };
 
@@ -108,10 +116,14 @@ async function resolveVisitorNodeWithGates(
         matchedNodeMeta: Record<string, any>;
         isPasswordProtected: boolean;
         isRestrictedNode: boolean;
+        isUnlistedNode: boolean;
+        effectiveNodeVisibility: string;
         canonicalLocalizedPath: string;
         cleanSlug: string;
         routePath: string;
         siteDefaultLocale: string;
+        requestedLocale: string;
+        isTranslationFallback: boolean;
     }
 > {
     const isHomePage = rawPath === '/' || rawPath === '';
@@ -130,6 +142,9 @@ async function resolveVisitorNodeWithGates(
             if (matchedNode && (matchedNode.deleted_at || (!isPreview && (matchedNode.status !== 'published' || isTemplateNode(matchedNode))))) {
                 matchedNode = null;
             }
+            if (matchedNode && normalizeLocaleCode(matchedNode.locale || siteDefaultLocale) !== normalizeLocaleCode(locale || siteDefaultLocale)) {
+                matchedNode = null;
+            }
             if (matchedNode) {
                 matchedVersion = await findLatestActiveVersion(db, matchedNode.id);
             }
@@ -138,35 +153,61 @@ async function resolveVisitorNodeWithGates(
 
     if (!matchedNode) {
         if (!isHomePage) {
-            matchedNode = await findPublishedNodeBySlug(db, site.id, cleanSlug, locale, 'all');
+            matchedNode = await findPublishedNodeBySlug(db, site.id, cleanSlug, locale, 'all', isPreview, false, siteDefaultLocale);
             if (isTemplateNode(matchedNode) && !isPreview) matchedNode = null;
         } else {
-            const rootPage = await findPublishedNodeBySlug(db, site.id, '/', locale, 'all');
-            if (rootPage && (!isTemplateNode(rootPage) || isPreview)) matchedNode = rootPage;
+            // Root path MUST prioritize exact normalized locale match so an earlier-published non-default homepage cannot hijack '/'.
+            const targetLoc = locale || siteDefaultLocale;
+            const exactHome = await findPublishedNodeBySlug(db, site.id, '/', targetLoc, 'all', isPreview, true);
+            if (exactHome && (!isTemplateNode(exactHome) || isPreview)) {
+                matchedNode = exactHome;
+            } else if (renderOptions?.hasExplicitLocalePrefix && normalizeLocaleCode(targetLoc) !== normalizeLocaleCode(siteDefaultLocale)) {
+                const defaultHome = await findPublishedNodeBySlug(db, site.id, '/', siteDefaultLocale, 'all', isPreview, true);
+                if (defaultHome && (!isTemplateNode(defaultHome) || isPreview)) {
+                    matchedNode = defaultHome;
+                }
+            } else if (!renderOptions?.hasExplicitLocalePrefix && !isPreview) {
+                // Only when the default-locale homepage is unpublished, issue a temporary 302 (never 301) to avoid SEO cache poisoning.
+                const fallbackHome = await findPublishedNodeBySlug(db, site.id, '/', targetLoc, 'all', false, false);
+                if (fallbackHome && !isTemplateNode(fallbackHome)) {
+                    const fbLocale = fallbackHome.locale || siteDefaultLocale;
+                    if (normalizeLocaleCode(fbLocale) !== normalizeLocaleCode(siteDefaultLocale)) {
+                        return {
+                            earlyResult: {
+                                html: '',
+                                status: 302,
+                                redirectUrl: buildLocalizedRoutePath('/', fbLocale, siteDefaultLocale),
+                                noCache: true
+                            }
+                        };
+                    }
+                }
+            }
         }
     }
 
     let isPasswordProtected = false;
     let isRestrictedNode = false;
+    let isUnlistedNode = false;
+    let effectiveNodeVisibility = 'public';
     if (matchedNode) {
         const nodeMeta = parseMeta(matchedNode.metadata);
-        const vis = String(matchedNode.visibility || 'public').toLowerCase();
-        const accessPerm = String(nodeMeta.access_permission || 'public').toLowerCase();
+        const vis = normalizeContentVisibility(matchedNode.visibility, nodeMeta.access_permission);
+        effectiveNodeVisibility = vis;
         isRestrictedNode = isRestrictedAccess(vis, nodeMeta);
+        isUnlistedNode = vis === 'unlisted';
 
         if (vis === 'api_only' && !isPreview) {
             matchedNode = null;
-        } else if ((vis === 'private' || accessPerm === 'admin_only') && !isPreview) {
+        } else if (vis === 'private' && !isPreview) {
             const isAdmin = Boolean(
                 user && isSiteAdminUser(user)
                 && (user.global_role === 'superadmin' || (await findSiteMemberRole(db, site.id, user.id)) === 'admin')
             );
             if (!isAdmin) {
-                return { earlyResult: { html: renderFallbackErrorHtml(403 as any, site.name, locale), status: 403, noCache: true } };
+                return { earlyResult: { html: renderFallbackErrorHtml(403 as any, resolveSitePublicName(site), locale), status: 403, noCache: true } };
             }
-        } else if (accessPerm === 'members_only' && !isPreview && !user) {
-            return { earlyResult: { html: renderFallbackErrorHtml(403 as any, site.name, locale), status: 403, noCache: true } };
-        } else if (vis === 'password' || accessPerm === 'password_protected') {
+        } else if (vis === 'password') {
             isPasswordProtected = true;
             const expectedPw = String(nodeMeta.access_password || '');
             const unlocked = (isPreview && Boolean(user))
@@ -197,7 +238,7 @@ async function resolveVisitorNodeWithGates(
             return {
                 earlyResult: {
                     html: '',
-                    status: parseInt(pageMeta.redirect_code) || 301,
+                    status: parseInt(pageMeta.redirect_code) || 302,
                     redirectUrl: sanitizeRedirectTarget(pageMeta.redirect_url),
                     entityId: matchedNode.id,
                     entityType: 'redirect',
@@ -218,34 +259,47 @@ async function resolveVisitorNodeWithGates(
                 }
             } catch {}
         }
-        return { earlyResult: { html: renderFallbackErrorHtml(errCode as any, site.name, locale), status: errCode } };
+        return { earlyResult: { html: renderFallbackErrorHtml(errCode as any, resolveSitePublicName(site), locale), status: errCode } };
     }
 
-    const matchedParentSlug = (matchedNode.type === 'page' && matchedNode.parent_id)
-        ? await findPageSlugById(db, matchedNode.parent_id)
-        : null;
-    const nodeBarePath = matchedNode.type === 'page'
-        ? normalizeRoutePath(matchedNode.slug, matchedParentSlug)
-        : normalizeRoutePath(matchedNode.slug);
-    const nodeLocale = matchedNode.locale || locale || siteDefaultLocale;
+    const nodeBarePath = normalizeRoutePath(matchedNode.slug);
+    const requestedLocale = locale || siteDefaultLocale;
+    const nodeLocale = matchedNode.locale || requestedLocale;
     const canonicalLocalizedPath = buildLocalizedRoutePath(nodeBarePath, nodeLocale, siteDefaultLocale);
     const incomingRequestPath = renderOptions?.requestPath ? normalizeRoutePath(renderOptions.requestPath) : routePath;
     const isSpecialErrorSlug = ['404', '500', '503', 'maintenance'].includes(cleanSlug);
 
-    // Redirect mismatched or redundant default-locale prefixes so each node resolves to a single canonical URL.
-    const isLocaleMismatch = normalizeLocaleCode(nodeLocale) !== normalizeLocaleCode(siteDefaultLocale);
+    // Render in-place fallback whenever a published peer locale satisfies another requested locale, prefixed or unprefixed.
+    const normReqLocale = normalizeLocaleCode(requestedLocale);
+    const normNodeLocale = normalizeLocaleCode(nodeLocale);
+    const normDefaultLocale = normalizeLocaleCode(siteDefaultLocale);
+    const isTranslationFallback = Boolean(
+        !isSpecialErrorSlug
+        && !isTemplateNode(matchedNode)
+        && normReqLocale
+        && normNodeLocale
+        && normReqLocale !== normNodeLocale
+    );
+
+    // Redirect redundant default-locale prefixes (e.g. /en/foo when en-US exists on an en-US site) so canonical URLs stay normalized.
+    const isLocaleMismatch = normNodeLocale !== normDefaultLocale;
     const hasRedundantDefaultPrefix = Boolean(renderOptions?.hasExplicitLocalePrefix) && !isLocaleMismatch;
     if (
         !isPreview
         && !isSpecialErrorSlug
         && !isTemplateNode(matchedNode)
+        && !isTranslationFallback
         && (isLocaleMismatch || hasRedundantDefaultPrefix)
         && incomingRequestPath !== canonicalLocalizedPath
     ) {
+        // Root homepage prefix redirects (/zh or /en -> /) always use temporary 302; non-homepage subpaths honor site.settings.routing.canonical_redirect_status (default 302).
+        const isRootHomepageNode = nodeBarePath === '/';
+        const siteSettingsObj = parseMeta(site.settings);
+        const canonicalRedirectStatus: 302 | 301 = Number(siteSettingsObj?.routing?.canonical_redirect_status) === 301 ? 301 : 302;
         return {
             earlyResult: {
                 html: '',
-                status: 301,
+                status: isRootHomepageNode ? 302 : canonicalRedirectStatus,
                 redirectUrl: canonicalLocalizedPath,
                 noCache: true
             }
@@ -258,10 +312,14 @@ async function resolveVisitorNodeWithGates(
         matchedNodeMeta: parseMeta(matchedNode.metadata),
         isPasswordProtected,
         isRestrictedNode,
+        isUnlistedNode,
+        effectiveNodeVisibility,
         canonicalLocalizedPath,
         cleanSlug,
         routePath,
-        siteDefaultLocale
+        siteDefaultLocale,
+        requestedLocale,
+        isTranslationFallback
     };
 }
 
@@ -302,16 +360,21 @@ async function resolveBoundTemplateAndBlocks(
     matchedNodeMeta: Record<string, any>,
     themeTemplates: any[],
     requestLocale: string,
-    siteDefaultLocale: string
+    siteDefaultLocale: string,
+    isPreview = false
 ): Promise<{ targetTemplateNode: any | null; templateBlocks: any[]; ownBlocks: any[] }> {
     const findTemplateByIdOrSlug = async (id: string): Promise<any | null> => {
         if (!id) return null;
         const dbNode = await findNodeById(db, id);
         if (dbNode) {
-            return (dbNode.site_id === site.id && dbNode.status === 'published' && !dbNode.deleted_at) ? dbNode : null;
+            return (dbNode.site_id === site.id && !dbNode.deleted_at && (isPreview || dbNode.status === 'published')) ? dbNode : null;
         }
-        const bySlug = await findPublishedNodeBySlug(db, site.id, id, requestLocale);
-        if (bySlug && bySlug.site_id === site.id && bySlug.status === 'published' && !bySlug.deleted_at) {
+        const byTplSlug = await findPageLookupTargetBySlug(db, site.id, id, 'template', requestLocale);
+        if (byTplSlug && byTplSlug.site_id === site.id && !byTplSlug.deleted_at && (isPreview || byTplSlug.status === 'published')) {
+            return byTplSlug;
+        }
+        const bySlug = await findPublishedNodeBySlug(db, site.id, id, requestLocale, isPreview ? 'all' : false, isPreview);
+        if (bySlug && bySlug.site_id === site.id && !bySlug.deleted_at && (isPreview || bySlug.status === 'published')) {
             return bySlug;
         }
         return themeTemplates.find(t => t.id === id || t.slug === id) || null;
@@ -319,22 +382,35 @@ async function resolveBoundTemplateAndBlocks(
 
     const ownBlocks = extractBlocksFromNode(matchedNode, matchedVersion);
     const tplId = matchedNodeMeta.template_page_id || matchedNodeMeta.template_id || matchedNodeMeta.template_slug || '';
+    const siteSettingsObj = parseMeta(site.settings);
     let targetTemplateNode: any = tplId ? await findTemplateByIdOrSlug(tplId) : null;
+    if (!targetTemplateNode && siteSettingsObj?.default_template_page_id) {
+        targetTemplateNode = await findTemplateByIdOrSlug(siteSettingsObj.default_template_page_id);
+    }
+    if (!targetTemplateNode && matchedNode.type === 'article') {
+        targetTemplateNode = await findPreferredArticleTemplatePage(db, site.id, requestLocale, siteDefaultLocale, isPreview);
+    }
     if (!targetTemplateNode && matchedNode.type === 'article') {
         targetTemplateNode = themeTemplates.find(t => t.slug?.includes('article')) || null;
     }
-    if (!targetTemplateNode && site.settings?.default_template_page_id) {
-        targetTemplateNode = await findTemplateByIdOrSlug(site.settings.default_template_page_id);
-    }
 
-    // Automatically switch bound template pages to the matching translation-group peer for requestLocale, falling back cleanly if absent.
+    // Automatically switch bound template pages to the matching translation-group or same-slug peer for requestLocale, falling back cleanly if absent.
     if (targetTemplateNode && targetTemplateNode.type === 'page') {
         const tplMeta = parseMeta(targetTemplateNode.metadata);
         const tplLocaleNorm = normalizeLocaleCode(targetTemplateNode.locale || tplMeta.locale || siteDefaultLocale).toLowerCase();
         const reqLocaleNorm = normalizeLocaleCode(requestLocale).toLowerCase();
         const tplTransGroupId = targetTemplateNode.translation_group_id || tplMeta.translation_group_id || '';
-        if (tplTransGroupId && tplLocaleNorm !== reqLocaleNorm) {
-            const translatedTpl = await findTranslatedTemplatePage(db, site.id, tplTransGroupId, requestLocale);
+        if (tplLocaleNorm !== reqLocaleNorm) {
+            let translatedTpl = tplTransGroupId
+                ? await findTranslatedTemplatePage(db, site.id, tplTransGroupId, requestLocale, isPreview)
+                : null;
+            if (!translatedTpl && targetTemplateNode.slug) {
+                const slugPeer = await findPageLookupTargetBySlug(db, site.id, targetTemplateNode.slug, 'template', requestLocale);
+                if (slugPeer && (isPreview || slugPeer.status === 'published')) {
+                    const slugPeerLoc = normalizeLocaleCode(slugPeer.locale || '').toLowerCase();
+                    if (slugPeerLoc === reqLocaleNorm) translatedTpl = slugPeer;
+                }
+            }
             if (translatedTpl) targetTemplateNode = translatedTpl;
         }
     }
@@ -408,8 +484,14 @@ function finalizeDocumentHtml(opts: {
     const builtinPage = builtinContext.page;
     const themeRoot = `/theme/${themeSlug}`;
     const toThemeUrl = (p: string) => resolveThemeAssetUrl(p, themeRoot);
-    const assetVer = encodeURIComponent(`${themeMeta.version || ENGINE_CORE_VERSION}_${themeNode?.updated_at || ''}`);
-    const withAssetVer = (u: string) => (u.includes('?') ? `${u}&v=${assetVer}` : `${u}?v=${assetVer}`);
+    // Core /shared/* assets track ENGINE_CORE_VERSION so immutable browser caches bust on Worker upgrades regardless of stored theme version.
+    const coreAssetVer = encodeURIComponent(ENGINE_CORE_VERSION);
+    const cleanThemeUpdated = themeNode?.updated_at ? String(themeNode.updated_at).trim().replace(/[^a-zA-Z0-9._-]/g, '') : '';
+    const themeAssetVer = encodeURIComponent([themeMeta.version || themeNode?.version || ENGINE_CORE_VERSION, cleanThemeUpdated].filter(Boolean).join('_'));
+    const withAssetVer = (u: string) => {
+        const ver = (u.startsWith('/shared/') || u.startsWith('/admin/')) ? coreAssetVer : themeAssetVer;
+        return u.includes('?') ? `${u}&v=${ver}` : `${u}?v=${ver}`;
+    };
     const styleSet = new Set<string>([...(themeMeta.global_assets?.styles || []), themeMeta.assets?.css].filter(Boolean).map(toThemeUrl));
     const scriptSet = new Set<string>([...(themeMeta.global_assets?.scripts || []), themeMeta.assets?.js].filter(Boolean).map(toThemeUrl));
 
@@ -419,27 +501,37 @@ function finalizeDocumentHtml(opts: {
     const customCss = themeMeta.custom_css ? `<style>${String(themeMeta.custom_css).replace(/<\/style>/gi, '<\\/style>')}</style>` : '';
     const customJs = themeMeta.custom_js ? `<script>${String(themeMeta.custom_js).replace(/<\/script>/gi, '<\\/script>')}</script>` : '';
 
-    const blocksMap: Record<string, any> = {};
-    for (const b of blocksMeta) blocksMap[b.id] = b;
+    // Omit verbose block props and duplicate blocksMap on live visitor pages to keep inline SSR payloads lean.
+    const clientBlocks = isPreview
+        ? blocksMeta
+        : blocksMeta.map((b: any) => ({ id: b.id, component: b.component, slot: b.slot }));
 
     const rawColorSchemes = Array.isArray(themeMeta.color_schemes)
         ? themeMeta.color_schemes.filter((s: unknown): s is 'light' | 'dark' => s === 'light' || s === 'dark')
         : [];
     const colorSchemes = Array.from(new Set(rawColorSchemes.length > 0 ? rawColorSchemes : ['light', 'dark']));
 
-    const lightPrimary = sanitizeHexColor(siteSettingsObj.primary_color ?? siteSettingsObj.appearance?.primary_color);
-    const darkPrimaryRaw = sanitizeHexColor(siteSettingsObj.primary_color_dark ?? siteSettingsObj.appearance?.primary_color_dark);
+    const resolvedThemeCfg = resolveSiteThemeConfig(site);
+    const lightPrimary = sanitizeHexColor(resolvedThemeCfg.primary_color ?? siteSettingsObj.primary_color ?? siteSettingsObj.appearance?.primary_color);
+    const darkPrimaryRaw = sanitizeHexColor(resolvedThemeCfg.primary_color_dark ?? siteSettingsObj.primary_color_dark ?? siteSettingsObj.appearance?.primary_color_dark);
     const siteVarsStyleTag = lightPrimary
         ? `<style id="edge-site-vars">:root{--edge-primary:${lightPrimary};}html.dark{--edge-primary:${darkPrimaryRaw || lightPrimary};}</style>`
         : (darkPrimaryRaw ? `<style id="edge-site-vars">html.dark{--edge-primary:${darkPrimaryRaw};}</style>` : '');
 
     const frontendContextScript = `<script>window.__EDGE__ = ${safeJsonStringify({
-        site: { id: site.id, name: site.name, locale },
-        route: { path: routePath, type: matchedNode?.type || 'page', targetId: matchedNode?.id || null },
+        site: { id: site.id, name: resolveSitePublicName(site), locale },
+        route: {
+            path: routePath,
+            type: matchedNode?.type || 'page',
+            targetId: matchedNode?.id || null,
+            requested_locale: builtinPage.requested_locale,
+            resolved_locale: builtinPage.resolved_locale,
+            translation_fallback: builtinPage.translation_fallback,
+            has_translations: builtinPage.has_translations
+        },
         color_schemes: colorSchemes,
         powered_by: builtinSite.powered_by,
-        blocks: blocksMeta,
-        blocksMap
+        blocks: clientBlocks
     })};</script>`;
 
     const inlineI18nTag = 'WALNUT_INLINE_I18N_PLACEHOLDER';
@@ -453,15 +545,16 @@ function finalizeDocumentHtml(opts: {
         seoBlock,
         siteVarsStyleTag,
         styleTags,
-        `<script src="/shared/htmx.min.js?v=${assetVer}" defer></script>`,
+        `<script src="/shared/htmx.min.js?v=${coreAssetVer}" defer></script>`,
         inlineI18nTag,
         `${frontendContextScript}${edgeMountScript}`,
-        `<script src="/shared/theme-init.js?v=${assetVer}"></script>`,
+        `<script src="/shared/theme-init.js?v=${coreAssetVer}"></script>`,
         customCss
     ].filter(Boolean).join('\n    ');
 
     const walnutHeadHtml = `<meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="${escapeHtmlAttr(builtinSite.favicon || '/favicon.ico')}" />
     ${buildHeadAssetsBlock(seoHeaders)}`;
 
     const extFooterScripts = Array.from(activeExtMap.values())
@@ -469,8 +562,7 @@ function finalizeDocumentHtml(opts: {
         .map((w: any) => `<script src="/ext/${escapeHtmlAttr(String(w.slug).trim().toLowerCase())}/embed.js" defer></script>`)
         .join('\n    ');
 
-    const walnutFootHtml = `<script src="/shared/visitor.js?v=${assetVer}" defer></script>
-    <script>(function(){try{if(localStorage.getItem('edge_admin_hint')!=='1')return;}catch(e){return;}function load(){var s=document.createElement('script');s.src='/shared/quick-actions.js?v=${assetVer}';s.async=true;document.body.appendChild(s);}if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',load);}else{load();}})();</script>
+    const walnutFootHtml = `<script src="/shared/visitor.js?v=${coreAssetVer}" defer></script>
     ${scriptTags}
     ${customJs}${extFooterScripts ? `\n    ${extFooterScripts}` : ''}`;
 
@@ -498,13 +590,30 @@ function finalizeDocumentHtml(opts: {
     fullHtml = fullHtml.replace(/\{\{([a-zA-Z0-9_.-]+)\}\}/g, (_m, key) =>
         isTplPreview ? `<code data-edge-unresolved>{{${key}}}</code>` : ''
     );
-    const docLang = escapeHtmlAttr(builtinPage.locale || locale || site.default_locale || 'zh-CN');
-    const missingLangRe = new RegExp('<' + 'html(?![^>]*\\blang=)', 'i');
-    const emptyLangRe = new RegExp('(<' + 'html[^>]*\\blang=)(["\'])\\s*\\2', 'i');
-    if (missingLangRe.test(fullHtml)) {
+    const hasMainTag = /<main\b/i.test(fullHtml);
+    const contentLang = escapeHtmlAttr(builtinPage.resolved_locale || builtinPage.locale || locale || site.default_locale || 'zh-CN');
+    const docLang = escapeHtmlAttr(
+        (builtinPage.translation_fallback && hasMainTag)
+            ? (builtinPage.requested_locale || locale || site.default_locale || 'zh-CN')
+            : contentLang
+    );
+    const missingHtmlLangRe = new RegExp('<' + 'html(?![^>]*\\blang=)', 'i');
+    const emptyHtmlLangRe = new RegExp('(<' + 'html[^>]*\\blang=)(["\'])\\s*\\2', 'i');
+    if (missingHtmlLangRe.test(fullHtml)) {
         fullHtml = fullHtml.replace(new RegExp('<' + 'html\\b', 'i'), (m) => `${m} lang="${docLang}"`);
-    } else if (emptyLangRe.test(fullHtml)) {
-        fullHtml = fullHtml.replace(emptyLangRe, `$1"${docLang}"`);
+    } else if (emptyHtmlLangRe.test(fullHtml)) {
+        fullHtml = fullHtml.replace(emptyHtmlLangRe, `$1"${docLang}"`);
+    } else if (builtinPage.translation_fallback && hasMainTag) {
+        fullHtml = fullHtml.replace(new RegExp('(<' + 'html[^>]*\\blang=)(["\'])[^"\']*\\2', 'i'), `$1"${docLang}"`);
+    }
+    if (hasMainTag) {
+        const missingMainLangRe = /<main(?![^>]*\blang=)/i;
+        const emptyMainLangRe = /(<main[^>]*\blang=)(["'])\s*\2/i;
+        if (missingMainLangRe.test(fullHtml)) {
+            fullHtml = fullHtml.replace(/<main\b/i, (m) => `${m} lang="${contentLang}"`);
+        } else if (emptyMainLangRe.test(fullHtml)) {
+            fullHtml = fullHtml.replace(emptyMainLangRe, `$1"${contentLang}"`);
+        }
     }
     const siteBrand = resolveSiteBrandInfo(site);
     const brandReplacement = siteBrand.hasStickyWhitelabel
@@ -513,7 +622,8 @@ function finalizeDocumentHtml(opts: {
     const actualInlineScript = getInlineI18nScript(
         locale,
         themeMeta?.locales?.[locale] || {},
-        brandReplacement
+        brandReplacement,
+        { visitorOnly: true }
     );
     fullHtml = fullHtml.replace(/WALNUT_INLINE_I18N_PLACEHOLDER/g, () => actualInlineScript);
 
@@ -547,25 +657,60 @@ export async function renderDynamicVisitorPage(
 
     const {
         matchedNode, matchedVersion, matchedNodeMeta, isPasswordProtected,
-        isRestrictedNode, canonicalLocalizedPath, cleanSlug, routePath, siteDefaultLocale
+        isRestrictedNode, isUnlistedNode, effectiveNodeVisibility, canonicalLocalizedPath, cleanSlug, routePath, siteDefaultLocale,
+        requestedLocale, isTranslationFallback
     } = resolved;
 
     const collectedDeps = new Set<string>();
-    const { themeNode, templates: themeTemplates, components: componentNodeList } = await findPublishedThemeBundle(db, site.id);
-    const themeMeta = parseMeta(themeNode?.metadata);
-    const componentMap = buildComponentLookupMap(componentNodeList || []);
-    const requestLocale = matchedNode ? (matchedNode.locale || locale || siteDefaultLocale) : (locale || siteDefaultLocale);
-
-    const { targetTemplateNode, templateBlocks, ownBlocks } = await resolveBoundTemplateAndBlocks(
-        db, site, matchedNode, matchedVersion, matchedNodeMeta, themeTemplates, requestLocale, siteDefaultLocale
-    );
-
+    const nodeBarePath = matchedNode ? normalizeRoutePath(matchedNode.slug) : '/';
+    const requestLocale = isTranslationFallback
+        ? requestedLocale
+        : (matchedNode ? (matchedNode.locale || locale || siteDefaultLocale) : (locale || siteDefaultLocale));
     const nodeType = matchedNode?.type || 'page';
     const isArticleLike = nodeType === 'article' || nodeType === 'micro';
     const rawArticleMarkdown = isArticleLike ? (matchedVersion?.content_raw || '') : '';
-    const wikiTargetPathMap = isArticleLike
-        ? await resolveWikiTargetsForMarkdown(db, site.id, rawArticleMarkdown, requestLocale, siteDefaultLocale)
-        : undefined;
+    const transGroupId = matchedNode?.translation_group_id || matchedNodeMeta.translation_group_id;
+    const effectiveHost = resolveEffectiveDomain(site.primary_domain, host);
+
+    // Parallelize independent cold-path D1 lookups (theme, translations, wiki targets, breadcrumb ancestors) into one Promise.all batch.
+    const [
+        themeBundle,
+        wikiTargetPathMap,
+        peerLinks,
+        rawBreadcrumbs,
+        rawBacklinks
+    ] = await Promise.all([
+        findPublishedThemeBundle(db, site.id),
+        isArticleLike
+            ? resolveWikiTargetsForMarkdown(db, site.id, rawArticleMarkdown, requestLocale, siteDefaultLocale)
+            : Promise.resolve(undefined),
+        transGroupId
+            ? getPeerTranslationLinks(db, site.id, matchedNode.id, effectiveHost, siteDefaultLocale)
+            : Promise.resolve([]),
+        (!isTranslationFallback && matchedNode && (nodeType === 'page' || nodeType === 'article') && !isTemplateNode(matchedNode))
+            ? findPublishedBreadcrumbAncestors(
+                db,
+                site.id,
+                nodeBarePath,
+                matchedNode.locale || locale || siteDefaultLocale,
+                siteDefaultLocale,
+                matchedNode.title || '',
+                canonicalLocalizedPath
+            )
+            : Promise.resolve([]),
+        (isArticleLike && matchedNode)
+            ? getNodeBacklinks(db, site.id, matchedNode.id, matchedNode.title, cleanSlug)
+            : Promise.resolve([])
+    ]);
+
+    const { themeNode, templates: themeTemplates, components: componentNodeList } = themeBundle;
+    const themeMeta = parseMeta(themeNode?.metadata);
+    const componentMap = buildComponentLookupMap(componentNodeList || []);
+
+    const { targetTemplateNode, templateBlocks, ownBlocks } = await resolveBoundTemplateAndBlocks(
+        db, site, matchedNode, matchedVersion, matchedNodeMeta, themeTemplates, requestLocale, siteDefaultLocale, isPreview
+    );
+
     const mdThemeMeta = { ...(themeMeta || {}), ...(site.settings || {}) };
     const renderedArticleHtml = isArticleLike
         ? processThemeMarkdownComponents(rawArticleMarkdown, mdThemeMeta, {
@@ -578,50 +723,81 @@ export async function renderDynamicVisitorPage(
     let peerTranslationList: Array<{ locale: string; url: string; isCurrent: boolean }> = [];
     let translationsJson = '[]';
     const hreflangLinks: Array<{ locale: string; url: string }> = [];
-    const transGroupId = matchedNode?.translation_group_id || matchedNodeMeta.translation_group_id;
-    const effectiveHost = resolveEffectiveDomain(site.primary_domain, host);
-    if (transGroupId) {
-        const peerLinks = await getPeerTranslationLinks(db, site.id, matchedNode.id, effectiveHost, siteDefaultLocale);
-        if (peerLinks.length > 1) {
-            peerTranslationList = peerLinks.map((p: { url: string; isCurrent: boolean; locale: string }) => ({
-                locale: escapeHtmlAttr(p.locale),
-                url: sanitizeUrlAttr(p.url),
-                isCurrent: Boolean(p.isCurrent)
-            }));
-            translationsJson = JSON.stringify(peerLinks);
-            const seenHreflang = new Set<string>();
-            for (const p of peerLinks as Array<{ locale: string; url: string }>) {
-                if (p.locale && !seenHreflang.has(p.locale)) {
-                    seenHreflang.add(p.locale);
-                    hreflangLinks.push({ locale: p.locale, url: buildAbsoluteUrl(p.url, effectiveHost) });
-                }
+    if (transGroupId && peerLinks.length > 1) {
+        peerTranslationList = peerLinks.map((p: { url: string; isCurrent: boolean; locale: string }) => ({
+            locale: escapeHtmlAttr(p.locale),
+            url: sanitizeUrlAttr(p.url),
+            isCurrent: Boolean(p.isCurrent)
+        }));
+        translationsJson = JSON.stringify(peerLinks);
+        const seenHreflang = new Set<string>();
+        for (const p of peerLinks as Array<{ locale: string; url: string }>) {
+            if (p.locale && !seenHreflang.has(p.locale)) {
+                seenHreflang.add(p.locale);
+                hreflangLinks.push({ locale: p.locale, url: buildAbsoluteUrl(p.url, effectiveHost) });
             }
-            const defaultPeer = peerLinks.find((p: { locale: string }) => normalizeLocaleCode(p.locale) === normalizeLocaleCode(siteDefaultLocale)) || peerLinks[0];
-            if (defaultPeer) hreflangLinks.push({ locale: 'x-default', url: buildAbsoluteUrl(defaultPeer.url, effectiveHost) });
         }
+        const defaultPeer = peerLinks.find((p: { locale: string }) => normalizeLocaleCode(p.locale) === normalizeLocaleCode(siteDefaultLocale)) || peerLinks[0];
+        if (defaultPeer) hreflangLinks.push({ locale: 'x-default', url: buildAbsoluteUrl(defaultPeer.url, effectiveHost) });
     }
 
     const targetNodeData = matchedNode ? { node: matchedNode, version: matchedVersion || undefined } : null;
     const themeSlug = themeNode?.slug || (site as any).theme_id || '';
-    const builtinSite = resolveBuiltinSiteFields(site, host, themeSlug);
-    const builtinPage = resolveBuiltinPageFields(targetNodeData, routePath, host, locale, site, renderedArticleHtml);
+    const builtinSite = resolveBuiltinSiteFields(site, host, themeSlug, locale);
+    const builtinPage = resolveBuiltinPageFields(targetNodeData, routePath, host, locale, site, renderedArticleHtml, {
+        requestedLocale,
+        translationFallback: isTranslationFallback,
+        hasTranslations: peerTranslationList.length > 1,
+        breadcrumbs: rawBreadcrumbs
+    });
     const builtinContext: BuiltinRenderContext = { site: builtinSite, page: builtinPage };
+    const seenBacklinkKeys = new Set<string>();
+    const precomputedBacklinks = (Array.isArray(rawBacklinks) ? rawBacklinks : [])
+        .filter((b: any) => {
+            if (!b || b.type === 'micro') return false;
+            if (b.locale && requestLocale && normalizeLocaleCode(b.locale) !== normalizeLocaleCode(requestLocale)) return false;
+            const dedupeKey = String(b.id || b.slug || '');
+            if (!dedupeKey || seenBacklinkKeys.has(dedupeKey)) return false;
+            seenBacklinkKeys.add(dedupeKey);
+            return true;
+        })
+        .map((b: any) => {
+            const cleanBSlug = String(b.slug || '').replace(/^\/+/, '');
+            const localizedUrl = buildLocalizedRoutePath(cleanBSlug ? `/${cleanBSlug}` : '/', b.locale || requestLocale, siteDefaultLocale);
+            return {
+                id: b.id,
+                title: escapeHtmlAttr(b.title || b.slug || ''),
+                slug: cleanBSlug,
+                url: sanitizeUrlAttr(localizedUrl),
+                type: b.type,
+                maturity: b.maturity
+            };
+        });
+
     const themeLocalesObj = (themeMeta?.locales && typeof themeMeta.locales === 'object') ? themeMeta.locales : {};
     const precomputedArticleData: PrecomputedArticleData = {
         renderedArticleHtml,
         rawArticleMarkdown,
         translations: peerTranslationList,
         translationsJson,
-        themeLocaleDict: themeLocalesObj[builtinPage.locale] || themeLocalesObj[locale] || themeLocalesObj['zh-CN'] || {},
+        themeLocaleDict: themeLocalesObj[requestLocale] || themeLocalesObj[builtinPage.locale] || themeLocalesObj[locale] || themeLocalesObj['zh-CN'] || {},
         markdownThemeMeta: mdThemeMeta,
         requestLocale,
         siteDefaultLocale,
-        publicAssetsDomain: renderOptions?.env?.PUBLIC_ASSETS_DOMAIN
+        publicAssetsDomain: renderOptions?.env?.PUBLIC_ASSETS_DOMAIN,
+        nodeId: matchedNode?.id,
+        nodeSlug: cleanSlug,
+        nodeTitle: matchedNode?.title,
+        nodeType,
+        isArticleLike,
+        backlinks: precomputedBacklinks,
+        apiCache: new Map()
     };
 
     let layoutHtml: string = themeMeta.layout_html || DEFAULT_LAYOUT_SKELETON;
     if (!themeMeta.layout_html && themeMeta.layout_file) {
-        const fileContent = await fetchAsset(`/theme/${themeSlug}/${themeMeta.layout_file.replace(/^\/+/, '')}`);
+        const themeAssetVer = themeNode?.updated_at || themeNode?.current_version_id || themeMeta.version || themeNode?.version || '';
+        const fileContent = await fetchAsset(`/theme/${themeSlug}/${themeMeta.layout_file.replace(/^\/+/, '')}`, renderOptions?.env, themeAssetVer);
         if (fileContent) layoutHtml = fileContent;
     }
 
@@ -673,7 +849,7 @@ export async function renderDynamicVisitorPage(
                 : tplList.slice(0, maxQuota))
             : [...tplList, ...ownList].slice(0, maxQuota);
 
-        const slotHtmlParts: string[] = [];
+        const preparedBlocks: Array<{ block: any; blockId: string; compSlug: string; rawBlockProps: Record<string, any> }> = [];
         for (const block of mergedQueue) {
             if (isPageContentPlaceholder(block)) continue;
             const compSlug = String(block.component || block.componentSlug || block.componentType || block.type || '').toLowerCase();
@@ -681,23 +857,39 @@ export async function renderDynamicVisitorPage(
             const rawBlockProps = (block.props && typeof block.props === 'object')
                 ? block.props
                 : (block.data && typeof block.data === 'object' ? block.data : {});
+            preparedBlocks.push({ block, blockId, compSlug, rawBlockProps });
+        }
 
-            if (isExtIslandPlaceholder(block)) {
-                const extSlug = String(rawBlockProps.slug || '').trim().toLowerCase();
-                const safeSrc = activeExtMap.has(extSlug) ? buildSafeExtIslandSrc(extSlug, rawBlockProps.path, rawBlockProps.params) : null;
-                if (!safeSrc) continue;
-                blocksMeta.push({ id: blockId, component: '@ext:island', slot: slotName, props: { slug: extSlug, path: safeSrc } });
-                slotHtmlParts.push(`<div class="edge-ext-island" data-edge-ext-src="${escapeHtmlAttr(safeSrc)}" data-edge-ext-slug="${escapeHtmlAttr(extSlug)}"></div>`);
-                totalRenderedBlocks++;
-                continue;
-            }
+        // Render all blocks within a slot concurrently so multiple @api: queries don't stack sequentially.
+        const renderedItems = await Promise.all(
+            preparedBlocks.map(async ({ block, blockId, compSlug, rawBlockProps }) => {
+                if (isExtIslandPlaceholder(block)) {
+                    const extSlug = String(rawBlockProps.slug || '').trim().toLowerCase();
+                    const safeSrc = activeExtMap.has(extSlug) ? buildSafeExtIslandSrc(extSlug, rawBlockProps.path, rawBlockProps.params) : null;
+                    if (!safeSrc) return null;
+                    return {
+                        meta: { id: blockId, component: '@ext:island', slot: slotName, props: { slug: extSlug, path: safeSrc } },
+                        html: `<div class="edge-ext-island" data-edge-ext-src="${escapeHtmlAttr(safeSrc)}" data-edge-ext-slug="${escapeHtmlAttr(extSlug)}"></div>`,
+                        hasCustomJs: false
+                    };
+                }
+                const { html: renderedHtml, hasCustomJs } = await renderBlockItem(block, blockId, componentMap, db, site.id, cleanSlug, precomputedArticleData, builtinContext, collectedDeps);
+                if (!renderedHtml) return null;
+                const { custom_js: _omitCustomJs, powered_by: _omitPb, translations: _omitTr, translations_json: _omitTrJson, ...publicBlockProps } = rawBlockProps;
+                return {
+                    meta: { id: blockId, component: compSlug, slot: slotName, props: publicBlockProps },
+                    html: renderedHtml,
+                    hasCustomJs
+                };
+            })
+        );
 
-            const { html: renderedHtml, hasCustomJs } = await renderBlockItem(block, blockId, componentMap, db, site.id, cleanSlug, precomputedArticleData, builtinContext, collectedDeps);
-            if (!renderedHtml) continue;
-            if (hasCustomJs) hasScopedBlockJs = true;
-            const { custom_js: _omitCustomJs, powered_by: _omitPb, translations: _omitTr, translations_json: _omitTrJson, ...publicBlockProps } = rawBlockProps;
-            blocksMeta.push({ id: blockId, component: compSlug, slot: slotName, props: publicBlockProps });
-            slotHtmlParts.push(renderedHtml);
+        const slotHtmlParts: string[] = [];
+        for (const item of renderedItems) {
+            if (!item) continue;
+            if (item.hasCustomJs) hasScopedBlockJs = true;
+            blocksMeta.push(item.meta);
+            slotHtmlParts.push(item.html);
             totalRenderedBlocks++;
         }
         renderedSlots.set(slotName, slotHtmlParts.join('\n'));
@@ -712,12 +904,25 @@ export async function renderDynamicVisitorPage(
 
     layoutHtml = layoutHtml.replace(/\{\{slot:([a-zA-Z0-9_-]+)(?::\d+)?\}\}/g, (_m, sName) => renderedSlots.get(sName) || '');
     const selfPeer = peerTranslationList.find(p => p.isCurrent);
+    const resolvedCanonicalAbs = buildAbsoluteUrl(selfPeer?.url || canonicalLocalizedPath, effectiveHost);
+    const defaultSeoAuthor = resolveSitePublicName(site);
     const seoMetadata = seoPlugin.assembleSeoMetadata(site, targetNodeData?.node, {
-        currentUrl: buildAbsoluteUrl(selfPeer?.url || canonicalLocalizedPath, effectiveHost),
+        currentUrl: resolvedCanonicalAbs,
         rawContent: isArticleLike ? (targetNodeData?.version?.content_raw || '') : undefined,
         pageNode: targetTemplateNode || undefined,
-        authorName: matchedNodeMeta.author || (matchedNode as any)?.author || site.name
+        authorName: matchedNodeMeta.author || (matchedNode as any)?.author || defaultSeoAuthor,
+        breadcrumbs: builtinPage.breadcrumbs
     });
+    if (isTranslationFallback) {
+        seoMetadata.robots = 'noindex, follow';
+        // Keep canonical pointed at the resolved source-language URL rather than the untranslated fallback path or a template override.
+        if (!matchedNodeMeta.canonical_url && !matchedNodeMeta.meta_canonical_url) {
+            seoMetadata.canonicalUrl = resolvedCanonicalAbs;
+            if (seoMetadata.structuredData) seoMetadata.structuredData.url = resolvedCanonicalAbs;
+        }
+    } else if (isUnlistedNode) {
+        seoMetadata.robots = resolveMostRestrictiveRobots(seoMetadata.robots, 'noindex, follow');
+    }
     const seoHeaders = seoPlugin.serializeSeoHeaders(site, seoMetadata, hreflangLinks, builtinPage.locale || locale);
 
     const fullHtml = finalizeDocumentHtml({
@@ -727,6 +932,9 @@ export async function renderDynamicVisitorPage(
     });
 
     const isTplPreview = isPreview && isTemplateNode(matchedNode);
+    const isSensitiveVisibility = effectiveNodeVisibility === 'password'
+        || effectiveNodeVisibility === 'private'
+        || effectiveNodeVisibility === 'api_only';
     const finalStatus = cleanSlug === '404' ? 404 : (cleanSlug === '500' ? 500 : (cleanSlug === '503' || cleanSlug === 'maintenance' ? 503 : 200));
 
     return {
@@ -734,10 +942,15 @@ export async function renderDynamicVisitorPage(
         status: finalStatus,
         entityId: matchedNode.id,
         entityType: matchedNode.type || 'page',
+        visibility: effectiveNodeVisibility,
         title: matchedNode.title,
+        locale: builtinPage.locale || locale,
         dependencies: Array.from(collectedDeps),
-        robots: (isPasswordProtected || isRestrictedNode || isTplPreview) ? 'noindex, nofollow' : seoMetadata.robots,
-        noCache: isPasswordProtected || isRestrictedNode || isTplPreview,
+        robots: (isPasswordProtected || isTplPreview || effectiveNodeVisibility === 'private' || effectiveNodeVisibility === 'api_only')
+            ? 'noindex, nofollow'
+            : seoMetadata.robots,
+        noCache: isPasswordProtected || isSensitiveVisibility || isTplPreview,
+        skipSiteRoutesPersist: isTranslationFallback || isSensitiveVisibility || isTplPreview,
         translationGroupId: transGroupId || undefined
     };
 }

@@ -3,11 +3,11 @@
   "slug": "univers",
   "name": "Walnut Univers (官方全功能旗舰主题)",
   "author": "Walnut Edge CMS Team",
-  "version": "0.9.1",
+  "version": "0.9.3",
   "description": "集多设备响应式、中英双语、自定义 Markdown 容器、动态槽位配额、母版页夹心拼装、@api 数据直连（微内容/数据集/多媒体）及双向链接图谱于一体的官方门面与起步主题。",
-  "preview_image": "/theme/univers/preview.png",
+  "preview_image": "assets/preview.png",
   "custom_css": "/* Univers Theme Custom CSS */\n.univers-custom-glow { box-shadow: 0 0 28px -6px color-mix(in srgb, var(--edge-primary, #342E7A) 32%, transparent); }\n.univers-locale-pill { transition: color 0.15s ease, background-color 0.15s ease; }\n.univers-carousel-track { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; }\n@media (max-width: 768px) { .univers-carousel-track { grid-template-columns: repeat(1, minmax(0, 1fr)); } }",
-  "custom_js": "/* Univers Theme Injected Custom JS */\n(function() {\n  if (typeof window !== 'undefined') {\n    var ctx = window.__EDGE__ || {};\n    document.documentElement.setAttribute('data-edge-theme', 'univers');\n    if (ctx.page && ctx.page.locale) {\n      document.documentElement.setAttribute('data-page-locale', ctx.page.locale);\n    }\n  }\n})();",
+  "custom_js": "/* Univers Theme Injected Custom JS */\n(function() {\n  if (typeof window !== 'undefined') {\n    var ctx = window.__EDGE__ || {};\n    var activeLocale = (ctx.route && (ctx.route.resolved_locale || ctx.route.locale)) || (ctx.site && ctx.site.locale) || '';\n    document.documentElement.setAttribute('data-edge-theme', 'univers');\n    if (activeLocale) {\n      document.documentElement.setAttribute('data-page-locale', activeLocale);\n    }\n  }\n})();",
   "locales": {
     "zh-CN": {
       "edge_status": "Cloudflare 边缘节点直出就绪",
@@ -25,7 +25,8 @@
       "form_email": "邮箱 *",
       "form_message": "留言内容",
       "form_message_placeholder": "写下您的想法、合作咨询或建议...",
-      "form_submit": "发送消息"
+      "form_submit": "发送消息",
+      "translation_fallback_notice": "当前语言暂无译文，正在展示可用原文版本"
     },
     "en-US": {
       "edge_status": "Cloudflare Edge SSR Active",
@@ -43,7 +44,8 @@
       "form_email": "Email *",
       "form_message": "Message",
       "form_message_placeholder": "Share your thoughts, project inquiry, or note...",
-      "form_submit": "Send Message"
+      "form_submit": "Send Message",
+      "translation_fallback_notice": "No translation is available for the requested language yet; showing the original available version."
     }
   },
   "tokens": {
@@ -53,17 +55,16 @@
     "primaryColorDark": "#8B7CF6"
   },
   "md_components": {
-    "callout": "<div class=\"univers-md-callout\"><span class=\"text-lg leading-none select-none\">💡</span><div class=\"flex-1 text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{content}}</div></div>",
-    "tip": "<div class=\"univers-md-tip\"><span class=\"text-lg leading-none select-none\">✨</span><div class=\"flex-1 text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{content}}</div></div>",
-    "warning": "<div class=\"univers-md-warning\"><span class=\"text-lg leading-none select-none\">⚠️</span><div class=\"flex-1 text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{content}}</div></div>",
-    "quote": "<blockquote class=\"univers-md-quote\"><div class=\"text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{content}}</div></blockquote>",
-    "step": "<div class=\"univers-md-step\"><span class=\"text-base font-bold univers-accent-text select-none\">▸</span><div class=\"flex-1 text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{content}}</div></div>"
+    "callout": "<div class=\"univers-md-callout\"><span class=\"text-lg leading-none select-none\">💡</span><div class=\"flex-1 text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{{content}}}</div></div>",
+    "tip": "<div class=\"univers-md-tip\"><span class=\"text-lg leading-none select-none\">✨</span><div class=\"flex-1 text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{{content}}}</div></div>",
+    "warning": "<div class=\"univers-md-warning\"><span class=\"text-lg leading-none select-none\">⚠️</span><div class=\"flex-1 text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{{content}}}</div></div>",
+    "quote": "<blockquote class=\"univers-md-quote\"><div class=\"text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{{content}}}</div></blockquote>",
+    "step": "<div class=\"univers-md-step\"><span class=\"text-base font-bold univers-accent-text select-none\">▸</span><div class=\"flex-1 text-sm text-slate-800 dark:text-slate-200 leading-relaxed\">{{{content}}}</div></div>"
   },
   "components": [
     {
       "slug": "univers-navbar",
       "name": "顶栏导航 (Univers Navbar)",
-      "title": "顶栏导航 (Univers Navbar)",
       "category": "navigation",
       "icon": "menu",
       "slots": [
@@ -75,6 +76,7 @@
         {
           "key": "variant",
           "label": "导航风格",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -88,6 +90,68 @@
             }
           ],
           "default": "default"
+        },
+        {
+          "key": "container_width",
+          "label": "版心宽度",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Wide (宽版心 1152px)",
+              "value": "wide"
+            },
+            {
+              "label": "Medium (中版心 928px)",
+              "value": "medium"
+            },
+            {
+              "label": "Reading (阅读窄栏 768px)",
+              "value": "reading"
+            }
+          ],
+          "default": "wide"
+        },
+        {
+          "key": "section_spacing",
+          "label": "区块垂直留白",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Compact (紧凑)",
+              "value": "compact"
+            },
+            {
+              "label": "Comfortable (舒适默认)",
+              "value": "comfortable"
+            },
+            {
+              "label": "Spacious (宽敞展示)",
+              "value": "spacious"
+            }
+          ],
+          "default": "comfortable"
+        },
+        {
+          "key": "backdrop_style",
+          "label": "页面底色氛围",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Mist (星雾柔光渐变)",
+              "value": "mist"
+            },
+            {
+              "label": "Clean (纯净无渐变底色)",
+              "value": "clean"
+            }
+          ],
+          "default": "mist"
         },
         {
           "key": "title",
@@ -165,6 +229,9 @@
       ],
       "default_props": {
         "variant": "default",
+        "container_width": "wide",
+        "section_spacing": "comfortable",
+        "backdrop_style": "mist",
         "title": "Walnut Starter",
         "logo_url": "/theme/univers/assets/logo.svg",
         "cta_text": "进入后台",
@@ -196,20 +263,44 @@
           }
         ]
       },
-      "template_html": "<univers-navbar data-variant=\"{{#if variant}}{{variant}}{{else}}default{{/if}}\" class=\"block w-full\">\n  <div class=\"max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4\">\n    <a href=\"/\" class=\"flex items-center gap-2.5 font-extrabold text-base tracking-tight text-slate-900 dark:text-white hover:opacity-90 transition\">\n      {{#if logo_url}}<img src=\"{{logo_url}}\" alt=\"{{site.name}}\" class=\"univers-nav-logo w-7 h-7 rounded-md object-contain\" />{{/if}}\n      <span>{{#if title}}{{title}}{{else}}{{#if brand_text}}{{brand_text}}{{else}}{{site.name}}{{/if}}{{/if}}</span>\n    </a>\n    <nav class=\"univers-desktop-nav hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300\">\n      {{#each nav_links}}\n      <a href=\"{{url}}\"{{#if target}} target=\"{{target}}\"{{/if}} class=\"univers-link-accent\">{{text}}</a>\n      {{/each}}\n    </nav>\n    <div class=\"flex items-center gap-2\">\n      {{#if translations}}\n      <div class=\"hidden sm:flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/90 text-xs font-mono\">\n        {{#each translations}}\n        <a href=\"{{url}}\" class=\"univers-locale-pill px-2 py-0.5 rounded-md transition {{#if isCurrent}}univers-pill-active font-bold{{else}}univers-link-accent text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700/70{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>\n        {{/each}}\n      </div>\n      {{/if}}\n      <button type=\"button\" class=\"univers-dark-toggle p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer\" aria-label=\"Toggle Theme\">\n        <svg class=\"w-4 h-4 dark:hidden\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z\"/></svg>\n        <svg class=\"w-4 h-4 hidden dark:inline\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2\"/><path d=\"M12 20v2\"/><path d=\"m4.93 4.93 1.41 1.41\"/><path d=\"m17.66 17.66 1.41 1.41\"/><path d=\"M2 12h2\"/><path d=\"M20 12h2\"/><path d=\"m6.34 17.66-1.41 1.41\"/><path d=\"m19.07 4.93-1.41 1.41\"/></svg>\n      </button>\n      {{#if cta_text}}\n      <a href=\"{{cta_link}}\" class=\"univers-nav-cta univers-btn-primary hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition\">\n        <span>{{cta_text}}</span>\n        <span>&rarr;</span>\n      </a>\n      {{/if}}\n      <button type=\"button\" class=\"univers-drawer-toggle md:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer\" aria-label=\"Open Menu\">☰</button>\n    </div>\n  </div>\n  <div class=\"univers-drawer-backdrop fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs hidden md:hidden\">\n    <div class=\"univers-drawer-content fixed right-0 top-0 bottom-0 w-72 univers-card-surface p-6 shadow-2xl flex flex-col justify-between border-l univers-border-base\">\n      <div class=\"space-y-6\">\n        <div class=\"flex items-center justify-between border-b univers-border-base pb-4\">\n          <span class=\"font-bold text-base\">{{site.name}}</span>\n          <button type=\"button\" class=\"univers-drawer-close p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer\">✕</button>\n        </div>\n        <nav class=\"flex flex-col gap-2 text-sm font-medium text-slate-700 dark:text-slate-200\">\n          {{#each nav_links}}\n          <a href=\"{{url}}\"{{#if target}} target=\"{{target}}\"{{/if}} class=\"py-2 px-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition\">{{text}}</a>\n          {{/each}}\n        </nav>\n      </div>\n      {{#if cta_text}}\n      <a href=\"{{cta_link}}\" class=\"univers-nav-cta univers-btn-primary w-full py-2.5 text-center rounded-lg text-xs font-bold transition\">{{cta_text}}</a>\n      {{/if}}\n    </div>\n  </div>\n</univers-navbar>"
+      "template_html": "<univers-navbar data-variant=\"{{#if variant}}{{variant}}{{else}}default{{/if}}\" data-container=\"{{#if container_width}}{{container_width}}{{else}}wide{{/if}}\" data-spacing=\"{{#if section_spacing}}{{section_spacing}}{{else}}comfortable{{/if}}\" data-backdrop=\"{{#if backdrop_style}}{{backdrop_style}}{{else}}mist{{/if}}\" class=\"block w-full\"><div class=\"univers-container mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4\"><a href=\"{{#if site.home_url}}{{site.home_url}}{{else}}/{{/if}}\" class=\"flex items-center gap-2.5 font-extrabold text-base tracking-tight text-slate-900 dark:text-white hover:opacity-90 transition\">{{#if logo_url}}<img src=\"{{logo_url}}\" alt=\"{{site.name}}\" class=\"univers-nav-logo w-7 h-7 rounded-md object-contain\" />{{/if}}<span>{{#if title}}{{title}}{{else}}{{#if brand_text}}{{brand_text}}{{else}}{{site.name}}{{/if}}{{/if}}</span></a><nav class=\"univers-desktop-nav hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300\">{{#each nav_links}}<a href=\"{{url}}\"{{#if target}} target=\"{{target}}\"{{/if}} class=\"univers-link-accent\">{{text}}</a>{{/each}}</nav><div class=\"flex items-center gap-2\">{{#if translations}}<div class=\"hidden sm:flex items-center gap-1.5 text-xs font-mono\">{{#each translations}}<a href=\"{{url}}\" class=\"univers-locale-pill px-2 py-0.5 rounded-md transition {{#if isCurrent}}univers-pill-active font-bold{{else}}text-slate-500 dark:text-slate-400 univers-link-accent{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>{{/each}}</div>{{/if}}<button type=\"button\" class=\"univers-dark-toggle p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer\" aria-label=\"Toggle Theme\"><svg class=\"w-4 h-4 dark:hidden\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z\"/></svg><svg class=\"w-4 h-4 hidden dark:inline\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2\"/><path d=\"M12 20v2\"/><path d=\"m4.93 4.93 1.41 1.41\"/><path d=\"m17.66 17.66 1.41 1.41\"/><path d=\"M2 12h2\"/><path d=\"M20 12h2\"/><path d=\"m6.34 17.66-1.41 1.41\"/><path d=\"m19.07 4.93-1.41 1.41\"/></svg></button>{{#if cta_text}}<a href=\"{{cta_link}}\" class=\"univers-nav-cta univers-btn-primary hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold transition\"><span>{{cta_text}}</span><span>&rarr;</span></a>{{/if}}<button type=\"button\" class=\"univers-drawer-toggle md:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer\" aria-label=\"Open Menu\">☰</button></div></div><div class=\"univers-drawer-backdrop fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs hidden md:hidden\"><div class=\"univers-drawer-content fixed right-0 top-0 bottom-0 w-72 univers-card-surface p-6 shadow-2xl flex flex-col justify-between border-l univers-border-base\"><div class=\"space-y-6\"><div class=\"flex items-center justify-between border-b univers-border-base pb-4\"><span class=\"font-bold text-base\">{{site.name}}</span><button type=\"button\" class=\"univers-drawer-close p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer\">✕</button></div><nav class=\"flex flex-col gap-2 text-sm font-medium text-slate-700 dark:text-slate-200\">{{#each nav_links}}<a href=\"{{url}}\"{{#if target}} target=\"{{target}}\"{{/if}} class=\"py-2 px-2.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition\">{{text}}</a>{{/each}}</nav>{{#if translations}}<div class=\"pt-4 border-t univers-border-base space-y-2\"><div class=\"text-[11px] font-mono uppercase tracking-wider text-slate-400\">{{#if i18n.switch_lang_label}}{{i18n.switch_lang_label}}{{else}}Languages{{/if}}</div><div class=\"flex flex-wrap items-center gap-1.5 text-xs font-mono\">{{#each translations}}<a href=\"{{url}}\" class=\"univers-locale-pill px-2 py-1 rounded-md transition {{#if isCurrent}}univers-pill-active font-bold{{else}}text-slate-500 dark:text-slate-400 univers-link-accent{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>{{/each}}</div></div>{{/if}}</div>{{#if cta_text}}<a href=\"{{cta_link}}\" class=\"univers-nav-cta univers-btn-primary w-full py-2.5 text-center rounded-lg text-xs font-bold transition\">{{cta_text}}</a>{{/if}}</div></div></univers-navbar>"
     },
     {
       "slug": "univers-notice-bar",
       "name": "通告栏 (Univers Notice Bar)",
-      "title": "通告栏 (Univers Notice Bar)",
       "category": "layout",
       "icon": "campaign",
       "slots": [
-        "main"
+        "main",
+        "subnav",
+        "sidebar_left",
+        "sidebar"
       ],
       "description": "全宽或侧栏公告提示条，适合置顶通知与版本提醒",
-      "summary": "零参数槽位自适应通告组件：subnav 呈细通告条，sidebar 呈提示卡，main 呈圆角内联公告。",
+      "summary": "零参数槽位自适应通告组件：subnav 呈细通告条，sidebar / sidebar_left 呈提示卡，main 呈圆角内联公告。",
       "ui_schema": [
+        {
+          "key": "tone",
+          "label": "视觉基调",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Subtle (柔和默认)",
+              "value": "subtle"
+            },
+            {
+              "label": "Accent (主色强调)",
+              "value": "accent"
+            },
+            {
+              "label": "Warm (琥珀提醒)",
+              "value": "warm"
+            }
+          ],
+          "default": "subtle"
+        },
         {
           "key": "notice_tag",
           "label": "状态徽章 (留空则隐藏)",
@@ -236,17 +327,17 @@
         }
       ],
       "default_props": {
+        "tone": "subtle",
         "notice_tag": "NEW",
         "notice_text": "欢迎来到数字花园与个人作品集 · 最新文章与精选项目持续更新中",
         "action_label": "浏览项目",
         "action_url": "/projects"
       },
-      "template_html": "<univers-notice-bar class=\"block w-full\" data-site-name=\"{{site.name}}\" data-site-domain=\"{{site.domain}}\" data-page-title=\"{{page.title}}\" data-page-locale=\"{{page.locale}}\" data-edge-status=\"{{i18n.edge_status}}\">\n  <div class=\"univers-notice-surface univers-muted-surface\">\n    <div class=\"univers-notice-inner text-xs text-slate-600 dark:text-slate-300\">\n      {{#if notice_tag}}<span class=\"px-2 py-0.5 rounded-md font-mono font-bold univers-badge-accent shrink-0\">{{notice_tag}}</span>{{/if}}\n      <span class=\"univers-notice-text font-medium truncate\">{{notice_text}}</span>\n      {{#if action_label}}<a href=\"{{action_url}}\" class=\"font-bold text-slate-900 dark:text-white univers-link-accent shrink-0\">{{action_label}} &rarr;</a>{{/if}}\n    </div>\n  </div>\n</univers-notice-bar>"
+      "template_html": "<univers-notice-bar class=\"block w-full\" data-tone=\"{{#if tone}}{{tone}}{{else}}subtle{{/if}}\" data-site-name=\"{{site.name}}\" data-site-domain=\"{{site.domain}}\" data-page-title=\"{{page.title}}\" data-page-locale=\"{{page.locale}}\" data-edge-status=\"{{i18n.edge_status}}\"><div class=\"univers-notice-surface univers-muted-surface\"><div class=\"univers-notice-inner text-xs text-slate-600 dark:text-slate-300\">{{#if notice_tag}}<span class=\"px-2 py-0.5 rounded-md font-mono font-semibold univers-badge-accent shrink-0\">{{notice_tag}}</span>{{/if}}<span class=\"univers-notice-text font-medium truncate\">{{notice_text}}</span>{{#if action_label}}<a href=\"{{action_url}}\" class=\"font-bold text-slate-900 dark:text-white univers-link-accent shrink-0\">{{action_label}} &rarr;</a>{{/if}}</div></div></univers-notice-bar>"
     },
     {
       "slug": "univers-hero",
       "name": "首屏主视觉 (Univers Hero)",
-      "title": "首屏主视觉 (Univers Hero)",
       "category": "hero",
       "icon": "web_asset",
       "slots": [
@@ -258,6 +349,7 @@
         {
           "key": "layout",
           "label": "布局模式",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -344,12 +436,11 @@
         "secondary_cta_link": "/admin",
         "cover_image": ""
       },
-      "template_html": "<univers-hero data-layout=\"{{#if layout}}{{layout}}{{else}}auto{{/if}}\" class=\"univers-hero univers-hero-section block py-6 sm:py-10\">\n  {{#if cover_image}}\n  <div class=\"univers-hero-container univers-hero-has-visual\">\n    <div class=\"univers-hero-text space-y-5 min-w-0\">\n      {{#if badge_text}}<div class=\"inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono font-bold univers-badge-accent\"><span>{{badge_text}}</span></div>{{/if}}\n      <h1 class=\"text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.12]\">{{headline}}</h1>\n      {{#if subtitle}}<p class=\"text-base sm:text-lg max-w-2xl text-slate-600 dark:text-slate-300 leading-relaxed\">{{subtitle}}</p>{{/if}}\n      <div class=\"univers-hero-cta flex flex-wrap items-center gap-3 pt-2 empty:hidden\">{{#if primary_cta_text}}<a href=\"{{primary_cta_link}}\" class=\"px-5 py-2.5 rounded-lg text-sm font-bold univers-btn-primary\">{{primary_cta_text}} &rarr;</a>{{/if}}{{#if secondary_cta_text}}<a href=\"{{secondary_cta_link}}\" class=\"px-5 py-2.5 rounded-lg text-sm font-semibold bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 border border-slate-200/70 dark:border-slate-700/70 transition\">{{secondary_cta_text}}</a>{{/if}}</div>\n    </div>\n    <div class=\"univers-hero-visual w-full min-w-0\">\n      <img src=\"{{cover_image}}\" alt=\"{{headline}}\" class=\"w-full h-auto max-h-80 object-contain rounded-xl border univers-border-base bg-slate-50/70 dark:bg-slate-900/70 p-4\" />\n    </div>\n  </div>\n  {{else}}\n  <div class=\"univers-hero-container univers-hero-no-visual\">\n    <div class=\"univers-hero-text space-y-5 min-w-0\">\n      {{#if badge_text}}<div class=\"inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono font-bold univers-badge-accent\"><span>{{badge_text}}</span></div>{{/if}}\n      <h1 class=\"text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.12]\">{{headline}}</h1>\n      {{#if subtitle}}<p class=\"text-base sm:text-lg max-w-2xl text-slate-600 dark:text-slate-300 leading-relaxed\">{{subtitle}}</p>{{/if}}\n      <div class=\"univers-hero-cta flex flex-wrap items-center gap-3 pt-2 empty:hidden\">{{#if primary_cta_text}}<a href=\"{{primary_cta_link}}\" class=\"px-5 py-2.5 rounded-lg text-sm font-bold univers-btn-primary\">{{primary_cta_text}} &rarr;</a>{{/if}}{{#if secondary_cta_text}}<a href=\"{{secondary_cta_link}}\" class=\"px-5 py-2.5 rounded-lg text-sm font-semibold bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 border border-slate-200/70 dark:border-slate-700/70 transition\">{{secondary_cta_text}}</a>{{/if}}</div>\n    </div>\n  </div>\n  {{/if}}\n</univers-hero>"
+      "template_html": "<univers-hero data-layout=\"{{#if layout}}{{layout}}{{else}}auto{{/if}}\" class=\"univers-hero univers-hero-section block py-6 sm:py-10\"><div class=\"univers-hero-container {{#if cover_image}}univers-hero-has-visual{{else}}univers-hero-no-visual{{/if}}\"><div class=\"univers-hero-text space-y-5 min-w-0\">{{#if badge_text}}<div class=\"inline-flex items-center gap-2 px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold univers-badge-accent\"><span>{{badge_text}}</span></div>{{/if}}<h1 class=\"text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.12]\">{{headline}}</h1>{{#if subtitle}}<p class=\"text-base sm:text-lg max-w-2xl text-slate-600 dark:text-slate-300 leading-relaxed\">{{subtitle}}</p>{{/if}}<div class=\"univers-hero-cta flex flex-wrap items-center gap-3 pt-2 empty:hidden\">{{#if primary_cta_text}}<a href=\"{{primary_cta_link}}\" class=\"px-5 py-2.5 rounded-lg text-sm font-bold univers-btn-primary\">{{primary_cta_text}} &rarr;</a>{{/if}}{{#if secondary_cta_text}}<a href=\"{{secondary_cta_link}}\" class=\"px-5 py-2.5 rounded-lg text-sm font-semibold bg-slate-100 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 border border-slate-200/70 dark:border-slate-700/70 transition\">{{secondary_cta_text}}</a>{{/if}}</div></div>{{#if cover_image}}<div class=\"univers-hero-visual w-full min-w-0\"><img src=\"{{cover_image}}\" alt=\"{{headline}}\" class=\"w-full h-auto max-h-80 object-contain rounded-xl border univers-border-base bg-slate-50/70 dark:bg-slate-900/70 p-4\" /></div>{{/if}}</div></univers-hero>"
     },
     {
       "slug": "univers-grid",
       "name": "特性与卖点矩阵 (Univers Grid)",
-      "title": "特性与卖点矩阵 (Univers Grid)",
       "category": "layout",
       "icon": "grid_view",
       "slots": [
@@ -373,6 +464,7 @@
         {
           "key": "columns",
           "label": "桌面列数",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -394,6 +486,7 @@
         {
           "key": "variant",
           "label": "展示风格",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -476,20 +569,14 @@
           {
             "icon": "⚡",
             "title": "边缘极速直出",
-            "description": "基于 Workers 与多级缓存，公开页面首字节响应控制在毫秒级。",
+            "description": "公开页面毫秒级直出。",
             "badge": "Edge SSR"
           },
           {
             "icon": "🧩",
             "title": "槽位与契约解耦",
-            "description": "主题只定义骨架与视觉契约，业务数据在页面层自由绑定装配。",
+            "description": "主题仅声明骨架与样式。",
             "badge": "Slot System"
-          },
-          {
-            "icon": "🗂️",
-            "title": "多形态内容模型",
-            "description": "原生融合长文、无标题微内容与 JSON1 结构化数据集。",
-            "badge": "Hybrid CMS"
           }
         ]
       },
@@ -516,12 +603,11 @@
           "label": "顶部配图"
         }
       ],
-      "template_html": "<univers-grid data-columns=\"{{#if columns}}{{columns}}{{else}}3{{/if}}\" data-variant=\"{{#if variant}}{{variant}}{{else}}card{{/if}}\" class=\"block space-y-8\">\n  <div class=\"text-center max-w-2xl mx-auto space-y-2.5 empty:hidden\">\n    {{#if section_title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{section_title}}</h2>{{else}}{{#if grid_title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{grid_title}}</h2>{{/if}}{{/if}}\n    {{#if section_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{section_subtitle}}</p>{{else}}{{#if grid_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{grid_subtitle}}</p>{{/if}}{{/if}}\n  </div>\n  <div class=\"univers-grid-items\">\n    {{#each items}}\n    <div class=\"univers-grid-card group p-6 rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover flex flex-col justify-between space-y-4\">\n      <div class=\"space-y-3\">\n        {{#if image}}<div class=\"h-36 rounded-lg overflow-hidden bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800 flex items-center justify-center p-3\"><img src=\"{{image}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{else}}{{#if image_url}}<div class=\"h-36 rounded-lg overflow-hidden bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800 flex items-center justify-center p-3\"><img src=\"{{image_url}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{/if}}{{/if}}\n        <div class=\"flex items-center justify-between gap-2 empty:hidden\">\n          {{#if icon}}<span class=\"text-2xl leading-none\">{{icon}}</span>{{/if}}\n          {{#if badge}}<span class=\"px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold univers-badge-accent\">{{badge}}</span>{{/if}}\n        </div>\n        {{#if title}}<h3 class=\"text-base font-bold text-slate-900 dark:text-white univers-group-accent transition-colors\">{{title}}</h3>{{/if}}\n        {{#if description}}<p class=\"text-sm text-slate-600 dark:text-slate-400 leading-relaxed\">{{description}}</p>{{else}}{{#if summary}}<p class=\"text-sm text-slate-600 dark:text-slate-400 leading-relaxed\">{{summary}}</p>{{/if}}{{/if}}\n      </div>\n      {{#if link}}\n      <div class=\"pt-3 border-t border-slate-100 dark:border-slate-800/80\">\n        <a href=\"{{link}}\" class=\"text-xs font-bold univers-accent-text hover:underline\">{{#if cta_text}}{{cta_text}}{{else}}{{#if i18n.read_more}}{{i18n.read_more}}{{else}}Learn more{{/if}}{{/if}} &rarr;</a>\n      </div>\n      {{else}}{{#if cta_url}}\n      <div class=\"pt-3 border-t border-slate-100 dark:border-slate-800/80\">\n        <a href=\"{{cta_url}}\" class=\"text-xs font-bold univers-accent-text hover:underline\">{{#if cta_text}}{{cta_text}}{{else}}{{#if i18n.read_more}}{{i18n.read_more}}{{else}}Learn more{{/if}}{{/if}} &rarr;</a>\n      </div>\n      {{/if}}{{/if}}\n    </div>\n    {{/each}}\n  </div>\n</univers-grid>"
+      "template_html": "<univers-grid data-columns=\"{{#if columns}}{{columns}}{{else}}3{{/if}}\" data-variant=\"{{#if variant}}{{variant}}{{else}}card{{/if}}\" class=\"block space-y-8\"><div class=\"text-center max-w-2xl mx-auto space-y-2.5 empty:hidden\">{{#if section_title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{section_title}}</h2>{{else}}{{#if grid_title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{grid_title}}</h2>{{/if}}{{/if}}{{#if section_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{section_subtitle}}</p>{{else}}{{#if grid_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{grid_subtitle}}</p>{{/if}}{{/if}}</div><div class=\"univers-grid-items\">{{#each items}}<div class=\"univers-grid-card group p-6 rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover flex flex-col justify-between space-y-4\"><div class=\"space-y-3\">{{#if image}}<div class=\"univers-grid-media\"><img src=\"{{image}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{else}}{{#if image_url}}<div class=\"univers-grid-media\"><img src=\"{{image_url}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{/if}}{{/if}}<div class=\"flex items-center justify-between gap-2 empty:hidden\">{{#if icon}}<span class=\"text-2xl leading-none\">{{icon}}</span>{{/if}}{{#if badge}}<span class=\"px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold univers-badge-accent\">{{badge}}</span>{{/if}}</div>{{#if title}}<h3 class=\"text-base font-bold text-slate-900 dark:text-white univers-group-accent transition-colors\">{{title}}</h3>{{/if}}{{#if description}}<p class=\"text-sm text-slate-600 dark:text-slate-400 leading-relaxed\">{{description}}</p>{{else}}{{#if summary}}<p class=\"text-sm text-slate-600 dark:text-slate-400 leading-relaxed\">{{summary}}</p>{{/if}}{{/if}}</div>{{#if link}}<div class=\"pt-3 border-t univers-border-base\"><a href=\"{{link}}\" class=\"univers-dataset-link\">{{#if cta_text}}{{cta_text}}{{else}}{{#if i18n.read_more}}{{i18n.read_more}}{{else}}Learn more{{/if}}{{/if}} &rarr;</a></div>{{else}}{{#if cta_url}}<div class=\"pt-3 border-t univers-border-base\"><a href=\"{{cta_url}}\" class=\"univers-dataset-link\">{{#if cta_text}}{{cta_text}}{{else}}{{#if i18n.read_more}}{{i18n.read_more}}{{else}}Learn more{{/if}}{{/if}} &rarr;</a></div>{{/if}}{{/if}}</div>{{/each}}</div></univers-grid>"
     },
     {
       "slug": "univers-cards",
       "name": "对比与轮播卡片 (Univers Cards)",
-      "title": "对比与轮播卡片 (Univers Cards)",
       "category": "layout",
       "icon": "view_carousel",
       "slots": [
@@ -614,31 +700,23 @@
       ],
       "default_props": {
         "heading": "精选方案与场景",
-        "subtitle": "按需组合不同能力卡片，超过 3 张自动启用分页轮播",
+        "subtitle": "超过 3 张卡片自动启用分页轮播",
         "items": [
           {
             "badge": "Starter",
             "title": "个人博客与知识库",
-            "description": "结合长文阅读器、TOC 大纲、Wiki 双链与无标题微内容流，专注内容沉淀。",
-            "meta": "Article + Micro + Timeline",
+            "description": "长文阅读、TOC 大纲与微内容流。",
+            "meta": "Article + Micro",
             "link": "/archive",
             "featured": false
           },
           {
             "badge": "Featured",
-            "title": "轻量产品与服务官网",
-            "description": "组合 Hero、特性矩阵、图文穿插、FAQ 与通用联系表单，快速构建转化落地页。",
-            "meta": "Hero + Grid + FAQ + Form",
+            "title": "轻量产品官网",
+            "description": "组合 Hero、特性矩阵与联系表单。",
+            "meta": "Hero + Grid + Form",
             "link": "/hello-walnut",
             "featured": true
-          },
-          {
-            "badge": "Directory",
-            "title": "结构化作品与资源展柜",
-            "description": "通过自定义 Schema 与 @api:dataset:collection=<slug>&limit=6 协议维护作品集、工具目录或书影音清单。",
-            "meta": "Dataset Schema + Filter",
-            "link": "/projects",
-            "featured": false
           }
         ]
       },
@@ -665,20 +743,20 @@
           "label": "跳转链接"
         }
       ],
-      "template_html": "<univers-cards-slider class=\"univers-cards block space-y-6\">\n  <div class=\"flex flex-col sm:flex-row sm:items-end justify-between gap-4 empty:hidden\">\n    <div class=\"space-y-1.5 empty:hidden\">\n      {{#if section_title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{section_title}}</h2>{{else}}{{#if heading}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{heading}}</h2>{{/if}}{{/if}}\n      {{#if subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{subtitle}}</p>{{else}}{{#if section_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{section_subtitle}}</p>{{/if}}{{/if}}\n    </div>\n    <div class=\"univers-carousel-controls flex items-center gap-2 shrink-0\">\n      <button type=\"button\" class=\"univers-carousel-prev px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer\" aria-label=\"Previous Slide\">&larr;</button>\n      <button type=\"button\" class=\"univers-carousel-next px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer\" aria-label=\"Next Slide\">&rarr;</button>\n    </div>\n  </div>\n  <div class=\"overflow-hidden pt-4 pb-2\">\n    <div class=\"univers-carousel-track items-stretch\">\n      {{#each items}}\n      <div class=\"univers-carousel-slide p-6 rounded-xl transition-all flex flex-col justify-between space-y-5 relative {{#if featured}}univers-card-featured{{else}}univers-card-surface border univers-border-base univers-border-accent-hover{{/if}}\">\n        {{#if featured}}\n        <div class=\"absolute -top-3 left-5 px-3 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider univers-pill-active\">{{#if badge}}{{badge}}{{else}}Featured{{/if}}</div>\n        {{/if}}\n        <div class=\"space-y-3\">\n          <div class=\"flex items-center justify-between gap-2 empty:hidden\">\n            {{#if tier_code}}<span class=\"px-2 py-0.5 rounded-md text-[11px] font-mono font-bold univers-badge-accent\">{{tier_code}}</span>{{else}}{{#if badge}}<span class=\"px-2 py-0.5 rounded-md text-[11px] font-mono font-bold univers-badge-accent\">{{badge}}</span>{{/if}}{{/if}}\n            {{#if price_tag}}<span class=\"text-sm font-mono font-bold univers-accent-text\">{{price_tag}}</span>{{/if}}\n          </div>\n          {{#if title}}<h3 class=\"text-lg font-bold text-slate-900 dark:text-white\">{{title}}</h3>{{/if}}\n          {{#if description}}<p class=\"text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">{{description}}</p>{{else}}{{#if summary}}<p class=\"text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">{{summary}}</p>{{/if}}{{/if}}\n        </div>\n        <div class=\"pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 empty:hidden\">\n          {{#if meta}}<span>{{meta}}</span>{{else}}{{#if meta_note}}<span>{{meta_note}}</span>{{else}}{{#if quota_info}}<span>{{quota_info}}</span>{{/if}}{{/if}}{{/if}}\n          {{#if link}}<a href=\"{{link}}\" class=\"font-bold univers-accent-text hover:underline shrink-0\">&rarr;</a>{{else}}{{#if cta_url}}<a href=\"{{cta_url}}\" class=\"font-bold univers-accent-text hover:underline shrink-0\">&rarr;</a>{{/if}}{{/if}}\n        </div>\n      </div>\n      {{/each}}\n    </div>\n  </div>\n</univers-cards-slider>"
+      "template_html": "<univers-cards-slider class=\"univers-cards block space-y-6\"><div class=\"flex flex-col sm:flex-row sm:items-end justify-between gap-4 empty:hidden\"><div class=\"space-y-1.5 empty:hidden\">{{#if section_title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{section_title}}</h2>{{else}}{{#if heading}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{heading}}</h2>{{/if}}{{/if}}{{#if subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{subtitle}}</p>{{else}}{{#if section_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{section_subtitle}}</p>{{/if}}{{/if}}</div><div class=\"univers-carousel-controls flex items-center gap-2 shrink-0\"><button type=\"button\" class=\"univers-carousel-prev px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer\" aria-label=\"Previous Slide\">&larr;</button><button type=\"button\" class=\"univers-carousel-next px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer\" aria-label=\"Next Slide\">&rarr;</button></div></div><div class=\"overflow-hidden pt-4 pb-2\"><div class=\"univers-carousel-track items-stretch\">{{#each items}}<div class=\"univers-carousel-slide p-6 rounded-xl transition-all flex flex-col justify-between space-y-5 relative {{#if featured}}univers-card-featured{{else}}univers-card-surface border univers-border-base univers-border-accent-hover{{/if}}\">{{#if featured}}<div class=\"absolute -top-3 left-5 px-3 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider univers-pill-active\">{{#if badge}}{{badge}}{{else}}Featured{{/if}}</div>{{/if}}<div class=\"space-y-3\"><div class=\"flex items-center justify-between gap-2 empty:hidden\">{{#if tier_code}}<span class=\"px-2 py-0.5 rounded-md text-[11px] font-mono font-bold univers-badge-accent\">{{tier_code}}</span>{{else}}{{#if badge}}<span class=\"px-2 py-0.5 rounded-md text-[11px] font-mono font-bold univers-badge-accent\">{{badge}}</span>{{/if}}{{/if}}{{#if price_tag}}<span class=\"text-sm font-mono font-bold univers-accent-text\">{{price_tag}}</span>{{/if}}</div>{{#if title}}<h3 class=\"text-lg font-bold text-slate-900 dark:text-white\">{{title}}</h3>{{/if}}{{#if description}}<p class=\"text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">{{description}}</p>{{else}}{{#if summary}}<p class=\"text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">{{summary}}</p>{{/if}}{{/if}}</div><div class=\"pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 empty:hidden\">{{#if meta}}<span>{{meta}}</span>{{else}}{{#if meta_note}}<span>{{meta_note}}</span>{{else}}{{#if quota_info}}<span>{{quota_info}}</span>{{/if}}{{/if}}{{/if}}{{#if link}}<a href=\"{{link}}\" class=\"font-bold univers-accent-text hover:underline shrink-0\">&rarr;</a>{{else}}{{#if cta_url}}<a href=\"{{cta_url}}\" class=\"font-bold univers-accent-text hover:underline shrink-0\">&rarr;</a>{{/if}}{{/if}}</div></div>{{/each}}</div></div></univers-cards-slider>"
     },
     {
       "slug": "univers-content-feed",
       "name": "微内容与动态流 (Univers Content Feed)",
-      "title": "微内容与动态流 (Univers Content Feed)",
       "category": "content",
       "icon": "dynamic_feed",
       "slots": [
         "main",
+        "sidebar_left",
         "sidebar"
       ],
-      "description": "微内容与动态流列表，适合 main 或 sidebar 轻量化展示",
-      "summary": "支持 main / sidebar 双槽位自适应与 clean / card 风格，原生适配无标题微内容与 progress 徽章。",
+      "description": "微内容与动态流列表，适合 main、sidebar_left 或 sidebar 轻量化展示",
+      "summary": "支持 main / sidebar_left / sidebar 三槽位自适应与 clean / card 风格，优先渲染预编译微内容 HTML 与进度标签。",
       "ui_schema": [
         {
           "key": "feed_title",
@@ -695,6 +773,7 @@
         {
           "key": "variant",
           "label": "展示风格",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -763,19 +842,20 @@
           }
         ]
       },
-      "template_html": "<univers-stream-block class=\"univers-content-feed block space-y-5\" data-variant=\"{{#if variant}}{{variant}}{{else}}clean{{/if}}\">\n  <div class=\"flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b univers-border-base pb-3.5 empty:hidden\">\n    <div class=\"space-y-1 empty:hidden\">\n      {{#if feed_title}}<h2 class=\"text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white\">{{feed_title}}</h2>{{/if}}\n      {{#if feed_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{feed_subtitle}}</p>{{/if}}\n    </div>\n    <div class=\"univers-feed-filter-bar inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold empty:hidden\"></div>\n  </div>\n  <div class=\"univers-stream-container grid grid-cols-1 md:grid-cols-3 gap-5\">\n    {{#each items}}\n    <article class=\"univers-feed-card p-5 rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover flex flex-col justify-between space-y-3\" data-category=\"{{#if category}}{{category}}{{else}}{{#if folder}}{{folder}}{{else}}{{progress}}{{/if}}{{/if}}\" data-progress=\"{{progress}}\" data-folder=\"{{folder}}\" data-type=\"{{type}}\">\n      <div class=\"space-y-2.5\">\n        <div class=\"flex items-center justify-between gap-2 flex-wrap empty:hidden\">\n          <div class=\"flex items-center gap-1.5 flex-wrap empty:hidden\">\n            {{#if folder}}<span class=\"univers-folder-chip px-2 py-0.5 rounded-md text-[11px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300\">{{folder}}</span>{{/if}}\n            {{#if progress}}<span class=\"univers-progress-badge px-2 py-0.5 rounded-md text-[11px] font-mono font-bold univers-badge-accent\">{{progress}}</span>{{/if}}\n          </div>\n          {{#if date}}<time class=\"text-[11px] font-mono text-slate-400\">{{date}}</time>{{else}}{{#if published_date}}<time class=\"text-[11px] font-mono text-slate-400\">{{published_date}}</time>{{/if}}{{/if}}\n        </div>\n        {{#if title}}<h3 class=\"text-base font-bold text-slate-900 dark:text-white leading-snug\">{{#if url}}<a href=\"{{url}}\" class=\"univers-link-accent\">{{title}}</a>{{else}}{{title}}{{/if}}</h3>{{/if}}\n        {{#if summary}}<p class=\"text-sm text-slate-700 dark:text-slate-300 leading-relaxed\">{{summary}}</p>{{else}}{{#if content_raw}}<p class=\"text-sm text-slate-700 dark:text-slate-300 leading-relaxed\">{{content_raw}}</p>{{/if}}{{/if}}\n      </div>\n      {{#if url}}<div class=\"pt-1 flex justify-end\"><a href=\"{{url}}\" class=\"text-xs font-bold univers-accent-text hover:underline\">&rarr;</a></div>{{/if}}\n    </article>\n    {{/each}}\n  </div>\n</univers-stream-block>"
+      "template_html": "<univers-stream-block class=\"univers-content-feed block space-y-5\" data-variant=\"{{#if variant}}{{variant}}{{else}}clean{{/if}}\"><div class=\"flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b univers-border-base pb-3.5 empty:hidden\"><div class=\"space-y-1 empty:hidden\">{{#if feed_title}}<h2 class=\"text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white\">{{feed_title}}</h2>{{else}}{{#if stream_title}}<h2 class=\"text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white\">{{stream_title}}</h2>{{/if}}{{/if}}{{#if feed_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{feed_subtitle}}</p>{{else}}{{#if stream_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{stream_subtitle}}</p>{{/if}}{{/if}}</div><div class=\"univers-feed-filter-bar inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold empty:hidden\"></div></div><div class=\"univers-stream-container grid grid-cols-1 md:grid-cols-3 gap-5\">{{#each items}}<article class=\"univers-feed-card p-5 rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover flex flex-col justify-between space-y-3\" data-category=\"{{#if category}}{{category}}{{else}}{{#if folder}}{{folder}}{{else}}{{progress}}{{/if}}{{/if}}\" data-progress=\"{{progress}}\" data-folder=\"{{folder}}\" data-type=\"{{type}}\"><div class=\"space-y-2.5\"><div class=\"flex items-center justify-between gap-2 flex-wrap empty:hidden\"><div class=\"flex items-center gap-1.5 flex-wrap empty:hidden\">{{#if folder}}<span class=\"univers-folder-chip px-2 py-0.5 rounded-md text-[11px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300\">{{folder}}</span>{{/if}}{{#if progress}}<span class=\"univers-progress-badge px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold univers-badge-accent\">{{progress}}</span>{{/if}}</div>{{#if date}}<time class=\"univers-date text-[11px] font-mono text-slate-400\">{{date}}</time>{{else}}{{#if published_date}}<time class=\"univers-date text-[11px] font-mono text-slate-400\">{{published_date}}</time>{{/if}}{{/if}}</div>{{#if title}}<h3 class=\"text-base font-bold text-slate-900 dark:text-white leading-snug\">{{#if url}}<a href=\"{{url}}\" class=\"univers-link-accent\">{{title}}</a>{{else}}{{title}}{{/if}}</h3>{{/if}}{{#if content_html}}<div class=\"univers-micro-prose text-sm text-slate-700 dark:text-slate-300 leading-relaxed\">{{{content_html}}}</div>{{else}}{{#if summary}}<p class=\"text-sm text-slate-700 dark:text-slate-300 leading-relaxed\">{{summary}}</p>{{else}}{{#if content_raw}}<p class=\"text-sm text-slate-700 dark:text-slate-300 leading-relaxed\">{{content_raw}}</p>{{/if}}{{/if}}{{/if}}</div>{{#if url}}<div class=\"pt-1 flex justify-end\"><a href=\"{{url}}\" class=\"text-xs font-bold univers-accent-text hover:underline\">&rarr;</a></div>{{/if}}</article>{{/each}}</div></univers-stream-block>"
     },
     {
       "slug": "univers-dataset-viewer",
       "name": "结构化数据展厅 (Univers Dataset Viewer)",
-      "title": "结构化数据展厅 (Univers Dataset Viewer)",
       "category": "data",
       "icon": "dataset",
       "slots": [
-        "main"
+        "main",
+        "sidebar_left",
+        "sidebar"
       ],
-      "description": "数据集绑定展厅，适合项目与书签的多布局结构化列表",
-      "summary": "绑定 @api:dataset: 展示结构化条目，支持 grid / list / compact 三种展柜布局。",
+      "description": "数据集绑定展厅，适合项目与书签在主区或侧栏的多形态清单展示",
+      "summary": "绑定 @api:dataset: 展示结构化条目，支持 grid / list / compact 布局与 card / plain 表面及侧栏紧凑形态。",
       "ui_schema": [
         {
           "key": "title",
@@ -792,6 +872,7 @@
         {
           "key": "layout",
           "label": "展柜布局",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -809,6 +890,24 @@
             }
           ],
           "default": "grid"
+        },
+        {
+          "key": "surface",
+          "label": "容器表面",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Card (卡片外框)",
+              "value": "card"
+            },
+            {
+              "label": "Plain (细线无框纯清单)",
+              "value": "plain"
+            }
+          ],
+          "default": "card"
         },
         {
           "key": "cta_label",
@@ -865,6 +964,7 @@
         "title": "精选项目与作品集",
         "subtitle": "开源实验、设计工具与持续维护的数字产品",
         "layout": "grid",
+        "surface": "card",
         "cta_label": "查看详情",
         "items": [
           {
@@ -908,16 +1008,16 @@
           "label": "封面配图"
         }
       ],
-      "template_html": "<univers-dataset-viewer data-layout=\"{{#if layout}}{{layout}}{{else}}grid{{/if}}\" class=\"block space-y-6\">\n  <div class=\"space-y-1.5 border-b univers-border-base pb-3.5 empty:hidden\">\n    {{#if title}}<h2 class=\"text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white\">{{title}}</h2>{{/if}}\n    {{#if subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{subtitle}}</p>{{/if}}\n  </div>\n  <div class=\"univers-dataset-grid\">\n    {{#each items}}\n    <div class=\"univers-dataset-card group p-5 rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover flex flex-col justify-between gap-4 text-slate-900 dark:text-slate-100\">\n      <div class=\"space-y-2.5 min-w-0\">\n        {{#if image}}<div class=\"h-32 rounded-lg overflow-hidden bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800 flex items-center justify-center p-2\"><img src=\"{{image}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{else}}{{#if cover_image}}<div class=\"h-32 rounded-lg overflow-hidden bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800 flex items-center justify-center p-2\"><img src=\"{{cover_image}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{/if}}{{/if}}\n        <div class=\"flex items-center justify-between gap-2 empty:hidden\">\n          <div class=\"flex items-center gap-1.5 min-w-0\">\n            {{#if icon}}<span class=\"text-base leading-none\">{{icon}}</span>{{/if}}\n            {{#if badge}}<span class=\"px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold univers-badge-accent truncate\">{{badge}}</span>{{else}}{{#if category}}<span class=\"px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold univers-badge-accent truncate\">{{category}}</span>{{/if}}{{/if}}\n          </div>\n          {{#if meta}}<span class=\"text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0\">{{meta}}</span>{{else}}{{#if metrics}}<span class=\"text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0\">{{metrics}}</span>{{/if}}{{/if}}\n        </div>\n        {{#if title}}<h3 class=\"text-base font-bold text-slate-900 dark:text-white univers-group-accent transition-colors leading-snug\">{{title}}</h3>{{/if}}\n        {{#if description}}<p class=\"univers-dataset-summary text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3\">{{description}}</p>{{else}}{{#if summary}}<p class=\"univers-dataset-summary text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3\">{{summary}}</p>{{/if}}{{/if}}\n      </div>\n      <div class=\"univers-dataset-footer pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-3 empty:hidden\">\n        {{#if tags}}<div class=\"text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate\">{{tags}}</div>{{else}}{{#if tech_stack}}<div class=\"text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate\">{{tech_stack}}</div>{{/if}}{{/if}}\n        {{#if link}}\n        <a href=\"{{link}}\" class=\"inline-flex items-center gap-1 text-xs font-bold univers-accent-text hover:underline shrink-0\">\n          <span>{{#if cta_label}}{{cta_label}}{{else}}{{#if i18n.view_details}}{{i18n.view_details}}{{else}}View details{{/if}}{{/if}}</span>\n          <span>&rarr;</span>\n        </a>\n        {{else}}{{#if site_url}}\n        <a href=\"{{site_url}}\" class=\"inline-flex items-center gap-1 text-xs font-bold univers-accent-text hover:underline shrink-0\">\n          <span>{{#if cta_label}}{{cta_label}}{{else}}{{#if i18n.view_details}}{{i18n.view_details}}{{else}}View details{{/if}}{{/if}}</span>\n          <span>&rarr;</span>\n        </a>\n        {{else}}{{#if url}}\n        <a href=\"{{url}}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"inline-flex items-center gap-1 text-xs font-bold univers-accent-text hover:underline shrink-0\">\n          <span>{{#if cta_label}}{{cta_label}}{{else}}{{#if i18n.view_details}}{{i18n.view_details}}{{else}}View details{{/if}}{{/if}}</span>\n          <span>&rarr;</span>\n        </a>\n        {{/if}}{{/if}}{{/if}}\n      </div>\n    </div>\n    {{/each}}\n  </div>\n</univers-dataset-viewer>"
+      "template_html": "<univers-dataset-viewer data-layout=\"{{#if layout}}{{layout}}{{else}}grid{{/if}}\" data-surface=\"{{#if surface}}{{surface}}{{else}}card{{/if}}\" class=\"univers-dataset-viewer block space-y-6\"><div class=\"space-y-1.5 border-b univers-border-base pb-3.5 empty:hidden\">{{#if title}}<h2 class=\"text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white\">{{title}}</h2>{{/if}}{{#if subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{subtitle}}</p>{{/if}}</div><div class=\"univers-dataset-grid\">{{#each items}}<div class=\"univers-dataset-card group\"><div class=\"univers-dataset-main space-y-2 min-w-0\">{{#if image}}<div class=\"univers-dataset-media\"><img src=\"{{image}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{else}}{{#if cover_image}}<div class=\"univers-dataset-media\"><img src=\"{{cover_image}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{/if}}{{/if}}<div class=\"univers-dataset-headline flex flex-wrap items-center gap-2 min-w-0\">{{#if icon}}<span class=\"text-base leading-none shrink-0\">{{icon}}</span>{{/if}}{{#if title}}<h3 class=\"univers-dataset-title text-base font-bold text-slate-900 dark:text-white univers-group-accent transition-colors leading-snug\">{{title}}</h3>{{/if}}{{#if badge}}<span class=\"univers-dataset-badge\">{{badge}}</span>{{else}}{{#if category}}<span class=\"univers-dataset-badge\">{{category}}</span>{{/if}}{{/if}}{{#if meta}}<span class=\"univers-dataset-meta\">{{meta}}</span>{{else}}{{#if metrics}}<span class=\"univers-dataset-meta\">{{metrics}}</span>{{/if}}{{/if}}</div>{{#if description}}<p class=\"univers-dataset-summary text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3\">{{description}}</p>{{else}}{{#if summary}}<p class=\"univers-dataset-summary text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-3\">{{summary}}</p>{{/if}}{{/if}}</div><div class=\"univers-dataset-footer empty:hidden\">{{#if tags}}<div class=\"univers-dataset-tags text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate\">{{tags}}</div>{{else}}{{#if tech_stack}}<div class=\"univers-dataset-tags text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate\">{{tech_stack}}</div>{{/if}}{{/if}}{{#if link}}<a href=\"{{link}}\" class=\"univers-dataset-link\"><span>{{#if cta_label}}{{cta_label}}{{else}}{{#if i18n.view_details}}{{i18n.view_details}}{{else}}View details{{/if}}{{/if}}</span><span>&rarr;</span></a>{{else}}{{#if site_url}}<a href=\"{{site_url}}\" class=\"univers-dataset-link\"><span>{{#if cta_label}}{{cta_label}}{{else}}{{#if i18n.view_details}}{{i18n.view_details}}{{else}}View details{{/if}}{{/if}}</span><span>&rarr;</span></a>{{/if}}{{/if}}</div></div>{{/each}}</div></univers-dataset-viewer>"
     },
     {
       "slug": "univers-media-gallery",
       "name": "视觉媒体画廊 (Univers Media Gallery)",
-      "title": "视觉媒体画廊 (Univers Media Gallery)",
       "category": "media",
       "icon": "photo_library",
       "slots": [
         "main",
+        "sidebar_left",
         "sidebar"
       ],
       "description": "视觉媒体与图片画廊，支持网格展示，侧栏自动收为单列",
@@ -938,6 +1038,7 @@
         {
           "key": "layout",
           "label": "画廊布局",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -1011,26 +1112,42 @@
           }
         ]
       },
-      "template_html": "<univers-media-gallery data-layout=\"{{#if layout}}{{layout}}{{else}}grid{{/if}}\" class=\"block w-full space-y-6\">\n  <div class=\"space-y-1.5 empty:hidden\">\n    {{#if gallery_title}}<h3 class=\"text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white\">{{gallery_title}}</h3>{{/if}}\n    {{#if gallery_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{gallery_subtitle}}</p>{{/if}}\n  </div>\n  <div class=\"univers-gallery-grid\">\n    {{#each items}}\n    <figure class=\"group p-3.5 rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover flex flex-col space-y-3\">\n      <div class=\"univers-gallery-frame h-44 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/80 flex items-center justify-center p-4 relative overflow-hidden\">\n        <img src=\"{{url}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain transition-transform duration-300 group-hover:scale-105\" />\n        {{#if mime_type}}<span class=\"absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold univers-badge-accent backdrop-blur-xs\">{{mime_type}}</span>{{/if}}\n      </div>\n      <figcaption class=\"flex items-center justify-between gap-2 px-1\">\n        <div class=\"text-xs font-bold text-slate-800 dark:text-slate-100 truncate univers-group-accent transition\" title=\"{{title}}\">{{title}}</div>\n        {{#if folder}}<span class=\"px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0\">{{folder}}</span>{{/if}}\n      </figcaption>\n    </figure>\n    {{/each}}\n  </div>\n</univers-media-gallery>"
+      "template_html": "<univers-media-gallery data-layout=\"{{#if layout}}{{layout}}{{else}}grid{{/if}}\" class=\"block w-full space-y-6\"><div class=\"space-y-1.5 empty:hidden\">{{#if gallery_title}}<h3 class=\"text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white\">{{gallery_title}}</h3>{{/if}}{{#if gallery_subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{gallery_subtitle}}</p>{{/if}}</div><div class=\"univers-gallery-grid\">{{#each items}}<figure class=\"group p-3.5 rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover flex flex-col space-y-3\"><div class=\"univers-gallery-frame h-44 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/60 dark:border-slate-800/80 flex items-center justify-center p-4 relative overflow-hidden\"><img src=\"{{url}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain transition-transform duration-300 group-hover:scale-105\" />{{#if mime_type}}<span class=\"absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold univers-badge-accent backdrop-blur-xs\">{{mime_type}}</span>{{/if}}</div><figcaption class=\"flex items-center justify-between gap-2 px-1\"><div class=\"text-xs font-bold text-slate-800 dark:text-slate-100 truncate univers-group-accent transition\" title=\"{{title}}\">{{title}}</div>{{#if folder}}<span class=\"px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0\">{{folder}}</span>{{/if}}</figcaption></figure>{{/each}}</div></univers-media-gallery>"
     },
     {
       "slug": "univers-article-view",
       "name": "文章正文阅读器 (Univers Article View)",
-      "title": "文章正文阅读器 (Univers Article View)",
       "category": "content",
       "icon": "article",
       "slots": [
         "main"
       ],
       "description": "文章详情页主阅读器，承接长文正文与阅读进度元信息",
-      "summary": "文章详情页主阅读容器，自动承接 {{content_html}}、阅读进度条、元信息控制与多语言互译切换。",
+      "summary": "文章详情页主阅读容器，自动承接 {{content_html}}、阅读进度条、标签、缺译文提示与多语言互译切换。",
       "ui_schema": [
         {
           "key": "show_meta_bar",
           "label": "显示文章元信息栏",
+          "group": "style",
           "type": "boolean",
           "widget": "switch",
           "default": true
+        },
+        {
+          "key": "show_tags",
+          "label": "显示文章标签",
+          "group": "style",
+          "type": "boolean",
+          "widget": "switch",
+          "default": true
+        },
+        {
+          "key": "show_translations",
+          "label": "显示正文头部语种切换",
+          "group": "style",
+          "type": "boolean",
+          "widget": "switch",
+          "default": false
         },
         {
           "key": "back_link_text",
@@ -1047,6 +1164,8 @@
       ],
       "default_props": {
         "show_meta_bar": true,
+        "show_tags": true,
+        "show_translations": false,
         "back_link_text": "返回时间线归档",
         "back_link_url": "/archive",
         "title": "欢迎使用 Walnut：5 分钟上手指南",
@@ -1069,21 +1188,29 @@
         ],
         "content_html": "<p class=\"text-slate-700 dark:text-slate-300\">这是文章正文阅读器的实时预览内容。实际发布后将由系统自动注入渲染后的 Markdown 正文 HTML。</p>"
       },
-      "template_html": "<univers-article-view class=\"block\">\n  <div id=\"edge-reading-progress\" data-edge-reading-progress class=\"univers-progress-bar fixed top-0 left-0 h-1 z-50 transition-all duration-75\" style=\"width: 0%;\"></div>\n  <article class=\"max-w-3xl mx-auto space-y-8 text-slate-900 dark:text-slate-100\">\n    <header class=\"space-y-4 border-b univers-border-base pb-7\">\n      {{#if show_meta_bar}}\n      <div class=\"flex flex-wrap items-center justify-between gap-2\">\n        {{#if back_link_text}}<a href=\"{{back_link_url}}\" class=\"inline-flex items-center gap-1.5 text-xs font-bold univers-accent-text hover:underline\">&larr; {{back_link_text}}</a>{{/if}}\n        <div class=\"flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400\">\n          {{#if category}}<span class=\"px-2.5 py-0.5 rounded-full univers-badge-accent font-bold\">{{category}}</span>{{else}}{{#if page.category}}<span class=\"px-2.5 py-0.5 rounded-full univers-badge-accent font-bold\">{{page.category}}</span>{{/if}}{{/if}}\n          <span>{{#if page.published_date}}{{page.published_date}}{{else}}{{published_date}}{{/if}}</span>\n          <span>· {{#if page.reading_time}}{{page.reading_time}}{{else}}{{reading_time}}{{/if}} {{#if i18n.reading_unit}}{{i18n.reading_unit}}{{else}}min read{{/if}}</span>\n          <span>· {{#if page.author}}{{page.author}}{{else}}{{author}}{{/if}}</span>\n        </div>\n      </div>\n      {{/if}}\n      {{#if translations}}\n      <div class=\"walnut-translation-links flex flex-wrap gap-1.5 text-xs font-mono pt-1\">\n        {{#each translations}}\n        <a href=\"{{url}}\" class=\"px-2.5 py-0.5 rounded-lg transition {{#if isCurrent}}univers-pill-active font-bold{{else}}bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-700{{/if}}\">{{locale}}</a>\n        {{/each}}\n      </div>\n      {{/if}}\n      <h1 class=\"text-2xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight\">\n        {{#if page.title}}{{page.title}}{{else}}{{title}}{{/if}}\n      </h1>\n      {{#if summary}}<p class=\"text-base text-slate-600 dark:text-slate-300 leading-relaxed\">{{summary}}</p>{{else}}{{#if description}}<p class=\"text-base text-slate-600 dark:text-slate-300 leading-relaxed\">{{description}}</p>{{else}}{{#if page.summary}}<p class=\"text-base text-slate-600 dark:text-slate-300 leading-relaxed\">{{page.summary}}</p>{{else}}{{#if page.description}}<p class=\"text-base text-slate-600 dark:text-slate-300 leading-relaxed\">{{page.description}}</p>{{/if}}{{/if}}{{/if}}{{/if}}\n    </header>\n    <div class=\"walnut-article-content prose dark:prose-invert max-w-none text-slate-800 dark:text-slate-200 leading-relaxed space-y-6\">\n      {{{content_html}}}\n    </div>\n  </article>\n</univers-article-view>"
+      "template_html": "<univers-article-view class=\"block\"><div id=\"edge-reading-progress\" data-edge-reading-progress class=\"univers-progress-bar fixed top-0 left-0 h-1 z-50 transition-all duration-75\" style=\"width: 0%;\"></div><article class=\"max-w-3xl mx-auto space-y-8 text-slate-900 dark:text-slate-100\">{{#if page.translation_fallback}}<div class=\"univers-translation-fallback flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg text-xs border univers-border-base univers-muted-surface text-slate-600 dark:text-slate-300\"><span>{{#if i18n.translation_fallback_notice}}{{i18n.translation_fallback_notice}}{{else}}No translation is available for the requested language yet; showing the original available version.{{/if}}</span>{{#if page.resolved_locale}}<span class=\"font-mono text-[11px] uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 shrink-0\">{{page.resolved_locale}}</span>{{/if}}</div>{{/if}}<header class=\"space-y-4 border-b univers-border-base pb-7\">{{#if show_meta_bar}}<div class=\"flex flex-wrap items-center justify-between gap-2\">{{#if back_link_text}}<a href=\"{{back_link_url}}\" class=\"inline-flex items-center gap-1.5 text-xs font-bold univers-accent-text hover:underline\">&larr; {{back_link_text}}</a>{{/if}}<div class=\"flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400\">{{#if category}}<span class=\"px-2 py-0.5 rounded-md univers-badge-accent font-semibold\">{{category}}</span>{{else}}{{#if page.category}}<span class=\"px-2 py-0.5 rounded-md univers-badge-accent font-semibold\">{{page.category}}</span>{{/if}}{{/if}}<span class=\"univers-date\">{{#if page.published_date}}{{page.published_date}}{{else}}{{published_date}}{{/if}}</span><span>· {{#if page.reading_time}}{{page.reading_time}}{{else}}{{reading_time}}{{/if}} {{#if i18n.reading_unit}}{{i18n.reading_unit}}{{else}}min read{{/if}}</span><span>· {{#if page.author}}{{page.author}}{{else}}{{author}}{{/if}}</span></div></div>{{/if}}{{#if show_translations}}{{#if translations}}<div class=\"walnut-translation-links flex flex-wrap gap-1.5 text-xs font-mono pt-1\">{{#each translations}}<a href=\"{{url}}\" class=\"univers-locale-pill px-2 py-0.5 rounded-md transition {{#if isCurrent}}univers-pill-active font-bold{{else}}text-slate-500 dark:text-slate-400 univers-link-accent{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>{{/each}}</div>{{/if}}{{/if}}<h1 class=\"text-2xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight\">{{#if page.title}}{{page.title}}{{else}}{{title}}{{/if}}</h1>{{#if summary}}<p class=\"univers-article-summary\">{{summary}}</p>{{else}}{{#if description}}<p class=\"univers-article-summary\">{{description}}</p>{{else}}{{#if page.summary}}<p class=\"univers-article-summary\">{{page.summary}}</p>{{else}}{{#if page.description}}<p class=\"univers-article-summary\">{{page.description}}</p>{{/if}}{{/if}}{{/if}}{{/if}}{{#if show_tags}}{{#if page.tags}}<div class=\"univers-article-tags flex flex-wrap items-center gap-2 pt-1\">{{#each page.tags}}<span class=\"px-2 py-0.5 rounded-md text-[11px] font-mono border univers-border-base text-slate-500 dark:text-slate-400\">#{{this}}</span>{{/each}}</div>{{/if}}{{/if}}</header><div class=\"walnut-article-content prose dark:prose-invert max-w-none text-slate-800 dark:text-slate-200 leading-relaxed\">{{{content_html}}}</div></article></univers-article-view>"
     },
     {
       "slug": "univers-toc-sidebar",
-      "name": "文章目录与反向双链 (Univers TOC Sidebar)",
-      "title": "文章目录与反向双链 (Univers TOC Sidebar)",
+      "name": "目录大纲与反向双链 (Univers Outline & Backlinks)",
       "category": "navigation",
       "icon": "toc",
       "slots": [
         "sidebar",
+        "sidebar_left",
         "main"
       ],
-      "description": "目录与双链导航卡，放 sidebar 吸顶，放 main 可折叠",
-      "summary": "零参数槽位自适应：在 sidebar 吸顶显示目录与双链，在 main 自动切换为可折叠文首目录盒。",
+      "description": "目录与双链导航卡，放左右侧栏可吸顶，放主区自动折叠",
+      "summary": "零参数槽位自适应：在 sidebar / sidebar_left 吸顶显示目录与双链，在 main 自动切换为可折叠文首目录盒。",
       "ui_schema": [
+        {
+          "key": "sticky",
+          "label": "侧栏吸顶跟随",
+          "group": "style",
+          "type": "boolean",
+          "widget": "switch",
+          "default": true
+        },
         {
           "key": "toc_title",
           "label": "目录标题",
@@ -1098,6 +1225,7 @@
         }
       ],
       "default_props": {
+        "sticky": true,
         "toc_title": "本文目录",
         "backlinks_title": "反向双链",
         "backlinks": [
@@ -1108,12 +1236,11 @@
           }
         ]
       },
-      "template_html": "<univers-toc-sidebar class=\"block space-y-6\">\n  <details open class=\"univers-toc-section border-l border-slate-200 dark:border-slate-800 pl-4 space-y-2.5\">\n    <summary class=\"univers-toc-summary flex items-center justify-between gap-2 cursor-pointer text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white\">\n      <span>{{#if toc_title}}{{toc_title}}{{else}}{{#if i18n.outline_title}}{{i18n.outline_title}}{{else}}On This Page{{/if}}{{/if}}</span>\n      <span class=\"univers-toc-chevron text-slate-400 font-mono text-xs\">+</span>\n    </summary>\n    <nav class=\"univers-toc-list space-y-1 text-xs text-slate-600 dark:text-slate-400\">\n      <div class=\"text-xs text-slate-400 py-1\">{{#if i18n.loading_outline}}{{i18n.loading_outline}}{{else}}Loading outline...{{/if}}</div>\n    </nav>\n  </details>\n  {{#if backlinks}}\n  <div class=\"univers-toc-section border-l border-slate-200 dark:border-slate-800 pl-4 space-y-2.5\">\n    <h3 class=\"text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white\">{{#if backlinks_title}}{{backlinks_title}}{{else}}{{#if i18n.backlinks_title}}{{i18n.backlinks_title}}{{else}}Backlinks{{/if}}{{/if}}</h3>\n    <div class=\"space-y-1.5\">\n      {{#each backlinks}}\n      <a href=\"{{#if url}}{{url}}{{else}}/{{slug}}{{/if}}\" class=\"block py-1.5 px-2 -mx-2 rounded-lg hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition group\">\n        <div class=\"text-xs font-semibold text-slate-700 dark:text-slate-300 univers-group-accent transition-colors\">{{title}}</div>\n        <div class=\"text-[11px] font-mono text-slate-400 dark:text-slate-500 mt-0.5\">&larr; {{#if url}}{{url}}{{else}}/{{slug}}{{/if}}</div>\n      </a>\n      {{/each}}\n    </div>\n  </div>\n  {{/if}}\n</univers-toc-sidebar>"
+      "template_html": "<univers-toc-sidebar data-sticky=\"{{#if sticky}}true{{else}}false{{/if}}\" class=\"block space-y-6\"><details open class=\"univers-toc-section border-l border-slate-200 dark:border-slate-800 pl-4 space-y-2.5\"><summary class=\"univers-toc-summary flex items-center justify-between gap-2 cursor-pointer text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white\"><span>{{#if toc_title}}{{toc_title}}{{else}}{{#if i18n.outline_title}}{{i18n.outline_title}}{{else}}On This Page{{/if}}{{/if}}</span><span class=\"univers-toc-chevron text-slate-400 font-mono text-xs\">+</span></summary><nav class=\"univers-toc-list space-y-1 text-xs text-slate-600 dark:text-slate-400\"><div class=\"text-xs text-slate-400 py-1\">{{#if i18n.loading_outline}}{{i18n.loading_outline}}{{else}}Loading outline...{{/if}}</div></nav></details>{{#if backlinks}}<div class=\"univers-toc-section border-l border-slate-200 dark:border-slate-800 pl-4 space-y-2.5\"><h3 class=\"text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white\">{{#if backlinks_title}}{{backlinks_title}}{{else}}{{#if i18n.backlinks_title}}{{i18n.backlinks_title}}{{else}}Backlinks{{/if}}{{/if}}</h3><div class=\"space-y-1.5\">{{#each backlinks}}<a href=\"{{#if url}}{{url}}{{else}}/{{slug}}{{/if}}\" class=\"block py-1.5 px-2 -mx-2 rounded-lg hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition group\"><div class=\"text-xs font-semibold text-slate-700 dark:text-slate-300 univers-group-accent transition-colors\">{{title}}</div><div class=\"text-[11px] font-mono text-slate-400 dark:text-slate-500 mt-0.5\">&larr; {{#if url}}{{url}}{{else}}/{{slug}}{{/if}}</div></a>{{/each}}</div></div>{{/if}}</univers-toc-sidebar>"
     },
     {
       "slug": "univers-lead-form",
       "name": "通用联系与转化表单 (Univers Lead Form)",
-      "title": "通用联系与转化表单 (Univers Lead Form)",
       "category": "form",
       "icon": "mail",
       "slots": [
@@ -1125,6 +1252,7 @@
         {
           "key": "layout",
           "label": "表单布局",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -1142,6 +1270,7 @@
         {
           "key": "tone",
           "label": "视觉基调",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -1183,6 +1312,7 @@
         {
           "key": "form_action",
           "label": "提交目标路径",
+          "group": "advanced",
           "type": "text",
           "default": "/api/forms/submit/contact"
         },
@@ -1211,12 +1341,11 @@
         "form_action": "/api/forms/submit/contact",
         "highlights": []
       },
-      "template_html": "<univers-convert-block class=\"univers-lead-form block\" data-layout=\"{{#if layout}}{{layout}}{{else}}split{{/if}}\" data-tone=\"{{#if tone}}{{tone}}{{else}}soft{{/if}}\" data-action=\"api\" data-target=\"{{#if form_action}}{{form_action}}{{else}}/api/forms/submit/contact{{/if}}\">\n  <div class=\"univers-lead-surface rounded-2xl p-6 sm:p-10\">\n    <div class=\"univers-lead-grid grid grid-cols-1 lg:grid-cols-12 gap-8 items-start\">\n      <div class=\"lg:col-span-5 space-y-4\">\n        {{#if badge_text}}<span class=\"inline-block px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold univers-badge-accent\">{{badge_text}}</span>{{/if}}\n        {{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight leading-tight\">{{title}}</h2>{{/if}}\n        {{#if subtitle}}<p class=\"univers-lead-muted text-sm text-slate-600 dark:text-slate-400 leading-relaxed\">{{subtitle}}</p>{{/if}}\n        {{#if highlights}}\n        <ul class=\"univers-lead-highlights space-y-2 pt-2 text-xs text-slate-600 dark:text-slate-300\">\n          {{#each highlights}}\n          <li class=\"flex items-center gap-2\"><span class=\"w-1.5 h-1.5 rounded-full univers-accent-dot shrink-0\"></span><span>{{text}}</span></li>\n          {{/each}}\n        </ul>\n        {{/if}}\n      </div>\n      <div class=\"lg:col-span-7\">\n        <form class=\"univers-convert-form space-y-4\">\n          <input type=\"text\" name=\"_honeypot\" class=\"hidden\" tabindex=\"-1\" autocomplete=\"off\" aria-hidden=\"true\" />\n          <div class=\"grid grid-cols-1 sm:grid-cols-2 gap-4\">\n            <div class=\"space-y-1.5\">\n              <label class=\"univers-lead-muted block text-[11px] font-mono text-slate-500 dark:text-slate-400 uppercase tracking-wider\">{{#if name_label}}{{name_label}}{{else}}{{#if i18n.form_name}}{{i18n.form_name}}{{else}}Name{{/if}}{{/if}}</label>\n              <input type=\"text\" name=\"name\" placeholder=\"{{#if name_placeholder}}{{name_placeholder}}{{else}}{{#if i18n.form_name_placeholder}}{{i18n.form_name_placeholder}}{{else}}Your name{{/if}}{{/if}}\" class=\"univers-convert-name univers-lead-input w-full px-3.5 py-2.5 rounded-lg border text-sm outline-none\" />\n            </div>\n            <div class=\"space-y-1.5\">\n              <label class=\"univers-lead-muted block text-[11px] font-mono text-slate-500 dark:text-slate-400 uppercase tracking-wider\">{{#if email_label}}{{email_label}}{{else}}{{#if i18n.form_email}}{{i18n.form_email}}{{else}}Email *{{/if}}{{/if}}</label>\n              <input type=\"email\" name=\"email\" required placeholder=\"{{#if email_placeholder}}{{email_placeholder}}{{else}}you@example.com{{/if}}\" class=\"univers-convert-input univers-lead-input w-full px-3.5 py-2.5 rounded-lg border text-sm outline-none\" />\n            </div>\n          </div>\n          <div class=\"space-y-1.5\">\n            <label class=\"univers-lead-muted block text-[11px] font-mono text-slate-500 dark:text-slate-400 uppercase tracking-wider\">{{#if message_label}}{{message_label}}{{else}}{{#if i18n.form_message}}{{i18n.form_message}}{{else}}Message{{/if}}{{/if}}</label>\n            <textarea name=\"message\" rows=\"3\" placeholder=\"{{#if message_placeholder}}{{message_placeholder}}{{else}}{{#if i18n.form_message_placeholder}}{{i18n.form_message_placeholder}}{{else}}Share your thoughts or inquiry...{{/if}}{{/if}}\" class=\"univers-convert-message univers-lead-input w-full px-3.5 py-2.5 rounded-lg border text-sm outline-none resize-y\"></textarea>\n          </div>\n          <div class=\"flex justify-end pt-1\">\n            <button type=\"submit\" class=\"w-full sm:w-auto px-6 py-2.5 rounded-lg text-xs font-bold univers-btn-primary cursor-pointer\">{{#if button_text}}{{button_text}}{{else}}{{#if i18n.form_submit}}{{i18n.form_submit}}{{else}}Send Message{{/if}}{{/if}} &rarr;</button>\n          </div>\n        </form>\n      </div>\n    </div>\n  </div>\n</univers-convert-block>"
+      "template_html": "<univers-convert-block class=\"univers-lead-form block\" data-layout=\"{{#if layout}}{{layout}}{{else}}split{{/if}}\" data-tone=\"{{#if tone}}{{tone}}{{else}}soft{{/if}}\" data-action=\"api\" data-target=\"{{#if form_action}}{{form_action}}{{else}}/api/forms/submit/contact{{/if}}\"><div class=\"univers-lead-surface rounded-2xl p-6 sm:p-10\"><div class=\"univers-lead-grid grid grid-cols-1 lg:grid-cols-12 gap-8 items-start\"><div class=\"lg:col-span-5 space-y-4\">{{#if badge_text}}<span class=\"inline-block px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold univers-badge-accent\">{{badge_text}}</span>{{/if}}{{#if convert_title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight leading-tight\">{{convert_title}}</h2>{{else}}{{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight leading-tight\">{{title}}</h2>{{/if}}{{/if}}{{#if convert_description}}<p class=\"univers-lead-muted text-sm text-slate-600 dark:text-slate-400 leading-relaxed\">{{convert_description}}</p>{{else}}{{#if subtitle}}<p class=\"univers-lead-muted text-sm text-slate-600 dark:text-slate-400 leading-relaxed\">{{subtitle}}</p>{{/if}}{{/if}}{{#if highlights}}<ul class=\"univers-lead-highlights space-y-2 pt-2 text-xs text-slate-600 dark:text-slate-300\">{{#each highlights}}<li class=\"flex items-center gap-2\"><span class=\"w-1.5 h-1.5 rounded-full univers-accent-dot shrink-0\"></span><span>{{text}}</span></li>{{/each}}</ul>{{/if}}</div><div class=\"lg:col-span-7\"><form class=\"univers-convert-form space-y-4\"><input type=\"text\" name=\"_honeypot\" class=\"hidden\" tabindex=\"-1\" autocomplete=\"off\" aria-hidden=\"true\" /><div class=\"grid grid-cols-1 sm:grid-cols-2 gap-4\"><div class=\"space-y-1.5\"><label class=\"univers-lead-muted block text-[11px] font-mono text-slate-500 dark:text-slate-400 uppercase tracking-wider\">{{#if name_label}}{{name_label}}{{else}}{{#if i18n.form_name}}{{i18n.form_name}}{{else}}Name{{/if}}{{/if}}</label><input type=\"text\" name=\"name\" placeholder=\"{{#if name_placeholder}}{{name_placeholder}}{{else}}{{#if i18n.form_name_placeholder}}{{i18n.form_name_placeholder}}{{else}}Your name{{/if}}{{/if}}\" class=\"univers-convert-name univers-lead-input w-full px-3.5 py-2.5 rounded-lg border text-sm outline-none\" /></div><div class=\"space-y-1.5\"><label class=\"univers-lead-muted block text-[11px] font-mono text-slate-500 dark:text-slate-400 uppercase tracking-wider\">{{#if email_label}}{{email_label}}{{else}}{{#if i18n.form_email}}{{i18n.form_email}}{{else}}Email *{{/if}}{{/if}}</label><input type=\"email\" name=\"email\" required placeholder=\"{{#if email_placeholder}}{{email_placeholder}}{{else}}you@example.com{{/if}}\" class=\"univers-convert-input univers-lead-input w-full px-3.5 py-2.5 rounded-lg border text-sm outline-none\" /></div></div><div class=\"space-y-1.5\"><label class=\"univers-lead-muted block text-[11px] font-mono text-slate-500 dark:text-slate-400 uppercase tracking-wider\">{{#if message_label}}{{message_label}}{{else}}{{#if i18n.form_message}}{{i18n.form_message}}{{else}}Message{{/if}}{{/if}}</label><textarea name=\"message\" rows=\"3\" placeholder=\"{{#if message_placeholder}}{{message_placeholder}}{{else}}{{#if i18n.form_message_placeholder}}{{i18n.form_message_placeholder}}{{else}}Share your thoughts or inquiry...{{/if}}{{/if}}\" class=\"univers-convert-message univers-lead-input w-full px-3.5 py-2.5 rounded-lg border text-sm outline-none resize-y\"></textarea></div><div class=\"flex justify-end pt-1\"><button type=\"submit\" class=\"w-full sm:w-auto px-6 py-2.5 rounded-lg text-xs font-bold univers-btn-primary cursor-pointer\">{{#if button_text}}{{button_text}}{{else}}{{#if i18n.form_submit}}{{i18n.form_submit}}{{else}}Send Message{{/if}}{{/if}} &rarr;</button></div></form></div></div></div></univers-convert-block>"
     },
     {
       "slug": "univers-footer",
       "name": "页脚版权栏 (Univers Footer)",
-      "title": "页脚版权栏 (Univers Footer)",
       "category": "navigation",
       "icon": "bottom_navigation",
       "slots": [
@@ -1228,6 +1357,7 @@
         {
           "key": "layout",
           "label": "页脚形态",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -1287,20 +1417,21 @@
         "copyright_text": "",
         "footer_links": []
       },
-      "template_html": "<univers-footer data-layout=\"{{#if layout}}{{layout}}{{else}}simple{{/if}}\" class=\"block w-full\">\n  <div class=\"max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-5 text-xs text-slate-500 dark:text-slate-400\">\n    <div class=\"univers-footer-top flex flex-col sm:flex-row sm:items-center justify-between gap-4\">\n      <div class=\"space-y-1\">\n        <div class=\"font-bold text-sm text-slate-900 dark:text-white\">{{#if brand_name}}{{brand_name}}{{else}}{{site.name}}{{/if}}</div>\n        {{#if tagline}}<p class=\"univers-footer-tagline text-xs text-slate-500 dark:text-slate-400 max-w-md\">{{tagline}}</p>{{/if}}\n      </div>\n      {{#if footer_links}}\n      <nav class=\"flex flex-wrap items-center gap-5 font-medium\">\n        {{#each footer_links}}\n        <a href=\"{{#if url}}{{url}}{{else}}{{href}}{{/if}}\" class=\"univers-link-accent\">{{#if text}}{{text}}{{else}}{{label}}{{/if}}</a>\n        {{/each}}\n      </nav>\n      {{/if}}\n    </div>\n    <div class=\"univers-footer-bottom pt-4 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2\">\n      <span class=\"font-mono text-[11px]\">{{#if copyright_text}}{{copyright_text}}{{else}}{{site.copyright}}{{/if}}</span>\n      {{#if powered_by.enabled}}\n      <div class=\"univers-footer-whitelabel font-mono text-[11px] text-slate-400 dark:text-slate-500 sm:text-right\">\n        <a href=\"{{powered_by.url}}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"univers-link-accent\">{{powered_by.label}}</a>\n      </div>\n      {{/if}}\n    </div>\n  </div>\n</univers-footer>"
+      "template_html": "<univers-footer data-layout=\"{{#if layout}}{{layout}}{{else}}simple{{/if}}\" class=\"block w-full\"><div class=\"univers-container mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-5 text-xs text-slate-500 dark:text-slate-400\"><div class=\"univers-footer-top flex flex-col sm:flex-row sm:items-center justify-between gap-4\"><div class=\"space-y-1\"><div class=\"font-bold text-sm text-slate-900 dark:text-white\">{{#if brand_name}}{{brand_name}}{{else}}{{site.name}}{{/if}}</div>{{#if tagline}}<p class=\"univers-footer-tagline text-xs text-slate-500 dark:text-slate-400 max-w-md\">{{tagline}}</p>{{/if}}</div>{{#if footer_links}}<nav class=\"flex flex-wrap items-center gap-5 font-medium\">{{#each footer_links}}<a href=\"{{#if url}}{{url}}{{else}}{{href}}{{/if}}\" class=\"univers-link-accent\">{{#if text}}{{text}}{{else}}{{label}}{{/if}}</a>{{/each}}</nav>{{/if}}</div><div class=\"univers-footer-bottom pt-4 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2\"><span class=\"font-mono text-[11px]\">{{#if copyright_text}}{{copyright_text}}{{else}}{{site.copyright}}{{/if}}</span>{{#if powered_by.enabled}}<div class=\"univers-footer-whitelabel font-mono text-[11px] text-slate-400 dark:text-slate-500 sm:text-right\"><a href=\"{{powered_by.url}}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"univers-link-accent\">{{powered_by.label}}</a></div>{{/if}}</div></div></univers-footer>"
     },
     {
       "slug": "univers-article-archive",
       "name": "文章归档列表 (Univers Article Archive)",
-      "title": "文章归档列表 (Univers Article Archive)",
       "category": "content",
       "icon": "library_books",
       "slots": [
-        "main"
+        "main",
+        "sidebar_left",
+        "sidebar"
       ],
       "version": "1.2.0",
-      "description": "文章时间线归档列表，适合博客目录与分类文章聚合页",
-      "summary": "支持 clean / card / compact 三档展示风格，兼容 published_date 与 published_at。",
+      "description": "文章时间线归档与近期阅读列表，支持主区多种版式与侧栏紧凑形态",
+      "summary": "支持 clean / compact / card 三档展示风格，兼容 main 与左右侧栏并支持显隐控制与分页。",
       "ui_schema": [
         {
           "key": "title",
@@ -1317,6 +1448,7 @@
         {
           "key": "variant",
           "label": "展示风格",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -1325,19 +1457,36 @@
               "value": "clean"
             },
             {
-              "label": "Card (微边框卡片)",
-              "value": "card"
-            },
-            {
               "label": "Compact (极简单行索引)",
               "value": "compact"
+            },
+            {
+              "label": "Card (微边框卡片)",
+              "value": "card"
             }
           ],
           "default": "clean"
         },
         {
+          "key": "show_folder",
+          "label": "显示目录标签",
+          "group": "style",
+          "type": "boolean",
+          "widget": "switch",
+          "default": true
+        },
+        {
+          "key": "show_summary",
+          "label": "显示文章摘要",
+          "group": "style",
+          "type": "boolean",
+          "widget": "switch",
+          "default": true
+        },
+        {
           "key": "page_size",
           "label": "每页条数",
+          "group": "advanced",
           "type": "number",
           "default": 12
         },
@@ -1385,6 +1534,8 @@
         "title": "精选文章",
         "subtitle": "",
         "variant": "clean",
+        "show_folder": true,
+        "show_summary": true,
         "page_size": 12,
         "items": [
           {
@@ -1405,12 +1556,11 @@
           }
         ]
       },
-      "template_html": "<univers-article-archive class=\"univers-archive block space-y-5\" data-variant=\"{{#if variant}}{{variant}}{{else}}clean{{/if}}\" data-page-size=\"{{#if page_size}}{{page_size}}{{else}}12{{/if}}\">\n  <div class=\"flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b univers-border-base pb-3.5 empty:hidden\">\n    <div class=\"space-y-1 empty:hidden\">\n      {{#if title}}<h2 class=\"text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white\">{{title}}</h2>{{/if}}\n      {{#if subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{subtitle}}</p>{{/if}}\n    </div>\n    <div class=\"univers-archive-filters flex flex-wrap items-center gap-1.5 text-xs font-bold empty:hidden\"></div>\n  </div>\n  <div class=\"univers-archive-list grid grid-cols-1 md:grid-cols-2 gap-5\">\n    {{#each items}}\n    <a href=\"{{#if url}}{{url}}{{else}}/{{slug}}{{/if}}\" class=\"univers-archive-item group p-5 rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover flex flex-col justify-between space-y-2.5\" data-folder=\"{{folder}}\" data-locale=\"{{locale}}\">\n      <div class=\"univers-archive-body space-y-2\">\n        <div class=\"flex items-center gap-2 text-[11px] font-mono empty:hidden\">{{#if folder}}<span class=\"univers-archive-folder px-2 py-0.5 rounded-md univers-badge-accent font-bold\">{{folder}}</span>{{/if}}{{#if locale}}<span class=\"univers-archive-locale px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400\">{{locale}}</span>{{/if}}</div>\n        {{#if title}}<h3 class=\"univers-archive-title text-base sm:text-lg font-bold text-slate-900 dark:text-white univers-group-accent transition-colors\">{{title}}</h3>{{/if}}\n        {{#if summary}}<p class=\"univers-archive-summary text-sm text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed\">{{summary}}</p>{{/if}}\n      </div>\n      <div class=\"flex items-center justify-between text-[11px] font-mono text-slate-400 shrink-0 gap-3 empty:hidden\">{{#if published_date}}<span>{{published_date}}</span>{{else}}{{#if published_at}}<span>{{published_at}}</span>{{/if}}{{/if}}{{#if slug}}<span class=\"univers-archive-slug\">/{{slug}}</span>{{/if}}</div>\n    </a>\n    {{/each}}\n  </div>\n  <div class=\"univers-archive-pager flex items-center justify-center gap-2 pt-2 empty:hidden\"></div>\n</univers-article-archive>"
+      "template_html": "<univers-article-archive class=\"univers-archive block space-y-5\" data-variant=\"{{#if variant}}{{variant}}{{else}}clean{{/if}}\" data-page-size=\"{{#if page_size}}{{page_size}}{{else}}12{{/if}}\" data-show-folder=\"{{#if show_folder}}true{{else}}false{{/if}}\" data-show-summary=\"{{#if show_summary}}true{{else}}false{{/if}}\"><div class=\"flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b univers-border-base pb-3.5 empty:hidden\"><div class=\"space-y-1 empty:hidden\">{{#if title}}<h2 class=\"text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white\">{{title}}</h2>{{/if}}{{#if subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{subtitle}}</p>{{/if}}</div><div class=\"univers-archive-filters flex flex-wrap items-center gap-1.5 text-xs font-bold empty:hidden\"></div></div><div class=\"univers-archive-list\">{{#each items}}<a href=\"{{#if url}}{{url}}{{else}}/{{slug}}{{/if}}\" class=\"univers-archive-item group\" data-folder=\"{{folder}}\" data-locale=\"{{locale}}\"><div class=\"univers-archive-main-col\">{{#if title}}<h3 class=\"univers-archive-title univers-group-accent transition-colors\">{{title}}</h3>{{/if}}{{#if summary}}<p class=\"univers-archive-summary text-sm text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed\">{{summary}}</p>{{/if}}</div><div class=\"univers-archive-meta\">{{#if published_date}}<time class=\"univers-date\">{{published_date}}</time>{{else}}{{#if published_at}}<time class=\"univers-date\">{{published_at}}</time>{{else}}{{#if date}}<time class=\"univers-date\">{{date}}</time>{{/if}}{{/if}}{{/if}}{{#if folder}}<span class=\"univers-archive-folder\">{{folder}}</span>{{/if}}{{#if locale}}<span class=\"univers-archive-locale\">{{locale}}</span>{{/if}}</div></a>{{/each}}</div><div class=\"univers-archive-pager flex items-center justify-center gap-2 pt-2 empty:hidden\"></div></univers-article-archive>"
     },
     {
       "slug": "univers-split-feature",
       "name": "左右图文穿插 (Univers Split Feature)",
-      "title": "左右图文穿插 (Univers Split Feature)",
       "category": "layout",
       "icon": "view_sidebar",
       "slots": [
@@ -1422,6 +1572,7 @@
         {
           "key": "variant",
           "label": "容器风格",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -1475,6 +1626,7 @@
         {
           "key": "reverse",
           "label": "左右镜像反转",
+          "group": "style",
           "type": "boolean",
           "widget": "switch",
           "default": false
@@ -1490,12 +1642,11 @@
         "cta_url": "/projects",
         "reverse": false
       },
-      "template_html": "<section class=\"univers-split-feature block\" data-variant=\"{{#if variant}}{{variant}}{{else}}boxed{{/if}}\">\n  <div class=\"univers-split-surface univers-muted-surface grid grid-cols-1 {{#if image_url}}lg:grid-cols-2{{/if}} gap-8 lg:gap-10 items-center p-6 sm:p-10 rounded-2xl border univers-border-base\">\n    <div class=\"space-y-4 {{#if reverse}}lg:order-2{{/if}}\">\n      {{#if badge}}<span class=\"inline-block px-3 py-0.5 rounded-full text-[11px] font-mono font-bold univers-badge-accent\">{{badge}}</span>{{/if}}\n      {{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight\">{{title}}</h2>{{/if}}\n      {{#if description}}<p class=\"text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed\">{{description}}</p>{{/if}}\n      {{#if cta_text}}<div class=\"pt-1\"><a href=\"{{cta_url}}\" class=\"inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg text-xs font-bold univers-btn-primary\">{{cta_text}} &rarr;</a></div>{{/if}}\n    </div>\n    {{#if image_url}}\n    <div class=\"{{#if reverse}}lg:order-1{{/if}} flex items-center justify-center p-4 rounded-xl bg-white dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800\">\n      <img src=\"{{image_url}}\" alt=\"{{title}}\" class=\"max-h-60 w-auto object-contain rounded-lg\" />\n    </div>\n    {{/if}}\n  </div>\n</section>"
+      "template_html": "<section class=\"univers-split-feature block\" data-variant=\"{{#if variant}}{{variant}}{{else}}boxed{{/if}}\"><div class=\"univers-split-surface univers-muted-surface grid grid-cols-1 {{#if image_url}}lg:grid-cols-2{{/if}} gap-8 lg:gap-10 items-center p-6 sm:p-10 rounded-2xl border univers-border-base\"><div class=\"space-y-4 {{#if reverse}}lg:order-2{{/if}}\">{{#if badge}}<span class=\"inline-block px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold univers-badge-accent\">{{badge}}</span>{{/if}}{{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight\">{{title}}</h2>{{/if}}{{#if description}}<p class=\"text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed\">{{description}}</p>{{/if}}{{#if cta_text}}<div class=\"pt-1\"><a href=\"{{cta_url}}\" class=\"inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg text-xs font-bold univers-btn-primary\">{{cta_text}} &rarr;</a></div>{{/if}}</div>{{#if image_url}}<div class=\"{{#if reverse}}lg:order-1{{/if}} flex items-center justify-center p-4 rounded-xl bg-white dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800\"><img src=\"{{image_url}}\" alt=\"{{title}}\" class=\"max-h-60 w-auto object-contain rounded-lg\" /></div>{{/if}}</div></section>"
     },
     {
       "slug": "univers-faq-accordion",
       "name": "折叠问答 (Univers FAQ Accordion)",
-      "title": "折叠问答 (Univers FAQ Accordion)",
       "category": "content",
       "icon": "quiz",
       "slots": [
@@ -1507,6 +1658,7 @@
         {
           "key": "layout",
           "label": "排版布局",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -1577,12 +1729,11 @@
           }
         ]
       },
-      "template_html": "<section class=\"univers-faq block\" data-layout=\"{{#if layout}}{{layout}}{{else}}stack{{/if}}\">\n  <div class=\"univers-faq-grid space-y-6\">\n    <div class=\"univers-faq-header text-center space-y-2 empty:hidden\">\n      {{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{title}}</h2>{{/if}}\n      {{#if subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400 leading-relaxed\">{{subtitle}}</p>{{/if}}\n    </div>\n    <div class=\"space-y-3\">\n      {{#each items}}\n      <details class=\"group rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover px-5 py-4\">\n        <summary class=\"flex items-center justify-between gap-4 cursor-pointer list-none font-bold text-sm text-slate-900 dark:text-white\">\n          <span>{{#if question}}{{question}}{{else}}{{title}}{{/if}}</span>\n          <span class=\"univers-accent-text font-mono text-base transition-transform group-open:rotate-45 shrink-0\">+</span>\n        </summary>\n        <div class=\"pt-3 mt-3 border-t border-slate-100 dark:border-slate-800/80 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">\n          {{#if answer}}{{answer}}{{else}}{{summary}}{{/if}}\n        </div>\n      </details>\n      {{/each}}\n    </div>\n  </div>\n</section>"
+      "template_html": "<section class=\"univers-faq block\" data-layout=\"{{#if layout}}{{layout}}{{else}}stack{{/if}}\"><div class=\"univers-faq-grid space-y-6\"><div class=\"univers-faq-header text-center space-y-2 empty:hidden\">{{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{title}}</h2>{{/if}}{{#if subtitle}}<p class=\"text-sm text-slate-500 dark:text-slate-400 leading-relaxed\">{{subtitle}}</p>{{/if}}</div><div class=\"space-y-3\">{{#each items}}<details class=\"group rounded-xl univers-card-surface border univers-border-base univers-border-accent-hover px-5 py-4\"><summary class=\"flex items-center justify-between gap-4 cursor-pointer list-none font-bold text-sm text-slate-900 dark:text-white\"><span>{{#if question}}{{question}}{{else}}{{title}}{{/if}}</span><span class=\"univers-accent-text font-mono text-base transition-transform group-open:rotate-45 shrink-0\">+</span></summary><div class=\"pt-3 mt-3 border-t border-slate-100 dark:border-slate-800/80 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">{{#if answer}}{{answer}}{{else}}{{summary}}{{/if}}</div></details>{{/each}}</div></div></section>"
     },
     {
       "slug": "univers-cta-banner",
       "name": "行动号召横幅 (Univers CTA Banner)",
-      "title": "行动号召横幅 (Univers CTA Banner)",
       "category": "layout",
       "icon": "ads_click",
       "slots": [
@@ -1594,6 +1745,7 @@
         {
           "key": "tone",
           "label": "视觉基调",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -1665,12 +1817,11 @@
         "secondary_text": "阅读上手指南",
         "secondary_url": "/hello-walnut"
       },
-      "template_html": "<section class=\"univers-cta-banner block\" data-tone=\"{{#if tone}}{{tone}}{{else}}soft{{/if}}\">\n  <div class=\"univers-cta-surface rounded-2xl p-7 sm:p-10\">\n    <div class=\"flex flex-col lg:flex-row lg:items-center justify-between gap-6\">\n      <div class=\"space-y-2 max-w-2xl\">\n        {{#if badge}}<span class=\"inline-block px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider univers-badge-accent\">{{badge}}</span>{{/if}}\n        {{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight\">{{title}}</h2>{{/if}}\n        {{#if subtitle}}<p class=\"text-sm opacity-80 leading-relaxed\">{{subtitle}}</p>{{/if}}\n      </div>\n      <div class=\"flex flex-wrap items-center gap-3 shrink-0 empty:hidden\">\n        {{#if primary_text}}<a href=\"{{primary_url}}\" class=\"px-5 py-2.5 rounded-lg text-xs font-bold univers-btn-primary\">{{primary_text}} &rarr;</a>{{/if}}\n        {{#if secondary_text}}<a href=\"{{secondary_url}}\" class=\"px-5 py-2.5 rounded-lg text-xs font-bold univers-btn-soft\">{{secondary_text}}</a>{{/if}}\n      </div>\n    </div>\n  </div>\n</section>"
+      "template_html": "<section class=\"univers-cta-banner block\" data-tone=\"{{#if tone}}{{tone}}{{else}}soft{{/if}}\"><div class=\"univers-cta-surface rounded-2xl p-7 sm:p-10\"><div class=\"flex flex-col lg:flex-row lg:items-center justify-between gap-6\"><div class=\"space-y-2 max-w-2xl\">{{#if badge}}<span class=\"inline-block px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold uppercase tracking-wider univers-badge-accent\">{{badge}}</span>{{/if}}{{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight\">{{title}}</h2>{{/if}}{{#if subtitle}}<p class=\"text-sm opacity-80 leading-relaxed\">{{subtitle}}</p>{{/if}}</div><div class=\"flex flex-wrap items-center gap-3 shrink-0 empty:hidden\">{{#if primary_text}}<a href=\"{{primary_url}}\" class=\"px-5 py-2.5 rounded-lg text-xs font-bold univers-btn-primary\">{{primary_text}} &rarr;</a>{{/if}}{{#if secondary_text}}<a href=\"{{secondary_url}}\" class=\"px-5 py-2.5 rounded-lg text-xs font-bold univers-btn-soft\">{{secondary_text}}</a>{{/if}}</div></div></div></section>"
     },
     {
       "slug": "univers-breadcrumb-pager",
       "name": "面包屑与上下篇导航 (Univers Breadcrumb Pager)",
-      "title": "面包屑与上下篇导航 (Univers Breadcrumb Pager)",
       "category": "navigation",
       "icon": "linear_scale",
       "slots": [
@@ -1680,6 +1831,13 @@
       "summary": "结构化面包屑路径与上下篇翻页卡片，无上下篇链接时自动收起底部容器。",
       "ui_schema": [
         {
+          "key": "skip_virtual_breadcrumbs",
+          "label": "跳过无实体页面的虚拟中间层",
+          "group": "advanced",
+          "type": "boolean",
+          "default": false
+        },
+        {
           "key": "home_label",
           "label": "首页名称",
           "type": "text",
@@ -1687,7 +1845,7 @@
         },
         {
           "key": "section_label",
-          "label": "栏目名称 (留空则隐藏)",
+          "label": "栏目名称 (无动态面包屑时回退)",
           "type": "text",
           "default": "归档时间线"
         },
@@ -1729,6 +1887,7 @@
         }
       ],
       "default_props": {
+        "skip_virtual_breadcrumbs": false,
         "home_label": "首页",
         "section_label": "归档时间线",
         "section_url": "/archive",
@@ -1738,21 +1897,105 @@
         "next_title": "页面装配、微内容与 @api: 数据直连",
         "next_url": "/architecture-and-slots"
       },
-      "template_html": "<nav class=\"univers-breadcrumb-pager block space-y-4\">\n  <ol class=\"flex flex-wrap items-center gap-1.5 text-xs font-mono text-slate-500 dark:text-slate-400\">\n    <li><a href=\"/\" class=\"univers-link-accent\">{{#if home_label}}{{home_label}}{{else}}Home{{/if}}</a></li>\n    {{#if section_label}}<li>/</li><li><a href=\"{{section_url}}\" class=\"univers-link-accent\">{{section_label}}</a></li>{{/if}}\n    {{#if current_title}}<li>/</li><li class=\"text-slate-800 dark:text-slate-200 font-bold truncate max-w-xs\">{{current_title}}</li>{{/if}}\n  </ol>\n  <div class=\"grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-200/70 dark:border-slate-800 empty:hidden\">{{#if prev_url}}<a href=\"{{prev_url}}\" class=\"p-3.5 rounded-xl univers-muted-surface border univers-border-base univers-border-accent-hover flex flex-col gap-1\"><span class=\"text-[10px] font-mono uppercase text-slate-400\">&larr; {{#if prev_label}}{{prev_label}}{{else}}{{#if i18n.prev_label}}{{i18n.prev_label}}{{else}}Previous{{/if}}{{/if}}</span><span class=\"text-xs font-bold text-slate-800 dark:text-slate-200 truncate\">{{prev_title}}</span></a>{{/if}}{{#if next_url}}<a href=\"{{next_url}}\" class=\"p-3.5 rounded-xl univers-muted-surface border univers-border-base univers-border-accent-hover flex flex-col gap-1 sm:text-right sm:col-start-2\"><span class=\"text-[10px] font-mono uppercase text-slate-400\">{{#if next_label}}{{next_label}}{{else}}{{#if i18n.next_label}}{{i18n.next_label}}{{else}}Next{{/if}}{{/if}} &rarr;</span><span class=\"text-xs font-bold text-slate-800 dark:text-slate-200 truncate\">{{next_title}}</span></a>{{/if}}</div>\n</nav>"
+      "template_html": "<nav class=\"univers-breadcrumb-pager block space-y-4\"><ol class=\"flex flex-wrap items-center gap-1.5 text-xs font-mono text-slate-500 dark:text-slate-400\">{{#if breadcrumbs}}{{#each breadcrumbs}}{{#if isHome}}<li><a href=\"{{url}}\" class=\"univers-link-accent\">{{#if home_label}}{{home_label}}{{else}}{{title}}{{/if}}</a></li>{{else}}{{#if exists}}{{#if isCurrent}}<li>/</li><li class=\"text-slate-800 dark:text-slate-200 font-bold truncate max-w-xs\">{{title}}</li>{{else}}<li>/</li><li><a href=\"{{url}}\" class=\"univers-link-accent\">{{title}}</a></li>{{/if}}{{else}}{{#if skip_virtual_breadcrumbs}}{{else}}<li>/</li><li><span class=\"text-slate-400 dark:text-slate-500 cursor-default\">{{title}}</span></li>{{/if}}{{/if}}{{/if}}{{/each}}{{else}}<li><a href=\"{{#if site.home_url}}{{site.home_url}}{{else}}/{{/if}}\" class=\"univers-link-accent\">{{#if home_label}}{{home_label}}{{else}}Home{{/if}}</a></li>{{#if section_label}}<li>/</li><li><a href=\"{{section_url}}\" class=\"univers-link-accent\">{{section_label}}</a></li>{{/if}}{{#if current_title}}<li>/</li><li class=\"text-slate-800 dark:text-slate-200 font-bold truncate max-w-xs\">{{current_title}}</li>{{/if}}{{/if}}</ol><div class=\"grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-200/70 dark:border-slate-800 empty:hidden\">{{#if prev_url}}<a href=\"{{prev_url}}\" class=\"p-3.5 rounded-xl univers-muted-surface border univers-border-base univers-border-accent-hover flex flex-col gap-1\"><span class=\"text-[10px] font-mono uppercase text-slate-400\">&larr; {{#if prev_label}}{{prev_label}}{{else}}{{#if i18n.prev_label}}{{i18n.prev_label}}{{else}}Previous{{/if}}{{/if}}</span><span class=\"text-xs font-bold text-slate-800 dark:text-slate-200 truncate\">{{prev_title}}</span></a>{{/if}}{{#if next_url}}<a href=\"{{next_url}}\" class=\"p-3.5 rounded-xl univers-muted-surface border univers-border-base univers-border-accent-hover flex flex-col gap-1 sm:text-right sm:col-start-2\"><span class=\"text-[10px] font-mono uppercase text-slate-400\">{{#if next_label}}{{next_label}}{{else}}{{#if i18n.next_label}}{{i18n.next_label}}{{else}}Next{{/if}}{{/if}} &rarr;</span><span class=\"text-xs font-bold text-slate-800 dark:text-slate-200 truncate\">{{next_title}}</span></a>{{/if}}</div></nav>"
     },
     {
       "slug": "univers-profile-card",
-      "name": "作者与站点名片 (Univers Profile Card)",
-      "title": "作者与站点名片 (Univers Profile Card)",
+      "name": "身份名片与个人展示栏 (Univers Profile Card)",
       "category": "layout",
       "icon": "badge",
       "slots": [
-        "sidebar",
-        "main"
+        "main",
+        "sidebar_left",
+        "sidebar"
       ],
-      "description": "作者与站点名片卡，侧栏呈竖排，主区自动展为横排条",
-      "summary": "容器自适应名片：在 sidebar 呈竖版名片，在宽 main 槽位自动展开为横版名片条。",
+      "description": "个人与品牌身份名片，支持主区 Hero/极简页头与左右侧栏自适应门面栏",
+      "summary": "三槽位自适应身份组件：在 main 支持 hero / minimal / card，在 sidebar_left 支持全高/紧凑侧栏，在 sidebar 呈吸顶小名片。",
       "ui_schema": [
+        {
+          "key": "variant",
+          "label": "展示形态",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Auto (随槽位自动适配)",
+              "value": "auto"
+            },
+            {
+              "label": "Hero (大号个人首屏横幅)",
+              "value": "hero"
+            },
+            {
+              "label": "Minimal (极简无框页头)",
+              "value": "minimal"
+            },
+            {
+              "label": "Card (圆角卡片)",
+              "value": "card"
+            }
+          ],
+          "default": "auto"
+        },
+        {
+          "key": "surface",
+          "label": "容器表面",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Auto (随变体默认)",
+              "value": "auto"
+            },
+            {
+              "label": "Card (玉质感边框卡片)",
+              "value": "card"
+            },
+            {
+              "label": "Plain (无框透明底)",
+              "value": "plain"
+            }
+          ],
+          "default": "auto"
+        },
+        {
+          "key": "rail_mode",
+          "label": "左栏垂直形态",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Compact (紧凑吸顶)",
+              "value": "compact"
+            },
+            {
+              "label": "Full Height (左栏占满视口高度)",
+              "value": "full_height"
+            }
+          ],
+          "default": "compact"
+        },
+        {
+          "key": "links_style",
+          "label": "链接样式",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Inline (极简行内文字链)",
+              "value": "inline"
+            },
+            {
+              "label": "Pill (轻量胶囊标签)",
+              "value": "pill"
+            }
+          ],
+          "default": "inline"
+        },
         {
           "key": "avatar_url",
           "label": "头像图片地址 (留空则隐藏)",
@@ -1773,7 +2016,7 @@
         },
         {
           "key": "status_text",
-          "label": "当前状态胶囊 (留空则隐藏)",
+          "label": "当前状态提示 (留空则隐藏)",
           "type": "text",
           "default": ""
         },
@@ -1804,6 +2047,10 @@
         }
       ],
       "default_props": {
+        "variant": "auto",
+        "surface": "auto",
+        "rail_mode": "compact",
+        "links_style": "inline",
         "avatar_url": "",
         "name": "",
         "role": "",
@@ -1811,19 +2058,18 @@
         "status_text": "",
         "links": []
       },
-      "template_html": "<univers-profile-card class=\"block p-5 rounded-xl univers-card-surface border univers-border-base\">\n  <div class=\"univers-profile-body\">\n    <div class=\"space-y-3 min-w-0\">\n      <div class=\"flex items-center gap-3.5 empty:hidden\">\n        {{#if avatar_url}}<img src=\"{{avatar_url}}\" alt=\"{{name}}\" class=\"w-12 h-12 rounded-lg object-cover border border-slate-200/80 dark:border-slate-700 shrink-0\" />{{/if}}\n        <div class=\"min-w-0 space-y-0.5 empty:hidden\">\n          {{#if name}}<h3 class=\"text-base font-bold text-slate-900 dark:text-white truncate\">{{name}}</h3>{{/if}}\n          {{#if role}}<p class=\"text-xs text-slate-500 dark:text-slate-400 truncate\">{{role}}</p>{{/if}}\n        </div>\n      </div>\n      {{#if status_text}}<div class=\"inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono univers-badge-accent\"><span class=\"w-1.5 h-1.5 rounded-full univers-accent-dot\"></span><span>{{status_text}}</span></div>{{/if}}\n      {{#if bio}}<p class=\"text-xs text-slate-600 dark:text-slate-300 leading-relaxed\">{{bio}}</p>{{/if}}\n    </div>\n    {{#if links}}<div class=\"univers-profile-links pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap gap-2 empty:hidden\">{{#each links}}<a href=\"{{#if url}}{{url}}{{else}}{{href}}{{/if}}\" class=\"px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 univers-link-accent\">{{#if text}}{{text}}{{else}}{{label}}{{/if}}</a>{{/each}}</div>{{/if}}\n  </div>\n</univers-profile-card>"
+      "template_html": "<univers-profile-card data-variant=\"{{#if variant}}{{variant}}{{else}}auto{{/if}}\" data-surface=\"{{#if surface}}{{surface}}{{else}}auto{{/if}}\" data-rail-mode=\"{{#if rail_mode}}{{rail_mode}}{{else}}compact{{/if}}\" data-links-style=\"{{#if links_style}}{{links_style}}{{else}}inline{{/if}}\" class=\"univers-profile-card block\"><div class=\"univers-profile-body\"><div class=\"univers-profile-top space-y-3 min-w-0\"><div class=\"flex items-center gap-3.5 empty:hidden\">{{#if avatar_url}}<img src=\"{{avatar_url}}\" alt=\"{{name}}\" class=\"univers-profile-avatar\" />{{/if}}<div class=\"min-w-0 space-y-0.5 empty:hidden\">{{#if name}}<h3 class=\"univers-profile-name truncate\">{{name}}</h3>{{/if}}{{#if role}}<p class=\"univers-profile-role truncate\">{{role}}</p>{{/if}}</div></div>{{#if status_text}}<div class=\"univers-profile-status inline-flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400\"><span class=\"w-1.5 h-1.5 rounded-full univers-accent-dot shrink-0\"></span><span>{{status_text}}</span></div>{{/if}}{{#if bio}}<p class=\"univers-profile-bio\">{{bio}}</p>{{/if}}</div>{{#if links}}<div class=\"univers-profile-links flex flex-wrap gap-x-4 gap-y-2 empty:hidden\">{{#each links}}<a href=\"{{#if url}}{{url}}{{else}}{{href}}{{/if}}\" class=\"univers-profile-link text-xs font-medium text-slate-700 dark:text-slate-200 univers-link-accent\">{{#if text}}{{text}}{{else}}{{label}}{{/if}}</a>{{/each}}</div>{{/if}}</div></univers-profile-card>"
     },
     {
       "slug": "univers-timeline",
       "name": "垂直混排时间线 (Univers Timeline)",
-      "title": "垂直混排时间线 (Univers Timeline)",
       "category": "content",
       "icon": "timeline",
       "slots": [
         "main"
       ],
       "description": "跨类型聚合时间线，适合混排文章、微内容与项目记录",
-      "summary": "兼容 @api:feed: 聚合输出，支持 comfortable / compact 两种信息密度。",
+      "summary": "兼容 @api:feed: 聚合输出，支持 comfortable / compact 两种信息密度与预编译微内容 HTML。",
       "ui_schema": [
         {
           "key": "heading",
@@ -1840,6 +2086,7 @@
         {
           "key": "density",
           "label": "时间线密度",
+          "group": "style",
           "widget": "select",
           "type": "select",
           "options": [
@@ -1926,20 +2173,61 @@
           }
         ]
       },
-      "template_html": "<univers-timeline data-density=\"{{#if density}}{{density}}{{else}}comfortable{{/if}}\" class=\"univers-timeline block space-y-7\">\n  <div class=\"space-y-1.5 border-b univers-border-base pb-3.5 empty:hidden\">\n    {{#if heading}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{heading}}</h2>{{/if}}\n    {{#if subheading}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{subheading}}</p>{{/if}}\n  </div>\n  <div class=\"univers-timeline-track relative border-l-2 border-slate-200 dark:border-slate-800 pl-6 sm:pl-8 flex flex-col gap-7\">\n    {{#each items}}\n    <div class=\"relative space-y-2\">\n      <span class=\"univers-timeline-dot absolute -left-[31px] sm:-left-[39px] top-1.5 w-3 h-3 rounded-full univers-card-surface border-2\"></span>\n      <div class=\"flex flex-wrap items-center gap-2 text-xs font-mono text-slate-400 empty:hidden\">{{#if date}}<time>{{date}}</time>{{/if}}{{#if type_label}}<span class=\"px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold\">{{type_label}}</span>{{/if}}{{#if badge}}<span class=\"px-2 py-0.5 rounded univers-badge-accent\">{{badge}}</span>{{/if}}</div>\n      {{#if title}}<h3 class=\"text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug\">{{#if url}}<a href=\"{{url}}\" class=\"univers-link-accent\">{{title}}</a>{{else}}{{title}}{{/if}}</h3>{{/if}}\n      {{#if summary}}<p class=\"univers-timeline-summary text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">{{summary}}</p>{{/if}}\n      {{#if url}}<div><a href=\"{{url}}\" class=\"inline-flex items-center gap-1 text-xs font-bold univers-accent-text hover:underline\">{{#if read_more_text}}{{read_more_text}}{{else}}&rarr;{{/if}}</a></div>{{/if}}\n    </div>\n    {{/each}}\n  </div>\n</univers-timeline>"
+      "template_html": "<univers-timeline data-density=\"{{#if density}}{{density}}{{else}}comfortable{{/if}}\" class=\"univers-timeline block space-y-7\"><div class=\"space-y-1.5 border-b univers-border-base pb-3.5 empty:hidden\">{{#if heading}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white\">{{heading}}</h2>{{/if}}{{#if subheading}}<p class=\"text-sm text-slate-500 dark:text-slate-400\">{{subheading}}</p>{{/if}}</div><div class=\"univers-timeline-track relative border-l-2 border-slate-200 dark:border-slate-800 pl-6 sm:pl-8 flex flex-col gap-7\">{{#each items}}<div class=\"relative space-y-2\"><span class=\"univers-timeline-dot absolute -left-[31px] sm:-left-[39px] top-1.5 w-3 h-3 rounded-full univers-card-surface border-2\"></span><div class=\"flex flex-wrap items-center gap-2 text-xs font-mono text-slate-400 empty:hidden\">{{#if date}}<time class=\"univers-date\">{{date}}</time>{{/if}}{{#if type_label}}<span class=\"px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold\">{{type_label}}</span>{{/if}}{{#if badge}}<span class=\"px-2 py-0.5 rounded univers-badge-accent\">{{badge}}</span>{{/if}}</div>{{#if title}}<h3 class=\"text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug\">{{#if url}}<a href=\"{{url}}\" class=\"univers-link-accent\">{{title}}</a>{{else}}{{title}}{{/if}}</h3>{{/if}}{{#if content_html}}<div class=\"univers-timeline-summary univers-micro-prose text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">{{{content_html}}}</div>{{else}}{{#if summary}}<p class=\"univers-timeline-summary text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">{{summary}}</p>{{else}}{{#if content_raw}}<p class=\"univers-timeline-summary text-sm text-slate-600 dark:text-slate-300 leading-relaxed\">{{content_raw}}</p>{{/if}}{{/if}}{{/if}}{{#if url}}<div><a href=\"{{url}}\" class=\"inline-flex items-center gap-1 text-xs font-bold univers-accent-text hover:underline\">{{#if read_more_text}}{{read_more_text}}{{else}}&rarr;{{/if}}</a></div>{{/if}}</div>{{/each}}</div></univers-timeline>"
     },
     {
-      "slug": "univers-markdown",
-      "name": "独立 Markdown 正文 (Univers Markdown)",
-      "title": "独立 Markdown 正文 (Univers Markdown)",
+      "slug": "univers-text-block",
+      "name": "轻量文本与说明区块 (Univers Text Block)",
       "category": "content",
       "icon": "edit_note",
       "slots": [
-        "main"
+        "main",
+        "sidebar_left",
+        "sidebar"
       ],
-      "description": "单页独立 Markdown 正文块，套用主题正文排版",
-      "summary": "单页与专题页独立 Markdown 正文块，自动走主题 md_components 解析并复用正文排版。",
+      "description": "轻量 Markdown 文本与侧栏说明块，支持主区居中阅读与左右侧栏近况/简介卡片",
+      "summary": "支持 plain / card / tinted 表面与 reading / full 宽度，放入侧栏自动收紧为紧凑说明块。",
       "ui_schema": [
+        {
+          "key": "surface",
+          "label": "容器表面",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Plain (无框纯排版)",
+              "value": "plain"
+            },
+            {
+              "label": "Card (玉质感卡片)",
+              "value": "card"
+            },
+            {
+              "label": "Tinted (柔和浅底)",
+              "value": "tinted"
+            }
+          ],
+          "default": "plain"
+        },
+        {
+          "key": "width",
+          "label": "内容宽度",
+          "group": "style",
+          "widget": "select",
+          "type": "select",
+          "options": [
+            {
+              "label": "Reading (阅读居中宽度)",
+              "value": "reading"
+            },
+            {
+              "label": "Full (撑满当前槽位)",
+              "value": "full"
+            }
+          ],
+          "default": "reading"
+        },
         {
           "key": "title",
           "label": "区块标题 (留空则隐藏)",
@@ -1955,10 +2243,12 @@
         }
       ],
       "default_props": {
+        "surface": "plain",
+        "width": "reading",
         "title": "",
         "content": "## 独立内容区块\n\n支持标准 Markdown 语法、`[[双链]]` 与主题 `md_components` 自定义容器。"
       },
-      "template_html": "<univers-markdown class=\"block\">\n  <div class=\"max-w-3xl mx-auto space-y-6\">\n    {{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white border-b univers-border-base pb-3\">{{title}}</h2>{{/if}}\n    {{#if content}}<div class=\"walnut-article-content prose dark:prose-invert max-w-none text-slate-800 dark:text-slate-200 leading-relaxed space-y-6\">{{{content}}}</div>{{/if}}\n  </div>\n</univers-markdown>"
+      "template_html": "<univers-text-block data-surface=\"{{#if surface}}{{surface}}{{else}}plain{{/if}}\" data-width=\"{{#if width}}{{width}}{{else}}reading{{/if}}\" class=\"univers-text-block block\"><div class=\"univers-text-inner space-y-6\">{{#if title}}<h2 class=\"text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white border-b univers-border-base pb-3\">{{title}}</h2>{{/if}}{{#if content}}<div class=\"walnut-article-content prose dark:prose-invert max-w-none text-slate-800 dark:text-slate-200 leading-relaxed\">{{{content}}}</div>{{/if}}</div></univers-text-block>"
     }
   ],
   "schemas": [
@@ -2128,8 +2418,9 @@
           "id": "blk-art-toc",
           "component": "univers-toc-sidebar",
           "target_slot": "sidebar",
-          "dataSource": "fetch_backlinks",
-          "props": {}
+          "props": {
+            "backlinks": "@api:backlinks"
+          }
         },
         {
           "id": "blk-art-footer",
@@ -2296,10 +2587,124 @@
           }
         }
       ]
+    },
+    {
+      "id": "tpl-univers-blog",
+      "slug": "tpl-univers-blog",
+      "name": "极简个人博客蓝图 (Minimal Blog Template)",
+      "description": "阅读窄栏顶栏 + 极简无框作者页头 + 紧凑文章归档与无框项目清单。",
+      "layout": "default",
+      "blocks": [
+        {
+          "id": "blk-blog-nav",
+          "component": "univers-navbar",
+          "target_slot": "header",
+          "props": {
+            "variant": "minimal",
+            "container_width": "reading",
+            "section_spacing": "compact",
+            "backdrop_style": "clean"
+          }
+        },
+        {
+          "id": "blk-blog-profile",
+          "component": "univers-profile-card",
+          "target_slot": "main",
+          "props": {
+            "variant": "minimal",
+            "surface": "plain",
+            "links_style": "inline"
+          }
+        },
+        {
+          "id": "blk-blog-articles",
+          "component": "univers-article-archive",
+          "target_slot": "main",
+          "props": {
+            "variant": "compact",
+            "items": "@api:articles:limit=12"
+          }
+        },
+        {
+          "id": "blk-blog-projects",
+          "component": "univers-dataset-viewer",
+          "target_slot": "main",
+          "props": {
+            "layout": "list",
+            "surface": "plain",
+            "items": "@api:dataset:collection=projects&limit=6"
+          }
+        },
+        {
+          "id": "blk-blog-footer",
+          "component": "univers-footer",
+          "target_slot": "footer",
+          "props": {
+            "layout": "simple"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tpl-univers-sidebar-hub",
+      "slug": "tpl-univers-sidebar-hub",
+      "name": "左栏个人门面蓝图 (Sidebar Hub Template)",
+      "description": "左侧全高个人门面栏 + 主区文章流与无框项目清单。",
+      "layout": "default",
+      "blocks": [
+        {
+          "id": "blk-hub-nav",
+          "component": "univers-navbar",
+          "target_slot": "header",
+          "props": {
+            "variant": "minimal",
+            "container_width": "wide",
+            "section_spacing": "comfortable",
+            "backdrop_style": "clean"
+          }
+        },
+        {
+          "id": "blk-hub-profile",
+          "component": "univers-profile-card",
+          "target_slot": "sidebar_left",
+          "props": {
+            "rail_mode": "full_height",
+            "surface": "plain",
+            "links_style": "inline"
+          }
+        },
+        {
+          "id": "blk-hub-articles",
+          "component": "univers-article-archive",
+          "target_slot": "main",
+          "props": {
+            "variant": "clean",
+            "items": "@api:articles:limit=10"
+          }
+        },
+        {
+          "id": "blk-hub-projects",
+          "component": "univers-dataset-viewer",
+          "target_slot": "main",
+          "props": {
+            "layout": "list",
+            "surface": "plain",
+            "items": "@api:dataset:collection=projects&limit=6"
+          }
+        },
+        {
+          "id": "blk-hub-footer",
+          "component": "univers-footer",
+          "target_slot": "footer",
+          "props": {
+            "layout": "simple"
+          }
+        }
+      ]
     }
   ],
   "layout_file": "templates/layout.html",
-  "layout_html": "<!DOCTYPE html>\n<html lang=\"{{page.locale}}\">\n<head>\n  {{edge_head}}\n</head>\n<body class=\"min-h-screen flex flex-col univers-shell-body antialiased transition-colors duration-200\">\n  <header data-slot=\"header\" class=\"sticky top-0 z-50 w-full backdrop-blur-md univers-header-bar empty:hidden\">{{slot:header:1}}</header>\n  <div data-slot=\"subnav\" class=\"w-full empty:hidden\">{{slot:subnav:2}}</div>\n  <div class=\"flex-1 w-full univers-page-backdrop\">\n    <div class=\"univers-shell max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12\">\n      <div class=\"univers-shell-grid\">\n        <main data-slot=\"main\" class=\"univers-main w-full min-w-0 space-y-14 sm:space-y-16\">{{slot:main}}</main>\n        <aside data-slot=\"sidebar\" class=\"univers-sidebar w-full min-w-0 space-y-6 empty:hidden\">{{slot:sidebar:3}}</aside>\n      </div>\n    </div>\n  </div>\n  <footer data-slot=\"footer\" class=\"mt-auto univers-footer-bar empty:hidden\">{{slot:footer:1}}</footer>\n  {{edge_foot}}\n</body>\n</html>\n",
+  "layout_html": "<!DOCTYPE html>\n<html lang=\"{{page.locale}}\">\n<head>\n  {{edge_head}}\n</head>\n<body class=\"min-h-screen flex flex-col univers-shell-body antialiased transition-colors duration-200\">\n  <header data-slot=\"header\" class=\"sticky top-0 z-50 w-full univers-header-bar empty:hidden\">{{slot:header:1}}</header>\n  <div data-slot=\"subnav\" class=\"w-full empty:hidden\">{{slot:subnav:2}}</div>\n  <div class=\"flex-1 w-full univers-page-backdrop\">\n    <div class=\"univers-shell univers-container mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16\">\n      <div class=\"univers-shell-grid\">\n        <aside data-slot=\"sidebar_left\" class=\"univers-sidebar-left w-full min-w-0 space-y-6 empty:hidden\">{{slot:sidebar_left:3}}</aside>\n        <main data-slot=\"main\" class=\"univers-main w-full min-w-0\">{{slot:main}}</main>\n        <aside data-slot=\"sidebar\" class=\"univers-sidebar w-full min-w-0 space-y-6 empty:hidden\">{{slot:sidebar:3}}</aside>\n      </div>\n    </div>\n  </div>\n  <footer data-slot=\"footer\" class=\"mt-auto univers-footer-bar empty:hidden\">{{slot:footer:1}}</footer>\n  {{edge_foot}}\n</body>\n</html>\n",
   "color_schemes": [
     "light",
     "dark"

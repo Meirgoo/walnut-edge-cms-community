@@ -6,7 +6,7 @@ import { runAdminPipeline } from './common';
 export const schemasRouter = new Hono<AppHonoEnv>();
 
 schemasRouter.post('/api/create', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
 
     try {
         const body = await c.req.json();
@@ -42,7 +42,7 @@ schemasRouter.post('/api/create', async (c) => {
 });
 
 schemasRouter.post('/api/append-fields', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     const locale = getAdminLocale(c);
 
     try {

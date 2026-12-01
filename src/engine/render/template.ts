@@ -1,4 +1,5 @@
 import { formatSafeLocaleDate, buildLocalizedRoutePath } from '../core/i18n';
+import { ENGINE_CORE_VERSION } from '../version';
 
 let globalLocaleResolver: ((locale: string, key: string) => any) | null = null;
 export function setGlobalLocaleResolver(fn: ((locale: string, key: string) => any) | null): void {
@@ -241,6 +242,9 @@ export function renderTemplate(
 
     let result = processedTpl.replace(/\{\{([\w@.-]+)\}\}/g, (match, key) => {
         let val = resolvePath(values, key);
+        if ((val === undefined || val === null) && key === 'engine_version') {
+            val = ENGINE_CORE_VERSION;
+        }
         let fromI18n = false;
         if (val === undefined || val === null) {
             if (i18nSlice && typeof i18nSlice === 'object') {
@@ -293,10 +297,11 @@ export function renderTemplate(
 // Read static assets via env.ASSETS (with local fs fallback) to keep them out of the Worker JS bundle.
 const assetCache = new Map<string, string>();
 
-export async function fetchAsset(assetPath: string, env?: any): Promise<string> {
+export async function fetchAsset(assetPath: string, env?: any, cacheVersion?: string | number): Promise<string> {
     const cleanPath = assetPath.startsWith('/') ? assetPath : `/${assetPath}`;
-    if (assetCache.has(cleanPath)) {
-        return assetCache.get(cleanPath)!;
+    const cacheKey = cacheVersion ? `${cleanPath}?v=${String(cacheVersion)}` : cleanPath;
+    if (assetCache.has(cacheKey)) {
+        return assetCache.get(cacheKey)!;
     }
 
     let content = '';
@@ -344,7 +349,11 @@ export async function fetchAsset(assetPath: string, env?: any): Promise<string> 
     }
 
     if (content) {
-        assetCache.set(cleanPath, content);
+        if (assetCache.size >= 200) {
+            const oldestKey = assetCache.keys().next().value;
+            if (oldestKey !== undefined) assetCache.delete(oldestKey);
+        }
+        assetCache.set(cacheKey, content);
     }
 
     return content;

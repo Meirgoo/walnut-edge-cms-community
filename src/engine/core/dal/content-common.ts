@@ -36,14 +36,29 @@ export type GardenMaturity = 'none' | 'seedling' | 'budding' | 'evergreen';
 import { parseJson } from '../utils';
 export { parseJson };
 
+export type ContentVisibility = 'public' | 'unlisted' | 'password' | 'private' | 'api_only';
+
+export function normalizeContentVisibility(visibility?: unknown, accessPermission?: unknown): ContentVisibility {
+    const parseToken = (raw: string): ContentVisibility | null => {
+        if (raw === 'unlisted') return 'unlisted';
+        if (raw === 'password' || raw === 'password_protected') return 'password';
+        if (raw === 'private' || raw === 'admin_only' || raw === 'members_only') return 'private';
+        if (raw === 'api_only') return 'api_only';
+        if (raw === 'public') return 'public';
+        return null;
+    };
+    const visNorm = parseToken(String(visibility || '').trim().toLowerCase());
+    if (visNorm && visNorm !== 'public') return visNorm;
+    const permNorm = parseToken(String(accessPermission || '').trim().toLowerCase());
+    if (permNorm && permNorm !== 'public') return permNorm;
+    return visNorm || 'public';
+}
+
 export function isRestrictedAccess(visibility?: string | null, metadata?: unknown): boolean {
-    const vis = visibility ? String(visibility).trim().toLowerCase() : 'public';
-    if (vis && vis !== 'public') return true;
     const meta = typeof metadata === 'string'
         ? parseJson<Record<string, any>>(metadata, {})
         : ((metadata && typeof metadata === 'object') ? (metadata as Record<string, any>) : {});
-    const perm = String(meta?.access_permission || 'public').trim().toLowerCase();
-    return Boolean(perm && perm !== 'public');
+    return normalizeContentVisibility(visibility, meta?.access_permission) !== 'public';
 }
 
 export function mapContentEntityRow(row: any, defaultType = 'article'): ContentEntity {

@@ -31,57 +31,7 @@
 
 <div id="editor-inspector-scroll" class="flex-1 overflow-y-auto overflow-x-hidden no-scrollbar [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden p-4 text-[13px]">
     <div id="inspector-panel-props" class="space-y-4">
-        <div class="grid grid-cols-2 gap-2.5">
-            <div class="space-y-1.5 min-w-0">
-                <label class="block font-bold text-[var(--admin-text)] text-[11px] truncate">{{field_status}}</label>
-                <edge-select
-                    id="inspector-status-select"
-                    class="w-full h-8 bg-[var(--admin-surface)] text-[var(--admin-text)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-medium"
-                    onchange="const s = document.getElementById('form-status-input'); if (s) s.value = this.value;"
-                >
-                    <option value="published" {{status_published_selected}}>{{editor.status_published}}</option>
-                    <option value="draft" {{status_draft_selected}}>{{editor.status_draft}}</option>
-                </edge-select>
-            </div>
-
-            <div class="space-y-1.5 min-w-0">
-                <label class="block font-bold text-[var(--admin-text)] text-[11px] truncate">{{common.field_visibility}}</label>
-                <edge-select
-                    class="w-full h-8 bg-[var(--admin-surface)] text-[var(--admin-text)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-medium"
-                    name="visibility"
-                    value="{{node_visibility}}"
-                    onchange="window.handleArticleVisibilityChange ? window.handleArticleVisibilityChange(this.value) : (document.getElementById('form-visibility-input') && (document.getElementById('form-visibility-input').value = this.value));"
-                >
-                    <option value="public" {{vis_public_selected}}>{{common.vis_public}}</option>
-                    {{slot_article_api_only_option}}
-                    <option value="password" {{vis_password_selected}}>{{common.vis_password}}</option>
-                    <option value="private" {{vis_private_selected}}>{{common.vis_private}}</option>
-                </edge-select>
-            </div>
-        </div>
-
-        <div id="article-password-box" class="{{password_box_class}} space-y-1.5">
-            <label class="block font-bold text-[var(--admin-text)] text-[11px]" for="article-access-password-input">{{access_password_label}}</label>
-            <div class="flex items-center gap-1.5">
-                <input
-                    type="text"
-                    id="article-access-password-input"
-                    name="meta_access_password"
-                    value="{{access_password}}"
-                    maxlength="32"
-                    placeholder="{{access_password_placeholder}}"
-                    class="flex-1 min-w-0 h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-mono tracking-wider text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
-                />
-                <button
-                    type="button"
-                    onclick="window.regenerateArticlePassword && window.regenerateArticlePassword()"
-                    class="h-8 w-8 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] inline-flex items-center justify-center shrink-0 cursor-pointer transition"
-                    title="{{btn_regenerate_password}}"
-                >
-                    <span class="material-symbols-outlined text-[15px] leading-none">refresh</span>
-                </button>
-            </div>
-        </div>
+        {{access_control_html}}
 
         <edge-select class="block space-y-1.5 relative" id="dropdown-box-template" data-menu-id="dropdown-menu-template" data-input-id="form-template-id-input" data-label-id="template-selected-label">
             <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{field_template}}</label>
@@ -113,59 +63,59 @@
             </button>
             <div
                 id="dropdown-menu-locale"
-                class="edge-select-menu hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-[13px] divide-y divide-[var(--admin-border)]"
+                class="edge-select-menu hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-[13px] max-h-48 overflow-y-auto divide-y divide-[var(--admin-border)]"
             >
-                <div data-value="zh-CN" data-label="{{locale_zh_option}}" onclick="selectLocaleOption('zh-CN', '{{locale_zh_option}}')" class="px-2.5 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{locale_zh_option}}</div>
-                <div data-value="en-US" data-label="English" onclick="selectLocaleOption('en-US', 'English')" class="px-2.5 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer">English</div>
-                <div data-value="ja-JP" data-label="{{locale_ja_option}}" onclick="selectLocaleOption('ja-JP', '{{locale_ja_option}}')" class="px-2.5 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{locale_ja_option}}</div>
-                <div data-value="de-DE" data-label="Deutsch" onclick="selectLocaleOption('de-DE', 'Deutsch')" class="px-2.5 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer">Deutsch</div>
-                <div data-value="fr-FR" data-label="Français" onclick="selectLocaleOption('fr-FR', 'Français')" class="px-2.5 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer">Français</div>
-                <div data-value="__custom__" data-label="{{custom_locale_option}}" onclick="selectLocaleOption('__custom__', '{{custom_locale_option}}')" class="px-2.5 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer font-bold text-[var(--admin-accent-text)]">{{custom_locale_option}}</div>
+                {{article_locale_options_html}}
             </div>
-            <input
-                type="text"
-                id="custom-locale-input"
-                value="{{current_locale}}"
-                oninput="document.getElementById('form-locale-input').value = this.value"
-                class="{{custom_locale_class}} mt-1 w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
-                placeholder="{{custom_locale_placeholder}}"
-            />
         </edge-select>
 
         <div class="space-y-2 pt-3 border-t border-[var(--admin-border)]">
-            <div class="flex items-center justify-between gap-2">
-                <label class="font-bold text-[var(--admin-text)] text-[11px]">{{trans_group_label}}</label>
-                <button
-                    type="button"
-                    onclick="window.toggleTransGroupDropdown && window.toggleTransGroupDropdown()"
-                    class="text-[11px] font-bold text-[var(--admin-accent-text)] hover:text-[#92400E] dark:hover:text-amber-300 cursor-pointer"
-                >{{manage_trans_group}}</button>
-            </div>
-            <div class="flex items-center justify-between gap-2 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 h-8">
-                <span id="trans-group-current-label" class="truncate text-[13px] font-medium text-[var(--admin-text)]">{{current_trans_group_name}}</span>
-                <button
-                    type="button"
-                    onclick="window.leaveTransGroup && window.leaveTransGroup()"
-                    class="p-1 rounded text-[#78716C] hover:text-red-500 transition cursor-pointer shrink-0 {{leave_trans_group_class}}"
-                    title="{{leave_trans_group_title}}"
-                >
-                    <span class="material-symbols-outlined text-[15px]">link_off</span>
-                </button>
-            </div>
-            <div id="trans-group-dropdown-menu" class="hidden bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-lg p-2 space-y-2 text-xs">
-                <div class="max-h-36 overflow-y-auto divide-y divide-[var(--admin-border)]">
-                    <div onclick="window.selectTransGroup('', '{{trans_group_not_joined}}')" class="px-2 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer font-bold text-[#78716C]">
-                        {{trans_group_not_joined}}
+            <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{trans_group_label}}</label>
+            <div id="article-tg-combobox-wrap" class="relative space-y-1.5">
+                <div class="flex items-center space-x-1.5">
+                    <input
+                        type="text"
+                        id="trans-group-combobox"
+                        role="combobox"
+                        aria-expanded="false"
+                        aria-controls="dropdown-menu-article-tg"
+                        value="{{trans_group_display_value}}"
+                        placeholder="{{editor.trans_group_combobox_placeholder}}"
+                        autocomplete="off"
+                        onfocus="window.openTransGroupMenu && window.openTransGroupMenu()"
+                        oninput="window.onTransGroupComboboxInput && window.onTransGroupComboboxInput(this.value)"
+                        onkeydown="if(event.key==='Enter'){event.preventDefault();window.commitTransGroupCombobox && window.commitTransGroupCombobox();}else if(event.key==='Escape'){window.closeTransGroupMenu && window.closeTransGroupMenu();}"
+                        class="flex-1 min-w-0 h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-xs font-mono text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none focus:border-[var(--admin-accent)]"
+                    />
+                    <button
+                        type="button"
+                        id="btn-leave-trans-group"
+                        onclick="window.leaveTransGroup && window.leaveTransGroup()"
+                        class="h-8 w-8 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-text-muted)] hover:text-red-500 flex items-center justify-center shrink-0 cursor-pointer {{leave_trans_group_class}}"
+                        title="{{editor.btn_leave_trans_group}}"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">link_off</span>
+                    </button>
+                </div>
+                <div id="article-tg-invalid-hint" class="hidden text-[11px] text-red-500">{{editor.trans_group_key_invalid_hint}}</div>
+                <div id="dropdown-menu-article-tg" data-role="menu" class="hidden absolute left-0 right-0 top-8 mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs max-h-48 overflow-y-auto divide-y divide-[var(--admin-border)]">
+                    <div id="article-tg-create-row" class="hidden px-3 py-2 bg-[var(--admin-accent-soft)] hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs font-semibold text-[var(--admin-accent-text)] flex items-center gap-1.5" onclick="window.commitTransGroupCombobox && window.commitTransGroupCombobox()">
+                        <span class="material-symbols-outlined text-[14px]">add</span>
+                        <span>{{editor.trans_group_create_prefix}}</span>
+                        <code id="article-tg-create-key" class="font-mono font-bold"></code>
                     </div>
                     {{trans_groups_options_html}}
                 </div>
-                <div class="pt-2 border-t border-[var(--admin-border)] flex items-center space-x-1.5">
-                    <input type="text" id="new-trans-group-name" placeholder="{{new_trans_group_placeholder}}" class="flex-1 h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-md px-2 text-xs outline-none" />
-                    <button type="button" onclick="window.createNewTransGroup()" class="bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-2.5 h-8 rounded-md text-xs font-bold cursor-pointer shrink-0">
-                        {{btn_new_trans_group}}
-                    </button>
-                </div>
             </div>
+            <button
+                type="button"
+                id="btn-fill-trans-group-from-slug"
+                onclick="window.fillTransGroupFromSlug && window.fillTransGroupFromSlug()"
+                class="w-full h-7 px-2.5 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[11px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] flex items-center justify-center space-x-1.5 transition cursor-pointer"
+            >
+                <span class="material-symbols-outlined text-[14px] text-[var(--admin-accent-text)]">link</span>
+                <span>{{editor.btn_trans_group_from_slug}}</span>
+            </button>
             {{peer_translations_html}}
         </div>
 
@@ -180,6 +130,52 @@
                 oninput="const val = this.value; const matInput = document.getElementById('form-maturity-input'); if (matInput) matInput.value = val; const progInput = document.getElementById('form-progress-input'); if (progInput) progInput.value = val;"
                 class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
             />
+        </div>
+
+        <div class="space-y-1.5">
+            <label class="block font-bold text-[var(--admin-text)] text-[11px]" for="article-folder-input">{{field_folder}}</label>
+            <div id="folder-combobox-wrap" class="relative">
+                <div class="flex items-center bg-[var(--admin-surface)] border border-[var(--admin-border)] focus-within:border-[var(--admin-accent)] rounded-lg h-8 transition">
+                    <input
+                        type="text"
+                        id="article-folder-input"
+                        name="meta_folder"
+                        value="{{node_folder}}"
+                        placeholder="{{folder_placeholder}}"
+                        autocomplete="off"
+                        role="combobox"
+                        aria-expanded="false"
+                        aria-controls="dropdown-menu-folder"
+                        onfocus="window.openFolderMenu && window.openFolderMenu()"
+                        oninput="window.onFolderComboboxInput && window.onFolderComboboxInput(this.value)"
+                        onkeydown="if(event.key==='Enter'){event.preventDefault();window.commitFolderCombobox && window.commitFolderCombobox();}else if(event.key==='Escape'){window.closeFolderMenu && window.closeFolderMenu();}"
+                        class="flex-1 min-w-0 h-full bg-transparent px-2.5 text-[13px] text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none font-medium"
+                    />
+                    <button
+                        type="button"
+                        id="btn-clear-folder"
+                        onclick="window.selectArticleFolder && window.selectArticleFolder('')"
+                        class="h-full px-1 text-[var(--admin-text-muted)] hover:text-red-500 inline-flex items-center justify-center shrink-0 cursor-pointer {{clear_folder_btn_class}}"
+                        title="{{common.clear}}"
+                    >
+                        <span class="material-symbols-outlined text-[15px]">close</span>
+                    </button>
+                    <button
+                        type="button"
+                        onclick="window.toggleFolderMenu && window.toggleFolderMenu()"
+                        class="h-full px-1.5 text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    >
+                        <span class="material-symbols-outlined text-[16px]">expand_more</span>
+                    </button>
+                </div>
+                <div id="dropdown-menu-folder" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs max-h-48 overflow-y-auto divide-y divide-[var(--admin-border)]">
+                    <div id="folder-create-row" class="hidden px-3 py-1.5 bg-[var(--admin-accent-soft)] hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs font-semibold text-[var(--admin-accent-text)] flex items-center gap-1.5" onclick="window.commitFolderCombobox && window.commitFolderCombobox()">
+                        <span class="material-symbols-outlined text-[14px]">add</span>
+                        <span id="folder-create-label" class="truncate font-mono"></span>
+                    </div>
+                    {{folder_options_html}}
+                </div>
+            </div>
         </div>
 
         <div class="space-y-1.5">
@@ -240,8 +236,12 @@
                 id="tag-input-field"
                 placeholder="{{tags_input_placeholder}}"
                 onkeydown="window.handleTagInputKey(event)"
+                oninput="window.handleTagInputChange && window.handleTagInputChange(this)"
+                onpaste="window.handleTagInputPaste && window.handleTagInputPaste(event)"
+                onblur="window.handleTagInputBlur && window.handleTagInputBlur(this)"
                 class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
             />
+            <p class="text-[11px] text-[var(--admin-text-muted)] leading-snug">{{tag_multi_hint}}</p>
         </div>
     </div>
 
@@ -318,6 +318,27 @@
                 <img id="article-og-image-preview" src="{{og_image}}" alt="{{editor.og_preview_alt}}" class="w-full h-24 object-cover rounded-lg border border-[var(--admin-border)] {{og_image_preview_class}}" onerror="this.classList.add('hidden')" />
             </div>
         </div>
+
+        <edge-select class="block space-y-1.5 relative pt-3 border-t border-[var(--admin-border)]" id="dropdown-box-article-robots" data-menu-id="dropdown-menu-article-robots" data-input-id="form-robots-input" data-label-id="article-robots-selected-label">
+            <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{pages.robots_strategy}}</label>
+            <button
+                type="button"
+                id="dropdown-btn-article-robots"
+                data-role="trigger"
+                class="w-full h-8 bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-medium text-[var(--admin-text)] flex items-center justify-between transition text-left cursor-pointer"
+            >
+                <span id="article-robots-selected-label" class="truncate font-mono text-xs">{{meta_robots}}</span>
+                <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+            </button>
+            <div
+                id="dropdown-menu-article-robots"
+                class="edge-select-menu hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs divide-y divide-[var(--admin-border)]"
+            >
+                <div data-value="index, follow" data-label="{{pages.robots_index_follow}}" onclick="selectArticleRobotsOption('index, follow')" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{pages.robots_index_follow}}</div>
+                <div data-value="noindex, follow" data-label="{{pages.robots_noindex_follow}}" onclick="selectArticleRobotsOption('noindex, follow')" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{pages.robots_noindex_follow}}</div>
+                <div data-value="noindex, nofollow" data-label="{{pages.robots_noindex_nofollow}}" onclick="selectArticleRobotsOption('noindex, nofollow')" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{pages.robots_noindex_nofollow}}</div>
+            </div>
+        </edge-select>
 
         <div class="space-y-1.5 pt-3 border-t border-[var(--admin-border)]">
             <div class="flex justify-between items-center">

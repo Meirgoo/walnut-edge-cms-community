@@ -1,9 +1,10 @@
 import { Hono, type Context } from 'hono';
 import type { AppHonoEnv } from '../../engine';
-import { getAdminLocale, getAdminI18nSlice, t, isFeatureEnabled } from '../../engine';
+import { getAdminLocale, getAdminI18nSlice, t, isFeatureEnabled, resolveMasterSiteId, findArticleCapableTemplatePages, getSiteRouteCompileStats } from '../../engine';
 import { SettingsPage } from '../pages/Settings';
 import { SiteWizardPage } from '../pages/SiteWizard';
-import { getAdminRouteContext, runAdminPipeline, renderStatusBadge, parseJson } from './common';
+import { getAdminRouteContext, runAdminPipeline, renderStatusBadge, escapeHtml, parseJson } from './common';
+import { verifyRootAccess, hasAdminRootSession } from './root';
 
 const sitesRouter = new Hono<AppHonoEnv>();
 const settingsRouter = new Hono<AppHonoEnv>();
@@ -65,6 +66,10 @@ const handleCreateSite = async (c: Context<AppHonoEnv>) => {
     try {
         let newSiteId = '';
         if (initMode === 'clone' || initMode === 'snapshot') {
+            const guard = await verifyRootAccess(c);
+            if (!guard.allowed) {
+                return c.html(guard.error || 'Forbidden: Root access required for site cloning', 403);
+            }
             const cloneRes = await runAdminPipeline<any, { newSiteId: string; success: boolean }>(c, 'SITE_CLONE', {
                 sourceSiteId: initMode === 'clone' ? String(form['source_site_id'] || '').trim() : undefined,
                 sourceBackupKey: initMode === 'snapshot' ? String(form['source_backup_key'] || '').trim() : undefined,
@@ -116,7 +121,13 @@ settingsRouter.get('/', async (c) => {
         activeSite.settings = parsed;
     }
 
-    return c.html(<SettingsPage site={activeSite} {...ctx} />);
+    const [masterSiteId, articleTemplatePages, routeStats, hasRootAccess] = await Promise.all([
+        c.env.DB ? resolveMasterSiteId(c.env.DB) : Promise.resolve(''),
+        (c.env.DB && activeSite?.id) ? findArticleCapableTemplatePages(c.env.DB, activeSite.id) : Promise.resolve([]),
+        (c.env.DB && activeSite?.id) ? getSiteRouteCompileStats(c.env.DB, activeSite.id) : Promise.resolve({ total: 0, dirty: 0 }),
+        hasAdminRootSession(c)
+    ]);
+    return c.html(<SettingsPage site={activeSite} masterSiteId={masterSiteId} articleTemplatePages={articleTemplatePages} routeStats={routeStats} hasRootAccess={hasRootAccess} {...ctx} />);
 });
 
 settingsRouter.post('/api/save', async (c) => {
@@ -125,13 +136,18 @@ settingsRouter.post('/api/save', async (c) => {
     const str = (key: string, def = '') => String(f[key] || def).trim();
 
     const p: Record<string, any> = { siteId: f.site_id as string };
-    const textKeys = ['name', 'subtitle', 'primaryDomain', 'logoUrl', 'faviconUrl', 'copyright', 'sitemapDomain', 'titleTemplate', 'description', 'ogImage', 'robotsTxt', 'footerLinks', 'googleAnalyticsId', 'footerScripts', 'licenseKey', 'formWebhookUrl', 'cfZoneId', 'cfApiToken'];
+    const textKeys = ['name', 'brandName', 'subtitle', 'primaryDomain', 'logoUrl', 'faviconUrl', 'copyright', 'sitemapDomain', 'titleTemplate', 'description', 'seoKeywords', 'ogImage', 'robotsTxt', 'footerLinks', 'googleAnalyticsId', 'googleSiteVerification', 'footerScripts', 'licenseKey', 'formWebhookUrl', 'cfZoneId', 'cfApiToken'];
     for (const k of textKeys) {
         p[k] = str(k.replace(/[A-Z]/g, l => `_${l.toLowerCase()}`));
     }
     p.defaultLocale = str('default_locale', 'zh-CN');
+    if ('supported_locales' in f) {
+        p.supportedLocales = f.supported_locales as any;
+    }
     p.timezone = str('timezone', '+08:00');
     p.robotsControl = str('robots_control', 'index, follow');
+    if ('seo_changefreq' in f) p.seoChangefreq = str('seo_changefreq');
+    if ('default_template_page_id' in f) p.defaultTemplatePageId = str('default_template_page_id');
     p.themeMode = f.theme_mode || 'system';
     if ('primary_color' in f) p.primaryColor = str('primary_color');
     if ('primary_color_dark' in f) p.primaryColorDark = str('primary_color_dark');
@@ -144,6 +160,10 @@ settingsRouter.post('/api/save', async (c) => {
     p.internalRedirectUrl = str('internal_redirect_url');
     p.internalPageTitle = str('internal_page_title');
     p.internalPageMessage = str('internal_page_message');
+    p.canonicalRedirectStatus = Number(f.canonical_redirect_status) === 301 ? 301 : 302;
+    if (f.route_source_of_truth_present === '1' || 'route_source_of_truth' in f) {
+        p.routeSourceOfTruth = f.route_source_of_truth === '1' || f.route_source_of_truth === 'true';
+    }
     p.whitelabel = {
         brand_name: str('wl_brand_name') || str('wl_system_title'),
         system_title: str('wl_system_title') || str('wl_brand_name'),
@@ -169,8 +189,43 @@ settingsRouter.post('/api/save', async (c) => {
     }
 });
 
+settingsRouter.post('/api/mark-dirty', async (c) => {
+    const locale = getAdminLocale(c);
+    const isJsonReq = Boolean(c.req.header('content-type')?.includes('application/json'));
+    const body = isJsonReq
+        ? await c.req.json().catch(() => ({}))
+        : await c.req.parseBody().catch(() => ({}));
+    const siteId = String((body as any).site_id || (body as any).siteId || c.get('siteId') || '').trim();
+    const rawPaths = (body as any).paths ?? (body as any).dirty_paths;
+    const acceptsJson = !c.req.header('HX-Request') || Boolean(c.req.header('accept')?.includes('application/json'));
+
+    try {
+        const res = await runAdminPipeline<any, { success: boolean; siteId: string; scope: 'all' | 'selected'; paths: string[]; total: number; dirty: number }>(
+            c,
+            'SITE_ROUTES_MARK_DIRTY',
+            { siteId, paths: rawPaths },
+            siteId
+        );
+        if (acceptsJson) {
+            return c.json(res);
+        }
+        const okMsg = t(locale, 'settings.mark_dirty_success', { total: res.total, dirty: res.dirty });
+        const statsMsg = t(locale, 'settings.dirty_stats_label', { total: res.total, dirty: res.dirty });
+        return c.html(
+            `${renderStatusBadge(okMsg, 'text-green-600')}<span id="settings-dirty-stats" hx-swap-oob="true" class="text-[11px] font-mono text-[var(--admin-text-muted)]">${escapeHtml(statsMsg)}</span>`
+        );
+    } catch (e: any) {
+        const errMsg = String(e?.message || 'Error');
+        const status = errMsg.includes('UNAUTHORIZED') ? 403 : 400;
+        if (acceptsJson) {
+            return c.json({ success: false, error: errMsg }, status as any);
+        }
+        return c.html(renderStatusBadge(errMsg, 'text-red-600'), status as any);
+    }
+});
+
 const apiCall = (action: string, getParams: (c: Context<AppHonoEnv>, siteId: string) => Promise<any> | any, failMsg: string, transform?: (res: any, body?: any, locale?: string) => any) => async (c: Context<AppHonoEnv>) => {
-    const siteId = c.get('siteId') || 'site_default';
+    const siteId = c.get('siteId') || '';
     const locale = getAdminLocale(c);
     try {
         const params = await getParams(c, siteId);
@@ -180,43 +235,6 @@ const apiCall = (action: string, getParams: (c: Context<AppHonoEnv>, siteId: str
         return errJson(c, e, failMsg);
     }
 };
-
-settingsRouter.post('/api/backup', apiCall('D1_SNAPSHOT_EXPORT', (_c, siteId) => ({ siteId, backupTag: `site-${siteId}` }), 'Failed to backup snapshot', (r, _p, loc) => ({
-    backupKey: r.backupKey, sizeBytes: r.sizeBytes,
-    message: t(loc || 'zh-CN', 'settings.backup_success_msg', { backupKey: r.backupKey, sizeKb: Math.round(r.sizeBytes / 1024) })
-})));
-
-settingsRouter.get('/api/backups', apiCall('D1_SNAPSHOT_LIST', (_c, siteId) => ({ siteId }), 'Failed to list backups'));
-
-settingsRouter.post('/api/clone', async (c) => {
-    const siteId = c.get('siteId') || 'site_default';
-    const locale = getAdminLocale(c);
-    try {
-        const body = await c.req.parseBody();
-        const newSiteName = String(body['new_site_name'] || '').trim();
-        const newPrimaryDomain = String(body['new_primary_domain'] || '').trim().toLowerCase();
-        if (!newSiteName || !newPrimaryDomain) return c.json({ success: false, error: t(locale, 'errors.missing_required_fields') }, 400);
-
-        const result = await runAdminPipeline<any, any>(c, 'SITE_CLONE', {
-            sourceSiteId: siteId,
-            sourceBackupKey: String(body['source_backup_key'] || '').trim() || undefined,
-            newSiteName,
-            newPrimaryDomain,
-            cloneNodes: body['clone_nodes'] !== '0',
-            cleanFeatures: body['clean_features'] !== '0'
-        }, siteId);
-
-        return c.json({
-            success: true,
-            data: { ...result, domain: newPrimaryDomain, sourceMode: body['source_backup_key'] ? 'r2_snapshot' : 'live_d1' },
-            newSiteId: result.newSiteId,
-            clonedNodesCount: result.clonedNodesCount,
-            message: t(locale, 'settings.clone_success_msg', { siteName: newSiteName, count: result.clonedNodesCount })
-        });
-    } catch (e: any) {
-        return errJson(c, e, 'Failed to clone site');
-    }
-});
 
 settingsRouter.post('/api/traffic-sync', async (c, next) => {
     if (!isFeatureEnabled('trafficAnalytics', c.env)) return c.notFound();
@@ -240,21 +258,6 @@ settingsRouter.post('/api/client-delivery-export', apiCall('CLIENT_DELIVERY_EXPO
         supportUrl: body.supportUrl || body.support_url || ''
     };
 }, 'Failed to export client delivery package'));
-
-settingsRouter.get('/api/tokens', apiCall('API_TOKEN_LIST', (_c, siteId) => ({ siteId }), 'Failed to list API tokens'));
-settingsRouter.post('/api/tokens/generate', apiCall('API_TOKEN_GENERATE', async (c, siteId) => {
-    const body = await c.req.json().catch(() => ({}));
-    return {
-        siteId: body.siteId || siteId,
-        name: body.name,
-        scopes: Array.isArray(body.scopes) ? body.scopes : ['nodes:read', 'datasets:read'],
-        expiresInDays: body.expiresInDays ?? null
-    };
-}, 'Failed to generate API token'));
-settingsRouter.delete('/api/tokens/:id', apiCall('API_TOKEN_REVOKE', (c, siteId) => ({
-    id: c.req.param('id'),
-    siteId
-}), 'Failed to revoke API token'));
 
 export { settingsRouter, sitesRouter };
 

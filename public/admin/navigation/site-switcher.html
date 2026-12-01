@@ -8,7 +8,7 @@
         onclick="window.toggleSiteDropdown && window.toggleSiteDropdown(this, false, event)"
         class="w-full bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] text-xs font-semibold rounded-lg px-2.5 py-1.5 border border-[var(--admin-border)] outline-none flex items-center justify-between shadow-sm cursor-pointer transition text-left"
     >
-        <span class="inline-flex items-center space-x-1.5 truncate"><span class="material-symbols-outlined text-[15px] text-[var(--admin-text-muted)] shrink-0">language</span><span class="truncate">{{current_site_name}}</span></span>
+        <span class="inline-flex items-center space-x-2 min-w-0 truncate"><span class="w-1.5 h-1.5 rounded-full bg-[var(--admin-accent)] shrink-0"></span><span class="truncate">{{current_site_name}}</span></span>
         <span class="material-symbols-outlined text-[15px] text-[var(--admin-text-muted)] shrink-0 ml-1 {{dropdown_arrow_class}}">expand_more</span>
     </button>
     <div

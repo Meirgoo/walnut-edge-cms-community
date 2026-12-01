@@ -1,4 +1,4 @@
-<div class="p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
+<div id="pages-list-view" data-list-refresh-root class="p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
         <div class="flex items-center space-x-3">
             <h1 class="text-xl font-black text-[var(--admin-text)] tracking-tight">{{pages_title}}</h1>
@@ -12,12 +12,12 @@
 
             <button
                 type="button"
-                id="btn-open-pages-contract"
-                onclick="window.openPageContractModal && window.openPageContractModal('list')"
+                id="btn-open-page-transfer"
+                onclick="window.openContentTransferModal && window.openContentTransferModal('page', 'list', 'import')"
                 class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
             >
                 <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">auto_awesome</span>
-                <span>{{pages.btn_ai_contract_modal}}</span>
+                <span>{{content_transfer.btn_entry}}</span>
             </button>
 
             <a
@@ -32,25 +32,13 @@
             <div class="relative more-actions-wrapper" id="column-picker-wrapper-pages">
                 <button
                     type="button"
-                    onclick="window.toggleMoreActionsMenu('pages-more-menu', event)"
-                    class="h-8 w-8 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] border border-[var(--admin-border)] transition flex items-center justify-center cursor-pointer"
-                    title="{{more_actions}}"
+                    onclick="window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('pages-table', 'pages')"
+                    class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                    title="{{btn_columns}}"
                 >
-                    <span class="material-symbols-outlined text-[18px]">more_horiz</span>
+                    <span class="material-symbols-outlined text-[15px]">view_column</span>
+                    <span>{{btn_columns}}</span>
                 </button>
-                <div
-                    id="pages-more-menu"
-                    class="more-actions-menu hidden absolute right-0 top-full mt-1.5 w-44 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg p-1.5 z-50 space-y-0.5"
-                >
-                    <button
-                        type="button"
-                        onclick="window.toggleMoreActionsMenu('pages-more-menu'); window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('pages-table', 'pages')"
-                        class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] rounded-lg flex items-center space-x-2 cursor-pointer transition"
-                    >
-                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)]">view_column</span>
-                        <span>{{btn_columns}}</span>
-                    </button>
-                </div>
                 <div
                     id="column-picker-menu-pages"
                     class="hidden absolute right-0 top-full mt-1.5 w-48 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg p-3 z-50 text-xs space-y-2"
@@ -83,7 +71,7 @@
 
             <a
                 href="/admin/pages/new"
-                class="h-8 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-white text-[13px] font-semibold shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
+                class="h-8 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-[13px] font-semibold shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
             >
                 <span class="material-symbols-outlined text-[16px]">add</span>
                 <span>{{btn_new_page}}</span>
@@ -136,6 +124,14 @@
             </div>
 
             <div class="flex items-center space-x-2">
+                <button type="button" onclick="window.openContentTransferModal && window.openContentTransferModal('page', 'list', 'export')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
+                    <span class="material-symbols-outlined text-[14px]">file_download</span>
+                    <span>{{content_transfer.btn_export_selected}}</span>
+                </button>
+                <button type="button" onclick="window.batchReplacePrefix('pages-table', '/admin/pages/api/batch-replace-prefix')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
+                    <span class="material-symbols-outlined text-[14px]">find_replace</span>
+                    <span>{{batch_replace_prefix}}</span>
+                </button>
                 <button type="button" onclick="window.batchMoveToFolder('pages-table', '/admin/articles/api/batch-folder', 'pages')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
                     <span class="material-symbols-outlined text-[14px]">drive_file_move</span>
                     <span>{{batch_move_folder}}</span>
@@ -207,10 +203,11 @@
             {{no_matching_records}}
         </div>
     </div>
+    <script id="page-datasets-data" type="application/json">{{page_datasets_json}}</script>
 </div>
-{{page_contract_modal}}
+{{content_transfer_modal}}
 <script id="theme-components-data" type="application/json">{{theme_components_json}}</script>
 <script id="theme-templates-data" type="application/json">{{theme_templates_json}}</script>
-<script id="page-datasets-data" type="application/json">{{page_datasets_json}}</script>
-<script src="/admin/js/admin-tables.js" defer></script>
+<script src="/admin/js/admin-tables.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
 <script src="/admin/js/page-contract-modal.js?v={{engine_version}}"></script>

@@ -16,11 +16,12 @@
     <script src="/shared/theme-init.js?v={{engine_version}}"></script>
     <script src="/admin/js/admin-head-init.js?v={{engine_version}}"></script>
 </head>
-<body hx-sync="this:replace" class="bg-[var(--admin-chrome)] flex flex-row h-screen w-full overflow-hidden font-sans text-[var(--admin-text)] antialiased" style="display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; width: 100vw !important; height: 100vh !important; overflow: hidden !important;">
+<body hx-sync="this:replace" data-active-site-id="{{current_site_id}}" class="bg-[var(--admin-chrome)] flex flex-row h-screen w-full overflow-hidden font-sans text-[var(--admin-text)] antialiased" style="display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; width: 100vw !important; height: 100vh !important; overflow: hidden !important;">
 
 {{sidebar}}
 
 <main class="admin-ambient-canvas flex-1 flex flex-col h-full overflow-hidden bg-[var(--admin-canvas)] min-w-0 relative z-0" style="flex: 1 1 0%; min-width: 0; height: 100%; overflow: hidden;">
+    {{cross_site_banner_html}}
     {{children}}
 
     <div id="global-confirm-modal" class="hidden fixed inset-0 z-[99998] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">

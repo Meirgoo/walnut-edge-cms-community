@@ -5,7 +5,7 @@ import {
     computeTokenSha256,
     findRecentEcosystemContentBySourceId
 } from '../core/dal';
-import { assertSiteAdmin } from './common.helper';
+import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
 
 export const ALLOWED_ECOSYSTEM_APPS = new Set(['grain']);
 export const ECOSYSTEM_APP_HEADERS = ['X-Edge-Ecosystem-App', 'X-Ecosystem-App'] as const;
@@ -119,7 +119,7 @@ export const ecosystemBridgePlugin: WalnutPlugin = {
                 if (!ALLOWED_ECOSYSTEM_APPS.has(app)) {
                     throw new Error('UNSUPPORTED_ECOSYSTEM_APP');
                 }
-                const siteId = ctx.data?.siteId || ctx.siteId || 'site_default';
+                const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 await assertSiteAdmin(ctx.dal, siteId, ctx.user);
                 const issued = issueEcosystemOneTimeCode(siteId, app, ctx.user.id);
                 return { success: true, app, ...issued };
@@ -167,7 +167,7 @@ export const ecosystemBridgePlugin: WalnutPlugin = {
                     throw new Error('INVALID_JSON_OBJECT');
                 }
 
-                const siteId = ctx.data.siteId || ctx.siteId || 'site_default';
+                const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
                 const parsed = normalizeLoosePayload(app, payload);
 
                 let existing: { id: string; slug: string } | null = null;

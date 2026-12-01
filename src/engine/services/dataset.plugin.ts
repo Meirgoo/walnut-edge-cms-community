@@ -29,7 +29,7 @@ import {
     invalidateQueryCache,
     purgeEdgeAndZoneCache
 } from '../core/dal';
-import { assertSiteAdmin } from './common.helper';
+import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
 
 export interface DatasetFieldSchema {
     key: string;
@@ -97,7 +97,7 @@ async function persistSingleDatasetItem(
     ctx: HookContext,
     params: SaveDatasetParams
 ): Promise<{ id: string; success: boolean; versionNumber: number }> {
-    const siteId = params.siteId || ctx.siteId || 'site_default';
+    const siteId = await resolveActiveSiteId(ctx.dal, params.siteId || ctx.siteId);
     await assertSiteAdmin(ctx.dal, siteId, ctx.user);
 
     const authorId = ctx.user?.id || 'admin';
@@ -261,7 +261,7 @@ export const datasetPlugin: WalnutPlugin = {
         engine.tapAfter<SaveDatasetParams, { id: string; success: boolean; versionNumber: number }>(
             'DATASET_SAVE',
             async (ctx) => {
-                const siteId = ctx.data?.siteId || ctx.siteId || 'site_default';
+                const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 const slug = ctx.data?.schemaSlug;
                 const keys = slug ? [`dataset:${slug}`, 'dataset:*'] : ['dataset:*'];
                 await markRoutesDirtyByDependency(ctx.dal.db, siteId, keys, ['/']);
@@ -272,7 +272,7 @@ export const datasetPlugin: WalnutPlugin = {
             { siteId: string; name: string; slug: string; schemaKey: string; description?: string },
             { id: string; slug: string; name: string; schemaKey: string; success: boolean }
         >('DATASET_COLLECTION_CREATE', async (ctx) => {
-            const siteId = ctx.data.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, siteId, ctx.user);
 
             const name = String(ctx.data.name || '').trim();
@@ -313,7 +313,7 @@ export const datasetPlugin: WalnutPlugin = {
             { siteId: string; id: string; name: string; slug?: string; description?: string },
             { id: string; slug: string; oldSlug: string; schemaKey: string; success: boolean }
         >('DATASET_COLLECTION_META_SAVE', async (ctx) => {
-            const siteId = ctx.data.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, siteId, ctx.user);
 
             const existing = await findDatasetCollectionById(ctx.dal.db, ctx.data.id, siteId);
@@ -357,7 +357,7 @@ export const datasetPlugin: WalnutPlugin = {
             { siteId: string; ids: string[] },
             { deletedIds: string[]; slugs: string[]; success: boolean }
         >('DATASET_COLLECTION_DELETE', async (ctx) => {
-            const siteId = ctx.data.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, siteId, ctx.user);
 
             const ids = Array.isArray(ctx.data.ids) ? ctx.data.ids.filter(Boolean) : [];
@@ -387,7 +387,7 @@ export const datasetPlugin: WalnutPlugin = {
         engine.tapAfter<{ siteId: string; ids: string[] }, { deletedIds: string[]; slugs: string[]; success: boolean }>(
             'DATASET_COLLECTION_DELETE',
             async (ctx) => {
-                const siteId = ctx.data?.siteId || ctx.siteId || 'site_default';
+                const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 const slugs = ctx.result?.slugs || [];
                 const keys = [...slugs.map((s) => `dataset:${s}`), 'dataset:*'];
                 await markRoutesDirtyByDependency(ctx.dal.db, siteId, keys, ['/']);
@@ -421,7 +421,7 @@ export const datasetPlugin: WalnutPlugin = {
             },
             { savedCount: number; deletedCount: number; collectionSlug?: string; success: boolean }
         >('DATASET_COLLECTION_SAVE', async (ctx) => {
-            const siteId = ctx.data.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, siteId, ctx.user);
 
             const { collectionId, schemaSlug, collectionSlug } = await resolveCollectionTarget(
@@ -470,10 +470,10 @@ export const datasetPlugin: WalnutPlugin = {
         });
 
         engine.registerService<
-            { siteId: string; collectionId?: string; schemaSlug?: string; onConflict?: 'error' | 'skip'; items: any[] },
+            { siteId: string; collectionId?: string; schemaSlug?: string; onConflict?: 'error' | 'skip'; clearExisting?: boolean; items: any[] },
             { count: number; skippedCount: number; collectionSlug?: string; success: boolean }
         >('DATASET_BATCH_IMPORT', async (ctx) => {
-            const siteId = ctx.data.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, siteId, ctx.user);
 
             const { collectionId, schemaSlug, collectionSlug } = await resolveCollectionTarget(
@@ -486,6 +486,11 @@ export const datasetPlugin: WalnutPlugin = {
             const items = Array.isArray(ctx.data.items) ? ctx.data.items : [];
             if (items.length > 15) {
                 throw new Error('BATCH_LIMIT_EXCEEDED');
+            }
+            if (ctx.data.clearExisting && collectionId) {
+                await ctx.dal.batch([
+                    buildSoftDeleteDatasetsByCollectionStatement(ctx.dal.db, siteId, collectionId)
+                ]);
             }
             const skipConflicts = ctx.data.onConflict === 'skip';
             let successCount = 0;
@@ -531,7 +536,7 @@ export const datasetPlugin: WalnutPlugin = {
         engine.registerService<{ id: string; siteId?: string }, { success: boolean; schemaSlug?: string }>(
             'DATASET_DELETE',
             async (ctx) => {
-                const siteId = ctx.data?.siteId || ctx.siteId || 'site_default';
+                const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 await assertSiteAdmin(ctx.dal, siteId, ctx.user);
                 const existing = await findDatasetById(ctx.dal.db, ctx.data.id, siteId);
                 if (!existing) {
@@ -552,7 +557,7 @@ export const datasetPlugin: WalnutPlugin = {
             'DATASET_DELETE'
         ] as const) {
             engine.tapAfter<any, any>(dsAction, async (ctx) => {
-                const siteId = ctx.data?.siteId || ctx.siteId || 'site_default';
+                const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 invalidateQueryCache(siteId);
                 const candidates = [
                     ctx.data?.schemaSlug,
@@ -576,7 +581,7 @@ export const datasetPlugin: WalnutPlugin = {
             { siteId: string; title: string; slug: string; summary: string; fields: any[]; api_only?: boolean },
             { id: string; slug: string; success: boolean }
         >('SCHEMA_CREATE', async (ctx) => {
-            const siteId = ctx.data.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, siteId, ctx.user);
             const locale = ctx.locale || 'zh-CN';
             const slug = (ctx.data.slug || '').trim().replace(/^\/+/, '');
@@ -629,7 +634,7 @@ export const datasetPlugin: WalnutPlugin = {
             { siteId?: string; slug: string; fields: any[] },
             { slug: string; addedCount: number; fields: any[]; success: boolean }
         >('SCHEMA_APPEND_FIELDS', async (ctx) => {
-            const siteId = ctx.data.siteId || ctx.siteId || 'site_default';
+            const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, siteId, ctx.user);
             const locale = ctx.locale || 'zh-CN';
             const slug = String(ctx.data.slug || '').trim().replace(/^\/+/, '');
@@ -711,7 +716,7 @@ export const datasetPlugin: WalnutPlugin = {
         engine.registerService<{ siteId: string; schemaId?: string; id?: string }, { success: boolean }>(
             'SCHEMA_DELETE',
             async (ctx) => {
-                const siteId = ctx.data.siteId || ctx.siteId || 'site_default';
+                const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
                 await assertSiteAdmin(ctx.dal, siteId, ctx.user);
                 const locale = ctx.locale || 'zh-CN';
                 const targetId = String(ctx.data.schemaId || ctx.data.id || '').trim();
