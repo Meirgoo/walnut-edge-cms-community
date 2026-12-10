@@ -19,8 +19,8 @@
 > **Upgrade Notice (`beta.3` → `beta.4` / Schema `0.9.4`)**: Instances on `beta.3` (`0.9.3`) can upgrade in place using `node deploy.mjs` (**Upgrade** mode, which runs `0004_upgrade_and_backfill.sql`). Upgrading directly from `beta.2` or earlier still requires a fresh install (export data, fresh install, re-import).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/exmaple_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="./repo_static/exmaple.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
   <img alt="Walnut CMS Preview" src="./repo_static/exmaple.png">
 </picture>
 

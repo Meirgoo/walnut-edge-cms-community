@@ -19,8 +19,8 @@
 > **升级提示（`beta.3` → `beta.4` / Schema `0.9.4`）**：`beta.3`（`0.9.3`）存量实例可通过 `node deploy.mjs` 选择**增量升级**模式原地迁移（自动执行 `0004_upgrade_and_backfill.sql`）；`beta.2` 及更早版本仍需先导出数据，纯净重装后再导入。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/exmaple_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="./repo_static/exmaple.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
   <img alt="Walnut CMS 预览" src="./repo_static/exmaple.png">
 </picture>
 
