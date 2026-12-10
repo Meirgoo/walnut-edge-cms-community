@@ -213,37 +213,11 @@
         }
 
         _normalizeKey(e) {
-            const code = e.code || '';
-            if (/^Key([A-Z])$/.test(code)) return code.slice(3).toLowerCase();
-            if (/^Digit([0-9])$/.test(code)) return code.slice(5);
-            if (/^Numpad([0-9])$/.test(code)) return code.slice(6);
-            if (/^F([1-9]|1[0-2])$/.test(code)) return code.toLowerCase();
-            const codeMap = {
-                Space: 'space',
-                Slash: '/',
-                Backslash: '\\',
-                Period: '.',
-                Comma: ',',
-                Semicolon: ';',
-                Quote: "'",
-                Backquote: '`',
-                Minus: '-',
-                Equal: '=',
-                BracketLeft: '[',
-                BracketRight: ']',
-                Enter: 'enter',
-                Tab: 'tab',
-                Backspace: 'backspace',
-                Delete: 'delete',
-                ArrowUp: 'up',
-                ArrowDown: 'down',
-                ArrowLeft: 'left',
-                ArrowRight: 'right'
-            };
-            if (codeMap[code]) return codeMap[code];
+            if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.normalizeEventKey === 'function') {
+                return window.__WALNUT_UTILS__.normalizeEventKey(e);
+            }
             const rawKey = (e.key || '').toLowerCase();
-            if (rawKey === ' ') return 'space';
-            return rawKey;
+            return rawKey === ' ' ? 'space' : rawKey;
         }
 
         _onKeyDown(e) {

@@ -315,6 +315,12 @@
     window.closeOgCardModal = function() {
         const modal = document.getElementById('og-card-generator-modal');
         if (modal) modal.classList.add('hidden');
+        const bgUrlInp = document.getElementById('og-modal-bg-url');
+        if (bgUrlInp && bgUrlInp.__walnutBgChangeListener) {
+            bgUrlInp.removeEventListener('change', bgUrlInp.__walnutBgChangeListener);
+            bgUrlInp.removeEventListener('input', bgUrlInp.__walnutBgChangeListener);
+            bgUrlInp.__walnutBgChangeListener = null;
+        }
     };
 
     window.generateAndUploadOgCard = async function() {
@@ -338,17 +344,26 @@
             }
 
             try {
+                const rawName = `og-card-${Date.now().toString(36)}.png`;
+                const rawFile = new File([blob], rawName, { type: 'image/png' });
+                const processedFile = typeof window.walnutConvertImageToWebp === 'function'
+                    ? await window.walnutConvertImageToWebp(rawFile)
+                    : rawFile;
                 const formData = new FormData();
-                const fileName = `og-card-${Date.now().toString(36)}.png`;
-                formData.append('file', blob, fileName);
+                formData.append('file', processedFile, processedFile.name || rawName);
+                if (typeof window.walnutGenerateImageVariants === 'function') {
+                    const vars = await window.walnutGenerateImageVariants(processedFile);
+                    if (vars && vars.sm) formData.append('variant_sm', vars.sm);
+                    if (vars && vars.md) formData.append('variant_md', vars.md);
+                }
 
-                const res = await fetch('/admin/api/upload', {
+                const r = await window.walnutFetchJson('/admin/api/upload', {
                     method: 'POST',
                     body: formData
-                });
-                const data = await res.json();
+                }, t('common.error'));
+                const data = r.data || {};
 
-                if (res.ok && data.url) {
+                if (r.ok && data.url) {
                     const targetInput = currentOptions.targetInputId ? document.getElementById(currentOptions.targetInputId) : null;
                     if (targetInput) {
                         targetInput.value = data.url;
@@ -383,41 +398,25 @@
         modal.classList.remove('hidden');
         grid.innerHTML = '<div class="col-span-full py-8 text-center text-stone-400 text-xs">' + t('editor.media_picker_loading') + '</div>';
 
-        const normFolder = function(raw) {
-            const c = String(raw || '').replace(/\\/g, '/').replace(/[\x00-\x1f<>"]/g, '').trim();
-            if (!c || c === '/') return '';
-            return c.split('/').map(function(s) { return s.trim(); }).filter(function(s) { return s && s !== '.' && s !== '..'; }).slice(0, 10).join('/');
-        };
-        const parentOf = function(p) {
-            const n = normFolder(p);
-            const i = n.lastIndexOf('/');
-            return i === -1 ? '' : n.slice(0, i);
-        };
-        const baseOf = function(p) {
-            const n = normFolder(p);
-            const i = n.lastIndexOf('/');
-            return i === -1 ? n : n.slice(i + 1);
-        };
+        const u = window.__WALNUT_UTILS__ || {};
+        const normFolder = u.normalizeFolderPath || function(raw) { return String(raw || '').replace(/\\/g, '/').trim().replace(/^\/+|\/+$/g, ''); };
+        const parentOf = u.parentFolderPath || function(p) { const n = normFolder(p); const i = n.lastIndexOf('/'); return i === -1 ? '' : n.slice(0, i); };
+        const baseOf = u.folderBaseName || function(p) { const n = normFolder(p); const i = n.lastIndexOf('/'); return i === -1 ? n : n.slice(i + 1); };
 
         try {
-            const res = await fetch('/admin/media/api/list');
-            const data = await res.json();
+            const escHtml = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+            const r = await window.walnutFetchJson('/admin/media/api/list', undefined, t('common.error'));
+            if (!r.ok) {
+                grid.innerHTML = '<div class="col-span-full py-8 text-center text-red-500 text-xs">' + escHtml(r.error || t('common.error')) + '</div>';
+                return;
+            }
+            const data = r.data || {};
             const assets = (data.assets || []).filter(function(a) {
                 return a.mime_type && a.mime_type.startsWith('image/');
             });
-            const folderSet = new Set();
-            const addAncestors = function(p) {
-                const n = normFolder(p);
-                if (!n) return;
-                let acc = '';
-                n.split('/').forEach(function(seg) {
-                    acc = acc ? (acc + '/' + seg) : seg;
-                    folderSet.add(acc);
-                });
-            };
-            (data.folders || []).forEach(addAncestors);
-            assets.forEach(function(a) { addAncestors(a.folder); });
-            const allFolders = Array.from(folderSet).sort(function(a, b) { return a.localeCompare(b); });
+            const allFolders = typeof u.expandFolderPaths === 'function'
+                ? u.expandFolderPaths(data.folders || [], assets)
+                : Array.from(new Set(assets.map(function(a) { return normFolder(a.folder); }).filter(Boolean))).sort();
 
             let currentFolder = '';
             let viewMode = 'grid';
@@ -434,7 +433,13 @@
 
             const pickAsset = function(asset) {
                 const targetInput = document.getElementById(targetInputId);
-                if (targetInput) targetInput.value = asset.public_url;
+                if (targetInput) {
+                    targetInput.value = asset.public_url;
+                    if (typeof Event === 'function' && typeof targetInput.dispatchEvent === 'function') {
+                        targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+                        targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                }
                 const previewImg = document.getElementById(previewImgId);
                 if (previewImg) {
                     previewImg.src = asset.public_url;
@@ -499,15 +504,16 @@
                     return;
                 }
 
+                const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
                 childFolders.forEach(function(fPath) {
                     const fEl = document.createElement('button');
                     fEl.type = 'button';
                     if (viewMode === 'list') {
                         fEl.className = 'w-full px-3 py-2 rounded-xl border border-[var(--admin-border)] bg-[var(--admin-chrome)]/40 hover:border-amber-500 flex items-center space-x-2.5 text-left cursor-pointer';
-                        fEl.innerHTML = '<span class="material-symbols-outlined text-[20px] text-amber-500">folder</span><span class="text-xs font-semibold text-[var(--admin-text)] truncate">' + baseOf(fPath) + '</span>';
+                        fEl.innerHTML = '<span class="material-symbols-outlined text-[20px] text-amber-500">folder</span><span class="text-xs font-semibold text-[var(--admin-text)] truncate">' + esc(baseOf(fPath)) + '</span>';
                     } else {
                         fEl.className = 'rounded-xl border border-[var(--admin-border)] bg-amber-50/40 dark:bg-amber-950/20 hover:border-amber-500 aspect-video flex flex-col items-center justify-center p-2 cursor-pointer';
-                        fEl.innerHTML = '<span class="material-symbols-outlined text-[32px] text-amber-500">folder</span><span class="text-xs font-semibold text-[var(--admin-text)] truncate max-w-full mt-1">' + baseOf(fPath) + '</span>';
+                        fEl.innerHTML = '<span class="material-symbols-outlined text-[32px] text-amber-500">folder</span><span class="text-xs font-semibold text-[var(--admin-text)] truncate max-w-full mt-1">' + esc(baseOf(fPath)) + '</span>';
                     }
                     fEl.onclick = function() { currentFolder = fPath; renderStandalone(); };
                     grid.appendChild(fEl);
@@ -562,13 +568,15 @@
     };
 
     window.openMediaPickerForOgBg = function() {
-        window.openMediaPickerForInput('og-modal-bg-url');
         const bgUrlInp = document.getElementById('og-modal-bg-url');
-        if (bgUrlInp) {
-            const observer = new MutationObserver(function() {
+        if (bgUrlInp && !bgUrlInp.__walnutBgChangeListener) {
+            const onBgChange = function() {
                 loadCustomBg(bgUrlInp.value);
-            });
-            observer.observe(bgUrlInp, { attributes: true });
+            };
+            bgUrlInp.__walnutBgChangeListener = onBgChange;
+            bgUrlInp.addEventListener('change', onBgChange);
+            bgUrlInp.addEventListener('input', onBgChange);
         }
+        window.openMediaPickerForInput('og-modal-bg-url');
     };
 })();

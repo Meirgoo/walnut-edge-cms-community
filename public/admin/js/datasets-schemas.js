@@ -5,6 +5,14 @@
         const fn = window.__EDGE_I18N__ && window.__EDGE_I18N__.t;
         return typeof fn === 'function' ? fn(k, params) : k;
     };
+    const escHtml = function(v) {
+        return String(v == null ? '' : v)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    };
 
     let parsedDatasetImportItems = null;
 
@@ -57,24 +65,19 @@
             if (window.showToast) window.showToast(t('common.fill_required'), 'warning');
             return;
         }
-        try {
-            const res = await fetch('/admin/datasets/api/collections/create', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name, slug, schema_key: schemaKey })
-            });
-            const data = await res.json();
-            if (!res.ok || !data.success) {
-                if (window.showToast) window.showToast((data && data.error) || t('common.save_failed'), 'error');
-                return;
-            }
-            if (window.showToast) window.showToast(t('datasets.collection_created'), 'success');
-            document.getElementById('dataset-create-collection-modal')?.classList.add('hidden');
-            if (window.refreshAdminListView) window.refreshAdminListView();
-            else window.location.reload();
-        } catch (e) {
-            if (window.showToast) window.showToast(t('common.network_error'), 'error');
+        const r = await window.walnutFetchJson('/admin/datasets/api/collections/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, slug, schema_key: schemaKey })
+        }, t('common.save_failed'));
+        if (!r.ok) {
+            if (window.showToast) window.showToast(r.error || t('common.save_failed'), 'error');
+            return;
         }
+        if (window.showToast) window.showToast(t('datasets.collection_created'), 'success');
+        document.getElementById('dataset-create-collection-modal')?.classList.add('hidden');
+        if (window.refreshAdminListView) window.refreshAdminListView();
+        else window.location.reload();
     };
 
     window.deleteDatasetCollection = function(id, name, itemCount) {
@@ -82,18 +85,17 @@
             ? t('datasets.confirm_delete_collection_with_items', { name: name, count: itemCount })
             : t('datasets.confirm_delete_collection_empty', { name: name });
         const execDelete = async function() {
-            const res = await fetch('/admin/datasets/api/collections/batch-delete', {
+            const r = await window.walnutFetchJson('/admin/datasets/api/collections/batch-delete', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ ids: [id] })
-            });
-            const data = await res.json();
-            if (res.ok && data.success) {
+            }, t('common.delete_failed'));
+            if (r.ok) {
                 if (window.showToast) window.showToast(t('datasets.collection_deleted'), 'success');
                 if (window.refreshAdminListView) window.refreshAdminListView();
                 else window.location.reload();
             } else if (window.showToast) {
-                window.showToast((data && data.error) || t('common.delete_failed'), 'error');
+                window.showToast(r.error || t('common.delete_failed'), 'error');
             }
         };
         if (window.showConfirmDialog) {
@@ -110,19 +112,36 @@
         if (selected.length === 0) return;
         const msg = t('datasets.confirm_batch_delete_collections', { count: selected.length });
         const execDelete = async function() {
-            const res = await fetch('/admin/datasets/api/collections/batch-delete', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ ids: selected })
-            });
-            const data = await res.json();
-            if (res.ok && data.success) {
-                if (window.showToast) window.showToast(t('datasets.collection_deleted'), 'success');
-                if (window.refreshAdminListView) window.refreshAdminListView();
-                else window.location.reload();
-            } else if (window.showToast) {
-                window.showToast((data && data.error) || t('common.delete_failed'), 'error');
+            const runFn = window.runChunkedBatchRequest;
+            if (typeof runFn === 'function') {
+                const runRes = await runFn({
+                    items: selected,
+                    chunkSize: 20,
+                    fallbackError: t('common.delete_failed'),
+                    sendChunk: async function(chunk) {
+                        const r = await window.walnutFetchJson('/admin/datasets/api/collections/batch-delete', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ ids: chunk })
+                        }, t('common.delete_failed'));
+                        return { ok: r.ok, error: r.error, data: r.data };
+                    }
+                });
+                if (!runRes.ok) return;
+            } else {
+                const r = await window.walnutFetchJson('/admin/datasets/api/collections/batch-delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ids: selected })
+                }, t('common.delete_failed'));
+                if (!r.ok) {
+                    if (window.showToast) window.showToast(r.error || t('common.delete_failed'), 'error');
+                    return;
+                }
             }
+            if (window.showToast) window.showToast(t('datasets.collection_deleted'), 'success');
+            if (window.refreshAdminListView) window.refreshAdminListView();
+            else window.location.reload();
         };
         if (window.showConfirmDialog) {
             window.showConfirmDialog({ title: t('common.confirm_delete_title'), message: msg, icon: 'delete', onConfirm: execDelete });
@@ -173,8 +192,14 @@
 
         if (!file) return;
 
-        const selectedOption = schemaSelect ? schemaSelect.options[schemaSelect.selectedIndex] : null;
-        const rawMeta = selectedOption ? selectedOption.getAttribute('data-fields') : null;
+        const selectedIdx = schemaSelect ? schemaSelect.selectedIndex : -1;
+        const selectedOption = (schemaSelect && selectedIdx >= 0) ? schemaSelect.options[selectedIdx] : null;
+        const selectedDomOption = (!selectedOption || typeof selectedOption.getAttribute !== 'function') && schemaSelect && schemaSelect.value
+            ? schemaSelect.querySelector('option[value="' + String(schemaSelect.value).replace(/["\\]/g, '\\$&') + '"]')
+            : null;
+        const rawMeta = (selectedOption && typeof selectedOption.getAttribute === 'function')
+            ? selectedOption.getAttribute('data-fields')
+            : (selectedDomOption ? selectedDomOption.getAttribute('data-fields') : (selectedOption ? (selectedOption.dataset?.fields || selectedOption['data-fields'] || null) : null));
         let schemaFields = [];
         if (rawMeta) {
             try {
@@ -209,11 +234,12 @@
                     }
                 });
 
+                const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
                 if (errors.length > 0) {
                     if (feedback) {
-                        feedback.innerHTML = '<div class="text-red-500 font-bold mb-1">' + t('datasets.import_validation_failed') + ' (' + errors.length + ')</div>' +
+                        feedback.innerHTML = '<div class="text-red-500 font-bold mb-1">' + esc(t('datasets.import_validation_failed')) + ' (' + errors.length + ')</div>' +
                             '<div class="max-h-24 overflow-y-auto text-red-400 space-y-0.5">' +
-                            errors.map(function(err) { return '<div>• ' + err + '</div>'; }).join('') +
+                            errors.map(function(err) { return '<div>• ' + esc(err) + '</div>'; }).join('') +
                             '</div>';
                     }
                     if (submitBtn) {
@@ -223,7 +249,7 @@
                     parsedDatasetImportItems = null;
                 } else {
                     if (feedback) {
-                        feedback.innerHTML = '<span class="text-amber-500 font-bold">' + t('datasets.import_validation_success', { count: items.length }) + '</span>';
+                        feedback.innerHTML = '<span class="text-amber-500 font-bold">' + esc(t('datasets.import_validation_success', { count: items.length })) + '</span>';
                     }
                     if (submitBtn) {
                         submitBtn.disabled = false;
@@ -232,8 +258,9 @@
                     parsedDatasetImportItems = items;
                 }
             } catch (err) {
+                const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
                 if (feedback) {
-                    feedback.innerHTML = '<span class="text-red-500 font-bold">' + (err.message || t('datasets.import_invalid_json')) + '</span>';
+                    feedback.innerHTML = '<span class="text-red-500 font-bold">' + esc((err && err.message) || t('datasets.import_invalid_json')) + '</span>';
                 }
                 if (submitBtn) {
                     submitBtn.disabled = true;
@@ -258,30 +285,50 @@
 
         try {
             let totalImported = 0;
-            const totalItems = parsedDatasetImportItems.length;
-            // Slice into 10-item batches to stay within Worker/D1 per-request execution and subrequest limits.
-            for (let i = 0; i < totalItems; i += 10) {
-                const slice = parsedDatasetImportItems.slice(i, i + 10);
-                const res = await fetch('/admin/datasets/api/batch-import', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        collection_id: schemaSlug,
-                        items: slice
-                    })
-                });
-                const data = await res.json();
-                if (!res.ok || !data.success) {
-                    if (window.showToast) window.showToast(data.error || t('datasets.import_failed'), 'error');
+            const runFn = window.runChunkedBatchRequest;
+            const runRes = typeof runFn === 'function'
+                ? await runFn({
+                    items: parsedDatasetImportItems,
+                    chunkSize: 15,
+                    fallbackError: t('datasets.import_failed'),
+                    sendChunk: async function(chunk) {
+                        const r = await window.walnutFetchJson('/admin/datasets/api/batch-import', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ collection_id: schemaSlug, items: chunk })
+                        }, t('datasets.import_failed'));
+                        return { ok: r.ok, error: r.error, data: r.data };
+                    }
+                })
+                : null;
+            if (runRes) {
+                if (!runRes.ok) {
+                    document.getElementById('dataset-import-modal')?.classList.add('hidden');
                     if (submitBtn) {
                         submitBtn.disabled = false;
                         submitBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">check</span><span>' + t('datasets.btn_confirm_import') + '</span>';
                     }
                     return;
                 }
-                totalImported += Number(data.count || slice.length);
-                if (submitBtn) {
-                    submitBtn.innerHTML = '<span class="material-symbols-outlined text-[16px] animate-spin">refresh</span><span>' + totalImported + ' / ' + totalItems + '</span>';
+                (runRes.results || []).forEach(function(d) { totalImported += Number(d.count || 0); });
+            } else {
+                const totalItems = parsedDatasetImportItems.length;
+                for (let i = 0; i < totalItems; i += 15) {
+                    const slice = parsedDatasetImportItems.slice(i, i + 15);
+                    const r = await window.walnutFetchJson('/admin/datasets/api/batch-import', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ collection_id: schemaSlug, items: slice })
+                    }, t('datasets.import_failed'));
+                    if (!r.ok) {
+                        if (window.showToast) window.showToast(r.error || t('datasets.import_failed'), 'error');
+                        if (submitBtn) {
+                            submitBtn.disabled = false;
+                            submitBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">check</span><span>' + t('datasets.btn_confirm_import') + '</span>';
+                        }
+                        return;
+                    }
+                    totalImported += Number(r.data.count || slice.length);
                 }
             }
             if (window.showToast) window.showToast(t('datasets.import_success', { count: totalImported }), 'success');
@@ -304,7 +351,7 @@
     window.handleDatasetFormSubmit = async function(event) {
         event.preventDefault();
         const form = event.target;
-        const feedback = document.getElementById('dataset-form-feedback');
+        const feedback = document.getElementById('dataset-editor-feedback') || document.getElementById('dataset-form-feedback');
         const submitBtn = form.querySelector('button[type="submit"]');
 
         const formData = new FormData(form);
@@ -315,9 +362,10 @@
         const commitMessage = (formData.get('commit_message') || '').toString().trim();
         const status = (formData.get('status') || 'published').toString();
         const id = (formData.get('dataset_id') || formData.get('id') || '').toString().trim();
+        const expectedVersionId = (formData.get('expected_version_id') || '').toString().trim();
 
         if (!title) {
-            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + t('datasets.error_title_required') + '</span>';
+            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + escHtml(t('datasets.error_title_required')) + '</span>';
             return;
         }
 
@@ -336,6 +384,7 @@
 
         const payload = {
             dataset_id: id || undefined,
+            expected_version_id: expectedVersionId || undefined,
             title: title,
             slug: slug || undefined,
             schema_slug: schemaSlug,
@@ -347,30 +396,51 @@
         };
 
         if (submitBtn) submitBtn.disabled = true;
-        if (feedback) feedback.innerHTML = '<span class="text-stone-400 font-bold">' + t('common.saving') + '</span>';
+        if (feedback) feedback.innerHTML = '<span class="text-stone-400 font-bold">' + escHtml(t('common.saving')) + '</span>';
 
         try {
-            const res = await fetch('/admin/datasets/api/save', {
+            const r = await window.walnutFetchJson('/admin/datasets/api/save', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
-            });
+            }, t('common.error'));
 
-            const result = await res.json();
-            if (result.success) {
-                if (window.showToast) window.showToast(t('articles.save_success_version', { version: result.version || 1 }), 'success');
-                setTimeout(function() { window.location.href = '/admin/datasets'; }, 500);
+            const result = r.data || {};
+            if (r.ok) {
+                if (datasetDraftMgr) datasetDraftMgr.markClean();
+                const isEditEl = document.getElementById('dataset-is-edit-input');
+                const idInEl = document.getElementById('dataset-id-input');
+                const expVerIn = document.getElementById('form-expected-version-id');
+                const slugInEl = document.getElementById('dataset-slug-input');
+                const isEditMode = (isEditEl && isEditEl.value === 'true') || Boolean(id);
+                if (result.id && idInEl) idInEl.value = result.id;
+                if (result.id && isEditEl) isEditEl.value = 'true';
+                if (result.versionId && expVerIn) expVerIn.value = result.versionId;
+                if (result.slug && slugInEl) slugInEl.value = result.slug;
+                if (result.unchanged) {
+                    if (feedback) feedback.innerHTML = '';
+                    if (window.showToast) window.showToast('ℹ️ ' + t('editor.no_changes_detected'), 'warning');
+                } else if (isEditMode) {
+                    if (window.showToast) window.showToast(t('articles.save_success_version', { version: result.version || 1 }), 'success');
+                    if (feedback) feedback.innerHTML = '';
+                    if (window.refreshVcsPanel) window.refreshVcsPanel();
+                } else {
+                    if (window.showToast) window.showToast(t('articles.save_success_version', { version: result.version || 1 }), 'success');
+                    setTimeout(function() { window.location.href = '/admin/datasets'; }, 500);
+                }
             } else {
-                if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + (result.error || t('common.error')) + '</span>';
+                if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + escHtml(r.error || t('common.error')) + '</span>';
             }
-        } catch (e) {
-            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + e.message + '</span>';
         } finally {
             if (submitBtn) submitBtn.disabled = false;
         }
     };
 
     window.filterDatasetTable = function(query) {
+        if (typeof window.filterTableRows === 'function') {
+            window.filterTableRows('datasets-table', query, 'datasets-filter-count', 'datasets-empty-state');
+            return;
+        }
         const cleanQ = (query || '').toLowerCase().trim();
         const rows = document.querySelectorAll('.dataset-row');
         rows.forEach(function(row) {
@@ -402,31 +472,11 @@
         const container = document.getElementById('dynamic-schema-fields-container');
         if (matchedSchema && container) {
             const fields = matchedSchema.fields || [];
-            if (fields.length === 0) {
-                container.innerHTML = '<div class="p-6 text-center text-stone-400 text-xs italic">' + (t('editor.no_schema_fields') || 'No custom fields in this schema contract.') + '</div>';
+            const emptyHtml = '<div class="p-6 text-center text-stone-400 text-xs italic">' + (t('editor.no_schema_fields') || 'No custom fields in this schema contract.') + '</div>';
+            if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.renderSchemaFormFields === 'function') {
+                container.innerHTML = window.__WALNUT_UTILS__.renderSchemaFormFields(fields, {}, { namePrefix: 'field_', idPrefix: 'field_', emptyHtml: emptyHtml });
             } else {
-                container.innerHTML = fields.map(function(f) {
-                    const requiredMark = f.required ? '<span class="text-red-500 font-bold ml-0.5">*</span>' : '';
-                    const requiredAttr = f.required ? 'required' : '';
-                    const fieldId = 'field_' + f.key;
-                    const val = f.default !== undefined && f.default !== null ? f.default : '';
-
-                    if (f.type === 'textarea') {
-                        return '<div><label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1" for="' + fieldId + '">' + (f.label || f.key) + requiredMark + '</label>' +
-                            '<textarea id="' + fieldId + '" name="field_' + f.key + '" ' + requiredAttr + ' placeholder="' + (f.placeholder || '') + '" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs text-stone-800 dark:text-stone-100 h-24 resize-none focus:border-stone-900 dark:focus:border-amber-500 outline-none leading-relaxed">' + val + '</textarea></div>';
-                    } else if (f.type === 'select' && Array.isArray(f.options)) {
-                        const optHtml = f.options.map(function(opt) {
-                            return '<option value="' + opt.value + '">' + (opt.label || opt.value) + '</option>';
-                        }).join('');
-                        return '<div><label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1" for="' + fieldId + '">' + (f.label || f.key) + requiredMark + '</label>' +
-                            '<edge-select id="' + fieldId + '" name="field_' + f.key + '" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl p-2.5 text-xs font-semibold text-stone-800 dark:text-stone-200 outline-none focus:border-amber-500">' + optHtml + '</edge-select></div>';
-                    } else if (f.type === 'boolean') {
-                        return '<div class="flex items-center space-x-2 pt-2"><input type="checkbox" id="' + fieldId + '" name="field_' + f.key + '" value="true" ' + (val ? 'checked' : '') + ' class="rounded text-amber-600 focus:ring-0 cursor-pointer" /><label for="' + fieldId + '" class="text-xs font-bold text-stone-700 dark:text-stone-300 cursor-pointer">' + (f.label || f.key) + requiredMark + '</label></div>';
-                    } else {
-                        return '<div><label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1" for="' + fieldId + '">' + (f.label || f.key) + requiredMark + '</label>' +
-                            '<input type="' + (f.type || 'text') + '" id="' + fieldId + '" name="field_' + f.key + '" ' + requiredAttr + ' value="' + val + '" placeholder="' + (f.placeholder || '') + '" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs text-stone-800 dark:text-stone-100 focus:border-stone-900 dark:focus:border-amber-500 outline-none" /></div>';
-                    }
-                }).join('');
+                container.innerHTML = emptyHtml;
             }
         }
     };
@@ -487,7 +537,7 @@
         } catch (e) {}
 
         if (existingSlugs.has(slug)) {
-            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + t('schemas.duplicate_slug', { slug: slug }) + '</span>';
+            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + escHtml(t('schemas.duplicate_slug', { slug: slug })) + '</span>';
             return;
         }
 
@@ -526,7 +576,7 @@
         };
 
         try {
-            const res = await fetch('/admin/schemas/api/create', {
+            const r = await window.walnutFetchJson('/admin/schemas/api/create', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -537,18 +587,17 @@
                     api_only: apiOnly,
                     metadata: metadata
                 })
-            });
+            }, t('common.error'));
 
-            const result = await res.json();
-            if (result.success) {
+            const result = r.data || {};
+            if (r.ok && result.success) {
                 const createdSlug = result.slug || slug;
                 window.closeNewSchemaModal();
                 if (window.showToast) window.showToast(t('schemas.save_success', { title: title }), 'success');
 
-                const safeTitle = title.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                const safeSlug = createdSlug.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                const jsTitle = title.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-                const jsSlug = createdSlug.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+                const safeTitle = esc(title);
+                const safeSlug = esc(createdSlug);
 
                 // Update ContentEditor schema dropdown & fields container in place so unsaved article edits are preserved
                 const articleMenu = document.getElementById('dropdown-menu-schema');
@@ -559,34 +608,50 @@
                     opt.setAttribute('data-value', createdSlug);
                     opt.setAttribute('data-label', title);
                     opt.className = 'px-2.5 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer flex items-center justify-between gap-2';
-                    opt.setAttribute('onclick', "selectSchemaOption('" + jsSlug + "', '" + jsTitle + " (" + jsSlug + ")')");
+                    opt.addEventListener('click', function() {
+                        window.selectSchemaOption(createdSlug, title + ' (' + createdSlug + ')');
+                    });
                     opt.innerHTML = '<span class="truncate font-medium">' + safeTitle + '</span><span class="text-[10px] text-[var(--admin-accent-text)] font-mono shrink-0">' + safeSlug + '</span>';
                     articleMenu.appendChild(opt);
 
                     if (articleFields) {
-                        const schemaNodeId = result.slug || result.id || createdSlug;
-                        const jsNodeId = String(schemaNodeId).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                        const schemaNodeId = result.id || result.slug || createdSlug;
                         const group = document.createElement('div');
                         group.id = 'schema-fields-' + createdSlug.replace(/[^a-zA-Z0-9_-]/g, '_');
                         group.setAttribute('data-schema-id', schemaNodeId);
                         group.className = 'schema-fields-group hidden p-2 bg-[var(--admin-surface)] rounded-lg border border-[var(--admin-border)] space-y-1.5';
                         let fieldsHtml = '';
                         if (fields.length === 0) {
-                            fieldsHtml = '<div class="text-[11px] text-[var(--admin-text-muted)] italic">' + (t('editor.no_schema_fields') || '') + '</div>';
+                            fieldsHtml = '<div class="text-[11px] text-[var(--admin-text-muted)] italic">' + esc(t('editor.no_schema_fields') || '') + '</div>';
                         } else {
                             fieldsHtml = fields.map(function(f) {
-                                const fKey = String(f.key || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                                const fLabel = String(f.label || f.key || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                                const fKey = esc(f.key || '');
+                                const fLabel = esc(f.label || f.key || '');
                                 return '<div><label class="block text-[10px] font-bold text-[var(--admin-text-muted)] mb-0.5">' + fLabel + ' <span class="font-mono font-normal">(' + fKey + ')</span></label>' +
                                     '<input type="text" name="meta_' + fKey + '" placeholder="' + fLabel + '" class="w-full h-7 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-md px-2 text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" /></div>';
                             }).join('');
                         }
-                        group.innerHTML = '<div class="flex items-center justify-between gap-1.5">' +
-                            '<span class="text-[10px] font-bold text-[var(--admin-accent-text)] font-mono truncate">' + safeTitle + ' (' + safeSlug + ')</span>' +
-                            '<button type="button" onclick="deleteSchemaModel(\'' + jsNodeId + '\', \'' + jsTitle + '\')" class="text-[var(--admin-text-muted)] hover:text-red-500 transition inline-flex items-center justify-center w-5 h-5 rounded shrink-0 cursor-pointer" title="' + (t('editor.btn_delete_schema') || '') + '">' +
-                                '<span class="material-symbols-outlined text-[14px] leading-none">delete</span>' +
-                            '</button>' +
-                            '</div>' + fieldsHtml;
+                        const headerRow = document.createElement('div');
+                        headerRow.className = 'flex items-center justify-between gap-1.5';
+                        headerRow.innerHTML = '<span class="text-[10px] font-bold text-[var(--admin-accent-text)] font-mono truncate">' + safeTitle + ' (' + safeSlug + ')</span>';
+                        const delSchemaBtn = document.createElement('button');
+                        delSchemaBtn.type = 'button';
+                        delSchemaBtn.className = 'text-[var(--admin-text-muted)] hover:text-red-500 transition inline-flex items-center justify-center w-5 h-5 rounded shrink-0 cursor-pointer';
+                        delSchemaBtn.title = t('editor.btn_delete_schema') || '';
+                        delSchemaBtn.innerHTML = '<span class="material-symbols-outlined text-[14px] leading-none">delete</span>';
+                        delSchemaBtn.addEventListener('click', function() {
+                            if (typeof window.deleteSchemaModel === 'function') {
+                                window.deleteSchemaModel(String(schemaNodeId), title);
+                            }
+                        });
+                        headerRow.appendChild(delSchemaBtn);
+                        group.appendChild(headerRow);
+                        if (fieldsHtml) {
+                            const fieldsWrap = document.createElement('div');
+                            fieldsWrap.className = 'space-y-1.5';
+                            fieldsWrap.innerHTML = fieldsHtml;
+                            group.appendChild(fieldsWrap);
+                        }
                         articleFields.appendChild(group);
                     }
                     window.selectSchemaOption(createdSlug, title + ' (' + createdSlug + ')');
@@ -613,8 +678,10 @@
                 if (datasetMenu && typeof window.selectDatasetSchemaOption === 'function') {
                     const opt = document.createElement('div');
                     opt.className = 'px-3 py-2.5 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer text-stone-800 dark:text-stone-200 flex items-center justify-between';
-                    opt.setAttribute('onclick', "window.selectDatasetSchemaOption && window.selectDatasetSchemaOption('" + jsSlug + "', '" + jsTitle + " (" + jsSlug + ")')");
-                    opt.innerHTML = '<span class="truncate">' + safeTitle + '</span><span class="text-[10px] text-stone-400 font-mono ml-2 shrink-0">' + safeSlug + '</span>';
+                    opt.addEventListener('click', function() {
+                        window.selectDatasetSchemaOption && window.selectDatasetSchemaOption(createdSlug, title + ' (' + createdSlug + ')');
+                    });
+                    opt.innerHTML = '<span class="truncate">' + escHtml(title) + '</span><span class="text-[10px] text-stone-400 font-mono ml-2 shrink-0">' + escHtml(createdSlug) + '</span>';
                     datasetMenu.appendChild(opt);
                     window.selectDatasetSchemaOption(createdSlug, title + ' (' + createdSlug + ')');
                 }
@@ -639,30 +706,10 @@
                     window.renderManageSchemasList();
                 }
             } else {
-                if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + (result.error || t('common.error')) + '</span>';
+                if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + escHtml(result.error || t('common.error')) + '</span>';
             }
         } catch (e) {
-            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + e.message + '</span>';
-        }
-    };
-
-    window.openExportSchemaModal = function(title, slug, jsonStr) {
-        const modal = document.getElementById('export-schema-modal');
-        const titleEl = document.getElementById('export-schema-modal-title');
-        const infoEl = document.getElementById('export-schema-modal-info');
-        const jsonEl = document.getElementById('export-schema-modal-json');
-
-        if (titleEl) titleEl.innerText = title;
-        if (infoEl) infoEl.innerText = slug;
-        if (jsonEl) jsonEl.value = jsonStr;
-        if (modal) modal.classList.remove('hidden');
-    };
-
-    window.copySchemaJsonToClipboard = function() {
-        const jsonEl = document.getElementById('export-schema-modal-json');
-        if (jsonEl) {
-            navigator.clipboard.writeText(jsonEl.value);
-            if (window.showToast) window.showToast(t('common.copy_clipboard_success'), 'success');
+            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + escHtml(e.message) + '</span>';
         }
     };
 
@@ -791,7 +838,7 @@
         document.body.appendChild(a);
         a.click();
         a.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
     }
 
     function toExportableSchema(schemaObj) {
@@ -979,14 +1026,14 @@
 
             let importedCount = 0;
             for (const item of normalizedList) {
-                const res = await fetch('/admin/schemas/api/create', {
+                const r = await window.walnutFetchJson('/admin/schemas/api/create', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(item)
-                });
-                const resJson = await res.json();
-                if (!res.ok || !resJson.success) {
-                    throw new Error((resJson && resJson.error) || t('common.error'));
+                }, t('common.error'));
+                const resJson = r.data || {};
+                if (!r.ok) {
+                    throw new Error(r.error || t('common.error'));
                 }
                 appendImportedSchemaToUi(resJson.slug || item.slug, item.title, item.summary, item.fields, resJson.id);
                 importedCount++;
@@ -999,7 +1046,8 @@
             if (feedback) feedback.innerHTML = '';
             if (window.showToast) window.showToast(t('schemas.import_success', { count: importedCount }), 'success');
         } catch (err) {
-            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + String(err.message || t('schemas.import_invalid_payload')).replace(/</g, '&lt;') + '</span>';
+            const safeErr = window.escapeAdminHtml ? window.escapeAdminHtml(err.message || t('schemas.import_invalid_payload')) : String(err.message || t('schemas.import_invalid_payload')).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + safeErr + '</span>';
         }
     };
 
@@ -1011,15 +1059,14 @@
     window.deleteSiteSchema = function(schemaSlug, schemaTitle) {
         if (!schemaSlug) return;
         const execDelete = async function() {
+            const r = await window.walnutFetchJson('/admin/schemas/api/delete/' + encodeURIComponent(schemaSlug), {
+                method: 'DELETE'
+            }, t('common.error'));
+            if (!r.ok) {
+                if (window.showToast) window.showToast(r.error || t('common.error'), 'error');
+                return;
+            }
             try {
-                const res = await fetch('/admin/schemas/api/delete/' + encodeURIComponent(schemaSlug), {
-                    method: 'DELETE'
-                });
-                const data = await res.json();
-                if (!res.ok || !data.success) {
-                    if (window.showToast) window.showToast((data && data.error) || t('common.error'), 'error');
-                    return;
-                }
                 const jsonEl = document.getElementById('dataset-schemas-data');
                 if (jsonEl) {
                     try {
@@ -1053,6 +1100,40 @@
             execDelete();
         }
     };
+
+    let datasetDraftMgr = null;
+
+    function initDatasetDraftProtection() {
+        const form = document.getElementById('dataset-editor-form');
+        if (!form || !window.__WALNUT_UTILS__ || typeof window.__WALNUT_UTILS__.createLocalDraftManager !== 'function') return;
+        datasetDraftMgr = window.__WALNUT_UTILS__.createLocalDraftManager({
+            formId: 'dataset-editor-form',
+            getKey: function() {
+                const siteId = document.body?.dataset?.activeSiteId || 'site_default';
+                const dsId = document.getElementById('dataset-id-input')?.value || 'new';
+                return 'walnut_editor_local_draft:' + siteId + ':dataset:' + dsId;
+            },
+            getNewKey: function() {
+                const siteId = document.body?.dataset?.activeSiteId || 'site_default';
+                return 'walnut_editor_local_draft:' + siteId + ':dataset:new';
+            },
+            beforeApply: function(fields) {
+                if (fields && fields.schema_slug) {
+                    const schemaInput = document.getElementById('dataset-schema-input');
+                    if (schemaInput && schemaInput.value !== fields.schema_slug) {
+                        window.selectDatasetSchemaOption && window.selectDatasetSchemaOption(fields.schema_slug, fields.schema_slug);
+                    }
+                }
+            }
+        });
+        datasetDraftMgr.init();
+    }
+
+    initDatasetDraftProtection();
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !window.__walnutDatasetDraftHtmxBound) {
+        window.__walnutDatasetDraftHtmxBound = true;
+        document.addEventListener('htmx:load', initDatasetDraftProtection);
+    }
 
     function getDatasetVcsMap() {
         try {
@@ -1094,7 +1175,11 @@
                 if (summaryInput && snap.summary !== undefined) summaryInput.value = snap.summary;
                 const fields = snap.fields || {};
                 Object.keys(fields).forEach(function(k) {
-                    const el = form.querySelector('[name="field_' + k + '"]');
+                    const attrName = 'field_' + k;
+                    const escapedSelector = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                        ? '[name="' + CSS.escape(attrName) + '"]'
+                        : '[name="' + attrName.replace(/["\\]/g, '\\$&') + '"]';
+                    const el = form.querySelector(escapedSelector);
                     if (!el) return;
                     if (el.type === 'checkbox') el.checked = Boolean(fields[k] === true || fields[k] === 'true' || fields[k] === 1);
                     else el.value = fields[k] ?? '';
@@ -1125,10 +1210,12 @@
                 message: 'v' + vNum,
                 icon: 'delete',
                 onConfirm: async function() {
-                    const res = await fetch('/admin/articles/api/version/' + encodeURIComponent(vId) + '?node_id=' + encodeURIComponent(dsId), { method: 'DELETE' });
-                    if (res.ok) {
+                    const r = await window.walnutFetchJson('/admin/articles/api/version/' + encodeURIComponent(vId) + '?node_id=' + encodeURIComponent(dsId), { method: 'DELETE' }, t('common.error'));
+                    if (r.ok) {
                         document.getElementById('version-card-' + vId)?.remove();
                         if (window.showToast) window.showToast('✔️ ' + t('common.success'), 'success');
+                    } else if (window.showToast) {
+                        window.showToast(r.error || t('common.error'), 'error');
                     }
                 }
             });
@@ -1144,8 +1231,12 @@
             message: t('datasets.confirm_delete'),
             icon: 'delete',
             onConfirm: async function() {
-                const res = await fetch('/admin/datasets/api/delete/' + encodeURIComponent(dsId), { method: 'DELETE' });
-                if (res.ok) window.location.href = '/admin/datasets';
+                const r = await window.walnutFetchJson('/admin/datasets/api/delete/' + encodeURIComponent(dsId), { method: 'DELETE' }, t('common.error'));
+                if (r.ok) {
+                    window.location.href = '/admin/datasets';
+                } else if (window.showToast) {
+                    window.showToast(r.error || t('common.error'), 'error');
+                }
             }
         });
     };
@@ -1242,50 +1333,79 @@
                 const feedback = document.getElementById('transfer-import-feedback');
                 const skipEl = document.getElementById('transfer-import-skip-conflicts');
                 const onConflict = (skipEl && skipEl.checked) ? 'skip' : 'error';
+                const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
                 let validated;
                 try {
                     validated = validateDatasetListItems(rawText);
                 } catch (err) {
-                    if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + (err.message || t('datasets.import_invalid_json')) + '</span>';
+                    if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + esc((err && err.message) || t('datasets.import_invalid_json')) + '</span>';
                     return;
                 }
                 if (validated.errors.length > 0) {
                     if (feedback) {
-                        feedback.innerHTML = '<div class="text-red-500 font-bold mb-1">' + t('datasets.import_validation_failed', { errors: validated.errors.length }) + '</div>' +
-                            validated.errors.map(function(e) { return '<div>&bull; ' + e + '</div>'; }).join('');
+                        feedback.innerHTML = '<div class="text-red-500 font-bold mb-1">' + esc(t('datasets.import_validation_failed', { errors: validated.errors.length })) + '</div>' +
+                            validated.errors.map(function(e) { return '<div>&bull; ' + esc(e) + '</div>'; }).join('');
                     }
                     return;
                 }
                 if (!validated.colId) {
-                    if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + t('datasets.no_collections') + '</span>';
+                    if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + esc(t('datasets.no_collections')) + '</span>';
                     return;
                 }
                 try {
+                    const statusMode = typeof window.getContentTransferStatusMode === 'function' ? window.getContentTransferStatusMode() : 'draft';
                     let totalImported = 0;
-                    for (let i = 0; i < validated.items.length; i += 10) {
-                        const slice = validated.items.slice(i, i + 10);
-                        const res = await fetch('/admin/datasets/api/batch-import', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                collection_id: validated.colId,
-                                on_conflict: onConflict,
-                                items: slice
-                            })
+                    const runFn = window.runChunkedBatchRequest;
+                    if (typeof runFn === 'function') {
+                        const runRes = await runFn({
+                            items: validated.items,
+                            chunkSize: 15,
+                            fallbackError: t('datasets.import_failed'),
+                            sendChunk: async function(slice) {
+                                const r = await window.walnutFetchJson('/admin/datasets/api/batch-import', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({
+                                        collection_id: validated.colId,
+                                        on_conflict: onConflict,
+                                        status_mode: statusMode,
+                                        items: slice
+                                    })
+                                }, t('datasets.import_failed'));
+                                return { ok: r.ok, error: r.error, data: r.data };
+                            }
                         });
-                        const data = await res.json();
-                        if (!res.ok || !data.success) {
-                            if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + ((data && data.error) || t('datasets.import_failed')) + '</span>';
+                        if (!runRes.ok) {
+                            if (window.closeContentTransferModal) window.closeContentTransferModal();
                             return;
                         }
-                        totalImported += Number(data.count || slice.length);
+                        (runRes.results || []).forEach(function(d) { totalImported += Number(d.count || 0); });
+                    } else {
+                        for (let i = 0; i < validated.items.length; i += 15) {
+                            const slice = validated.items.slice(i, i + 15);
+                            const r = await window.walnutFetchJson('/admin/datasets/api/batch-import', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    collection_id: validated.colId,
+                                    on_conflict: onConflict,
+                                    status_mode: statusMode,
+                                    items: slice
+                                })
+                            }, t('datasets.import_failed'));
+                            if (!r.ok) {
+                                if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + esc(r.error || t('datasets.import_failed')) + '</span>';
+                                return;
+                            }
+                            totalImported += Number(r.data.count || slice.length);
+                        }
                     }
                     if (window.closeContentTransferModal) window.closeContentTransferModal();
                     if (window.showToast) window.showToast(t('datasets.import_success', { count: totalImported }), 'success');
                     if (window.refreshAdminListView) window.refreshAdminListView();
                     else window.location.reload();
                 } catch {
-                    if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + t('common.network_error') + '</span>';
+                    if (feedback) feedback.innerHTML = '<span class="text-red-500 font-bold">' + esc(t('common.network_error')) + '</span>';
                 }
             }
         };

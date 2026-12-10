@@ -10,31 +10,109 @@
         const helper = window.__EDGE_RUNTIME__ && window.__EDGE_RUNTIME__.isCpuLimitResponse;
         return typeof helper === 'function' ? helper(status, textBody) : false;
     };
+    const escHtml = function(v) {
+        return String(v == null ? '' : v)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    };
+    const cssEsc = function(v) {
+        return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+            ? CSS.escape(String(v))
+            : String(v).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+    };
+    let activeColFilterDocClick = null;
 
-    window.filterByFolder = function(tableId, folderName, chipContainerId) {
+    const tableFilterStates = {};
+
+    function getTableFilterState(tableId) {
+        const key = String(tableId || 'default');
+        if (!tableFilterStates[key]) {
+            tableFilterStates[key] = { folder: '', keyword: '', columns: {}, meta: {} };
+        }
+        return tableFilterStates[key];
+    }
+    window.getTableFilterState = getTableFilterState;
+
+    function applyTableFilters(tableId) {
         const table = document.getElementById(tableId);
-        if (!table) return;
+        if (!table) return 0;
         const tbody = table.querySelector('tbody');
-        if (!tbody) return;
+        if (!tbody) return 0;
+
+        const filterState = getTableFilterState(tableId);
+        const colEntries = Object.entries(filterState.columns || {});
+        const hasAnyFilter = Boolean(filterState.folder || filterState.keyword || colEntries.length > 0);
         const rows = Array.from(tbody.querySelectorAll('tr:not(.table-empty-row)'));
-        const f = (folderName || '').trim().toLowerCase();
+        let matchCount = 0;
 
         rows.forEach(function(row) {
             const isVirtual = row.classList.contains('virtual-path-group-row');
             const rowFolder = (row.getAttribute('data-folder') || '').trim().toLowerCase();
-            if (!f || f === 'all') {
-                row.style.display = '';
-            } else {
-                row.style.display = (!isVirtual && rowFolder === f) ? '' : 'none';
+            const folderOk = !filterState.folder || (!isVirtual && rowFolder === filterState.folder);
+
+            const extraSearch = (row.getAttribute('data-search-text') || '').toLowerCase();
+            const rowSearchText = ((row.textContent || '') + ' ' + extraSearch).toLowerCase();
+            const keywordOk = !filterState.keyword || (!isVirtual && rowSearchText.indexOf(filterState.keyword) !== -1);
+
+            let columnsOk = true;
+            if (colEntries.length > 0) {
+                if (isVirtual) {
+                    columnsOk = false;
+                } else {
+                    for (let i = 0; i < colEntries.length; i++) {
+                        const colName = colEntries[i][0];
+                        const colSpec = colEntries[i][1] || {};
+                        const cell = row.querySelector('[data-col="' + cssEsc(colName) + '"]');
+                        const rawText = ((cell ? cell.textContent : row.textContent) || '').replace(/\s+/g, ' ').trim();
+                        const matchText = !colSpec.query || rawText.toLowerCase().indexOf(colSpec.query) !== -1;
+                        const matchChecked = !colSpec.checked || colSpec.checked.size === 0 || colSpec.checked.has(rawText);
+                        if (!matchText || !matchChecked) {
+                            columnsOk = false;
+                            break;
+                        }
+                    }
+                }
             }
+
+            const visible = folderOk && keywordOk && columnsOk;
+            row.style.display = visible ? '' : 'none';
+            if (visible && !isVirtual) matchCount++;
         });
+
+        const badgeId = filterState.meta && filterState.meta.countBadgeId;
+        const badge = badgeId ? document.getElementById(badgeId) : null;
+        if (badge) {
+            if (hasAnyFilter) {
+                badge.innerText = t('common.matching_records', { count: matchCount });
+            } else {
+                const totalLabel = badge.getAttribute('data-total-label');
+                badge.innerText = totalLabel || t('common.total_records', { count: rows.length });
+            }
+        }
+        const emptyStateId = filterState.meta && filterState.meta.emptyStateId;
+        const emptyEl = emptyStateId ? document.getElementById(emptyStateId) : null;
+        if (emptyEl) {
+            emptyEl.classList.toggle('hidden', !(matchCount === 0 && rows.length > 0));
+        }
+        return matchCount;
+    }
+    window.applyTableFilters = applyTableFilters;
+
+    window.filterByFolder = function(tableId, folderName, chipContainerId) {
+        const filterState = getTableFilterState(tableId);
+        const f = (folderName || '').trim().toLowerCase();
+        filterState.folder = (!f || f === 'all') ? '' : f;
+        applyTableFilters(tableId);
 
         if (chipContainerId) {
             const container = document.getElementById(chipContainerId);
             if (container) {
                 container.querySelectorAll('.folder-chip').forEach(function(c) {
                     const cFolder = (c.getAttribute('data-folder') || '').trim().toLowerCase();
-                    c.className = ((!f && cFolder === 'all') || cFolder === f)
+                    c.className = ((!filterState.folder && cFolder === 'all') || cFolder === filterState.folder)
                         ? 'folder-chip folder-chip-active'
                         : 'folder-chip folder-chip-inactive';
                 });
@@ -80,8 +158,9 @@
 
         const valueCounts = new Map();
         if (table) {
+            const safeColSel = cssEsc(colName);
             table.querySelectorAll('tbody tr:not(.table-empty-row)').forEach(function(row) {
-                const cell = row.querySelector('[data-col="' + colName + '"]');
+                const cell = row.querySelector('[data-col="' + safeColSel + '"]');
                 const raw = ((cell ? cell.textContent : '') || '').replace(/\s+/g, ' ').trim();
                 if (raw && raw !== '-') {
                     valueCounts.set(raw, (valueCounts.get(raw) || 0) + 1);
@@ -118,25 +197,38 @@
                 }).join('')}
             </div>`;
 
+        if (activeColFilterDocClick) {
+            document.removeEventListener('click', activeColFilterDocClick);
+            activeColFilterDocClick = null;
+        }
+        const closePopover = function() {
+            popover.remove();
+            if (activeColFilterDocClick) {
+                document.removeEventListener('click', activeColFilterDocClick);
+                activeColFilterDocClick = null;
+            }
+        };
+
         popover.innerHTML = `
             <div class="flex items-center justify-between pb-1.5 border-b border-stone-100 dark:border-stone-700">
                 <span class="font-bold text-stone-700 dark:text-stone-200 text-[11px] flex items-center space-x-1">
                     <span class="material-symbols-outlined text-[13px] text-amber-500">filter_alt</span>
-                    <span>${t('common.filter')}: ${colName}</span>
+                    <span>${escHtml(t('common.filter'))}: ${escHtml(colName)}</span>
                 </span>
-                <button type="button" class="text-stone-400 hover:text-stone-600 dark:hover:text-white cursor-pointer" onclick="document.getElementById('col-filter-popover')?.remove()">
+                <button type="button" class="text-stone-400 hover:text-stone-600 dark:hover:text-white cursor-pointer" id="col-filter-close-btn">
                     <span class="material-symbols-outlined text-[14px]">close</span>
                 </button>
             </div>
-            <input type="text" id="col-filter-input" placeholder="${t('common.search_placeholder')}" class="w-full bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-lg px-2 py-1 text-xs outline-none focus:border-amber-500" />
+            <input type="text" id="col-filter-input" placeholder="${escHtml(t('common.search_placeholder'))}" class="w-full bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-lg px-2 py-1 text-xs outline-none focus:border-amber-500" />
             ${optionsHtml}
             <div class="flex justify-between items-center pt-0.5">
-                <button type="button" class="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 text-[10px] cursor-pointer" id="col-filter-reset-btn">${t('common.clear')}</button>
-                <button type="button" class="bg-[#B45309] hover:bg-[#92400E] text-white px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer" id="col-filter-apply-btn">${t('common.filter')}</button>
+                <button type="button" class="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 text-[10px] cursor-pointer" id="col-filter-reset-btn">${escHtml(t('common.clear'))}</button>
+                <button type="button" class="bg-[#B45309] hover:bg-[#92400E] text-white px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer" id="col-filter-apply-btn">${escHtml(t('common.filter'))}</button>
             </div>
         `;
 
         document.body.appendChild(popover);
+        document.getElementById('col-filter-close-btn')?.addEventListener('click', closePopover);
 
         const getCheckedValues = function() {
             return Array.from(popover.querySelectorAll('.col-filter-cb:checked')).map(function(cb) { return cb.value; });
@@ -157,7 +249,7 @@
                     const checked = getCheckedValues();
                     activeColMultiFilters[filterKey] = checked;
                     applyColFilter(tableId, colName, input.value, checked);
-                    popover.remove();
+                    closePopover();
                 }
             });
         }
@@ -174,85 +266,54 @@
             const checked = getCheckedValues();
             activeColMultiFilters[filterKey] = checked;
             applyColFilter(tableId, colName, input ? input.value : '', checked);
-            popover.remove();
+            closePopover();
         });
 
         document.getElementById('col-filter-reset-btn')?.addEventListener('click', function() {
             activeColMultiFilters[filterKey] = [];
             applyColFilter(tableId, colName, '', []);
-            popover.remove();
+            closePopover();
         });
 
         function onDocClick(evt) {
             if (!popover.contains(evt.target) && evt.target !== btn && !btn.contains(evt.target)) {
-                popover.remove();
-                document.removeEventListener('click', onDocClick);
+                closePopover();
             }
         }
+        activeColFilterDocClick = onDocClick;
         setTimeout(function() {
-            document.addEventListener('click', onDocClick);
+            if (activeColFilterDocClick === onDocClick) {
+                document.addEventListener('click', onDocClick);
+            }
         }, 10);
     };
 
     function applyColFilter(tableId, colName, filterVal, checkedList) {
         const table = document.getElementById(tableId);
         if (!table) return;
-        const tbody = table.querySelector('tbody');
-        if (!tbody) return;
-        const rows = Array.from(tbody.querySelectorAll('tr:not(.table-empty-row)'));
+        const filterState = getTableFilterState(tableId);
         const f = (filterVal || '').trim().toLowerCase();
         const checkedSet = new Set(Array.isArray(checkedList) ? checkedList : (activeColMultiFilters[tableId + ':' + colName] || []));
 
-        rows.forEach(function(row) {
-            const cell = row.querySelector('[data-col="' + colName + '"]');
-            const rawText = ((cell ? cell.textContent : row.textContent) || '').replace(/\s+/g, ' ').trim();
-            const matchText = !f || rawText.toLowerCase().indexOf(f) !== -1;
-            const matchChecked = checkedSet.size === 0 || checkedSet.has(rawText);
-            row.style.display = (matchText && matchChecked) ? '' : 'none';
-        });
+        if (f || checkedSet.size > 0) {
+            filterState.columns[colName] = { query: f, checked: checkedSet };
+        } else {
+            delete filterState.columns[colName];
+        }
+        applyTableFilters(tableId);
 
-        const colBtn = table.querySelector('th[data-col="' + colName + '"] .col-filter-btn');
+        const colBtn = table.querySelector('th[data-col="' + cssEsc(colName) + '"] .col-filter-btn');
         if (colBtn) {
             colBtn.classList.toggle('text-amber-500', Boolean(f || checkedSet.size > 0));
         }
     }
 
     window.filterTableRows = function(tableId, query, countBadgeId, emptyStateId) {
-        const table = document.getElementById(tableId);
-        if (!table) return;
-        const tbody = table.querySelector('tbody');
-        if (!tbody) return;
-        const rows = Array.from(tbody.querySelectorAll('tr:not(.table-empty-row)'));
-        const q = (query || '').trim().toLowerCase();
-        let matchCount = 0;
-
-        rows.forEach(function(row) {
-            const isVirtual = row.classList.contains('virtual-path-group-row');
-            if (q && isVirtual) {
-                row.style.display = 'none';
-                return;
-            }
-            const extraSearch = (row.getAttribute('data-search-text') || '').toLowerCase();
-            const text = ((row.textContent || '') + ' ' + extraSearch).toLowerCase();
-            const isMatch = !q || text.indexOf(q) !== -1;
-            row.style.display = isMatch ? '' : 'none';
-            if (isMatch && !isVirtual) matchCount++;
-        });
-
-        const badge = document.getElementById(countBadgeId);
-        if (badge) {
-            if (q) {
-                badge.innerText = t('common.matching_records', { count: matchCount });
-            } else {
-                const totalLabel = badge.getAttribute('data-total-label');
-                badge.innerText = totalLabel || t('common.total_records', { count: rows.length });
-            }
-        }
-
-        const emptyEl = document.getElementById(emptyStateId);
-        if (emptyEl) {
-            emptyEl.classList.toggle('hidden', !(matchCount === 0 && rows.length > 0));
-        }
+        const filterState = getTableFilterState(tableId);
+        filterState.keyword = (query || '').trim().toLowerCase();
+        if (countBadgeId) filterState.meta.countBadgeId = countBadgeId;
+        if (emptyStateId) filterState.meta.emptyStateId = emptyStateId;
+        applyTableFilters(tableId);
     };
 
     window.filterCardItems = function(containerId, itemSelector, query, countBadgeId, emptyStateId) {
@@ -330,17 +391,19 @@
 
         if (!colName) return;
 
-        const selector = tableId ? ('#' + tableId + ' [data-col="' + colName + '"]') : ('[data-col="' + colName + '"]');
+        const safeColSel = cssEsc(colName);
+        const safeTableSel = tableId ? cssEsc(tableId) : '';
+        const selector = safeTableSel ? ('#' + safeTableSel + ' [data-col="' + safeColSel + '"]') : ('[data-col="' + safeColSel + '"]');
         let elements = document.querySelectorAll(selector);
         if (elements.length === 0) {
-            elements = document.querySelectorAll('[data-col="' + colName + '"]');
+            elements = document.querySelectorAll('[data-col="' + safeColSel + '"]');
         }
         elements.forEach(function(el) {
             el.classList.toggle('hidden', !visible);
         });
 
-        const cbSelector = 'input[type="checkbox"].col-toggle-' + colName + ', ' +
-            'input[type="checkbox"][data-col="' + colName + '"]';
+        const cbSelector = 'input[type="checkbox"].col-toggle-' + safeColSel + ', ' +
+            'input[type="checkbox"][data-col="' + safeColSel + '"]';
         document.querySelectorAll(cbSelector).forEach(function(cb) {
             cb.checked = visible;
         });
@@ -353,6 +416,9 @@
             if (colName === 'trans_group') current['trans-group'] = visible;
             localStorage.setItem(storeKey, JSON.stringify(current));
         } catch {}
+        if (typeof window.applyEdgeColsPreload === 'function') {
+            window.applyEdgeColsPreload();
+        }
     };
 
     window.initTableColumns = function(tableId, storageKey, defaultCols) {
@@ -368,18 +434,21 @@
 
         Object.keys(cols).forEach(function(colName) {
             const isVisible = cols[colName];
+            const safeColSel = cssEsc(colName);
+            const safeKeySel = cssEsc(key);
+            const safeTableSel = tableId ? cssEsc(tableId) : '';
 
-            const cbSelector = '#column-picker-menu-' + key + ' .col-toggle-' + colName + ', ' +
-                '#' + key + '-column-picker-dropdown [data-col="' + colName + '"], ' +
-                '#' + key + '-column-picker-wrapper input[data-col="' + colName + '"], ' +
-                '.col-toggle-checkbox[data-col="' + colName + '"], ' +
-                '.' + key + '-col-toggle-checkbox[data-col="' + colName + '"], ' +
-                'input[type="checkbox"].col-toggle-' + colName;
+            const cbSelector = '#column-picker-menu-' + safeKeySel + ' .col-toggle-' + safeColSel + ', ' +
+                '#' + safeKeySel + '-column-picker-dropdown [data-col="' + safeColSel + '"], ' +
+                '#' + safeKeySel + '-column-picker-wrapper input[data-col="' + safeColSel + '"], ' +
+                '.col-toggle-checkbox[data-col="' + safeColSel + '"], ' +
+                '.' + safeKeySel + '-col-toggle-checkbox[data-col="' + safeColSel + '"], ' +
+                'input[type="checkbox"].col-toggle-' + safeColSel;
             document.querySelectorAll(cbSelector).forEach(function(cb) {
                 cb.checked = isVisible;
             });
 
-            const cellSelector = tableId ? ('#' + tableId + ' [data-col="' + colName + '"]') : ('[data-col="' + colName + '"]');
+            const cellSelector = safeTableSel ? ('#' + safeTableSel + ' [data-col="' + safeColSel + '"]') : ('[data-col="' + safeColSel + '"]');
             document.querySelectorAll(cellSelector).forEach(function(el) {
                 el.classList.toggle('hidden', !isVisible);
             });
@@ -415,6 +484,57 @@
     window.selectAllArticles = function() { window.toggleAllArticles(true); };
     window.deselectAllArticles = function() { window.toggleAllArticles(false); };
 
+    window.runChunkedBatchRequest = async function(opts) {
+        const items = Array.isArray(opts && opts.items) ? opts.items : [];
+        if (items.length === 0) return { ok: true, succeeded: 0, results: [] };
+        let chunkSize = Math.max(1, Math.min(45, Number(opts.chunkSize || 45)));
+        let offset = 0;
+        let succeeded = 0;
+        const results = [];
+
+        while (offset < items.length) {
+            const chunk = items.slice(offset, offset + chunkSize);
+            if (window.showToast && items.length > chunkSize) {
+                window.showToast(t('common.loading') + ' ' + Math.min(offset + chunk.length, items.length) + ' / ' + items.length, 'info');
+            }
+            const res = await opts.sendChunk(chunk, offset);
+            if (res && res.retrySmaller && chunkSize > 1) {
+                chunkSize = Math.max(1, Math.floor(chunkSize / 2));
+                await new Promise(function(r) { setTimeout(r, 400); });
+                continue;
+            }
+            if (!res || !res.ok) {
+                const failStart = offset + 1;
+                const failEnd = offset + chunk.length;
+                const reason = (res && res.error) || opts.fallbackError || t('common.error');
+                const detailMsg = items.length > chunk.length
+                    ? t('common.batch_partial_fail', { succeeded: succeeded, start: failStart, end: failEnd, reason: reason })
+                    : reason;
+                const refreshFn = function() {
+                    if (typeof window.refreshAdminListView === 'function') window.refreshAdminListView();
+                    else window.location.reload();
+                };
+                if (typeof window.showConfirmDialog === 'function') {
+                    window.showConfirmDialog({
+                        title: t('common.error'),
+                        message: detailMsg,
+                        icon: 'error',
+                        hideCancel: true,
+                        onClose: refreshFn
+                    });
+                } else {
+                    if (window.showToast) window.showToast(detailMsg, 'error');
+                    refreshFn();
+                }
+                return { ok: false, succeeded: succeeded, failStart: failStart, failEnd: failEnd, error: detailMsg, results: results };
+            }
+            succeeded += chunk.length;
+            offset += chunk.length;
+            results.push(res.data || {});
+        }
+        return { ok: true, succeeded: succeeded, results: results };
+    };
+
     window.batchTrashSelected = function() {
         const checked = Array.from(document.querySelectorAll('.article-checkbox:checked, .row-select-box:checked'));
         if (checked.length === 0) return;
@@ -427,16 +547,23 @@
                 const nodeIds = checked.map(function(cb) {
                     return cb.getAttribute('data-id');
                 }).filter(Boolean);
-                for (let i = 0; i < nodeIds.length; i += 10) {
-                    const fd = new FormData();
-                    fd.append('node_ids', JSON.stringify(nodeIds.slice(i, i + 10)));
-                    const res = await fetch('/admin/articles/api/batch-soft-delete', { method: 'POST', body: fd });
-                    if (!res.ok) {
-                        if (window.showToast) window.showToast(t('common.error'), 'error');
-                        return;
+                const runRes = await window.runChunkedBatchRequest({
+                    items: nodeIds,
+                    chunkSize: 45,
+                    fallbackError: t('common.delete_failed'),
+                    sendChunk: async function(chunk) {
+                        const r = await window.walnutFetchJson('/admin/articles/api/batch-soft-delete', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ node_ids: chunk })
+                        }, t('common.delete_failed'));
+                        return { ok: r.ok, error: r.error, data: r.data, retrySmaller: isCpuLimitResponse(r.status, r.rawText) };
                     }
+                });
+                if (runRes.ok) {
+                    if (window.showToast) window.showToast(t('common.success'), 'success');
+                    window.refreshAdminListView();
                 }
-                window.refreshAdminListView();
             }
         });
     };
@@ -486,7 +613,7 @@
             modal.remove();
 
             if (container) {
-                const existingBtn = container.querySelector('[data-folder="' + val + '"]');
+                const existingBtn = container.querySelector('[data-folder="' + cssEsc(val) + '"]');
                 if (!existingBtn) {
                     const btn = document.createElement('button');
                     btn.type = 'button';
@@ -495,7 +622,13 @@
                     btn.onclick = function() {
                         window.filterByFolder(targetTable, val, container.id);
                     };
-                    btn.innerHTML = '<span class="material-symbols-outlined text-[14px] text-amber-500">folder</span><span>' + val + '</span>';
+                    const iconEl = document.createElement('span');
+                    iconEl.className = 'material-symbols-outlined text-[14px] text-amber-500';
+                    iconEl.textContent = 'folder';
+                    const txtEl = document.createElement('span');
+                    txtEl.textContent = val;
+                    btn.appendChild(iconEl);
+                    btn.appendChild(txtEl);
                     container.appendChild(btn);
                 }
                 window.filterByFolder(targetTable, val, container.id);
@@ -548,36 +681,22 @@
                     return cb.getAttribute('data-id');
                 }).filter(Boolean);
                 const targetUrl = deleteUrl || '/admin/articles/api/batch-soft-delete';
-                let chunkSize = 10;
-                let offset = 0;
-                while (offset < ids.length) {
-                    const chunk = ids.slice(offset, offset + chunkSize);
-                    if (window.showToast && ids.length > chunkSize) {
-                        window.showToast(t('common.loading') + ' ' + Math.min(offset + chunk.length, ids.length) + ' / ' + ids.length, 'info');
-                    }
-                    try {
-                        const res = await fetch(targetUrl, {
+                const runRes = await window.runChunkedBatchRequest({
+                    items: ids,
+                    chunkSize: 45,
+                    fallbackError: t('common.delete_failed'),
+                    sendChunk: async function(chunk) {
+                        const r = await window.walnutFetchJson(targetUrl, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ ids: chunk, node_ids: chunk, user_ids: chunk })
-                        });
-                        const text = await res.clone().text();
-                        if (isCpuLimitResponse(res.status, text) && chunkSize > 1) {
-                            chunkSize = Math.max(1, Math.floor(chunkSize / 2));
-                            await new Promise(function(r) { setTimeout(r, 500); });
-                            continue;
-                        }
-                        offset += chunk.length;
-                    } catch {
-                        const fd = new FormData();
-                        fd.append('node_ids', JSON.stringify(chunk));
-                        fd.append('ids', JSON.stringify(chunk));
-                        fd.append('user_ids', JSON.stringify(chunk));
-                        await fetch(targetUrl, { method: 'POST', body: fd });
-                        offset += chunk.length;
+                        }, t('common.delete_failed'));
+                        return { ok: r.ok, error: r.error, data: r.data, retrySmaller: isCpuLimitResponse(r.status, r.rawText) };
                     }
+                });
+                if (runRes.ok) {
+                    window.refreshAdminListView();
                 }
-                window.refreshAdminListView();
             }
         });
     };
@@ -621,7 +740,8 @@
                         <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">${t('common.folder_select_existing')}</label>
                         <div class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
                             ${existingFolders.map(function(f) {
-                                return '<button type="button" class="folder-select-opt px-2.5 py-1 rounded-lg text-xs font-semibold bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-200 hover:bg-[#92400E] hover:text-white transition cursor-pointer" data-val="' + f + '">' + f + '</button>';
+                                const safeF = escHtml(f);
+                                return '<button type="button" class="folder-select-opt px-2.5 py-1 rounded-lg text-xs font-semibold bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-200 hover:bg-[#92400E] hover:text-white transition cursor-pointer" data-val="' + safeF + '">' + safeF + '</button>';
                             }).join('')}
                         </div>
                     </div>
@@ -652,30 +772,23 @@
                 return cb.getAttribute('data-id');
             }).filter(Boolean);
 
-            const CHUNK_SIZE = 10;
-            let allOk = true;
-            for (let offset = 0; offset < ids.length; offset += CHUNK_SIZE) {
-                const chunk = ids.slice(offset, offset + CHUNK_SIZE);
-                if (window.showToast && ids.length > CHUNK_SIZE) {
-                    window.showToast(t('common.loading') + ' ' + Math.min(offset + chunk.length, ids.length) + ' / ' + ids.length, 'info');
+            const runRes = await window.runChunkedBatchRequest({
+                items: ids,
+                chunkSize: 45,
+                fallbackError: t('common.batch_folder_failed'),
+                sendChunk: async function(chunk) {
+                    const fd = new FormData();
+                    fd.append('node_ids', JSON.stringify(chunk));
+                    fd.append('user_ids', JSON.stringify(chunk));
+                    fd.append('folder', targetFolder);
+                    const r = await window.walnutFetchJson(moveUrl || '/admin/articles/api/batch-folder', { method: 'POST', body: fd }, t('common.batch_folder_failed'));
+                    return { ok: r.ok, error: r.error, data: r.data, retrySmaller: isCpuLimitResponse(r.status, r.rawText) };
                 }
-                const fd = new FormData();
-                fd.append('node_ids', JSON.stringify(chunk));
-                fd.append('user_ids', JSON.stringify(chunk));
-                fd.append('folder', targetFolder);
-
-                const res = await fetch(moveUrl || '/admin/articles/api/batch-folder', { method: 'POST', body: fd });
-                if (!res.ok) {
-                    allOk = false;
-                    break;
-                }
-            }
-            if (allOk) {
-                modal.remove();
+            });
+            modal.remove();
+            if (runRes.ok) {
                 if (window.showToast) window.showToast(t('common.batch_folder_moved', { count: ids.length, folder: targetFolder }), 'success');
                 window.refreshAdminListView();
-            } else {
-                if (window.showToast) window.showToast(t('common.batch_folder_failed'), 'error');
             }
         };
     };
@@ -719,10 +832,11 @@
     };
 
     function previewReplacedSlug(rawSlug, fromPrefix, toPrefix) {
-        const cleanSlug = String(rawSlug || '').trim().replace(/^\/+|\/+$/g, '');
+        const normFn = window.WalnutContentRules && window.WalnutContentRules.normalizeContentSlug;
+        const cleanSlug = normFn ? normFn(rawSlug, 'article') : String(rawSlug || '').trim().toLowerCase().replace(/^\/+|\/+$/g, '');
         if (!cleanSlug || String(rawSlug || '').trim() === '/') return null;
-        const fromP = String(fromPrefix || '').trim().replace(/^\/+|\/+$/g, '');
-        const toP = String(toPrefix || '').trim().replace(/^\/+|\/+$/g, '');
+        const fromP = normFn ? normFn(fromPrefix, 'article') : String(fromPrefix || '').trim().toLowerCase().replace(/^\/+|\/+$/g, '');
+        const toP = normFn ? normFn(toPrefix, 'article') : String(toPrefix || '').trim().toLowerCase().replace(/^\/+|\/+$/g, '');
         if (!fromP && !toP) return null;
         let nextSlug = '';
         if (fromP) {
@@ -732,7 +846,7 @@
         } else {
             nextSlug = [toP, cleanSlug].filter(Boolean).join('/');
         }
-        nextSlug = nextSlug.replace(/^\/+|\/+$/g, '');
+        nextSlug = normFn ? normFn(nextSlug, 'article') : nextSlug.replace(/^\/+|\/+$/g, '');
         return (!nextSlug || nextSlug === cleanSlug) ? null : nextSlug;
     }
 
@@ -805,14 +919,15 @@
             const fromV = fromInput ? fromInput.value : '';
             const toV = toInput ? toInput.value : '';
             const lines = [];
+            const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
             selectedItems.forEach(function(item) {
                 const nextSlug = previewReplacedSlug(item.slug, fromV, toV);
                 if (nextSlug) {
                     lines.push(
                         '<div class="flex items-center justify-between gap-2 text-[var(--admin-text)]">' +
-                        '<span class="truncate text-[var(--admin-text-muted)] line-through">/' + item.slug.replace(/^\/+/, '') + '</span>' +
+                        '<span class="truncate text-[var(--admin-text-muted)] line-through">/' + esc(item.slug.replace(/^\/+/, '')) + '</span>' +
                         '<span class="text-amber-600 font-bold shrink-0">→</span>' +
-                        '<span class="truncate font-semibold text-emerald-600 dark:text-emerald-400">/' + nextSlug + '</span>' +
+                        '<span class="truncate font-semibold text-emerald-600 dark:text-emerald-400">/' + esc(nextSlug) + '</span>' +
                         '</div>'
                     );
                 }
@@ -838,31 +953,31 @@
             const ids = selectedItems.map(function(i) { return i.id; });
             let totalUpdated = 0;
             let totalSkipped = 0;
-            const CHUNK_SIZE = 10;
-
-            for (let offset = 0; offset < ids.length; offset += CHUNK_SIZE) {
-                const chunk = ids.slice(offset, offset + CHUNK_SIZE);
-                const fd = new FormData();
-                fd.append('node_ids', JSON.stringify(chunk));
-                fd.append('from_prefix', fromV);
-                fd.append('to_prefix', toV);
-                fd.append('preserve_aliases', preserve ? 'true' : 'false');
-
-                const res = await fetch(apiUrl || '/admin/pages/api/batch-replace-prefix', { method: 'POST', body: fd });
-                const data = await res.json().catch(function() { return {}; });
-                if (!res.ok || !data.success) {
-                    if (window.showToast) window.showToast(t('common.batch_prefix_failed', { reason: data.error || res.statusText }), 'error');
-                    return;
+            const runRes = await window.runChunkedBatchRequest({
+                items: ids,
+                chunkSize: 20,
+                fallbackError: t('common.network_error'),
+                sendChunk: async function(chunk) {
+                    const fd = new FormData();
+                    fd.append('node_ids', JSON.stringify(chunk));
+                    fd.append('from_prefix', fromV);
+                    fd.append('to_prefix', toV);
+                    fd.append('preserve_aliases', preserve ? 'true' : 'false');
+                    const r = await window.walnutFetchJson(apiUrl || '/admin/pages/api/batch-replace-prefix', { method: 'POST', body: fd }, t('common.network_error'));
+                    return { ok: r.ok, error: r.error ? t('common.batch_prefix_failed', { reason: r.error || ('HTTP ' + r.status) }) : '', data: r.data, retrySmaller: isCpuLimitResponse(r.status, r.rawText) };
                 }
-                totalUpdated += Number(data.updatedCount || 0);
-                totalSkipped += Number(data.skippedCount || 0);
-            }
-
+            });
             modal.remove();
-            if (window.showToast) {
-                window.showToast(t('common.batch_prefix_replaced', { updated: totalUpdated, skipped: totalSkipped }), 'success');
+            if (runRes.ok) {
+                (runRes.results || []).forEach(function(d) {
+                    totalUpdated += Number(d.updatedCount || 0);
+                    totalSkipped += Number(d.skippedCount || 0);
+                });
+                if (window.showToast) {
+                    window.showToast(t('common.batch_prefix_replaced', { updated: totalUpdated, skipped: totalSkipped }), 'success');
+                }
+                window.refreshAdminListView();
             }
-            window.refreshAdminListView();
         };
     };
 
@@ -1017,7 +1132,7 @@
     }
 
     document.addEventListener('click', function(e) {
-        ['articles', 'pages', 'users', 'logs', 'tasks', 'micro'].forEach(function(key) {
+        ['articles', 'pages', 'users', 'logs', 'tasks', 'micro', 'datasets'].forEach(function(key) {
             const wrapper = document.getElementById('column-picker-wrapper-' + key)
                 || document.getElementById(key + '-column-picker-wrapper')
                 || document.getElementById('column-picker-wrapper');
@@ -1062,7 +1177,9 @@
                 }
                 items.push({
                     title: title,
-                    slug: title.toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-'),
+                    slug: window.WalnutContentRules && window.WalnutContentRules.normalizeContentSlug
+                        ? window.WalnutContentRules.normalizeContentSlug(title, 'article')
+                        : title.toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-'),
                     content: content,
                     type: 'article'
                 });
@@ -1077,37 +1194,21 @@
             }
 
             try {
-                let chunkSize = 10;
-                const total = items.length;
-                let done = 0;
-                let lastError = null;
-                while (done < total) {
-                    const chunk = items.slice(done, done + chunkSize);
-                    if (window.showToast) window.showToast(t('common.loading') + ' ' + done + ' / ' + total, 'info');
-                    const res = await fetch('/admin/articles/api/batch-import', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ items: chunk })
-                    });
-                    const rawText = await res.clone().text();
-                    if (isCpuLimitResponse(res.status, rawText) && chunkSize > 1) {
-                        chunkSize = Math.max(1, Math.floor(chunkSize / 2));
-                        await new Promise(function(r) { setTimeout(r, 500); });
-                        continue;
-                    }
-                    const data = JSON.parse(rawText || '{}');
-                    if (!data.success) {
-                        lastError = data.error || t('common.error');
-                        break;
-                    }
-                    done += chunk.length;
-                    if (window.showToast) window.showToast(t('common.loading') + ' ' + done + ' / ' + total, 'info');
-                }
-                if (!lastError) {
-                    if (window.showToast) window.showToast(t('common.success') + ' (' + done + ' / ' + total + ')', 'success');
-                    window.refreshAdminListView();
-                } else {
-                    if (window.showToast) window.showToast(lastError, 'error');
+                if (typeof window.runChunkedBatchRequest === 'function') {
+                    await window.runChunkedBatchRequest(items, 15, async function(chunk) {
+                        const res = await fetch('/admin/articles/api/batch-import', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ items: chunk })
+                        });
+                        const rawText = await res.clone().text();
+                        let data = {};
+                        try { data = JSON.parse(rawText || '{}'); } catch {}
+                        if (!res.ok || !data.success) {
+                            return { ok: false, status: res.status, rawText: rawText, error: data.error || t('common.error') };
+                        }
+                        return { ok: true, count: chunk.length };
+                    }, { progressToast: true });
                 }
             } catch {
                 if (window.showToast) window.showToast(t('common.network_error'), 'error');
@@ -1124,10 +1225,30 @@
         }
         const rootId = root.id;
         const scrollTop = root.scrollTop || 0;
+        const oldTable = root.querySelector('table');
+        const oldTableId = oldTable ? oldTable.id : '';
+        const prevState = oldTableId && tableFilterStates[oldTableId]
+            ? {
+                folder: tableFilterStates[oldTableId].folder || '',
+                keyword: tableFilterStates[oldTableId].keyword || '',
+                columns: Object.fromEntries(
+                    Object.entries(tableFilterStates[oldTableId].columns || {}).map(function(entry) {
+                        const spec = entry[1] || {};
+                        return [entry[0], {
+                            query: spec.query || '',
+                            checked: spec.checked ? new Set(spec.checked) : null
+                        }];
+                    })
+                ),
+                meta: Object.assign({}, tableFilterStates[oldTableId].meta || {})
+            }
+            : null;
         const searchEl = root.querySelector('input[id$="-search-input"]');
-        const searchVal = searchEl ? searchEl.value : '';
+        const searchVal = searchEl ? searchEl.value : (prevState ? prevState.keyword : '');
         const activeChip = root.querySelector('.folder-chip-active');
-        const activeFolder = activeChip ? (activeChip.getAttribute('data-folder') || 'all') : 'all';
+        const activeFolder = activeChip
+            ? (activeChip.getAttribute('data-folder') || 'all')
+            : (prevState && prevState.folder ? prevState.folder : 'all');
 
         const url = window.location.pathname + window.location.search;
         try {
@@ -1148,19 +1269,24 @@
         const freshTable = freshRoot.querySelector('table');
         const tableId = freshTable ? freshTable.id : '';
         const chipsContainer = freshRoot.querySelector('[id$="-folder-chips"]');
-        if (activeFolder && activeFolder !== 'all' && tableId && typeof window.filterByFolder === 'function') {
+        if (tableId && prevState) {
+            const state = getTableFilterState(tableId);
+            state.columns = prevState.columns || {};
+            state.meta = prevState.meta || {};
+        }
+        if (tableId && typeof window.filterByFolder === 'function' && (activeFolder && activeFolder !== 'all')) {
             window.filterByFolder(tableId, activeFolder, chipsContainer ? chipsContainer.id : '');
         }
-        if (searchVal) {
-            const freshSearch = freshRoot.querySelector('input[id$="-search-input"]');
-            if (freshSearch) {
-                freshSearch.value = searchVal;
-                if (typeof freshSearch.oninput === 'function') {
-                    freshSearch.oninput();
-                } else {
-                    freshSearch.dispatchEvent(new Event('input', { bubbles: true }));
-                }
+        const freshSearch = freshRoot.querySelector('input[id$="-search-input"]');
+        if (freshSearch && searchVal) {
+            freshSearch.value = searchVal;
+            if (typeof freshSearch.oninput === 'function') {
+                freshSearch.oninput();
+            } else {
+                freshSearch.dispatchEvent(new Event('input', { bubbles: true }));
             }
+        } else if (tableId) {
+            applyTableFilters(tableId);
         }
     };
 

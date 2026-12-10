@@ -5,7 +5,7 @@ import {
     t
 } from '../../engine';
 import { profileRouter } from './profile';
-import { runAdminPipeline, parseNodeIds, renderStatusMessage } from './common';
+import { runAdminPipeline, parseNodeIds, renderStatusMessage, resolveAdminErrorStatus } from './common';
 
 const usersRouter = new Hono<AppHonoEnv>();
 
@@ -42,8 +42,11 @@ usersRouter.post('/api/create', async (c) => {
     const password = (formData.password as string || '').trim();
     const role: SiteRole = (formData.role as string || 'admin') === 'visitor' ? 'visitor' : 'admin';
 
-    if (!username || !email) {
+    if (!username || !email || !password) {
         return htmlError(c, t(locale, 'users.validation_incomplete'), 400);
+    }
+    if (password.length < 6) {
+        return htmlError(c, t(locale, 'users.password_too_short'), 400);
     }
 
     try {
@@ -55,7 +58,8 @@ usersRouter.post('/api/create', async (c) => {
         );
         return htmlSuccess(c, t(locale, 'users.create_success'));
     } catch (err: any) {
-        return htmlError(c, t(locale, 'users.create_failed', { reason: err.message }), 400);
+        const reason = err.message === 'PASSWORD_TOO_SHORT' ? t(locale, 'users.password_too_short') : err.message;
+        return htmlError(c, t(locale, 'users.create_failed', { reason }), 400);
     }
 });
 
@@ -86,6 +90,9 @@ usersRouter.post('/api/edit', async (c) => {
     if (!userId || !username || !email) {
         return htmlError(c, t(locale, 'users.fill_required'), 400);
     }
+    if (newPassword && newPassword.length < 6) {
+        return htmlError(c, t(locale, 'users.password_too_short'), 400);
+    }
 
     try {
         await runAdminPipeline(
@@ -96,7 +103,8 @@ usersRouter.post('/api/edit', async (c) => {
         );
         return htmlSuccess(c, t(locale, 'users.update_success'));
     } catch (err: any) {
-        return htmlError(c, t(locale, 'users.update_failed', { reason: err.message }), 400);
+        const reason = err.message === 'PASSWORD_TOO_SHORT' ? t(locale, 'users.password_too_short') : err.message;
+        return htmlError(c, t(locale, 'users.update_failed', { reason }), 400);
     }
 });
 
@@ -117,8 +125,8 @@ usersRouter.delete('/api/delete/:id', async (c) => {
     try {
         await runAdminPipeline(c, 'USER_DELETE', { id }, siteId);
         return c.body(null, 200);
-    } catch {
-        return c.body(null, 500);
+    } catch (err: any) {
+        return htmlError(c, String(err?.message || t(locale, 'common.error')), resolveAdminErrorStatus(err) as any);
     }
 });
 

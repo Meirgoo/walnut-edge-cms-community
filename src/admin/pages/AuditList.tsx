@@ -8,7 +8,8 @@ import {
     getUserTimezone,
     getCommercialSnippet,
     getCommercialModal,
-    isFeatureEnabled
+    isFeatureEnabled,
+    escapeHtmlAttr
 } from '../../engine';
 import { renderFolderChips } from '../routes/common';
 import {
@@ -78,7 +79,6 @@ export const AuditListPage = async (props: AuditListPageProps) => {
 
     const usersTabContentHtml = renderTemplate(usersTabTemplate, {
         new_user_btn_class: '',
-        new_user_lock_class: 'hidden',
         folder_chips_html: userFolderChipsHtml,
         total_records_text: i18n.format(i18n.total_records, { count: props.users.length }),
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
@@ -87,13 +87,16 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         edit_user_modal_html: editUserModalHtml
     }, i18n);
 
-    const trafficEnabled = isFeatureEnabled('trafficAnalytics');
-    const topologyEnabled = isFeatureEnabled('topology');
+    const trafficEnabled = isFeatureEnabled('trafficAnalytics') && (props.canUseFeature ? props.canUseFeature('cms:traffic_analytics') : false);
+    const topologyEnabled = isFeatureEnabled('topology') && (props.canUseFeature ? props.canUseFeature('cms:topology') : false);
 
     let filteredCommercialTaskTypes = '';
     if (isCommercial) {
-        const commercialTaskTypesSnippet = getCommercialSnippet('task-types.html');
-        filteredCommercialTaskTypes = (commercialTaskTypesSnippet || '').trim();
+        const commercialTaskTypesSnippet = getCommercialSnippet('task-types.html', props.commercialVfs);
+        const taskTypeI18n = getAdminI18nSlice(locale, ['tasks', 'common']);
+        filteredCommercialTaskTypes = commercialTaskTypesSnippet
+            ? renderTemplate(commercialTaskTypesSnippet, {}, taskTypeI18n).trim()
+            : '';
         if (!trafficEnabled) {
             filteredCommercialTaskTypes = filteredCommercialTaskTypes.replace(/<div\b[^>]*data-task-type="traffic_metrics_sync"[^>]*>[\s\S]*?<\/div>/gi, '');
         }
@@ -130,15 +133,15 @@ export const AuditListPage = async (props: AuditListPageProps) => {
             fetchAsset('/admin/modals/webhook-modal.html'),
             fetchAsset('/admin/snippets/webhook-row.html')
         ]);
-        const logsTabTpl = getCommercialSnippet('audit-logs-tab.html');
-        const logDetailModalTpl = getCommercialModal('log-detail-modal.html');
-        const logRowTpl = getCommercialSnippet('log-row.html');
-        const webhooksTabTpl = getCommercialSnippet('audit-webhooks-tab.html');
-        const webhookLogRowTpl = getCommercialSnippet('webhook-log-row.html');
-        const webhookLogModalTpl = getCommercialModal('webhook-log-modal.html');
-        const backupsTabTpl = getCommercialSnippet('audit-backups-tab.html');
-        const blocklistTabTpl = getCommercialSnippet('audit-blocklist-tab.html');
-        const trafficTabTpl = getCommercialSnippet('audit-traffic-tab.html');
+        const logsTabTpl = getCommercialSnippet('audit-logs-tab.html', props.commercialVfs);
+        const logDetailModalTpl = getCommercialModal('log-detail-modal.html', props.commercialVfs);
+        const logRowTpl = getCommercialSnippet('log-row.html', props.commercialVfs);
+        const webhooksTabTpl = getCommercialSnippet('audit-webhooks-tab.html', props.commercialVfs);
+        const webhookLogRowTpl = getCommercialSnippet('webhook-log-row.html', props.commercialVfs);
+        const webhookLogModalTpl = getCommercialModal('webhook-log-modal.html', props.commercialVfs);
+        const backupsTabTpl = getCommercialSnippet('audit-backups-tab.html', props.commercialVfs);
+        const blocklistTabTpl = getCommercialSnippet('audit-blocklist-tab.html', props.commercialVfs);
+        const trafficTabTpl = getCommercialSnippet('audit-traffic-tab.html', props.commercialVfs);
 
         const logsList = props.logs || [];
         const logsTableBodyHtml = buildLogRowsHtml(logsList, i18n, locale, timezone, logRowTpl);
@@ -148,13 +151,13 @@ export const AuditListPage = async (props: AuditListPageProps) => {
             total_records_text: i18n.format(i18n.total_records, { count: logsList.length }),
             logs_table_body: logsTableBodyHtml,
             log_detail_modal: logDetailModalHtml,
-            logs_aggregated_html: buildHourlyAggregatedLogsHtml(logsList, locale)
+            logs_aggregated_html: buildHourlyAggregatedLogsHtml(logsList, locale, timezone)
         }, i18n);
 
         const webhookConfigs = props.webhookConfigs || [];
         const webhookLogs = props.webhookLogs || [];
         const rulesTableBodyHtml = buildWebhookConfigRowsHtml(webhookConfigs, i18n, webhookRowTpl);
-        const webhookLogsTableBodyHtml = buildWebhookLogRowsHtml(webhookLogs, locale, timezone, webhookLogRowTpl);
+        const webhookLogsTableBodyHtml = buildWebhookLogRowsHtml(webhookLogs, locale, timezone, webhookLogRowTpl, i18n);
 
         const webhookModalHtml = renderTemplate(webhookModalTpl, {}, i18n);
         const webhookLogModalHtml = renderTemplate(webhookLogModalTpl, {}, i18n);
@@ -190,14 +193,14 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         }, i18n);
         const blocklist = props.blocklist || [];
         const blocklistRowsHtml = blocklist.length === 0
-            ? `<tr><td colspan="4" class="py-8 text-center text-xs text-[var(--admin-text-muted)]">${i18n.audit.empty_blocklist}</td></tr>`
+            ? `<tr><td colspan="4" class="py-8 text-center text-xs text-[var(--admin-text-muted)]">${i18n.logs.empty_blocklist}</td></tr>`
             : blocklist.map((item: any) => `
-                <tr id="block-row-${item.id}" class="hover:bg-stone-50/60 dark:hover:bg-stone-800/40 transition">
-                    <td class="py-3 px-4 font-mono font-bold text-red-600 dark:text-red-400">${item.ip_address}</td>
-                    <td class="py-3 px-4 text-stone-600 dark:text-stone-300">${item.reason || 'Manual block'}</td>
-                    <td class="py-3 px-4 text-stone-400 font-mono text-[11px]">${item.created_at || '-'}</td>
+                <tr id="block-row-${escapeHtmlAttr(item.id)}" class="hover:bg-stone-50/60 dark:hover:bg-stone-800/40 transition">
+                    <td class="py-3 px-4 font-mono font-bold text-red-600 dark:text-red-400">${escapeHtmlAttr(item.ip_address)}</td>
+                    <td class="py-3 px-4 text-stone-600 dark:text-stone-300">${escapeHtmlAttr(item.reason || 'Manual block')}</td>
+                    <td class="py-3 px-4 text-stone-400 font-mono text-[11px]">${escapeHtmlAttr(item.created_at || '-')}</td>
                     <td class="py-3 px-4 text-right">
-                        <button type="button" hx-post="/admin/audit/api/blocklist/remove/${item.id}" hx-target="#status-message" class="text-xs font-bold text-red-600 hover:underline cursor-pointer">Unblock</button>
+                        <button type="button" hx-post="/admin/audit/api/blocklist/remove/${encodeURIComponent(item.id)}" hx-target="#status-message" class="text-xs font-bold text-red-600 hover:underline cursor-pointer">Unblock</button>
                     </td>
                 </tr>
             `).join('');
@@ -212,7 +215,7 @@ export const AuditListPage = async (props: AuditListPageProps) => {
             const trafficData = props.traffic?.latest || null;
             const totalReqs = trafficData?.totalRequests ?? 0;
             const pvs = trafficData?.pageViews ?? 0;
-            const uvs = trafficData?.uniques ?? Math.max(1, Math.round(pvs * 0.45));
+            const uvs = trafficData?.uniques ?? 0;
             const threats = trafficData?.threatsBlocked ?? 0;
             const cacheHitRate = trafficData?.cacheHitRate ?? 0;
             const statusMap = trafficData?.statusMap || {};
@@ -220,18 +223,19 @@ export const AuditListPage = async (props: AuditListPageProps) => {
             const trafficRow = (left: string, right: string) =>
                 `<div class="flex justify-between items-center py-1 border-b border-stone-100 dark:border-stone-700/50">${left}<span class="font-mono text-stone-500">${right}</span></div>`;
 
-            const countryRows = Object.entries(trafficData?.countryMap || { 'US': 42, 'CN': 28, 'SG': 14, 'DE': 9, 'JP': 7 })
-                .map(([c, count]) => trafficRow(`<span class="font-mono font-bold text-stone-700 dark:text-stone-300">${c}</span>`, `${count}%`)).join('');
+            const countryEntries = Object.entries(trafficData?.countryMap || {});
+            const countryRows = countryEntries.length === 0
+                ? `<div class="py-2 text-xs text-stone-400 italic">${escapeHtmlAttr(i18n.common?.empty || '-')}</div>`
+                : countryEntries
+                    .map(([c, count]) => trafficRow(`<span class="font-mono font-bold text-stone-700 dark:text-stone-300">${escapeHtmlAttr(c)}</span>`, `${escapeHtmlAttr(String(count))}%`)).join('');
 
-            const topUrlsRows = (trafficData?.topUrls || [
-                { path: '/', count: Math.round(pvs * 0.45) },
-                { path: '/showcase', count: Math.round(pvs * 0.25) },
-                { path: '/articles', count: Math.round(pvs * 0.18) },
-                { path: '/contact', count: Math.round(pvs * 0.12) }
-            ]).map((u: any) => trafficRow(
-                `<span class="font-mono text-amber-600 dark:text-amber-400 truncate max-w-[200px]">${u.path}</span>`,
-                `${u.count} ${i18n.audit.traffic_hits_unit}`
-            )).join('');
+            const topUrlsList = Array.isArray(trafficData?.topUrls) ? trafficData.topUrls : [];
+            const topUrlsRows = topUrlsList.length === 0
+                ? `<div class="py-2 text-xs text-stone-400 italic">${escapeHtmlAttr(i18n.common?.empty || '-')}</div>`
+                : topUrlsList.map((u: any) => trafficRow(
+                    `<span class="font-mono text-amber-600 dark:text-amber-400 truncate max-w-[200px]">${escapeHtmlAttr(u.path)}</span>`,
+                    `${escapeHtmlAttr(String(u.count))} ${i18n.audit.traffic_hits_unit}`
+                )).join('');
 
             slotAuditTrafficContent = renderTemplate(trafficTabTpl, {
                 traffic_title: i18n.audit.traffic_title,
@@ -242,15 +246,15 @@ export const AuditListPage = async (props: AuditListPageProps) => {
                 cached_requests_text: (trafficData?.cachedRequests ?? 0).toLocaleString(),
                 cache_hit_rate_text: String(cacheHitRate),
                 threats_blocked_text: threats.toLocaleString(),
-                status_200: String(statusMap['200'] ?? Math.max(0, totalReqs - threats)),
+                status_200: String(statusMap['200'] ?? 0),
                 status_301: String(statusMap['301'] ?? 0),
-                status_403: String(statusMap['403'] ?? threats),
+                status_403: String(statusMap['403'] ?? 0),
                 status_404: String(statusMap['404'] ?? 0),
                 status_500: String(statusMap['500'] ?? 0),
-                zone_plan_text: trafficData?.zonePlan || 'Free Plan',
-                workers_tier_text: trafficData?.workersTier || 'Free (100k/day)',
-                worker_cpu_text: String(trafficData?.workerCpuTimeMsEstimate ?? 0.05),
-                d1_rows_text: `${trafficData?.storageQuota?.d1RowsCount ?? 120} ${i18n.audit.traffic_rows_unit}`,
+                zone_plan_text: escapeHtmlAttr(String(trafficData?.zonePlan || '-')),
+                workers_tier_text: escapeHtmlAttr(String(trafficData?.workersTier || '-')),
+                worker_cpu_text: String(trafficData?.workerCpuTimeMsEstimate ?? 0),
+                d1_rows_text: `${trafficData?.storageQuota?.d1RowsCount ?? 0} ${i18n.audit.traffic_rows_unit}`,
                 bandwidth_text: `${((trafficData?.bytesServed ?? 0) / 1048576).toFixed(2)} MB`,
                 country_rows_html: countryRows,
                 top_urls_html: topUrlsRows
@@ -282,12 +286,12 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         }
 
         const workersEnabled = props.canUseFeature ? props.canUseFeature('cms:worker_bridge') : false;
-        const workersTabTpl = workersEnabled ? getCommercialSnippet('audit-workers-tab.html') : null;
+        const workersTabTpl = workersEnabled ? getCommercialSnippet('audit-workers-tab.html', props.commercialVfs) : null;
         if (workersTabTpl) {
             slotAuditWorkersContent = renderTemplate(workersTabTpl, {}, i18n);
         }
 
-        slotCommercialAuditTabButtons = renderTemplate(getCommercialSnippet('audit-tab-buttons.html'), {
+        slotCommercialAuditTabButtons = renderTemplate(getCommercialSnippet('audit-tab-buttons.html', props.commercialVfs), {
             tab_logs_label: i18n.audit.tab_logs,
             tab_logs_btn_class: tabBtnClass('tab-logs'),
             tab_webhooks_label: i18n.audit.tab_webhooks,

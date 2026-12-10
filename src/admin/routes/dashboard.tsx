@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import type { AppHonoEnv } from '../../engine';
 import { DashboardPage } from '../pages/Dashboard';
-import { getDashboardOverviewData, findBrokenPageBlocksBySite, getStorageUsageSummary, recompileDirtySiteRoutes, t, getUserTimezone } from '../../engine';
-import { getAdminRouteContext } from './common';
+import { getDashboardOverviewData, findBrokenPageBlocksBySite, inspectSiteVaultSecurity, getStorageUsageSummary, t, getUserTimezone, getRequestDb } from '../../engine';
+import { getAdminRouteContext, runAdminPipeline } from './common';
 
 const dashboardRouter = new Hono<AppHonoEnv>();
 
@@ -14,10 +14,34 @@ dashboardRouter.get('/', async (c) => {
         const timezone = getUserTimezone(ctx.currentUser, ctx.activeSite);
         const hasR2Bucket = Boolean((c.env as any)?.BUCKET);
 
-        const [{ stats, recentFeed, recentContent, recentSystem, actionAlerts }, brokenDiagnostic] = await Promise.all([
+        const [{ stats, recentFeed, recentContent, recentSystem, actionAlerts }, brokenDiagnostic, vaultSecurity] = await Promise.all([
             getDashboardOverviewData(ctx.db, activeSiteId, siteName, ctx.locale, timezone, hasR2Bucket),
-            findBrokenPageBlocksBySite(ctx.db, activeSiteId)
+            findBrokenPageBlocksBySite(ctx.db, activeSiteId),
+            inspectSiteVaultSecurity(ctx.db, c.env, activeSiteId)
         ]);
+
+        if (vaultSecurity.mode === 'db_system_salt') {
+            actionAlerts.push({
+                id: 'vault_fallback_mode',
+                tier: 'warning',
+                icon: 'vpn_key',
+                titleKey: 'dashboard.alert_vault_fallback',
+                actionType: 'link',
+                actionLabelKey: 'dashboard.action_check_settings',
+                actionHref: '/admin/settings'
+            });
+        } else if (vaultSecurity.mode === 'env_session_secret' && vaultSecurity.legacySaltCount > 0) {
+            actionAlerts.push({
+                id: 'vault_legacy_migration',
+                tier: 'warning',
+                icon: 'vpn_key',
+                titleKey: 'dashboard.alert_vault_legacy_migrate',
+                titleParams: { count: vaultSecurity.legacySaltCount },
+                actionType: 'link',
+                actionLabelKey: 'dashboard.action_check_settings',
+                actionHref: '/admin/settings'
+            });
+        }
 
         return c.html(
             <DashboardPage
@@ -41,7 +65,12 @@ dashboardRouter.post('/api/rebuild-dirty-routes', async (c) => {
     try {
         const ctx = await getAdminRouteContext(c);
         const activeSiteId = ctx.activeSite?.id || ctx.siteId || '';
-        const res = await recompileDirtySiteRoutes(ctx.db, activeSiteId, 50);
+        const res = await runAdminPipeline<{ siteId: string; limit: number }, { compiledCount: number; syncedCount: number }>(
+            c,
+            'SITE_ROUTES_RECOMPILE',
+            { siteId: activeSiteId, limit: 50 },
+            activeSiteId
+        );
         return c.json({
             success: true,
             syncedCount: res.syncedCount,
@@ -58,7 +87,8 @@ dashboardRouter.get('/api/storage-usage', async (c) => {
     if (!user || user.global_role !== 'superadmin') {
         return c.json({ success: false, error: 'Forbidden' }, 403);
     }
-    const summary = await getStorageUsageSummary(c.env.DB);
+    const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
+    const summary = await getStorageUsageSummary(db);
     return c.json({ success: true, data: summary });
 });
 

@@ -165,12 +165,12 @@ export function collectPresetThemeAssets(themesDir = resolveDefaultThemesDir(), 
             const relInsideTheme = path.relative(themeRoot, fullPath).split(path.sep).join('/');
 
             if (item.isDirectory()) {
-                if (relInsideTheme === 'templates') continue;
+                if (relInsideTheme !== 'assets' && !relInsideTheme.startsWith('assets/')) continue;
                 walk(fullPath, themeSlug, themeRoot);
                 continue;
             }
             if (!item.isFile()) continue;
-            if (relInsideTheme === 'manifest.json' || relInsideTheme === 'tokens.json' || relInsideTheme.startsWith('templates/')) {
+            if (!relInsideTheme.startsWith('assets/')) {
                 continue;
             }
             entries.push({

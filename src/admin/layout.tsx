@@ -1,6 +1,6 @@
 import { html, raw } from 'hono/html';
-import type { AuthenticatedUser, Site } from '../engine';
-import { fetchAsset, renderTemplate, getAdminI18nSlice, getClientJsI18nSlice, resolveSiteBrandInfo, SUPPORTED_LOCALES, t, getInlineI18nScript, getUserTimezone, formatTimezoneOffsetLabel, parseJson, getCommercialSnippet, buildAbsoluteUrl, normalizeHostKey, escapeHtml, isLocalHost } from '../engine';
+import type { AuthenticatedUser, CommercialVfsBundle, Site } from '../engine';
+import { fetchAsset, renderTemplate, getAdminI18nSlice, getClientJsI18nSlice, resolveSiteBrandInfo, SUPPORTED_LOCALES, t, getInlineI18nScript, getUserTimezone, formatTimezoneOffsetLabel, parseJson, getCommercialSnippet, buildAbsoluteUrl, normalizeHostKey, escapeHtml, escapeHtmlAttr, sanitizeUrlAttr, isLocalHost } from '../engine';
 import { ENGINE_CORE_VERSION, isFeatureEnabled } from '../engine';
 
 export interface AdminLayoutProps {
@@ -12,8 +12,11 @@ export interface AdminLayoutProps {
     currentUser?: AuthenticatedUser;
     isSuperAdmin?: boolean;
     canUseFeature?: (feature?: string) => boolean;
+    licenseResult?: any;
+    commercialVfs?: CommercialVfsBundle | null;
     locale?: string;
     clientI18nSections?: string[];
+    hideMobileTopbar?: boolean;
 }
 
 export const AdminLayout = async (props: AdminLayoutProps) => {
@@ -31,7 +34,7 @@ export const AdminLayout = async (props: AdminLayoutProps) => {
     const siteOptionsHtml = sites.map(s => {
         const isActive = s.id === currentSite?.id;
         return renderTemplate(siteOptionTemplate, {
-            site_id: s.id,
+            site_id: escapeHtmlAttr(s.id),
             site_name: escapeHtml(s.name || ''),
             primary_domain: escapeHtml(s.primary_domain || ''),
             dot_class: isActive ? 'bg-[var(--admin-accent)]' : 'bg-[var(--admin-border)]',
@@ -40,8 +43,9 @@ export const AdminLayout = async (props: AdminLayoutProps) => {
     }).join('');
 
     const activeSiteBlock = renderTemplate(siteSwitcherTemplate, {
-        current_site_id: currentSite?.id || '',
-        current_site_name: currentSite?.name || i18n.default_site,
+        active_site_label: escapeHtmlAttr(t(locale, 'dashboard.focus_site')),
+        current_site_id: escapeHtmlAttr(currentSite?.id || ''),
+        current_site_name: escapeHtmlAttr(currentSite?.name || i18n.default_site),
         dropdown_arrow_class: (props.isSuperAdmin || sites.length > 1) ? '' : 'hidden',
         site_options_html: siteOptionsHtml,
         new_site_wizard_class: props.isSuperAdmin ? '' : 'hidden',
@@ -49,7 +53,7 @@ export const AdminLayout = async (props: AdminLayoutProps) => {
 
     let commercialSidebarMenuHtml = '';
     if (isCommercial) {
-        const commercialSidebarTpl = getCommercialSnippet('sidebar-menu-item.html');
+        const commercialSidebarTpl = getCommercialSnippet('sidebar-menu-item.html', props.commercialVfs);
         if (commercialSidebarTpl) {
             commercialSidebarMenuHtml = renderTemplate(commercialSidebarTpl, {
                 wiki_nav_class: '',
@@ -59,22 +63,24 @@ export const AdminLayout = async (props: AdminLayoutProps) => {
         }
     }
 
-    const brandInfo = resolveSiteBrandInfo(currentSite);
+    const brandInfo = resolveSiteBrandInfo(currentSite, undefined, undefined, props.licenseResult);
     const systemTitle = brandInfo.hasStickyWhitelabel
         ? brandInfo.systemTitle
         : (currentSite?.name ? `${currentSite.name} Admin` : (i18n.nav_title || 'Content Management System'));
     const providerName = brandInfo.providerName;
-    const customFavicon = brandInfo.faviconUrl || '/favicon.ico';
-    const effectiveAdminLogoUrl = brandInfo.logoUrl || (brandInfo.isCustomWhitelabel ? '' : '/shared/logo.png');
-    const brandLogoHtml = effectiveAdminLogoUrl
-        ? `<img src="${escapeHtml(effectiveAdminLogoUrl)}" class="h-6 w-6 object-contain rounded shrink-0 mr-1.5" alt="Logo" />`
+    const customFavicon = sanitizeUrlAttr(brandInfo.faviconUrl || '/favicon.ico');
+    const rawLogoUrl = brandInfo.logoUrl || (brandInfo.isCustomWhitelabel ? '' : '/shared/logo.png');
+    const effectiveAdminLogoUrl = rawLogoUrl ? sanitizeUrlAttr(rawLogoUrl) : '';
+    const brandLogoHtml = effectiveAdminLogoUrl && effectiveAdminLogoUrl !== '#blocked'
+        ? `<img src="${effectiveAdminLogoUrl}" class="h-6 w-6 object-contain rounded shrink-0 mr-1.5" alt="Logo" />`
         : '';
-    const collapsedBrandHtml = effectiveAdminLogoUrl
-        ? `<img src="${escapeHtml(effectiveAdminLogoUrl)}" class="w-5 h-5 object-contain" alt="Logo" />`
+    const collapsedBrandHtml = effectiveAdminLogoUrl && effectiveAdminLogoUrl !== '#blocked'
+        ? `<img src="${effectiveAdminLogoUrl}" class="w-5 h-5 object-contain" alt="Logo" />`
         : escapeHtml((brandInfo.hasStickyWhitelabel ? (brandInfo.effectiveWhitelabel?.brand_name || brandInfo.effectiveWhitelabel?.system_title || 'CMS') : 'Walnut Edge').slice(0, 1).toUpperCase());
     const supportLabel = t(locale, 'common.contact_support') || 'Contact Support';
-    const supportLinkHtml = brandInfo.supportUrl
-        ? `<a href="${brandInfo.supportUrl}" target="_blank" rel="noopener noreferrer" class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-400 hover:text-amber-300 hover:bg-stone-800 transition group whitespace-nowrap" title="${supportLabel}"><span class="icon material-symbols-outlined text-[19px] mr-2.5 text-amber-400 shrink-0">support_agent</span><span class="sidebar-text truncate">${supportLabel}</span></a>`
+    const safeSupportUrl = brandInfo.supportUrl ? sanitizeUrlAttr(brandInfo.supportUrl) : '';
+    const supportLinkHtml = safeSupportUrl && safeSupportUrl !== '#blocked'
+        ? `<a href="${safeSupportUrl}" target="_blank" rel="noopener noreferrer" class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-400 hover:text-amber-300 hover:bg-stone-800 transition group whitespace-nowrap" title="${escapeHtmlAttr(supportLabel)}"><span class="icon material-symbols-outlined text-[19px] mr-2.5 text-amber-400 shrink-0">support_agent</span><span class="sidebar-text truncate">${escapeHtml(supportLabel)}</span></a>`
         : '';
 
     const sidebarBrandTitle = brandInfo.hasStickyWhitelabel
@@ -97,23 +103,26 @@ export const AdminLayout = async (props: AdminLayoutProps) => {
     const hasCustomDomain = Boolean(currentDomain && currentDomain !== '*' && !isLocalHost(currentDomain));
     // Sidebar preview always opens on the current admin origin so edge_session & edge_active_site cookies apply directly.
     const previewSiteUrl = '/?preview=1';
-    const liveSiteUrl = hasCustomDomain ? buildAbsoluteUrl('/', currentDomain) : '/';
+    const liveSiteUrl = sanitizeUrlAttr(hasCustomDomain ? buildAbsoluteUrl('/', currentDomain) : '/');
     const normTargetHost = normalizeHostKey(currentDomain);
     const normReqHost = normalizeHostKey(props.requestHost || '');
     const isCrossSiteManaging = Boolean(hasCustomDomain && normReqHost && normTargetHost && normTargetHost !== normReqHost);
     const crossSiteBannerHtml = isCrossSiteManaging
         ? `<div id="cross-site-admin-banner" class="px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center justify-between gap-3 shrink-0"><div class="flex items-center space-x-2 min-w-0"><span class="material-symbols-outlined text-[16px] shrink-0">swap_horiz</span><span class="truncate">${escapeHtml(t(locale, 'nav.cross_site_managing', { name: currentSite?.name || '', domain: currentDomain }))}</span></div><a href="${liveSiteUrl}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-bold underline shrink-0 hover:opacity-80">${escapeHtml(t(locale, 'nav.visit_live_site'))} ↗</a></div>`
         : '';
+    const mobileTopbarHtml = props.hideMobileTopbar
+        ? ''
+        : `<header id="mobile-admin-topbar" class="md:hidden h-12 bg-[var(--admin-chrome)] border-b border-[var(--admin-border)] px-3 flex items-center justify-between gap-2 shrink-0 z-20"><div class="flex items-center space-x-2 min-w-0 flex-1"><button type="button" id="mobile-admin-menu-btn" onclick="window.toggleMobileSidebarDrawer && window.toggleMobileSidebarDrawer()" class="w-btn-icon" title="${escapeHtmlAttr(i18n.toggle_collapse || '')}"><span class="material-symbols-outlined text-[18px]">menu</span></button><span class="text-sm font-bold text-[var(--admin-text)] truncate">${escapeHtml(props.title || systemTitle)}</span><span class="px-1.5 py-0.5 rounded w-badge-accent !border-0 text-[10px] font-semibold truncate max-w-[90px] shrink-0">${escapeHtml(currentSite?.name || '')}</span></div><div class="flex items-center space-x-1.5 shrink-0"><button type="button" id="mobile-quick-action-btn" class="w-btn-icon" title="${escapeHtmlAttr(t(locale, 'quick_actions.fab_title') || '')}"><span class="material-symbols-outlined text-[17px]">bolt</span></button><a href="${previewSiteUrl}" target="_blank" rel="noopener noreferrer" class="w-btn-icon" title="${escapeHtmlAttr(i18n.preview_site || '')}"><span class="material-symbols-outlined text-[17px]">open_in_new</span></a></div></header>`;
 
     const sidebarHtml = renderTemplate(adminSidebarTemplate, {
-        system_title: systemTitle,
-        nav_title: systemTitle,
+        system_title: escapeHtmlAttr(systemTitle),
+        nav_title: escapeHtmlAttr(systemTitle),
         preview_site_url: previewSiteUrl,
-        sidebar_brand_title: sidebarBrandTitle,
-        sidebar_brand_initial: sidebarBrandTitle.slice(0, 1).toUpperCase(),
+        sidebar_brand_title: escapeHtmlAttr(sidebarBrandTitle),
+        sidebar_brand_initial: escapeHtmlAttr(sidebarBrandTitle.slice(0, 1).toUpperCase()),
         collapsed_brand_html: collapsedBrandHtml,
-        active_site_initial: (currentSite?.name || 'S').slice(0, 1).toUpperCase(),
-        active_site_name: currentSite?.name || '',
+        active_site_initial: escapeHtmlAttr((currentSite?.name || 'S').slice(0, 1).toUpperCase()),
+        active_site_name: escapeHtmlAttr(currentSite?.name || ''),
         topology_nav_class: isFeatureEnabled('topology') ? '' : 'hidden',
         brand_logo_html: brandLogoHtml,
         support_link_html: supportLinkHtml,
@@ -123,17 +132,13 @@ export const AdminLayout = async (props: AdminLayoutProps) => {
         audit_nav_class: '',
         tasks_nav_class: '',
         engine_version: ENGINE_CORE_VERSION,
-        user_timezone: userTimezone,
-        user_tz_offset: userTzOffset,
+        user_timezone: escapeHtmlAttr(userTimezone),
+        user_tz_offset: escapeHtmlAttr(userTzOffset),
         user_has_explicit_tz: userHasExplicitTz ? 'true' : 'false',
         sidebar_locale_options_html: sidebarLocaleOptionsHtml,
-        locale_zh_label: SUPPORTED_LOCALES['zh-CN'] || '',
-        locale_en_label: SUPPORTED_LOCALES['en-US'] || 'English',
-        locale_zh_selected: locale === 'zh-CN' ? 'selected' : '',
-        locale_en_selected: locale === 'en-US' ? 'selected' : '',
-        user_email: props.currentUser?.email || props.currentUser?.username || '',
-        username: props.currentUser?.username || 'Admin',
-        user_initial: (props.currentUser?.username || props.currentUser?.email || 'A').slice(0, 1).toUpperCase(),
+        user_email: escapeHtmlAttr(props.currentUser?.email || props.currentUser?.username || ''),
+        username: escapeHtmlAttr(props.currentUser?.username || 'Admin'),
+        user_initial: escapeHtmlAttr((props.currentUser?.username || props.currentUser?.email || 'A').slice(0, 1).toUpperCase()),
     }, i18n);
 
     const brandReplacement = brandInfo.hasStickyWhitelabel
@@ -151,13 +156,15 @@ export const AdminLayout = async (props: AdminLayoutProps) => {
 
     let layoutHtml = renderTemplate(adminLayoutTemplate, {
         locale,
-        title: props.title,
-        system_title: systemTitle,
-        provider_name: providerName,
-        favicon_url: customFavicon,
-        nav_title: systemTitle,
-        current_site_id: currentSite?.id || props.currentSiteId || '',
+        title: escapeHtmlAttr(props.title),
+        system_title: escapeHtmlAttr(systemTitle),
+        provider_name: escapeHtmlAttr(providerName),
+        favicon_url: escapeHtmlAttr(customFavicon),
+        nav_title: escapeHtmlAttr(systemTitle),
+        current_site_id: escapeHtmlAttr(currentSite?.id || props.currentSiteId || ''),
+        user_timezone: escapeHtmlAttr(userTimezone),
         cross_site_banner_html: crossSiteBannerHtml,
+        mobile_topbar_html: mobileTopbarHtml,
         sidebar: 'WALNUT_SIDEBAR_PLACEHOLDER',
         children: 'WALNUT_CHILDREN_PLACEHOLDER',
         engine_version: ENGINE_CORE_VERSION,

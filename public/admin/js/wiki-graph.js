@@ -6,10 +6,50 @@
         return typeof fn === 'function' ? fn(k, params) : k;
     };
 
+    let activeGraphRafId = null;
+    let activeGraphRo = null;
+    let activeGraphResize = null;
+    let activeGraphMouseMove = null;
+    let activeGraphMouseUp = null;
+    let activeGraphTimer = null;
+
+    function cleanupWikiGraphRuntime() {
+        if (activeGraphRafId !== null) {
+            cancelAnimationFrame(activeGraphRafId);
+            activeGraphRafId = null;
+        }
+        if (activeGraphRo) {
+            try { activeGraphRo.disconnect(); } catch {}
+            activeGraphRo = null;
+        }
+        if (activeGraphResize) {
+            window.removeEventListener('resize', activeGraphResize);
+            activeGraphResize = null;
+        }
+        if (activeGraphMouseMove) {
+            window.removeEventListener('mousemove', activeGraphMouseMove);
+            activeGraphMouseMove = null;
+        }
+        if (activeGraphMouseUp) {
+            window.removeEventListener('mouseup', activeGraphMouseUp);
+            activeGraphMouseUp = null;
+        }
+        if (activeGraphTimer) {
+            clearInterval(activeGraphTimer);
+            activeGraphTimer = null;
+        }
+    }
+
     function initWikiGraph() {
         const rawEl = document.getElementById('admin-wiki-raw-data') || document.getElementById('wiki-raw-relations-data');
         const canvas = document.getElementById('admin-wiki-canvas') || document.getElementById('wiki-graph-canvas');
-        if (!canvas || !rawEl) return;
+        if (!canvas || !rawEl) {
+            cleanupWikiGraphRuntime();
+            return;
+        }
+        if (canvas.dataset && canvas.dataset.graphBound) return;
+        cleanupWikiGraphRuntime();
+        if (canvas.dataset) canvas.dataset.graphBound = '1';
 
         const payload = { nodes: [], relations: [] };
         try {
@@ -46,12 +86,13 @@
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         }
         resizeCanvas();
-        window.addEventListener('resize', resizeCanvas);
+        activeGraphResize = resizeCanvas;
+        window.addEventListener('resize', activeGraphResize);
         if (window.ResizeObserver && canvas.parentElement) {
-            const ro = new ResizeObserver(function () {
+            activeGraphRo = new ResizeObserver(function () {
                 resizeCanvas();
             });
-            ro.observe(canvas.parentElement);
+            activeGraphRo.observe(canvas.parentElement);
         }
 
         const nodeMap = {};
@@ -359,6 +400,7 @@
             if (timeLapseTimer) {
                 clearInterval(timeLapseTimer);
                 timeLapseTimer = null;
+                activeGraphTimer = null;
             }
             const btn = document.getElementById('wiki-timelapse-toggle');
             if (btn) {
@@ -405,6 +447,7 @@
                     stopTimeLapse();
                 }
             }, 90);
+            activeGraphTimer = timeLapseTimer;
         };
 
         window.toggleWikiHierarchyLayout = function() {
@@ -573,10 +616,14 @@
             });
         }
 
+        let cachedImpactKey = '';
+        let cachedImpactResult = { upstream: new Set(), downstream: new Set() };
         function computeImpactSets(focusNode) {
+            if (!focusNode) return { upstream: new Set(), downstream: new Set() };
+            const key = (focusNode.id || '') + '|' + links.length + '|' + (timeLapseActive ? timeLapseVisibleCount : 'all');
+            if (key === cachedImpactKey) return cachedImpactResult;
             const upstream = new Set();
             const downstream = new Set();
-            if (!focusNode) return { upstream, downstream };
 
             const upQueue = [focusNode];
             const downQueue = [focusNode];
@@ -605,7 +652,9 @@
                     }
                 });
             }
-            return { upstream, downstream };
+            cachedImpactKey = key;
+            cachedImpactResult = { upstream, downstream };
+            return cachedImpactResult;
         }
 
         function projectNodes() {
@@ -960,11 +1009,17 @@
         }
 
         function loop() {
-            updatePhysics();
-            render();
-            requestAnimationFrame(loop);
+            if (!document.body.contains(canvas)) {
+                cleanupWikiGraphRuntime();
+                return;
+            }
+            if (!document.hidden) {
+                updatePhysics();
+                render();
+            }
+            activeGraphRafId = requestAnimationFrame(loop);
         }
-        loop();
+        activeGraphRafId = requestAnimationFrame(loop);
 
         function getTransformedPoint(clientX, clientY) {
             const rect = canvas.getBoundingClientRect();
@@ -1010,7 +1065,7 @@
             }
         });
 
-        window.addEventListener('mousemove', function(e) {
+        activeGraphMouseMove = function(e) {
             const hoverCard = document.getElementById('admin-wiki-hover-card') || document.getElementById('wiki-hover-card');
 
             if (draggedNode) {
@@ -1086,7 +1141,8 @@
             } else if (hoverCard) {
                 hoverCard.classList.add('hidden');
             }
-        });
+        };
+        window.addEventListener('mousemove', activeGraphMouseMove);
 
         window.closeWikiInspector = function() {
             selectedNode = null;
@@ -1291,7 +1347,7 @@
             }
         };
 
-        window.addEventListener('mouseup', function(e) {
+        activeGraphMouseUp = function(e) {
             const wasInteractingWithCanvas = Boolean(draggedNode || isDraggingView);
             draggedNode = null;
             isDraggingView = false;
@@ -1305,7 +1361,8 @@
                 selectedNode = (selectedNode === clickedNode) ? null : clickedNode;
                 updateWikiInspector(selectedNode);
             }
-        });
+        };
+        window.addEventListener('mouseup', activeGraphMouseUp);
 
         canvas.addEventListener('wheel', function(e) {
             e.preventDefault();
@@ -1329,5 +1386,9 @@
         document.addEventListener('DOMContentLoaded', initWikiGraph);
     } else {
         initWikiGraph();
+    }
+    if (typeof document.addEventListener === 'function' && !window.__walnutWikiGraphAfterSettleBound) {
+        window.__walnutWikiGraphAfterSettleBound = true;
+        document.addEventListener('htmx:afterSettle', initWikiGraph);
     }
 })();

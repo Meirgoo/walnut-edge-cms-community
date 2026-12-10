@@ -28,7 +28,9 @@
                     : (type === 'warning' ? 'bg-amber-500 text-white' : 'bg-stone-900 text-white'));
 
             toast.className = `pointer-events-auto px-4 py-2.5 rounded-2xl text-xs font-semibold shadow-2xl backdrop-blur-md flex items-center space-x-2 transition-all transform duration-200 translate-y-2 opacity-0 ${bgClass}`;
-            toast.innerHTML = `<span>${message}</span>`;
+            const labelSpan = document.createElement('span');
+            labelSpan.textContent = String(message ?? '');
+            toast.appendChild(labelSpan);
             container.appendChild(toast);
 
             requestAnimationFrame(() => {
@@ -70,12 +72,21 @@
                     return;
                 }
 
+                const parseJsonSafe = async (res) => {
+                    try {
+                        const raw = await res.text();
+                        return raw ? JSON.parse(raw) : null;
+                    } catch {
+                        return null;
+                    }
+                };
+
                 const res = await fetch('/api/quick-actions/state', {
                     headers: { 'Accept': 'application/json' }
                 });
                 if (!res.ok) return;
 
-                const data = await res.json();
+                const data = await parseJsonSafe(res);
                 if (!data || !data.authenticated) {
                     return;
                 }
@@ -121,7 +132,7 @@
             const go = (url) => { window.location.href = url; };
             const purgeCacheReq = async (targetPath) => {
                 try {
-                    await fetch('/api/quick-actions/purge-cache', {
+                    const res = await fetch('/api/quick-actions/purge-cache', {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -129,13 +140,22 @@
                         },
                         body: JSON.stringify({ path: targetPath || undefined, siteId: this.state?.siteId })
                     });
+                    const raw = await res.text();
+                    let data = {};
+                    try { data = JSON.parse(raw || '{}'); } catch {}
+                    if (!res.ok || data.success === false) {
+                        window.showToast(data.error || t('quick_actions.req_error'), 'error');
+                        return;
+                    }
                     if (window.caches && caches.keys) {
                         const keys = await caches.keys();
                         await Promise.all(keys.map(k => caches.delete(k)));
                     }
-                } catch {}
-                window.showToast(t('quick_actions.cache_purged'), 'success');
-                setTimeout(() => window.location.reload(), 400);
+                    window.showToast(t('quick_actions.cache_purged'), 'success');
+                    setTimeout(() => window.location.reload(), 400);
+                } catch {
+                    window.showToast(t('quick_actions.req_error'), 'error');
+                }
             };
             const triggerR2Backup = async () => {
                 try {
@@ -148,8 +168,8 @@
                         body: JSON.stringify({ siteId: this.state?.siteId })
                     });
                     if (!res.ok) {
-                        const errJson = await res.json().catch(() => ({}));
-                        window.showToast((t('quick_actions.backup_failed') || '').replace('{{error}}', errJson.error || res.status), 'error');
+                        const errJson = (await res.text().then(t => t ? JSON.parse(t) : {}).catch(() => ({}))) || {};
+                        window.showToast(t('quick_actions.backup_failed', { error: errJson.error || res.status }), 'error');
                         return;
                     }
                     window.showToast(t('quick_actions.backup_triggered'), 'success');
@@ -212,9 +232,10 @@
                         }
                     }
                 }
+                const caps = this.state?.capabilities || {};
                 const extraCommercial = [
-                    ['/bulk-landing', 'quick_actions.cmd_bulk_landing_label', 'quick_actions.cmd_bulk_landing_desc', 'auto_awesome', () => go('/admin/pages')],
-                    ['/backup', 'quick_actions.cmd_d1_export_label', 'quick_actions.cmd_d1_export_desc', 'backup', triggerR2Backup],
+                    ...(caps.bulkLanding ? [['/bulk-landing', 'quick_actions.cmd_bulk_landing_label', 'quick_actions.cmd_bulk_landing_desc', 'auto_awesome', () => go('/admin/pages')]] : []),
+                    ...(caps.backup ? [['/backup', 'quick_actions.cmd_d1_export_label', 'quick_actions.cmd_d1_export_desc', 'backup', triggerR2Backup]] : []),
                     ['/audit', 'quick_actions.cmd_audit_label', 'quick_actions.cmd_audit_desc', 'policy', () => go('/admin/audit')]
                 ];
                 for (const [cmd, lblKey, descKey, icon, handler] of extraCommercial) {
@@ -280,11 +301,15 @@
                     handler: () => {
                         const isDark = document.documentElement.classList.contains('dark');
                         const nextMode = isDark ? 'light' : 'dark';
-                        localStorage.setItem('edge_theme_mode', nextMode);
-                        document.documentElement.setAttribute('data-theme-mode', nextMode);
-                        document.documentElement.classList.toggle('dark', nextMode === 'dark');
+                        if (typeof window.applyThemeMode === 'function') {
+                            window.applyThemeMode(nextMode);
+                        } else {
+                            localStorage.setItem('edge_theme_mode', nextMode);
+                            document.documentElement.setAttribute('data-theme-mode', nextMode);
+                            document.documentElement.classList.toggle('dark', nextMode === 'dark');
+                        }
                         const modeLabel = t(nextMode === 'dark' ? 'quick_actions.theme_dark' : 'quick_actions.theme_light');
-                        window.showToast((t('quick_actions.theme_switched') || '').replace('{{mode}}', modeLabel), 'success');
+                        window.showToast(t('quick_actions.theme_switched', { mode: modeLabel }), 'success');
                     }
                 }
             );
@@ -309,6 +334,7 @@
             };
             bindBtn('sidebar-quick-action-btn', false);
             bindBtn('sidebar-quick-action-collapsed-btn', true);
+            bindBtn('mobile-quick-action-btn', true);
             const kbdEl = document.getElementById('sidebar-quick-action-kbd');
             if (kbdEl) kbdEl.textContent = this.getDisplayShortcut();
         }
@@ -331,6 +357,9 @@
 
         // Normalize via e.code to avoid macOS Option+letter producing special characters.
         normalizeEventKey(e) {
+            if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.normalizeEventKey === 'function') {
+                return window.__WALNUT_UTILS__.normalizeEventKey(e);
+            }
             const code = e.code || '';
             if (/^Key([A-Z])$/.test(code)) return code.slice(3).toLowerCase();
             if (/^Digit([0-9])$/.test(code)) return code.slice(5);
@@ -488,7 +517,15 @@
                 this.searchTimer = setTimeout(async () => {
                     try {
                         const res = await fetch(`/api/quick-actions/search?q=${encodeURIComponent(trimmed)}`);
-                        const data = res.ok ? await res.json() : null;
+                        let data = null;
+                        if (res.ok) {
+                            try {
+                                const raw = await res.text();
+                                data = raw ? JSON.parse(raw) : null;
+                            } catch {
+                                data = null;
+                            }
+                        }
                         if ((input.value || '').trim() !== trimmed) return;
                         this.searchResults = Array.isArray(data?.items) ? data.items : [];
                     } catch {
@@ -548,9 +585,11 @@
                         siteId: this.state?.siteId
                     })
                 });
-                const json = await res.json();
-                if (!res.ok || json.error) {
-                    window.showToast((t('quick_actions.save_failed') || '').replace('{{error}}', json.error || 'Unknown error'), 'error');
+                const raw = await res.text();
+                let json = {};
+                try { json = JSON.parse(raw || '{}'); } catch {}
+                if (!res.ok || json.error || json.success === false) {
+                    window.showToast(t('quick_actions.save_failed', { error: json.error || res.statusText || 'Unknown error' }), 'error');
                     return;
                 }
                 window.showToast(t('quick_actions.save_success'), 'success');
@@ -569,10 +608,10 @@
 
             if (lower.startsWith('/micro ') && trimmed.slice(7).trim()) {
                 const microText = trimmed.slice(7).trim();
-                const preview = this.escapeHtml(microText.length > 60 ? `${microText.slice(0, 60)}...` : microText);
+                const preview = microText.length > 60 ? `${microText.slice(0, 60)}...` : microText;
                 entries = [{
                     cmd: '/micro',
-                    label: (t('quick_actions.micro_inline_hint') || '').replace('{{preview}}', preview),
+                    label: t('quick_actions.micro_inline_hint', { preview }),
                     description: t('quick_actions.record_micro'),
                     category: t('quick_actions.cat_creation') || 'Creation',
                     icon: 'eco',
@@ -592,11 +631,14 @@
                 const searchMatches = (!trimmed.startsWith('/') && Array.isArray(this.searchResults))
                     ? this.searchResults.map(item => ({
                         cmd: t(`quick_actions.search_type_${item.type}`) || item.type,
-                        label: this.escapeHtml(item.title || item.slug || item.id),
-                        description: this.escapeHtml(item.slug || ''),
+                        label: String(item.title || item.slug || item.id || ''),
+                        description: String(item.slug || ''),
                         category: searchCat,
                         icon: item.type === 'article' ? 'article' : item.type === 'page' ? 'layers' : 'database',
-                        handler: () => { window.location.href = item.editUrl; }
+                        handler: () => {
+                            const target = String(item.editUrl || '');
+                            if (target.startsWith('/admin/')) window.location.href = target;
+                        }
                     }))
                     : [];
 
@@ -622,13 +664,13 @@
                     data-index="${i}"
                 >
                     <div class="flex items-center space-x-3 min-w-0">
-                        <span class="material-symbols-outlined text-[18px] text-stone-500 dark:text-stone-400 shrink-0">${cmd.icon || 'terminal'}</span>
+                        <span class="material-symbols-outlined text-[18px] text-stone-500 dark:text-stone-400 shrink-0">${this.escapeHtml(cmd.icon || 'terminal')}</span>
                         <div class="min-w-0">
                             <div class="text-stone-800 dark:text-stone-100 font-medium flex items-center space-x-2">
-                                <span class="font-mono text-amber-600 dark:text-amber-400 font-bold shrink-0">${cmd.cmd}</span>
-                                <span class="truncate">${cmd.label}</span>
+                                <span class="font-mono text-amber-600 dark:text-amber-400 font-bold shrink-0">${this.escapeHtml(cmd.cmd)}</span>
+                                <span class="truncate">${this.escapeHtml(cmd.label)}</span>
                             </div>
-                            ${cmd.description ? `<div class="text-[11px] text-stone-400 dark:text-stone-500 mt-0.5 truncate">${cmd.description}</div>` : ''}
+                            ${cmd.description ? `<div class="text-[11px] text-stone-400 dark:text-stone-500 mt-0.5 truncate">${this.escapeHtml(cmd.description)}</div>` : ''}
                         </div>
                     </div>
                     <span class="text-[10px] text-stone-400 font-mono shrink-0 ml-2">${t('quick_actions.enter_exec')}</span>
@@ -681,25 +723,25 @@
                     <div class="flex items-center justify-between border-b border-stone-100 dark:border-stone-800 pb-3">
                         <div class="flex items-center space-x-2">
                             <span class="material-symbols-outlined text-[20px] text-amber-500">eco</span>
-                            <h3 class="text-sm font-bold text-stone-900 dark:text-white">${t('quick_actions.record_micro')}</h3>
+                            <h3 class="text-sm font-bold text-stone-900 dark:text-white">${this.escapeHtml(t('quick_actions.record_micro'))}</h3>
                         </div>
-                        <button type="button" id="micro-modal-close" class="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 text-lg cursor-pointer">&times;</button>
+                        <button type="button" id="edge-quick-micro-close" class="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 text-lg cursor-pointer">&times;</button>
                     </div>
 
                     <div class="space-y-3">
                         <div>
                             <input
                                 type="text"
-                                id="micro-title-input"
-                                placeholder="${t('quick_actions.title_ph')}"
+                                id="edge-quick-micro-title"
+                                placeholder="${this.escapeHtml(t('quick_actions.title_ph'))}"
                                 class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 rounded-xl px-3.5 py-2 text-xs font-semibold text-stone-800 dark:text-stone-100 outline-none focus:border-amber-500"
                             />
                         </div>
 
                         <div>
                             <textarea
-                                id="micro-raw-input"
-                                placeholder="${t('quick_actions.body_ph')}"
+                                id="edge-quick-micro-raw"
+                                placeholder="${this.escapeHtml(t('quick_actions.body_ph'))}"
                                 rows="5"
                                 class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-200 dark:border-stone-800 rounded-xl p-3.5 text-xs text-stone-800 dark:text-stone-100 outline-none focus:border-amber-500 resize-none leading-relaxed"
                             ></textarea>
@@ -707,20 +749,20 @@
 
                         <div class="flex items-center justify-between pt-1">
                             <div class="flex items-center space-x-2 text-xs">
-                                <span class="text-stone-500 text-[11px]">${t('editor.field_progress') || 'Progress'}:</span>
+                                <span class="text-stone-500 text-[11px]">${this.escapeHtml(t('editor.field_progress') || 'Progress')}:</span>
                                 <input
                                     type="text"
-                                    id="micro-progress-input"
-                                    name="micro-progress"
-                                    placeholder="${t('editor.progress_placeholder') || ''}"
+                                    id="edge-quick-micro-progress"
+                                    name="edge-quick-micro-progress"
+                                    placeholder="${this.escapeHtml(t('editor.progress_placeholder') || '')}"
                                     class="w-36 bg-stone-100 dark:bg-stone-800 border border-[var(--admin-border)] rounded-lg px-2 py-1 text-xs text-stone-800 dark:text-stone-200 outline-none"
                                 />
                             </div>
 
                             <div class="flex items-center space-x-2">
-                                <button type="button" id="micro-cancel-btn" class="h-8 px-3 rounded-lg text-xs font-semibold text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] transition cursor-pointer">${t('common.cancel')}</button>
-                                <button type="button" id="micro-save-btn" class="h-8 px-4 rounded-lg text-[13px] font-semibold bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] shadow-sm transition cursor-pointer flex items-center space-x-1">
-                                    <span>${t('quick_actions.save_thought')}</span>
+                                <button type="button" id="edge-quick-micro-cancel" class="h-8 px-3 rounded-lg text-xs font-semibold text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] transition cursor-pointer">${this.escapeHtml(t('common.cancel'))}</button>
+                                <button type="button" id="edge-quick-micro-save" class="h-8 px-4 rounded-lg text-[13px] font-semibold bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] shadow-sm transition cursor-pointer flex items-center space-x-1">
+                                    <span>${this.escapeHtml(t('quick_actions.save_thought'))}</span>
                                 </button>
                             </div>
                         </div>
@@ -731,16 +773,16 @@
             document.body.appendChild(cardModal);
             this.activeModal = cardModal;
 
-            const textarea = document.getElementById('micro-raw-input');
+            const textarea = document.getElementById('edge-quick-micro-raw');
             textarea?.focus();
 
-            document.getElementById('micro-modal-close')?.addEventListener('click', () => this.closeActiveModal());
-            document.getElementById('micro-cancel-btn')?.addEventListener('click', () => this.closeActiveModal());
+            document.getElementById('edge-quick-micro-close')?.addEventListener('click', () => this.closeActiveModal());
+            document.getElementById('edge-quick-micro-cancel')?.addEventListener('click', () => this.closeActiveModal());
 
             const doSave = async () => {
-                const title = (document.getElementById('micro-title-input')?.value || '').trim();
+                const title = (document.getElementById('edge-quick-micro-title')?.value || '').trim();
                 const content = (textarea?.value || '').trim();
-                const progress = (document.getElementById('micro-progress-input')?.value || '').trim();
+                const progress = (document.getElementById('edge-quick-micro-progress')?.value || '').trim();
                 const maturity = progress;
 
                 if (!content) {
@@ -749,8 +791,8 @@
                     return;
                 }
 
-                const saveBtn = document.getElementById('micro-save-btn');
-                if (saveBtn) saveBtn.innerText = t('quick_actions.saving');
+                const saveBtn = document.getElementById('edge-quick-micro-save');
+                if (saveBtn) saveBtn.textContent = t('quick_actions.saving');
 
                 try {
                     const res = await fetch('/api/quick-actions/micro', {
@@ -768,10 +810,12 @@
                         })
                     });
 
-                    const json = await res.json();
-                    if (!res.ok || json.error) {
-                        window.showToast((t('quick_actions.save_failed') || '').replace('{{error}}', json.error || 'Unknown error'), 'error');
-                        if (saveBtn) saveBtn.innerText = t('quick_actions.save_thought');
+                    const raw = await res.text();
+                    let json = {};
+                    try { json = JSON.parse(raw || '{}'); } catch {}
+                    if (!res.ok || json.error || json.success === false) {
+                        window.showToast(t('quick_actions.save_failed', { error: json.error || res.statusText || 'Unknown error' }), 'error');
+                        if (saveBtn) saveBtn.textContent = t('quick_actions.save_thought');
                         return;
                     }
 
@@ -779,11 +823,11 @@
                     this.closeActiveModal();
                 } catch (e) {
                     window.showToast(t('quick_actions.req_error'), 'error');
-                    if (saveBtn) saveBtn.innerText = t('quick_actions.save_thought');
+                    if (saveBtn) saveBtn.textContent = t('quick_actions.save_thought');
                 }
             };
 
-            document.getElementById('micro-save-btn')?.addEventListener('click', doSave);
+            document.getElementById('edge-quick-micro-save')?.addEventListener('click', doSave);
 
             textarea?.addEventListener('keydown', (e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -823,13 +867,16 @@
         rt.quickAction = new EdgeQuickActionEngine();
     }
 
-    document.addEventListener('htmx:afterSwap', () => {
-        rt.quickAction?.onPageTransition();
-    });
-    document.addEventListener('htmx:load', () => {
-        rt.quickAction?.onPageTransition();
-    });
-    window.addEventListener('popstate', () => {
-        rt.quickAction?.onPageTransition();
-    });
+    if (!window.__WALNUT_QA_LISTENERS_BOUND__) {
+        window.__WALNUT_QA_LISTENERS_BOUND__ = true;
+        document.addEventListener('htmx:afterSwap', () => {
+            rt.quickAction?.onPageTransition();
+        });
+        document.addEventListener('htmx:load', () => {
+            rt.quickAction?.onPageTransition();
+        });
+        window.addEventListener('popstate', () => {
+            rt.quickAction?.onPageTransition();
+        });
+    }
 })();

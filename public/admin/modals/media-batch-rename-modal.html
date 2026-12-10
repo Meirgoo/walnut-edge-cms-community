@@ -1,7 +1,10 @@
 <div id="media-batch-rename-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-[var(--admin-surface)] rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[var(--admin-border)] space-y-4">
         <div class="flex justify-between items-center border-b border-stone-100 dark:border-stone-700 pb-3">
-            <h3 class="text-sm font-bold text-stone-900 dark:text-white">{{modal_rename_title}}</h3>
+            <div class="flex items-center">
+                <h3 class="text-sm font-bold text-stone-900 dark:text-white">{{modal_rename_title}}</h3>
+                <span id="rename-modal-count" class="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--admin-chrome)] text-[11px] font-mono text-[var(--admin-text-muted)]"></span>
+            </div>
             <button type="button" onclick="closeBatchRenameModal()" class="text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer">
                 <span class="material-symbols-outlined text-[20px]">close</span>
             </button>

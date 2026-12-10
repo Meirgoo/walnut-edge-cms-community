@@ -11,7 +11,9 @@ import {
     fetchAsset,
     renderTemplate,
     scanThemeSecurityCode,
-    t
+    normalizeContentSlug,
+    t,
+    getRequestDb
 } from '../../engine';
 import { ThemesListPage } from '../pages/ThemesList';
 import { AdminLayout } from '../layout';
@@ -19,7 +21,9 @@ import {
     getAdminRouteContext,
     renderStatusBadge,
     runAdminPipeline,
-    parseJson
+    parseJson,
+    resolveAdminErrorStatus,
+    asciiSafeJson
 } from './common';
 
 export const themesRouter = new Hono<AppHonoEnv>();
@@ -115,6 +119,7 @@ themesRouter.post('/api/chunk/init', (c) => handleChunkApi(c, async () => {
 }));
 
 themesRouter.post('/api/chunk/asset', (c) => handleChunkApi(c, async () => {
+    const siteId = c.get('siteId') || '';
     const body = await c.req.json<any>();
     const themeId = body.theme_id?.replace(/[^a-zA-Z0-9_-]/g, '') || 'theme';
     const cleanPath = (body.file_path || '').replace(/^\/+/, '').replace(/\.\./g, '');
@@ -126,11 +131,18 @@ themesRouter.post('/api/chunk/asset', (c) => handleChunkApi(c, async () => {
     }
 
     if (/\.(js|mjs|html|svg)$/i.test(cleanPath)) {
-        const textToScan = body.is_base64 ? atob(body.content) : body.content;
+        let textToScan = body.content;
+        if (body.is_base64) {
+            try {
+                textToScan = atob(String(body.content || ''));
+            } catch {
+                throw { message: 'INVALID_BASE64_CONTENT', status: 400 };
+            }
+        }
         const scan = scanThemeSecurityCode(textToScan);
         if (!scan.safe) throw { message: 'UNSAFE_ASSET_CODE', status: 403 };
     }
-    await runAdminPipeline(c, 'THEME_CHUNK_ASSET', { themeSlug: themeId, relPath: cleanPath, content: body.content, isBase64: body.is_base64, contentType: body.content_type });
+    await runAdminPipeline(c, 'THEME_CHUNK_ASSET', { siteId, themeSlug: themeId, relPath: cleanPath, content: body.content, isBase64: body.is_base64, contentType: body.content_type }, siteId);
     return { success: true, path: cleanPath };
 }));
 
@@ -150,11 +162,6 @@ themesRouter.post('/api/chunk/finish', (c) => handleChunkApi(c, async () => {
     await runAdminPipeline(c, 'THEME_CHUNK_FINISH', { siteId, themeSlug: body.theme_id, activate: body.activate }, siteId);
     return { success: true };
 }));
-
-// Escape non-ASCII characters as \uXXXX because HTTP headers (e.g. HX-Trigger) must be Latin-1 safe.
-function asciiSafeJson(obj: any): string {
-    return JSON.stringify(obj).replace(/[\u007f-\uffff]/g, (c) => '\\u' + ('0000' + c.charCodeAt(0).toString(16)).slice(-4));
-}
 
 async function handleThemeAction(
     c: any,
@@ -185,6 +192,7 @@ async function handleThemeAction(
             c.header('HX-Trigger', asciiSafeJson({ showToast: { message: errMsg, type: 'error' } }));
             return c.text(errMsg, 400);
         }
+        c.header('HX-Trigger', asciiSafeJson({ showToast: { message: errMsg, type: 'error' } }));
         return c.html(await renderStatusBadge(errMsg, 'text-red-600 text-xs'), 400);
     }
 }
@@ -194,7 +202,8 @@ themesRouter.post('/api/activate/:id', async (c) => {
     const locale = getAdminLocale(c);
     try {
         await runAdminPipeline(c, 'THEME_ACTIVATE', { themeId: c.req.param('id') }, siteId);
-        const diag = await findBrokenPageBlocksBySite(c.env.DB, siteId);
+        const reqDb = getRequestDb(c, 'first-primary') ?? c.env.DB;
+        const diag = await findBrokenPageBlocksBySite(reqDb, siteId);
         c.header('X-Broken-Pages-Count', String(diag.broken_pages_count));
         c.header('X-Broken-Blocks-Count', String(diag.broken_blocks_count));
         if (diag.broken_pages_count > 0) {
@@ -212,7 +221,8 @@ themesRouter.post('/api/activate/:id', async (c) => {
         c.header('HX-Refresh', 'true');
         return c.html(await renderStatusBadge(t(locale, 'themes.activate_success'), 'text-amber-700'));
     } catch (e: any) {
-        const errMsg = t(locale, 'themes.activate_failed', { reason: e.message });
+        const errMsg = t(locale, 'themes.update_failed', { reason: e.message });
+        c.header('HX-Trigger', asciiSafeJson({ showToast: { message: errMsg, type: 'error' } }));
         return c.html(await renderStatusBadge(errMsg, 'text-red-600 text-xs'), 400);
     }
 });
@@ -264,7 +274,9 @@ themesRouter.post('/api/update/:id', async (c) => {
             : t(locale, 'themes.update_success', { version: result.version });
         return c.html(await renderStatusBadge(msg, 'text-amber-700'));
     } catch (e: any) {
-        return c.html(await renderStatusBadge(t(locale, 'themes.update_failed', { reason: e.message }), 'text-red-600'), 400);
+        const errMsg = t(locale, 'themes.update_failed', { reason: e.message });
+        c.header('HX-Trigger', asciiSafeJson({ showToast: { message: errMsg, type: 'error' } }));
+        return c.html(await renderStatusBadge(errMsg, 'text-red-600'), 400);
     }
 });
 
@@ -289,13 +301,34 @@ themesRouter.post('/api/restore/:id', themeIdAction('THEME_RESTORE', 'themes.res
 
 themesRouter.delete('/api/purge/:id', themeIdAction('THEME_PURGE', 'themes.purge_success'));
 
+const scrubThemeMetaSnapshot = (rawMeta: unknown): unknown => {
+    if (!rawMeta) return rawMeta;
+    const isStr = typeof rawMeta === 'string';
+    const obj = isStr ? parseJson<Record<string, any>>(rawMeta, {}) : (typeof rawMeta === 'object' ? { ...(rawMeta as Record<string, any>) } : null);
+    if (!obj || typeof obj !== 'object') return rawMeta;
+    if (obj.repo_config && typeof obj.repo_config === 'object') {
+        const rc = { ...obj.repo_config };
+        delete rc.encrypted_token;
+        delete rc.token_iv;
+        delete rc.access_token;
+        delete rc.token;
+        obj.repo_config = rc;
+    }
+    return isStr ? JSON.stringify(obj) : obj;
+};
+
 themesRouter.get('/api/versions/:id', async (c) => {
     const ctx = await getAdminRouteContext(c);
     const themeId = c.req.param('id');
     const theme = await findThemeById(ctx.db, themeId, ctx.activeSiteId);
     if (!theme) return c.json({ error: t(ctx.locale, 'themes.theme_not_found_msg') }, 404);
     const versions = await findThemeVersions(ctx.db, theme.id);
-    return c.json({ theme, versions });
+    const safeTheme = { ...theme, metadata: scrubThemeMetaSnapshot(theme.metadata) as any };
+    const safeVersions = (versions || []).map((v: any) => ({
+        ...v,
+        metadata_snapshot: scrubThemeMetaSnapshot(v.metadata_snapshot)
+    }));
+    return c.json({ theme: safeTheme, versions: safeVersions });
 });
 
 const parseThemeBody = async (c: any, extra?: (b: any) => any) => {
@@ -322,7 +355,7 @@ themesRouter.post('/api/clone-template-page', async (c) => {
     const body = await c.req.parseBody();
     const sourceTemplateId = String(body['sourceTemplateId'] || '').trim();
     const title = String(body['title'] || '').trim();
-    let slug = String(body['slug'] || '').trim().replace(/^\/+/, '');
+    let slug = normalizeContentSlug(String(body['slug'] || ''), 'page');
     const summary = String(body['summary'] || '').trim();
 
     const ctx = await getAdminRouteContext(c);
@@ -334,7 +367,15 @@ themesRouter.post('/api/clone-template-page', async (c) => {
     const cleanSourceId = sourceTemplateId.replace(/^template_/, '');
 
     let sourceTemplate: any = undefined;
-    for (const th of allThemes) {
+    const activeThemeKey = String(ctx.activeSite?.theme_id || '').trim();
+    const orderedThemes = activeThemeKey
+        ? [...allThemes].sort((a, b) => {
+            const aMatch = (a.id === activeThemeKey || a.slug === activeThemeKey) ? 0 : 1;
+            const bMatch = (b.id === activeThemeKey || b.slug === activeThemeKey) ? 0 : 1;
+            return aMatch - bMatch;
+        })
+        : allThemes;
+    for (const th of orderedThemes) {
         const meta = parseJson<Record<string, any>>(th.metadata, {});
         const templates = meta.templates || meta.templateNodes || [];
         const match = templates.find((t: any) =>
@@ -373,11 +414,13 @@ themesRouter.post('/api/clone-template-page', async (c) => {
             return c.text('OK');
         } else {
             const err = result?.error || 'PAGE_CLONE_FAILED';
+            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: err, type: 'error' } }));
             return c.text(err, 400);
         }
     } catch (e: any) {
-        console.error('clone-template-page exception:', e);
-        return c.text(e.message || 'Error', 500);
+        const msg = e?.message || 'Error';
+        c.header('HX-Trigger', asciiSafeJson({ showToast: { message: msg, type: 'error' } }));
+        return c.text(msg, resolveAdminErrorStatus(e) as any);
     }
 });
 

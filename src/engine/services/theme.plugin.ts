@@ -1,10 +1,7 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import type { WalnutPlugin, HookContext } from '../types';
-import {
-    ThemeComponentManifestZod,
-    markSiteRoutesDirty,
-    nanoId
-} from '../index';
+import { ThemeComponentManifestZod } from '../types';
+import { nanoId } from '../kernel';
 import {
     buildUpsertThemeStatement,
     buildInsertThemeVersionStatement,
@@ -16,6 +13,7 @@ import {
     findLatestThemeBySite,
     findPublishedTheme,
     findThemeById,
+    findThemesBySite,
     findThemeVersions,
     countActiveThemesBySite,
     isThemeActiveOnAnySite,
@@ -27,15 +25,19 @@ import {
     buildRollbackThemeStatement,
     findThemeVersionByIdOrNumber,
     findThemeRawById,
-    checkThemeSlugExists
+    checkThemeSlugExists,
+    markSiteRoutesDirty
 } from '../core/dal';
 import { findSiteById } from '../core/dal';
 import {
     encryptRepoToken,
-    decryptRepoToken
+    decryptRepoToken,
+    getRootSecret
 } from '../core/crypto';
 import {
-    fetchRepoThemeData
+    fetchRepoThemeData,
+    assertThemeSafe,
+    assertThemeManifestSafe
 } from './theme-repo';
 
 import { assertAdminUser, resolveActiveSiteId } from './common.helper';
@@ -43,6 +45,9 @@ import { assertAdminUser, resolveActiveSiteId } from './common.helper';
 import {
     computeCodeHash,
     resolveThemeSiteId,
+    sanitizeSafeThemeSlug,
+    sanitizeSafeThemeAssetRelPath,
+    assertThemeOwnershipForMutation,
     makeThemeMeta,
     makeThemeUpsertBatch,
     mergeThemeComponentsThreeWay,
@@ -69,11 +74,17 @@ export const themePlugin: WalnutPlugin = {
         engine.registerService<{ pkg: Record<string, any> }, { themeNodeId: string; success: boolean }>(
             'THEME_IMPORT',
             async (ctx) => {
-                const siteId = await resolveActiveSiteId(ctx.dal, ctx.siteId);
+                const siteId = await resolveThemeSiteId(ctx);
                 const authorId = ctx.user?.id || 'admin';
                 const pkg: Record<string, any> = ctx.data.pkg || {};
 
-                const themeSlug = pkg.slug || pkg.id || `theme-${Date.now().toString(36)}`;
+                const themeSlug = sanitizeSafeThemeSlug(pkg.slug || pkg.id || `theme-${Date.now().toString(36)}`);
+                const allThemes = await findThemesBySite(ctx.dal.db, siteId, true);
+                const existingSameSlug = allThemes.find((t) => t.slug === themeSlug && t.site_id === siteId) || allThemes.find((t) => t.slug === themeSlug);
+                if (existingSameSlug) {
+                    await assertThemeOwnershipForMutation(ctx, existingSameSlug, siteId);
+                }
+
                 const themeTitle = pkg.name || pkg.title || 'Untitled Theme';
                 const themeSummary = pkg.description || pkg.summary || '';
                 const fullPkgMetadata = makeThemeMeta(pkg, {
@@ -89,9 +100,11 @@ export const themePlugin: WalnutPlugin = {
                     ...(pkg.themeNode?.metadata || {})
                 });
 
+                assertThemeManifestSafe(fullPkgMetadata);
+
                 const metadataStr = JSON.stringify(fullPkgMetadata);
-                const themeId = nanoId('theme', 10);
-                const versionId = `ver_${themeId}_1`;
+                const themeId = existingSameSlug?.id || nanoId('theme', 10);
+                const versionId = `ver_${themeId}_${Date.now().toString(36)}`;
 
                 await ctx.dal.batch(makeThemeUpsertBatch(
                     ctx.dal.db,
@@ -115,15 +128,26 @@ export const themePlugin: WalnutPlugin = {
             },
             { themeNodeId: string; success: boolean }
         >('THEME_CHUNK_INIT', async (ctx) => {
+            const siteId = await resolveThemeSiteId(ctx);
             const params = ctx.data;
-            const themeNodeId = `theme_${params.themeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
-            const versionId = `ver_${themeNodeId}_1`;
+            const safeSlug = sanitizeSafeThemeSlug(params.themeSlug);
+            const allThemes = await findThemesBySite(ctx.dal.db, siteId, true);
+            const existingSameSlug = allThemes.find((t) => t.slug === safeSlug && t.site_id === siteId) || allThemes.find((t) => t.slug === safeSlug);
+            if (existingSameSlug) {
+                await assertThemeOwnershipForMutation(ctx, existingSameSlug, siteId);
+            }
+            const themeNodeId = existingSameSlug?.id || `theme_${safeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+            const parsedChunkMeta = (() => {
+                try { return JSON.parse(String(params.metadataJson || '{}')); } catch { return {}; }
+            })();
+            assertThemeManifestSafe(parsedChunkMeta);
+            const versionId = `ver_${themeNodeId}_${Date.now().toString(36)}`;
 
             await ctx.dal.batch([
                 buildUpsertThemeStatement(ctx.dal.db, {
                     id: themeNodeId,
-                    siteId: params.siteId,
-                    slug: params.themeSlug,
+                    siteId,
+                    slug: safeSlug,
                     name: params.themeTitle,
                     description: params.themeSummary,
                     metadataJson: params.metadataJson,
@@ -131,7 +155,7 @@ export const themePlugin: WalnutPlugin = {
                 }),
                 buildInsertThemeVersionStatement(ctx.dal.db, {
                     id: versionId,
-                    siteId: params.siteId,
+                    siteId,
                     themeId: themeNodeId,
                     versionNumber: 1,
                     versionTag: '1.0.0',
@@ -146,6 +170,7 @@ export const themePlugin: WalnutPlugin = {
 
         engine.registerService<
             {
+                siteId?: string;
                 themeSlug: string;
                 relPath: string;
                 content: string;
@@ -154,17 +179,29 @@ export const themePlugin: WalnutPlugin = {
             },
             { r2Key: string; success: boolean }
         >('THEME_CHUNK_ASSET', async (ctx) => {
+            const siteId = await resolveThemeSiteId(ctx);
             const { themeSlug, relPath, content, isBase64, contentType } = ctx.data;
-            const bucket = ctx.dal.bucket;
-            const backupBucket = ctx.dal.backupBucket;
-            const cleanPath = relPath.replace(/^\/+/, '');
-
-            // Confine R2 storage to static assets under assets/; keep HTML/JSON manifests in D1 only.
-            if (!cleanPath.startsWith('assets/') || /\.(html|json)$/i.test(cleanPath)) {
-                return { r2Key: '', success: true, skipped: true } as any;
+            const safeSlug = sanitizeSafeThemeSlug(themeSlug);
+            const allThemes = await findThemesBySite(ctx.dal.db, siteId, true);
+            const existingSameSlug = allThemes.find((t) => t.slug === safeSlug && t.site_id === siteId) || allThemes.find((t) => t.slug === safeSlug);
+            if (existingSameSlug) {
+                await assertThemeOwnershipForMutation(ctx, existingSameSlug, siteId);
             }
 
-            const r2Key = `theme/${themeSlug}/${cleanPath}`;
+            const bucket = ctx.dal.bucket;
+            const backupBucket = ctx.dal.backupBucket;
+            const normalizedPath = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+            // Confine R2 storage to static assets under assets/; keep HTML/JSON manifests in D1 only.
+            if (!normalizedPath.startsWith('assets/') || /\.(html|json)$/i.test(normalizedPath)) {
+                return { r2Key: '', success: true, skipped: true } as any;
+            }
+            const cleanPath = sanitizeSafeThemeAssetRelPath(normalizedPath, true);
+            if (/\.(js|mjs|html|svg|css)$/i.test(cleanPath)) {
+                const decodedText = isBase64 ? atob(content) : content;
+                const scanMode = cleanPath.endsWith('.css') ? 'css' : ((cleanPath.endsWith('.js') || cleanPath.endsWith('.mjs')) ? 'js' : 'html');
+                assertThemeSafe(String(decodedText || ''), `Asset [${cleanPath}]`, scanMode);
+            }
+            const r2Key = `theme/${safeSlug}/${cleanPath}`;
 
             if (bucket && typeof bucket.put === 'function') {
                 let fileData: Uint8Array | string = content;
@@ -221,13 +258,16 @@ export const themePlugin: WalnutPlugin = {
             { count: number; success: boolean }
         >('THEME_CHUNK_BLOCKS', async (ctx) => {
             const params = ctx.data;
-            const siteId = params.siteId;
+            const siteId = await resolveThemeSiteId(ctx);
             const targetThemeId = params.themeSlug
-                ? `theme_${params.themeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`
+                ? `theme_${sanitizeSafeThemeSlug(params.themeSlug).replace(/[^a-zA-Z0-9_]/g, '_')}`
                 : '';
             // Target the explicitly initialized theme by slug/id so same-second SQLite timestamps never misroute blocks.
             const theme = (targetThemeId ? await findThemeById(ctx.dal.db, targetThemeId, siteId) : null)
                 || await findLatestThemeBySite(ctx.dal.db, siteId);
+            if (theme) {
+                await assertThemeOwnershipForMutation(ctx, theme, siteId);
+            }
 
             let count = 0;
             if (theme) {
@@ -253,11 +293,18 @@ export const themePlugin: WalnutPlugin = {
                 if (params.components?.length) {
                     meta.components = upsertItems(meta.components || meta.componentNodes || [], params.components, c => c.slug || c.type, c => {
                         const parsed = ThemeComponentManifestZod.safeParse(c);
-                        return parsed.success ? parsed.data : null;
+                        if (!parsed.success) return null;
+                        const tpl = parsed.data.template_html || (parsed.data as any).template || '';
+                        if (tpl) assertThemeSafe(String(tpl), `Component [${parsed.data.slug}]`);
+                        return parsed.data;
                     });
                 }
                 if (params.templates?.length) {
-                    meta.templates = upsertItems(meta.templates || meta.templateNodes || [], params.templates, t => t.slug || t.key || '');
+                    meta.templates = upsertItems(meta.templates || meta.templateNodes || [], params.templates, t => t.slug || t.key || '', t => {
+                        if (t?.templateHtml) assertThemeSafe(String(t.templateHtml), `Template [${t.slug || t.key || ''}]`);
+                        if (t?.template_html) assertThemeSafe(String(t.template_html), `Template [${t.slug || t.key || ''}]`);
+                        return t;
+                    });
                 }
                 if (params.schemas?.length) {
                     meta.schemas = upsertItems(meta.schemas || meta.schemaNodes || [], params.schemas, s => s.slug || s.type || '');
@@ -279,20 +326,22 @@ export const themePlugin: WalnutPlugin = {
             },
             { success: boolean }
         >('THEME_CHUNK_FINISH', async (ctx) => {
+            const siteId = await resolveThemeSiteId(ctx);
             const params = ctx.data;
-            const themeNodeId = `theme_${params.themeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+            const safeSlug = sanitizeSafeThemeSlug(params.themeSlug);
+            const themeNodeId = `theme_${safeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
             const statements: D1PreparedStatement[] = [];
 
             if (params.activate) {
                 statements.push(
-                    ...buildActivateThemeBySlugStatements(ctx.dal.db, params.siteId, params.themeSlug, themeNodeId)
+                    ...buildActivateThemeBySlugStatements(ctx.dal.db, siteId, safeSlug, themeNodeId)
                 );
             }
 
             if (statements.length > 0) {
                 await ctx.dal.batch(statements);
             }
-            await markSiteRoutesDirty(ctx.dal.db, params.siteId);
+            await markSiteRoutesDirty(ctx.dal.db, siteId);
             return { success: true };
         });
 
@@ -315,7 +364,7 @@ export const themePlugin: WalnutPlugin = {
         >('THEME_REPO_IMPORT', async (ctx) => {
             const siteId = await resolveThemeSiteId(ctx);
             const authorId = ctx.user?.id || 'admin';
-            const envSecret = ctx.env.SESSION_SECRET || 'edge_default_session_secret_2026';
+            const envSecret = ctx.env.SESSION_SECRET || await getRootSecret(ctx.env, ctx.dal.db);
 
             let encryptedToken: string | undefined;
             let tokenIv: string | undefined;
@@ -334,12 +383,15 @@ export const themePlugin: WalnutPlugin = {
             });
 
             const manifest = repoData.manifest;
-            const themeSlug = manifest.id || `theme-${Date.now().toString(36)}`;
+            const themeSlug = sanitizeSafeThemeSlug(manifest.id || `theme-${Date.now().toString(36)}`);
+            const existingThemes = await findThemesBySite(ctx.dal.db, siteId, true);
+            const existingSameSlug = existingThemes.find((t) => t.slug === themeSlug && t.site_id === siteId) || existingThemes.find((t) => t.slug === themeSlug);
+            if (existingSameSlug) {
+                await assertThemeOwnershipForMutation(ctx, existingSameSlug, siteId);
+            }
             const themeTitle = manifest.name || 'Untitled Theme';
             const themeSummary = manifest.description || '';
             const versionTag = manifest.version || '1.0.0';
-
-            await syncRepoAssetsToR2(ctx.dal, themeSlug, repoData.assets, ctx.executionCtx);
 
             const themeMetadata = makeThemeMeta(manifest, {
                 id: themeSlug,
@@ -354,6 +406,9 @@ export const themePlugin: WalnutPlugin = {
                     token_iv: tokenIv || undefined
                 }
             });
+            assertThemeManifestSafe(themeMetadata);
+
+            await syncRepoAssetsToR2(ctx.dal, themeSlug, repoData.assets, ctx.executionCtx);
 
             const metadataJson = JSON.stringify(themeMetadata);
             const themeId = `theme_${themeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
@@ -394,13 +449,14 @@ export const themePlugin: WalnutPlugin = {
         >('THEME_UPDATE', async (ctx) => {
             const siteId = await resolveThemeSiteId(ctx);
             const themeId = ctx.data.themeId;
-            const envSecret = ctx.env.SESSION_SECRET || 'edge_default_session_secret_2026';
+            const envSecret = ctx.env.SESSION_SECRET || await getRootSecret(ctx.env, ctx.dal.db);
             const authorId = ctx.user?.id || 'admin';
 
             const theme = await findThemeById(ctx.dal.db, themeId, siteId);
-            if (!theme) {
+            if (!theme || theme.deleted_at) {
                 throw new Error('THEME_NOT_FOUND');
             }
+            await assertThemeOwnershipForMutation(ctx, theme, siteId);
 
             const repoConfig = theme.metadata?.repo_config;
             if (!repoConfig || !repoConfig.url) {
@@ -472,6 +528,7 @@ export const themePlugin: WalnutPlugin = {
                     commit_hash: repoData.commitHash || undefined
                 }
             };
+            assertThemeManifestSafe(updatedMetadata);
             const updatedMetadataJson = JSON.stringify(updatedMetadata);
 
             await ctx.dal.batch(makeThemeUpsertBatch(
@@ -504,13 +561,18 @@ export const themePlugin: WalnutPlugin = {
             const themeId = ctx.data.themeId;
 
             const theme = await findThemeById(ctx.dal.db, themeId, siteId);
-            if (!theme) {
+            if (!theme || theme.deleted_at) {
                 throw new Error('THEME_NOT_FOUND');
             }
+            await assertThemeOwnershipForMutation(ctx, theme, siteId);
 
             const targetVersion = await findThemeVersionByIdOrNumber(ctx.dal.db, theme.id, ctx.data.targetVersionId, ctx.data.targetVersionNumber);
             if (!targetVersion) {
                 throw new Error('VERSION_NOT_FOUND');
+            }
+            const rawSnap = String(targetVersion.metadata_snapshot || '').trim();
+            if (!rawSnap || rawSnap === '{}') {
+                throw new Error('THEME_VERSION_SNAPSHOT_EMPTY');
             }
 
             const rollbackTag = targetVersion.version_tag || String(targetVersion.version_number);
@@ -539,7 +601,7 @@ export const themePlugin: WalnutPlugin = {
             const themeId = ctx.data.themeId;
 
             const theme = await findThemeById(ctx.dal.db, themeId, siteId);
-            if (!theme) {
+            if (!theme || theme.deleted_at) {
                 throw new Error('THEME_NOT_FOUND');
             }
 
@@ -571,6 +633,7 @@ export const themePlugin: WalnutPlugin = {
             async (ctx) => {
                 const siteId = await resolveThemeSiteId(ctx);
                 const themeId = ctx.data.themeId;
+                const ownerScope = ctx.user?.global_role === 'superadmin' ? undefined : siteId;
 
                 const activeCount = await countActiveThemesBySite(ctx.dal.db, siteId);
                 if (activeCount <= 1) {
@@ -581,6 +644,7 @@ export const themePlugin: WalnutPlugin = {
                 if (!theme) {
                     throw new Error('THEME_NOT_FOUND');
                 }
+                await assertThemeOwnershipForMutation(ctx, theme, siteId);
 
                 const isCurrentlyActive = await isThemeActiveOnAnySite(ctx.dal.db, theme.id, theme.slug);
 
@@ -589,7 +653,7 @@ export const themePlugin: WalnutPlugin = {
                 }
 
                 await ctx.dal.batch([
-                    buildSoftDeleteThemeStatement(ctx.dal.db, theme.id, siteId)
+                    buildSoftDeleteThemeStatement(ctx.dal.db, theme.id, ownerScope)
                 ]);
 
                 return { success: true, themeId: theme.id };
@@ -601,9 +665,15 @@ export const themePlugin: WalnutPlugin = {
             async (ctx) => {
                 const siteId = await resolveThemeSiteId(ctx);
                 const themeId = ctx.data.themeId;
+                const ownerScope = ctx.user?.global_role === 'superadmin' ? undefined : siteId;
+                const row = await findThemeRawById(ctx.dal.db, themeId);
+                if (!row) {
+                    throw new Error('THEME_NOT_FOUND');
+                }
+                await assertThemeOwnershipForMutation(ctx, row, siteId);
 
                 await ctx.dal.batch([
-                    buildRestoreThemeStatement(ctx.dal.db, themeId, siteId)
+                    buildRestoreThemeStatement(ctx.dal.db, themeId, ownerScope)
                 ]);
 
                 return { success: true, themeId };
@@ -615,26 +685,32 @@ export const themePlugin: WalnutPlugin = {
             async (ctx) => {
                 const siteId = await resolveThemeSiteId(ctx);
                 const themeId = ctx.data.themeId;
+                const ownerScope = ctx.user?.global_role === 'superadmin' ? undefined : siteId;
 
-                const row = await findThemeRawById(ctx.dal.db, themeId, siteId);
+                const row = await findThemeRawById(ctx.dal.db, themeId);
 
                 if (!row) {
                     throw new Error('THEME_NOT_FOUND');
                 }
+                await assertThemeOwnershipForMutation(ctx, row, siteId);
                 if (!row.deleted_at) {
                     throw new Error('PURGE_ONLY_IN_TRASH');
                 }
+                if (await isThemeActiveOnAnySite(ctx.dal.db, row.id, row.slug)) {
+                    throw new Error('CANNOT_DELETE_ACTIVE_THEME');
+                }
 
-                await ctx.dal.batch(buildPurgeThemeStatements(ctx.dal.db, themeId, siteId));
+                await ctx.dal.batch(buildPurgeThemeStatements(ctx.dal.db, themeId, ownerScope));
 
                 return { success: true, themeId };
             }
         );
 
         const deleteThemeMetaItem = async (ctx: any, keys: string[], targetId: string) => {
-            const siteId = ctx.data.siteId || ctx.siteId || '';
+            const siteId = await resolveThemeSiteId(ctx);
             const theme = await findPublishedTheme(ctx.dal.db, siteId);
             if (theme) {
+                await assertThemeOwnershipForMutation(ctx, theme, siteId);
                 const meta = typeof theme.metadata === 'string' ? JSON.parse(theme.metadata) : (theme.metadata || {});
                 const primaryKey = keys[0];
                 const list = (meta[primaryKey] || meta[keys[1]] || []).filter(

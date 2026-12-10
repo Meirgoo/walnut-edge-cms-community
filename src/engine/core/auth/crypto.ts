@@ -83,30 +83,58 @@ export async function hashPassword(password: string): Promise<string> {
     return `${HASH_PREFIX}${ITERATIONS}:${bytesToHex(salt)}:${bytesToHex(derivedKey)}`;
 }
 
+export interface ParsedPasswordHashMeta {
+    alg: 'pbkdf2_sha256';
+    iterations: number;
+    saltHex: string;
+    hashHex: string;
+    format: 'colon' | 'dollar';
+}
+
+export function parsePasswordHashMeta(storedHash: string): ParsedPasswordHashMeta | null {
+    if (!storedHash || typeof storedHash !== 'string') return null;
+    if (storedHash.startsWith('pbkdf2:sha256:')) {
+        const parts = storedHash.split(':');
+        if (parts.length !== 5) return null;
+        const iterations = parseInt(parts[2], 10);
+        if (Number.isNaN(iterations) || iterations <= 0 || iterations > 1_000_000) return null;
+        return { alg: 'pbkdf2_sha256', iterations, saltHex: parts[3], hashHex: parts[4], format: 'colon' };
+    }
+    if (storedHash.startsWith('pbkdf2_sha256$')) {
+        const parts = storedHash.split('$');
+        if (parts.length !== 4) return null;
+        const iterations = parseInt(parts[1], 10);
+        if (Number.isNaN(iterations) || iterations <= 0 || iterations > 1_000_000) return null;
+        return { alg: 'pbkdf2_sha256', iterations, saltHex: parts[2], hashHex: parts[3], format: 'dollar' };
+    }
+    return null;
+}
+
+export function needsPasswordRehash(storedHash: string): boolean {
+    const meta = parsePasswordHashMeta(storedHash);
+    if (!meta) return true;
+    return meta.iterations < ITERATIONS;
+}
+
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
     if (!password || !storedHash || typeof password !== 'string' || typeof storedHash !== 'string') {
         return false;
     }
 
     try {
-        const parts = storedHash.split(':');
-        if (parts.length !== 5 || parts[0] !== 'pbkdf2' || parts[1] !== 'sha256') {
+        const meta = parsePasswordHashMeta(storedHash);
+        if (!meta) {
             return false;
         }
 
-        const iterations = parseInt(parts[2], 10);
-        if (Number.isNaN(iterations) || iterations <= 0 || iterations > 1_000_000) {
-            return false;
-        }
-
-        const salt = hexToBytes(parts[3]);
-        const expectedHash = hexToBytes(parts[4]);
+        const salt = hexToBytes(meta.saltHex);
+        const expectedHash = hexToBytes(meta.hashHex);
 
         if (!salt || !expectedHash || salt.length === 0 || expectedHash.length === 0) {
             return false;
         }
 
-        const derivedKey = await deriveKey(password, salt, iterations, expectedHash.length);
+        const derivedKey = await deriveKey(password, salt, meta.iterations, expectedHash.length);
         return timingSafeEqual(derivedKey, expectedHash);
     } catch (e) {
         console.warn('[Crypto] verifyPassword encountered corrupted hash or derivation failure:', e);

@@ -37,7 +37,7 @@
         {{updated_at_formatted}}
     </td>
     <td class="px-6 py-2 text-center space-x-2 col-actions whitespace-nowrap" data-col="actions">
-        <button type="button" onclick="window.openSandboxedPreview('/{{slug}}', '{{title}}')" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition">
+        <button type="button" data-preview-path="/{{slug}}" data-preview-title="{{title}}" onclick="window.openSandboxedPreview(this.getAttribute('data-preview-path'), this.getAttribute('data-preview-title'))" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition">
             {{preview}}
         </button>
         <a href="/admin/articles/edit/{{id}}" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition">

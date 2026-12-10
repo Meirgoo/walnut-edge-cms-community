@@ -11,7 +11,10 @@
         </div>
         <button
             type="button"
-            onclick="window.openExportSchemaModal('{{safe_title}}', '{{slug}}', decodeURIComponent('{{safe_json_attr}}'))"
+            data-title="{{title}}"
+            data-slug="{{slug}}"
+            data-json="{{safe_json_attr}}"
+            onclick="window.openExportSchemaModal(this.getAttribute('data-title'), this.getAttribute('data-slug'), decodeURIComponent(this.getAttribute('data-json') || ''))"
             class="px-3 py-1.5 rounded-lg text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950 hover:bg-amber-100 dark:hover:bg-amber-900 transition flex items-center space-x-1 font-bold text-xs cursor-pointer"
             title="{{export_title}}"
         >

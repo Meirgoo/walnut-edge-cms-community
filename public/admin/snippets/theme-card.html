@@ -24,7 +24,7 @@
         </div>
 
         <div class="flex items-center space-x-1 shrink-0">
-            <button type="button" onclick="window.openThemeVersionsModal('{{id}}', '{{title}}', '{{slug}}')" class="p-1.5 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] hover:bg-[var(--admin-accent-soft)] transition cursor-pointer" title="{{themes.tip_version_history}}">
+            <button type="button" data-id="{{id}}" data-title="{{title}}" data-slug="{{slug}}" onclick="window.openThemeVersionsModal(this.getAttribute('data-id'), this.getAttribute('data-title'), this.getAttribute('data-slug'))" class="p-1.5 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] hover:bg-[var(--admin-accent-soft)] transition cursor-pointer" title="{{themes.tip_version_history}}">
                 <span class="material-symbols-outlined text-[16px]">history</span>
             </button>
             <button type="button" hx-post="/admin/themes/api/update/{{id}}" class="p-1.5 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] hover:bg-[var(--admin-accent-soft)] transition cursor-pointer {{update_btn_class}}" title="{{themes.tip_update_theme}}">

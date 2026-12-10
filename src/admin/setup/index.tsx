@@ -16,7 +16,14 @@ import {
     isCFAccessBuildEnabled,
     resolveSetupMasterSecret,
     verifyNoCfaSetupPassword,
-    invalidateSiteMemoryCache
+    invalidateSiteMemoryCache,
+    getRequestDb,
+    escapeHtml,
+    escapeHtmlAttr,
+    checkQueryRateLimit,
+    extractClientIp,
+    verifySameOriginRequest,
+    t
 } from '../../engine';
 import { installSystem, ensureSchema } from './installer';
 import { renderStatusMessage } from '../routes/common';
@@ -43,15 +50,15 @@ async function resolveSetupCFAccessEmail(c: any): Promise<{ cfaEnabled: boolean;
 
 setupRouter.get('/', async (c) => {
     await loadAdminLocales(c.env);
-    const db = c.env.DB;
-    if (db) {
+    const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
+    const installed = await isSystemInstalled(db);
+    if (!installed && db) {
         try {
             await ensureSchema(db);
         } catch (e) {
             console.error('Failed to auto-ensure schema on setup page:', e);
         }
     }
-    const installed = await isSystemInstalled(db);
     const locale = getAdminLocale(c);
     const i18n = getAdminI18nSlice(locale, 'setup');
     if (installed) {
@@ -73,7 +80,7 @@ setupRouter.get('/', async (c) => {
         const hintTitle = i18n.cfa_required_title || 'Cloudflare Access Required';
         const hintDesc = i18n.cfa_required_desc || 'Forbidden: Protect /admin/setup, /admin/auth/cf-access, and /admin/root/* in Cloudflare Zero Trust Access (never lock /admin/*). Ensure CF_ACCESS_TEAM_NAME and CF_ACCESS_AUD are set.';
         return c.html(
-            `<!DOCTYPE html><html lang="${locale}"><head><meta charset="utf-8"><title>${hintTitle}</title></head><body style="font-family:system-ui,sans-serif;max-width:560px;margin:64px auto;padding:24px;line-height:1.6"><h1>${hintTitle}</h1><p>${hintDesc}</p></body></html>`,
+            `<!DOCTYPE html><html lang="${escapeHtmlAttr(locale)}"><head><meta charset="utf-8"><title>${escapeHtml(hintTitle)}</title></head><body style="font-family:system-ui,sans-serif;max-width:560px;margin:64px auto;padding:24px;line-height:1.6"><h1>${escapeHtml(hintTitle)}</h1><p>${escapeHtml(hintDesc)}</p></body></html>`,
             403
         );
     }
@@ -116,13 +123,22 @@ setupRouter.get('/', async (c) => {
 });
 
 const handleSetupInit = async (c: any) => {
-    const db = c.env.DB;
-    const installed = await isSystemInstalled(db);
+    const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
     const locale = getAdminLocale(c);
     const i18n = getAdminI18nSlice(locale, 'setup');
+    const host = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
+    const originCheck = verifySameOriginRequest(c, host);
+    if (!originCheck.valid) {
+        return renderStatusMessage(c, originCheck.error || 'Forbidden: Cross-origin setup rejected', 'error', 403);
+    }
+    const installed = await isSystemInstalled(db);
 
     if (installed) {
         return renderStatusMessage(c, i18n.already_initialized_warn, 'warning', 403);
+    }
+    if (!checkQueryRateLimit(`admin_setup:${extractClientIp(c)}`, 20)) {
+        c.header('Retry-After', '60');
+        return renderStatusMessage(c, t(locale, 'login.rate_limited'), 'error', 429);
     }
 
     const { cfaEnabled, cfEmail, cfSub } = await resolveSetupCFAccessEmail(c);
@@ -145,8 +161,8 @@ const handleSetupInit = async (c: any) => {
         const email = (body.email as string || '').trim();
         const username = (body.username as string || '').trim();
         const password = (body.password as string || '').trim();
+        const confirmPassword = (body.confirm_password as string || '').trim();
         const siteName = (body.site_name as string || '').trim() || 'Default Site';
-        const host = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
         let primaryDomain = (body.primary_domain as string || '').trim();
         if (!primaryDomain || primaryDomain === '*') {
             primaryDomain = host;
@@ -154,6 +170,14 @@ const handleSetupInit = async (c: any) => {
 
         if (!email || !username || (!cfEmail && !password)) {
             return renderStatusMessage(c, i18n.validation_fill_admin, 'error', 400);
+        }
+        if (!cfEmail || password.length > 0 || confirmPassword.length > 0) {
+            if (password.length < 6) {
+                return renderStatusMessage(c, i18n.password_min_length || 'Admin password must be at least 6 characters', 'error', 400);
+            }
+            if (password !== confirmPassword) {
+                return renderStatusMessage(c, i18n.password_mismatch || 'Administrator passwords do not match', 'error', 400);
+            }
         }
 
         const result = await installSystem(db, {

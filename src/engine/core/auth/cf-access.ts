@@ -1,4 +1,6 @@
 import type { Context } from 'hono';
+import { isLocalHost } from '../url';
+import { decodeBase64UrlText, decodeBase64UrlBytes } from '../crypto/vault';
 
 declare const __BUILD_CFA_ENABLED__: boolean | undefined;
 
@@ -23,54 +25,45 @@ export interface CFAccessIdentity {
     email: string;
     sub?: string;
     name?: string;
+    team?: string;
     rawJwt?: string;
+}
+
+function normalizeTeamName(raw?: string | null): string | undefined {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean) return undefined;
+    return clean.replace(/^https?:\/\//, '').replace(/\.cloudflareaccess\.com(?:\/.*)?$/, '') || undefined;
 }
 
 interface JwksCacheEntry {
     keys: Map<string, CryptoKey>;
     expiresAt: number;
+    fetchedAt: number;
 }
 
-// Cache CF Access JWKS in memory (1h TTL) to avoid per-request remote certificate fetches.
+// Cache CF Access JWKS in memory (1h TTL, 60s miss-fetch cooldown) to prevent remote JWKS storms on spoofed kids.
 const certsCacheByDomain = new Map<string, JwksCacheEntry>();
 
-function decodeBase64Url(str: string): string {
-    let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
-    while (base64.length % 4 !== 0) {
-        base64 += '=';
-    }
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    return new TextDecoder().decode(bytes);
-}
-
-function base64UrlToBytes(str: string): Uint8Array {
-    let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
-    while (base64.length % 4 !== 0) {
-        base64 += '=';
-    }
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-}
+const decodeBase64Url = decodeBase64UrlText;
+const base64UrlToBytes = decodeBase64UrlBytes;
 
 async function getOrCreateCryptoKey(certsUrl: string, kid: string): Promise<CryptoKey | null> {
     const now = Date.now();
     const cache = certsCacheByDomain.get(certsUrl);
 
-    if (cache && cache.expiresAt > now && cache.keys.has(kid)) {
-        return cache.keys.get(kid)!;
+    if (cache && cache.expiresAt > now) {
+        if (cache.keys.has(kid)) {
+            return cache.keys.get(kid)!;
+        }
+        if (now - cache.fetchedAt < 60_000) {
+            return null;
+        }
     }
 
     try {
         const resp = await fetch(certsUrl, {
-            headers: { Accept: 'application/json' }
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(5000)
         });
 
         if (!resp.ok) {
@@ -105,9 +98,14 @@ async function getOrCreateCryptoKey(certsUrl: string, kid: string): Promise<Cryp
             }
         }
 
+        if (certsCacheByDomain.size >= 50) {
+            const firstKey = certsCacheByDomain.keys().next().value;
+            if (firstKey) certsCacheByDomain.delete(firstKey);
+        }
         certsCacheByDomain.set(certsUrl, {
             keys: keysMap,
-            expiresAt: now + 3600_000
+            expiresAt: now + 3600_000,
+            fetchedAt: now
         });
 
         return keysMap.get(kid) || null;
@@ -171,13 +169,13 @@ export async function verifyCFAccessJWT(
         return null;
     }
 
-    // Allow 60s clock skew.
+    // Require valid numeric exp claim and clock-skew bounds; verify nbf & iss whenever present.
     const nowSec = Math.floor(Date.now() / 1000);
-    if (typeof payload.exp === 'number' && payload.exp < nowSec - 60) {
-        console.warn('[CF Access] JWT has expired');
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp < nowSec - 60) {
+        console.warn('[CF Access] JWT missing or expired exp claim');
         return null;
     }
-    if (typeof payload.nbf === 'number' && payload.nbf > nowSec + 60) {
+    if (payload.nbf !== undefined && (typeof payload.nbf !== 'number' || payload.nbf > nowSec + 60)) {
         console.warn('[CF Access] JWT is not yet active');
         return null;
     }
@@ -198,8 +196,8 @@ export async function verifyCFAccessJWT(
     }
 
     const expectedIss = `https://${fullTeamDomain}`;
-    if (payload.iss && String(payload.iss).replace(/\/+$/, '') !== expectedIss) {
-        console.warn('[CF Access] JWT issuer mismatch');
+    if (!payload.iss || String(payload.iss).replace(/\/+$/, '') !== expectedIss) {
+        console.warn('[CF Access] JWT missing or mismatched issuer');
         return null;
     }
 
@@ -213,8 +211,8 @@ export function isLocalDevCFAccessBypassEnabled(c: Context<any>): boolean {
     if (c.env?.ENVIRONMENT !== 'development' || c.env?.ALLOW_INSECURE_DEV_CF_ACCESS !== 'true') {
         return false;
     }
-    const host = String(c.get?.('host') || c.req.header('host') || '').toLowerCase();
-    return host.startsWith('localhost') || host.startsWith('127.0.0.1');
+    const host = String(c.get?.('host') || c.req.header('host') || '');
+    return isLocalHost(host);
 }
 
 /**
@@ -235,6 +233,7 @@ export async function extractCFAccessIdentity(c: Context<any>): Promise<CFAccess
             email: devEmail,
             sub: `dev-sub:${devEmail.toLowerCase()}`,
             name: 'Dev User',
+            team: normalizeTeamName(c.env?.CF_ACCESS_TEAM_NAME) || 'local-dev',
             rawJwt: jwtAssertion || ''
         };
     }
@@ -267,6 +266,7 @@ export async function extractCFAccessIdentity(c: Context<any>): Promise<CFAccess
             email,
             sub,
             name: payload.name || payload.common_name,
+            team: normalizeTeamName(payload.iss) || normalizeTeamName(teamName),
             rawJwt: jwtAssertion
         };
     }

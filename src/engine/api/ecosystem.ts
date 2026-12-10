@@ -4,12 +4,15 @@ import {
     checkQueryRateLimit,
     computeTokenSha256,
     findApiTokenByHash,
+    findSiteMemberRole,
+    findUserById,
     touchApiTokenLastUsed,
-    resolveMasterSiteId
+    resolveMasterSiteId,
+    getRequestDb
 } from '../core/dal';
 import { ALLOWED_ECOSYSTEM_APPS, ECOSYSTEM_APP_HEADERS } from '../services/ecosystem-bridge.plugin';
 import { resolveCurrentUser } from '../core/auth';
-import { createHookContext } from '../kernel';
+import { createHookContext, extractTrustedEventLoopMeta } from '../kernel';
 import { DEFAULT_DEV_HOST } from '../core/url';
 import { isSiteAdminUser, verifySameOriginRequest } from '../core/utils';
 
@@ -20,7 +23,7 @@ const MAX_ECOSYSTEM_BODY_BYTES = 256 * 1024;
 ecosystemRouter.post('/ecosystem/pair', async (c) => {
     const originCheck = verifySameOriginRequest(c, DEFAULT_DEV_HOST);
     if (!originCheck.valid) return c.json({ error: originCheck.error || 'Forbidden' }, 403);
-    const db = c.env.DB;
+    const db = getRequestDb(c, 'first-primary');
     if (!db) return c.json({ error: 'Database unavailable' }, 500);
     const user = c.get('user') || (await resolveCurrentUser(c));
     if (!isSiteAdminUser(user)) {
@@ -57,7 +60,7 @@ function readEcosystemAppHeader(c: Context<AppHonoEnv>): string {
 }
 
 ecosystemRouter.post('/ecosystem/exchange', async (c) => {
-    const db = c.env.DB;
+    const db = getRequestDb(c, 'first-primary');
     if (!db) return c.json({ error: 'Database unavailable' }, 500);
     const appHeader = readEcosystemAppHeader(c);
     if (appHeader && !ALLOWED_ECOSYSTEM_APPS.has(appHeader)) {
@@ -84,7 +87,7 @@ ecosystemRouter.post('/ecosystem/exchange', async (c) => {
 });
 
 ecosystemRouter.post('/ecosystem/sync', async (c) => {
-    const db = c.env.DB;
+    const db = getRequestDb(c, 'first-primary');
     if (!db) return c.json({ error: 'Database unavailable' }, 500);
 
     const appHeader = readEcosystemAppHeader(c);
@@ -124,6 +127,19 @@ ecosystemRouter.post('/ecosystem/sync', async (c) => {
         return c.json({ error: 'Too Many Requests: Ecosystem sync rate limit exceeded (10/min)', code: 'RATE_LIMITED' }, 429);
     }
 
+    const creatorId = String(tokenRow.created_by || '').trim();
+    const creatorUser = creatorId ? await findUserById(db, creatorId) : null;
+    if (!creatorUser) {
+        return c.json({ error: 'Forbidden: Token creator no longer exists', code: 'TOKEN_CREATOR_REVOKED' }, 403);
+    }
+    const isCreatorSuper = creatorUser.global_role === 'superadmin';
+    if (!isCreatorSuper) {
+        const memberRole = await findSiteMemberRole(db, targetSiteId, creatorUser.id);
+        if (memberRole !== 'admin') {
+            return c.json({ error: 'Forbidden: Token creator no longer administers target site', code: 'TOKEN_CREATOR_REVOKED' }, 403);
+        }
+    }
+
     let parsedPayload: any = null;
     try {
         parsedPayload = JSON.parse(rawText);
@@ -140,13 +156,15 @@ ecosystemRouter.post('/ecosystem/sync', async (c) => {
         data: { siteId: targetSiteId, app: appHeader, payload: parsedPayload },
         c,
         siteId: targetSiteId,
+        meta: extractTrustedEventLoopMeta(c),
         user: {
-            id: tokenRow.created_by || 'ecosystem:bridge',
-            username: `eco-${appHeader}`,
-            email: `${appHeader}@ecosystem.local`,
-            global_role: 'superadmin',
+            id: creatorUser.id,
+            username: creatorUser.username || `eco-${appHeader}`,
+            email: creatorUser.email || `${appHeader}@ecosystem.local`,
+            global_role: isCreatorSuper ? 'superadmin' : 'user',
             site_role: 'admin',
-            auth_provider: 'session'
+            auth_provider: 'api_token',
+            token_site_id: targetSiteId
         }
     });
     try {
@@ -169,7 +187,8 @@ async function handleCommercialV1Gateway(c: Context<AppHonoEnv>, resource: 'node
     if (!pluginEngine) {
         return c.json({ error: 'Commercial license required for Open REST API (/api/v1/*)', code: 'COMMERCIAL_REQUIRED' }, 403);
     }
-    const siteId = c.get('siteId') || (c.env.DB ? await resolveMasterSiteId(c.env.DB) : 'site_default');
+    const reqDb = getRequestDb(c);
+    const siteId = c.get('siteId') || (reqDb ? await resolveMasterSiteId(reqDb) : 'site_default');
     const method = c.req.method.toUpperCase();
     const body = (method === 'POST' || method === 'PUT' || method === 'PATCH')
         ? await c.req.json().catch(() => ({}))
@@ -194,10 +213,19 @@ async function handleCommercialV1Gateway(c: Context<AppHonoEnv>, resource: 'node
         return c.json(result);
     } catch (err: any) {
         const msg = String(err?.message || 'Forbidden');
-        if (msg.includes('TOKEN_EMPTY') || msg.includes('TOKEN_NOT_FOUND') || msg.includes('TOKEN_EXPIRED')) {
+        if (msg.includes('METHOD_NOT_ALLOWED')) {
+            return c.json({ error: msg, code: 'METHOD_NOT_ALLOWED' }, 405);
+        }
+        if (msg.includes('TOKEN_EMPTY') || msg.includes('TOKEN_NOT_FOUND') || msg.includes('TOKEN_EXPIRED') || msg.includes('UNAUTHORIZED_TOKEN')) {
             return c.json({ error: msg, code: 'UNAUTHORIZED_TOKEN' }, 401);
         }
-        return c.json({ error: msg, code: msg.includes('SCOPE') ? 'FORBIDDEN_SCOPE' : 'COMMERCIAL_REQUIRED' }, 403);
+        if (msg.includes('SCOPE') || msg.includes('CREATOR_REVOKED')) {
+            return c.json({ error: msg, code: 'FORBIDDEN_SCOPE' }, 403);
+        }
+        if (msg.includes('LICENSE_') || msg.includes('COMMERCIAL')) {
+            return c.json({ error: msg, code: 'COMMERCIAL_REQUIRED' }, 403);
+        }
+        return c.json({ error: msg, code: 'BAD_REQUEST' }, 400);
     }
 }
 

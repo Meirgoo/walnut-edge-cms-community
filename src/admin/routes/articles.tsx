@@ -9,7 +9,9 @@ import {
     parseJson,
     getTranslationGroupsData,
     getAdminLocale,
-    t
+    getUserTimezone,
+    t,
+    getRequestDb
 } from '../../engine';
 import { ArtifactListPage, ArticleRow } from '../pages/ArtifactList';
 import { ContentEditorPage } from '../pages/ContentEditor';
@@ -20,12 +22,14 @@ import {
     renderStatusBadge,
     runAdminPipeline,
     handleSaveNode,
+    resolveAdminListPagination,
     createDeleteRouteHandler,
     createBatchSoftDeleteHandler,
     createBatchFolderHandler,
     createBatchPrefixReplaceHandler,
     createExportSelectedHandler,
-    createBatchImportHandler
+    createBatchImportHandler,
+    resolveAdminErrorStatus
 } from './common';
 
 export const articlesRouter = new Hono<AppHonoEnv>();
@@ -37,17 +41,21 @@ articlesRouter.get('/trash', (c) => {
 
 articlesRouter.get('/', async (c) => {
     const activeSiteId = c.get('siteId') || '';
+    const paging = resolveAdminListPagination(c, c.get('user'), 200);
     const tDbStart = performance.now();
+    const reqDb = getRequestDb(c, 'first-primary') ?? c.env.DB;
     const {
         articles: nodes,
         trashCount,
+        totalCount,
+        totalRows,
         sites,
         templatePages,
         mdComponents,
         siteTaxonomy,
         recentMedia,
         existingRoutes
-    } = await findArticlesListBundle(c.env.DB, activeSiteId);
+    } = await findArticlesListBundle(reqDb, activeSiteId, paging);
     c.header('Server-Timing', `db;dur=${(performance.now() - tDbStart).toFixed(2)}`);
     const ctx = await getAdminRouteContext(c, sites);
     const siteDefaultLocale = ctx.activeSite?.default_locale || 'zh-CN';
@@ -74,6 +82,7 @@ articlesRouter.get('/', async (c) => {
         <ArtifactListPage
             nodes={articleRows}
             trashCount={trashCount}
+            pagination={{ page: paging.page, limit: paging.limit, total: totalCount, totalRows }}
             templatePages={templatePages}
             mdComponents={mdComponents}
             siteTaxonomy={siteTaxonomy}
@@ -144,7 +153,7 @@ articlesRouter.delete('/api/version/:id', async (c) => {
         await runAdminPipeline(c, 'VERSION_DELETE', { nodeId, versionId });
         return c.body(null, 200);
     } catch (err: any) {
-        return c.html(await renderStatusBadge(err.message, 'text-red-500'), 400);
+        return c.json({ success: false, error: err?.message || 'Delete failed' }, 400);
     }
 });
 
@@ -154,19 +163,27 @@ articlesRouter.post('/api/batch-delete', createBatchSoftDeleteHandler());
 articlesRouter.post('/api/batch-folder', createBatchFolderHandler());
 articlesRouter.post('/api/batch-replace-prefix', createBatchPrefixReplaceHandler());
 
-articlesRouter.get('/api/translation-groups', async (c) => c.json({ groups: await getTranslationGroupsData(c.env.DB, c.get('siteId') || '') }));
+articlesRouter.get('/api/translation-groups', async (c) => c.json({ groups: await getTranslationGroupsData(getRequestDb(c, 'first-primary') ?? c.env.DB, c.get('siteId') || '') }));
 
 articlesRouter.post('/api/translation-groups/create', async (c) => {
     const siteId = c.get('siteId') || '';
     const name = String((await c.req.parseBody()).name || '').trim();
     if (!name) return c.json({ success: false, error: t(getAdminLocale(c), 'editor.group_name_required') }, 400);
-    const { id } = await runAdminPipeline<any, { id: string }>(c, 'TRANSLATION_GROUP_CREATE', { siteId, name });
-    return c.json({ success: true, group: { id, name } });
+    try {
+        const { id } = await runAdminPipeline<any, { id: string }>(c, 'TRANSLATION_GROUP_CREATE', { siteId, name });
+        return c.json({ success: true, group: { id, name } });
+    } catch (err: any) {
+        return c.json({ success: false, error: err?.message || 'Error' }, resolveAdminErrorStatus(err));
+    }
 });
 
 articlesRouter.delete('/api/translation-groups/delete/:id', async (c) => {
-    await runAdminPipeline(c, 'TRANSLATION_GROUP_DELETE', { siteId: c.get('siteId') || '', groupId: c.req.param('id') });
-    return c.json({ success: true });
+    try {
+        await runAdminPipeline(c, 'TRANSLATION_GROUP_DELETE', { siteId: c.get('siteId') || '', groupId: c.req.param('id') });
+        return c.json({ success: true });
+    } catch (err: any) {
+        return c.json({ success: false, error: err?.message || 'Error' }, resolveAdminErrorStatus(err));
+    }
 });
 
 articlesRouter.post('/api/translation-groups/join', async (c) => {
@@ -185,8 +202,12 @@ articlesRouter.post('/api/translation-groups/join', async (c) => {
 articlesRouter.post('/api/translation-groups/leave', async (c) => {
     const body = await c.req.parseBody();
     if (!body.node_id) return c.json({ success: false, error: t(getAdminLocale(c), 'common.missing_params') }, 400);
-    await runAdminPipeline(c, 'TRANSLATION_GROUP_LEAVE', { nodeId: body.node_id });
-    return c.json({ success: true });
+    try {
+        await runAdminPipeline(c, 'TRANSLATION_GROUP_LEAVE', { nodeId: body.node_id });
+        return c.json({ success: true });
+    } catch (err: any) {
+        return c.json({ success: false, error: err?.message || 'Error' }, resolveAdminErrorStatus(err));
+    }
 });
 
 articlesRouter.get('/api/export-selected', createExportSelectedHandler('article'));
@@ -237,7 +258,12 @@ articlesRouter.post('/api/save-chunk', async (c) => {
             summary: body.summary,
             locale: body.locale,
             status: body.status,
-            visibility: body.visibility || 'public'
+            visibility: body.visibility,
+            publishedAt: body.publishedAt || body.published_at,
+            timezone: getUserTimezone(c.get('user'), c.get('activeSite')),
+            maturity: body.maturity,
+            translationGroupId: body.translationGroupId,
+            metadata: body.metadata
         });
         return c.json({ success: true, ...res });
     } catch (err: any) {

@@ -1,7 +1,7 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Dataset, DatasetCollection } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, parseJson, extractSchemaFields, ENGINE_CORE_VERSION } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, parseJson, extractSchemaFields, ENGINE_CORE_VERSION, escapeHtmlAttr } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
 import { renderContentTransferModalHtml } from '../routes/common';
 
@@ -45,11 +45,11 @@ export const DatasetCollectionEditorPage = async (props: {
     });
 
     const pageHtml = renderTemplate(template, {
-        collection_id: collectionId,
-        collection_slug: collectionSlug,
-        schema_slug: props.schemaSlug,
-        schema_label: schemaLabel,
-        collection_title: collectionTitle,
+        collection_id: escapeHtmlAttr(collectionId),
+        collection_slug: escapeHtmlAttr(collectionSlug),
+        schema_slug: escapeHtmlAttr(props.schemaSlug),
+        schema_label: escapeHtmlAttr(schemaLabel),
+        collection_title: escapeHtmlAttr(collectionTitle),
         collection_subtitle: i18n.collection_subtitle,
         breadcrumb_root: i18n.breadcrumb_root,
         btn_add_row: i18n.btn_add_row,

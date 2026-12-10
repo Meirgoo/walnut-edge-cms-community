@@ -1,12 +1,14 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import { formatRelativeOrShortTime, formatSiteDateTime, parseUtcDate, t } from '../i18n';
-import { findPublishedTheme } from './themes.dal';
+import { findPublishedTheme, buildThemePriorityOrderSql } from './themes.dal';
+import { mergeSiteAndThemeSchemas } from './datasets.dal';
 import {
     Node,
     NodeVersion,
     GardenMaturity,
     parseJson,
-    toVirtualNode
+    toVirtualNode,
+    SQL_ACTIVE
 } from './content-common';
 import { getNodeBacklinks, findTranslationGroups } from './relations.dal';
 import { findRecentAbnormalAuditLogs } from './audit.dal';
@@ -26,31 +28,12 @@ interface DashboardCounts {
 
 function buildDashboardCountStatements(db: D1Database, siteId: string): D1PreparedStatement[] {
     return [
-        db.prepare(`
-            SELECT COUNT(*) as total,
-                   SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) as pub,
-                   SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) as draft
-            FROM articles WHERE site_id = ? AND deleted_at IS NULL
-        `).bind(siteId),
-        db.prepare(`SELECT COUNT(*) as count FROM media_assets WHERE site_id = ? AND deleted_at IS NULL`).bind(siteId),
-        db.prepare(`
-            SELECT COUNT(*) as count,
-                   COUNT(DISTINCT NULLIF(json_extract(metadata, '$.folder'), '')) as folder_count
-            FROM micros WHERE site_id = ? AND deleted_at IS NULL
-        `).bind(siteId),
-        db.prepare(`
-            SELECT COUNT(*) as total
-            FROM pages WHERE site_id = ? AND deleted_at IS NULL
-        `).bind(siteId),
-        db.prepare(`
-            SELECT COUNT(*) as count
-            FROM dataset_collections WHERE site_id = ? AND deleted_at IS NULL
-        `).bind(siteId),
-        db.prepare(`
-            SELECT COUNT(*) as count,
-                   SUM(CASE WHEN is_dirty = 1 THEN 1 ELSE 0 END) as dirty
-            FROM site_routes WHERE site_id = ?
-        `).bind(siteId)
+        db.prepare(`SELECT COUNT(*) as total, SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) as pub, SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) as draft FROM articles WHERE ${SQL_ACTIVE}`).bind(siteId),
+        db.prepare(`SELECT COUNT(*) as count FROM media_assets WHERE ${SQL_ACTIVE}`).bind(siteId),
+        db.prepare(`SELECT COUNT(*) as count, COUNT(DISTINCT NULLIF(json_extract(metadata, '$.folder'), '')) as folder_count FROM micros WHERE ${SQL_ACTIVE}`).bind(siteId),
+        db.prepare(`SELECT COUNT(*) as total FROM pages WHERE ${SQL_ACTIVE}`).bind(siteId),
+        db.prepare(`SELECT COUNT(*) as count FROM dataset_collections WHERE ${SQL_ACTIVE}`).bind(siteId),
+        db.prepare(`SELECT COUNT(*) as count, SUM(CASE WHEN is_dirty = 1 THEN 1 ELSE 0 END) as dirty FROM site_routes WHERE site_id = ?`).bind(siteId)
     ];
 }
 
@@ -480,7 +463,7 @@ export async function findArticleCapableTemplatePages(
             SELECT t.metadata FROM themes t
             LEFT JOIN sites s ON s.id = ?
             WHERE t.deleted_at IS NULL
-            ORDER BY CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 2 END ASC, t.updated_at DESC
+            ORDER BY ${buildThemePriorityOrderSql('s.id')}
             LIMIT 1
         `).bind(siteId),
         db.prepare(`
@@ -520,17 +503,18 @@ export async function findContentEditorDependencies(
     peerTranslations: Array<{ id: string; title: string; slug: string; locale: string }>;
     existingFolders: string[];
 }> {
+    const safeNodeId = nodeId ?? '';
     const qVersStmt = (entityType: string) =>
-        db.prepare(`SELECT id, version_number, title, summary, content_raw, metadata_snapshot, commit_message, created_at FROM entity_versions WHERE entity_type = ? AND entity_id = ? AND deleted_at IS NULL ORDER BY version_number DESC`).bind(entityType, nodeId);
+        db.prepare(`SELECT id, version_number, title, summary, content_raw, metadata_snapshot, commit_message, created_at FROM entity_versions WHERE entity_type = ? AND entity_id = ? AND deleted_at IS NULL ORDER BY version_number DESC LIMIT 50`).bind(entityType, safeNodeId);
     const qNodesStmt = (t: string, type: string) =>
-        db.prepare(`SELECT id, title, slug, metadata, '${type}' as type FROM ${t} WHERE site_id = ? AND id != ? AND deleted_at IS NULL ORDER BY updated_at DESC`).bind(siteId, nodeId);
+        db.prepare(`SELECT id, title, slug, metadata, '${type}' as type FROM ${t} WHERE site_id = ? AND id != ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`).bind(siteId, safeNodeId);
 
     const stmts: D1PreparedStatement[] = [
         db.prepare(`
             SELECT t.metadata, s.settings as site_settings FROM themes t
             LEFT JOIN sites s ON s.id = ?
             WHERE t.deleted_at IS NULL
-            ORDER BY CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 2 END ASC, t.updated_at DESC
+            ORDER BY ${buildThemePriorityOrderSql('s.id')}
             LIMIT 1
         `).bind(siteId),
         db.prepare(`SELECT p.id, p.slug, p.title, p.metadata, pv.content_raw FROM pages p LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page' WHERE p.site_id = ? AND p.deleted_at IS NULL ORDER BY p.title ASC`).bind(siteId),
@@ -555,16 +539,7 @@ export async function findContentEditorDependencies(
     const themeMeta = parseJson<Record<string, any>>(themeRow?.metadata, {});
     const siteSettings = parseJson<Record<string, any>>(themeRow?.site_settings, {});
     const themeSchemas = themeMeta.schemas || themeMeta.schemaNodes || [];
-    const customSchemas = Array.isArray(siteSettings.custom_schemas)
-        ? siteSettings.custom_schemas.map((s: any) => ({ ...s, is_custom: true }))
-        : [];
-    const seenSchemaSlugs = new Set<string>();
-    const schemas = [...themeSchemas, ...customSchemas].filter((s: any) => {
-        const k = String(s?.slug || s?.type || '').trim();
-        if (!k || seenSchemaSlugs.has(k)) return false;
-        seenSchemaSlugs.add(k);
-        return true;
-    });
+    const schemas = mergeSiteAndThemeSchemas(themeSchemas, siteSettings);
     const rawPages = (batchRes[1]?.results || []) as any[];
     const artVers = (batchRes[2]?.results || []) as NodeVersion[];
     const microVers = (batchRes[3]?.results || []) as NodeVersion[];

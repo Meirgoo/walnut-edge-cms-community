@@ -3,18 +3,22 @@ import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Dataset, DatasetCollection } from '../../engine';
 import { renderTemplate, fetchAsset, getAdminI18nSlice, parseJson, formatRelativeOrShortTime, getUserTimezone, extractSchemaFields, ENGINE_CORE_VERSION } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { escapeHtmlAttr, renderEmptyTableRow, renderTrashBadgeHtml, renderNewSchemaModalHtml, renderContentTransferModalHtml } from '../routes/common';
+import { escapeHtmlAttr, renderEmptyTableRow, renderTrashBadgeHtml, renderNewSchemaModalHtml, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
 
 export const DatasetListPage = async (props: {
     collections?: DatasetCollection[];
+    allCollections?: Array<{ id: string; slug: string; name: string; schema_key: string }>;
     datasets?: Dataset[];
     schemas: any[];
     trashCount?: number;
+    pagination?: { page: number; limit: number; total: number };
+    refPagesByKey?: Record<string, number>;
     sites: Site[];
     currentSiteId: string;
     currentUser?: AuthenticatedUser;
     isSuperAdmin?: boolean;
     canUseFeature?: (feature?: string) => boolean;
+    commercialVfs?: any;
     locale?: string;
 }) => {
     const locale = props.locale || 'zh-CN';
@@ -24,7 +28,7 @@ export const DatasetListPage = async (props: {
     const [listTemplate, datasetRowTemplate, modalNewSchemaHtml] = await Promise.all([
         fetchAsset('/admin/pages/dataset-list.html'),
         fetchAsset('/admin/snippets/dataset-row.html'),
-        renderNewSchemaModalHtml(locale, props.canUseFeature, i18n.cancel || '')
+        renderNewSchemaModalHtml(locale, props.canUseFeature, i18n.cancel || '', props.commercialVfs)
     ]);
 
     const schemaBySlug = new Map<string, any>();
@@ -34,6 +38,7 @@ export const DatasetListPage = async (props: {
     });
 
     const collections = props.collections || [];
+    const allCollections = props.allCollections || collections;
 
     const rowsHtml = collections.length === 0
         ? renderEmptyTableRow('9', i18n.empty)
@@ -44,18 +49,17 @@ export const DatasetListPage = async (props: {
             const updatedTs = formatRelativeOrShortTime(col.latest_updated_at || col.updated_at || col.created_at, locale, timezone);
             const createdTs = formatRelativeOrShortTime(col.created_at, locale, timezone);
             const safeName = escapeHtmlAttr(col.name || col.slug);
-            const jsName = safeName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
             return renderTemplate(datasetRowTemplate, {
-                id: col.id,
+                id: escapeHtmlAttr(col.id),
                 collection_slug: escapeHtmlAttr(col.slug),
                 schema_slug: escapeHtmlAttr(col.schema_key),
                 collection_name: safeName,
-                collection_name_js: jsName,
+                collection_name_js: safeName,
                 schema_title: escapeHtmlAttr(schemaTitle),
                 item_count: String(itemCount),
                 item_count_label: i18n.format(i18n.items_count_label, { count: itemCount }),
-                ref_pages_count: '0',
+                ref_pages_count: String(props.refPagesByKey?.[col.slug] ?? props.refPagesByKey?.[col.schema_key] ?? 0),
                 created_at_formatted: createdTs.short,
                 created_at_full: createdTs.full,
                 updated_at_formatted: updatedTs.short,
@@ -76,7 +80,7 @@ export const DatasetListPage = async (props: {
     const schemasData = props.schemas.map(s => {
         const sMeta = parseJson<Record<string, any>>(s.metadata, {});
         const isCustom = Boolean(sMeta?.is_custom || sMeta?.source === 'custom' || s.is_custom);
-        const colRefs = collections.filter(c => c.schema_key === s.slug).length;
+        const colRefs = allCollections.filter(c => c.schema_key === s.slug).length;
         const itemRefs = (props.datasets || []).filter((d: any) => d.schema_slug === s.slug).length;
         return {
             id: s.id || `schema_${s.slug}`,
@@ -89,7 +93,7 @@ export const DatasetListPage = async (props: {
         };
     });
 
-    const collectionOptionsHtml = collections.map(col => {
+    const collectionOptionsHtml = allCollections.map(col => {
         const schemaObj = schemaBySlug.get(col.schema_key);
         const sMeta = parseJson<Record<string, any>>(schemaObj?.metadata, {});
         const safeJson = encodeURIComponent(JSON.stringify(sMeta));
@@ -104,11 +108,23 @@ export const DatasetListPage = async (props: {
         collectionOptionsHtml: safeCollectionOptionsHtml
     });
 
+    const totalCount = props.pagination ? props.pagination.total : allCollections.length;
+    const paginationHtml = props.pagination
+        ? renderAdminPaginationHtml({
+            basePath: '/admin/datasets',
+            page: props.pagination.page,
+            limit: props.pagination.limit,
+            total: props.pagination.total,
+            locale
+        })
+        : '';
+
     const pageHtml = renderTemplate(listTemplate, {
         trash_badge_html: renderTrashBadgeHtml(props.trashCount),
-        total_collections_text: i18n.format(i18n.total_collections_count, { count: collections.length }),
+        total_collections_text: i18n.format(i18n.total_collections_count, { count: totalCount }),
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         dataset_rows_html: rowsHtml,
+        pagination_html: paginationHtml,
         schema_options_html: schemaOptionsHtml || `<option value="">${i18n.no_schemas}</option>`,
         collection_options_html: safeCollectionOptionsHtml,
         schemas_json: safeJsonStringify(schemasData),

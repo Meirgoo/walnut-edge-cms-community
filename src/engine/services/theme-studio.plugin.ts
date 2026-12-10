@@ -1,5 +1,5 @@
 import type { HookContext, IPluginEngine } from '../types';
-import { markSiteRoutesDirty, nanoId } from '../index';
+import { nanoId } from '../kernel';
 import {
     buildInsertThemeVersionStatement,
     buildCreateThemeStatement,
@@ -7,14 +7,17 @@ import {
     buildUpdateThemeMetadataStatement,
     findThemeById,
     findSiteIdsUsingTheme,
-    checkThemeSlugExists
+    checkThemeSlugExists,
+    markSiteRoutesDirty
 } from '../core/dal';
 import {
     computeCodeHash,
     clearConflict,
     resetComp,
-    resolveThemeSiteId
+    resolveThemeSiteId,
+    assertThemeOwnershipForMutation
 } from './theme-sync.helper';
+import { assertThemeSafe, assertThemeManifestSafe } from './theme-repo';
 
 export async function markThemeSitesDirty(db: any, themeId: string, themeSlug?: string, fallbackSiteId?: string): Promise<void> {
     const siteIds = await findSiteIdsUsingTheme(db, themeId, themeSlug);
@@ -76,6 +79,7 @@ async function mutateThemeComponent(
     const siteId = await resolveThemeSiteId(ctx);
     const theme = await findThemeById(ctx.dal.db, ctx.data.themeId, siteId);
     if (!theme) throw new Error('THEME_NOT_FOUND');
+    await assertThemeOwnershipForMutation(ctx, theme, siteId);
     const meta = typeof theme.metadata === 'string' ? JSON.parse(theme.metadata) : (theme.metadata || {});
     const comps: any[] = meta.components || meta.componentNodes || [];
     const key = (ctx.data.slug || '').trim().toLowerCase();
@@ -122,7 +126,7 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
         const cleanSlug = ctx.data.slug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
 
         const sourceTheme = await findThemeById(ctx.dal.db, ctx.data.sourceThemeId, siteId);
-        if (!sourceTheme) throw new Error('THEME_NOT_FOUND');
+        if (!sourceTheme || sourceTheme.deleted_at) throw new Error('THEME_NOT_FOUND');
         await assertThemeSlugAvailable(ctx.dal.db, siteId, cleanSlug);
 
         const forkMetadata = JSON.parse(JSON.stringify(sourceTheme.metadata || {}));
@@ -140,16 +144,20 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
         if (bucket && typeof (bucket as any).list === 'function') {
             try {
                 const sourcePrefix = `theme/${sourceTheme.slug}/`;
-                const listed = await (bucket as any).list({ prefix: sourcePrefix });
-                for (const obj of listed.objects || []) {
-                    const relPath = obj.key.slice(sourcePrefix.length);
-                    const sourceObj = await bucket.get(obj.key);
-                    if (sourceObj) {
-                        await bucket.put(`theme/${cleanSlug}/${relPath}`, await sourceObj.arrayBuffer(), {
-                            httpMetadata: { contentType: sourceObj.httpMetadata?.contentType || 'text/plain' }
-                        });
+                let cursor: string | undefined;
+                do {
+                    const listed = await (bucket as any).list(cursor ? { prefix: sourcePrefix, cursor, limit: 500 } : { prefix: sourcePrefix, limit: 500 });
+                    for (const obj of listed.objects || []) {
+                        const relPath = obj.key.slice(sourcePrefix.length);
+                        const sourceObj = await bucket.get(obj.key);
+                        if (sourceObj) {
+                            await bucket.put(`theme/${cleanSlug}/${relPath}`, await sourceObj.arrayBuffer(), {
+                                httpMetadata: { contentType: sourceObj.httpMetadata?.contentType || 'text/plain' }
+                            });
+                        }
                     }
-                }
+                    cursor = listed?.truncated ? listed.cursor : undefined;
+                } while (cursor);
             } catch {}
         }
 
@@ -173,13 +181,28 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
         if (!theme) {
             throw new Error('THEME_NOT_FOUND');
         }
+        await assertThemeOwnershipForMutation(ctx, theme, siteId);
 
         const meta = typeof theme.metadata === 'string' ? JSON.parse(theme.metadata) : (theme.metadata || {});
         if (ctx.data.name) meta.name = ctx.data.name.trim();
         if (ctx.data.author) meta.author = ctx.data.author.trim();
         if (ctx.data.description !== undefined) meta.description = ctx.data.description;
         if (ctx.data.slug) meta.slug = ctx.data.slug.trim().toLowerCase();
-        if ((ctx.data as any).layout_html !== undefined) meta.layout_html = (ctx.data as any).layout_html;
+        if ((ctx.data as any).layout_html !== undefined) {
+            const nextLayout = String((ctx.data as any).layout_html || '');
+            assertThemeSafe(nextLayout, 'Theme layout_html');
+            meta.layout_html = nextLayout;
+        }
+        if ((ctx.data as any).custom_css !== undefined) {
+            meta.custom_css = String((ctx.data as any).custom_css || '');
+        }
+        if ((ctx.data as any).custom_js !== undefined) {
+            meta.custom_js = String((ctx.data as any).custom_js || '');
+        }
+        if ((ctx.data as any).md_components && typeof (ctx.data as any).md_components === 'object') {
+            meta.md_components = (ctx.data as any).md_components;
+        }
+        assertThemeManifestSafe(meta);
 
         const metaJson = JSON.stringify(meta);
         await ctx.dal.batch([
@@ -220,6 +243,7 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
                 throw new Error('COMPONENT_EXISTS');
             }
             const code = ctx.data.templateHtml || '';
+            assertThemeSafe(code, `Component [${key}] template`);
             const codeHash = await computeCodeHash(code);
             const rawSlots = Array.isArray((ctx.data as any).slots) && (ctx.data as any).slots.length > 0
                 ? (ctx.data as any).slots.map(String)
@@ -269,6 +293,7 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
         return mutateThemeComponent(ctx, async (targetComp) => {
             if (ctx.data.templateHtml !== undefined) {
                 const newCode = ctx.data.templateHtml;
+                assertThemeSafe(newCode, `Component [${ctx.data.slug}] template`);
                 const newHash = await computeCodeHash(newCode);
                 if (!targetComp.base_hash) {
                     targetComp.base_hash = targetComp.local_hash || newHash;
@@ -301,6 +326,8 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
                 if (targetComp.default_props && typeof targetComp.default_props === 'object') {
                     delete targetComp.default_props.custom_js;
                 }
+            } else if (typeof targetComp.default_props?.custom_js === 'string' && targetComp.default_props.custom_js) {
+                assertThemeSafe(targetComp.default_props.custom_js, `Component [${targetComp.slug}] default custom_js`, 'js');
             }
             if ((ctx.data as any).props_schema && typeof (ctx.data as any).props_schema === 'object') {
                 targetComp.props_schema = (ctx.data as any).props_schema;

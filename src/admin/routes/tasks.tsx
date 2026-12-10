@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import type { AppHonoEnv, ScheduledTask, TaskType } from '../../engine';
-import { findTasksBySite, getAdminLocale, getAdminI18nSlice } from '../../engine';
-import { getAdminRouteContext, runAdminPipeline, renderStatusMessage } from './common';
+import { findTasksBySite, getAdminLocale, getAdminI18nSlice, getUserTimezone, parseDateTimeLocalInZoneToUtcIso } from '../../engine';
+import { getAdminRouteContext, runAdminPipeline, renderStatusMessage, resolveAdminErrorStatus, asciiSafeJson } from './common';
 import { TasksListPage } from '../pages/TasksList';
 
 const tasksRouter = new Hono<AppHonoEnv>();
@@ -11,8 +11,12 @@ const handleTaskByIdAction = (action: string) => async (c: Context<AppHonoEnv>) 
     try {
         await runAdminPipeline<{ id: string }, { success: boolean }>(c, action, { id });
         return c.body(null, 200);
-    } catch {
-        return c.body(null, 500);
+    } catch (err: any) {
+        const msg = String(err?.message || 'Error');
+        if (c.req.header('HX-Request')) {
+            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: msg, type: 'error' } }));
+        }
+        return renderStatusMessage(c, msg, 'error', resolveAdminErrorStatus(err));
     }
 };
 
@@ -40,13 +44,19 @@ tasksRouter.post('/api/save', async (c) => {
     const locale = getAdminLocale(c);
 
     const id = (formData.id as string) || undefined;
-    const siteId = (formData.site_id as string) || undefined;
+    const sessionSiteId = String(c.get('siteId') || '').trim();
+    const submittedSiteId = String(formData.site_id || '').trim();
+    if (submittedSiteId && sessionSiteId && submittedSiteId !== sessionSiteId && !c.get('isSuperAdmin')) {
+        return renderStatusMessage(c, 'FORBIDDEN_CROSS_SITE_ACCESS', 'error', 403);
+    }
+    const siteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (submittedSiteId || undefined);
     const taskType = (formData.task_type as TaskType) || 'publish_node';
     const scheduleType = ((formData.schedule_type as string) === 'once' ? 'once' : 'recurring') as 'once' | 'recurring';
     const intervalPreset = (formData.interval_preset as string) || 'custom';
     const cronIntervalMinutes = parseInt((formData.cron_interval_minutes as string) || '5', 10);
     const rawRunAt = ((formData.next_run_at as string) || '').trim();
-    const nextRunAt = rawRunAt ? new Date(rawRunAt).toISOString() : undefined;
+    const userTz = getUserTimezone(c.get('user'), c.get('activeSite'));
+    const nextRunAt = rawRunAt ? (parseDateTimeLocalInZoneToUtcIso(rawRunAt, userTz) || new Date(rawRunAt).toISOString()) : undefined;
     const effectiveSiteId = siteId || c.get('siteId') || undefined;
 
     const payload: Record<string, any> = {};
@@ -83,7 +93,7 @@ tasksRouter.post('/api/save', async (c) => {
         c.header('HX-Refresh', 'true');
         return renderStatusMessage(c, i18n.tasks.save_success, 'success');
     } catch (err: any) {
-        return renderStatusMessage(c, `${err.message || 'Error'}`, 'error', 500);
+        return renderStatusMessage(c, `${err.message || 'Error'}`, 'error', resolveAdminErrorStatus(err));
     }
 });
 
@@ -105,7 +115,7 @@ tasksRouter.post('/:id/run', async (c) => {
         }
         return renderStatusMessage(c, `${i18n.tasks.run_now_success}: ${result.details}`, result.success ? 'success' : 'error');
     } catch (err: any) {
-        return renderStatusMessage(c, `${err.message || 'Error'}`, 'error', 500);
+        return renderStatusMessage(c, `${err.message || 'Error'}`, 'error', resolveAdminErrorStatus(err));
     }
 });
 

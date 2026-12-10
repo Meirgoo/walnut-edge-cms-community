@@ -66,14 +66,35 @@ export async function probeD1SizeBytes(db: D1Database): Promise<number> {
     return measured;
 }
 
-export async function getMediaStorageSumBytes(db: D1Database): Promise<{ totalBytes: number; count: number }> {
-    const row = await db.prepare(
-        `SELECT COALESCE(SUM(file_size), 0) as total_bytes, COUNT(*) as total_count FROM media_assets WHERE deleted_at IS NULL`
-    ).first<{ total_bytes: number; total_count: number }>();
+export async function getMediaStorageSumBytes(db: D1Database, siteId?: string): Promise<{ totalBytes: number; count: number }> {
+    const row = siteId
+        ? await db.prepare(
+            `SELECT COALESCE(SUM(file_size), 0) as total_bytes, COUNT(*) as total_count FROM media_assets WHERE site_id = ? AND deleted_at IS NULL`
+        ).bind(siteId).first<{ total_bytes: number; total_count: number }>()
+        : await db.prepare(
+            `SELECT COALESCE(SUM(file_size), 0) as total_bytes, COUNT(*) as total_count FROM media_assets WHERE deleted_at IS NULL`
+        ).first<{ total_bytes: number; total_count: number }>();
     return {
         totalBytes: Number(row?.total_bytes || 0),
         count: Number(row?.total_count || 0)
     };
+}
+
+export async function deleteSystemRuntimeValue(db: D1Database, key: string): Promise<void> {
+    if (!key) return;
+    await db.prepare('DELETE FROM system_runtime WHERE key = ?').bind(key).run();
+}
+
+export async function consumeSystemRuntimeValue(db: D1Database, key: string): Promise<string | null> {
+    if (!key) return null;
+    try {
+        const row = await db.prepare('DELETE FROM system_runtime WHERE key = ? RETURNING value').bind(key).first<{ value?: string | null }>();
+        return typeof row?.value === 'string' ? row.value : null;
+    } catch {
+        const fallback = await getSystemRuntimeValue(db, key);
+        await deleteSystemRuntimeValue(db, key).catch(() => {});
+        return fallback;
+    }
 }
 
 export async function recordR2BackupSize(
@@ -101,7 +122,7 @@ async function listBucketBytes(bucket?: R2Bucket): Promise<{ totalBytes: number;
     let totalBytes = 0;
     let objectCount = 0;
     let cursor: string | undefined;
-    for (let page = 0; page < 50; page++) {
+    for (let page = 0; page < 500; page++) {
         const res = await bucket.list({ cursor, limit: 1000 });
         for (const obj of res.objects || []) {
             totalBytes += Number(obj.size || 0);

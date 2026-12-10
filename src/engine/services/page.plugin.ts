@@ -1,7 +1,7 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import type { WalnutPlugin, HookContext, ArticleStatus } from '../types';
 import { nanoId } from '../kernel';
-import { buildLocalizedRoutePath, assertLocaleSupportedForSite } from '../core/i18n';
+import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone } from '../core/i18n';
 import { isValidRedirectTarget, sanitizeRedirectTarget } from '../core/utils';
 import {
     normalizeRoutePath,
@@ -10,8 +10,10 @@ import {
     markDescendantRoutesDirty,
     rebuildSiteSitemapRoute,
     purgeEdgeAndZoneCache,
+    buildSiteFeedAndSystemPaths,
     findNodeSiteAndSlug,
     buildSoftDeleteNodeStatements,
+    markRoutesDirtyByDependency,
     getSiteSettingsString,
     buildUpdateSiteSettingsOnlyStatement,
     assertSiteRouteUnique,
@@ -25,6 +27,7 @@ import {
     buildTouchSiteUpdatedAtStatement,
     findPageLookupTargetBySlug,
     findPageForVcs,
+    findEntityVersionById,
     findLatestPageVersion,
     findMaxEntityVersionNumber,
     findActiveTemplateDependents,
@@ -34,19 +37,28 @@ import {
     buildUpdatePageVersionSnapshotStatement,
     buildInsertPageVersionStatement,
     buildUpdatePageWithVersionStatement,
-    buildDeleteSoftDeletedPageDuplicatesStatement,
+    buildPurgeTrashedBySlugStatements,
     buildInsertPageStatement,
     findPublishedTheme,
-    invalidateSiteMemoryCache
+    invalidateSiteMemoryCache,
+    findInboundRelationSourcePaths,
+    markSiteRoutesDirty
 } from '../core/dal';
 import {
     resolveActiveSiteId,
     assertSiteAdmin,
     normalizeEntitySlug,
     normalizePublishedAtInput,
+    resolveNormalizedPublishState,
+    isExplicitPublishedAtNull,
+    assertExpectedVersionMatch,
     normalizeAliasesList,
+    syncWikiRelationsBatch,
     syncSavedEntityCacheAfterHook,
     resolveAndValidateEntityTranslationGroup,
+    resolveTemplateRefFromJsonContract,
+    pruneEmptyOptionalMetaFields,
+    denyCrossSite,
     SaveEntityPayload,
     SaveEntityResult,
     SaveNodePayload,
@@ -59,6 +71,17 @@ export interface SetDefaultTemplatePayload {
 }
 
 import { parseJson } from '../core/utils';
+
+function collectStringsFromBlocks(val: unknown, out: string[] = []): string {
+    if (typeof val === 'string') {
+        if (val.includes('[[')) out.push(val);
+    } else if (Array.isArray(val)) {
+        for (const item of val) collectStringsFromBlocks(item, out);
+    } else if (val && typeof val === 'object') {
+        for (const v of Object.values(val)) collectStringsFromBlocks(v, out);
+    }
+    return out.join('\n\n');
+}
 
 function sortJsonValue(val: unknown): unknown {
     if (Array.isArray(val)) return val.map(sortJsonValue);
@@ -131,7 +154,10 @@ export async function persistPageWithVcs(
     const siteRow = await dal.findSiteById(siteId);
     const siteDefaultLocale = siteRow?.default_locale || 'zh-CN';
     const locale = assertLocaleSupportedForSite(siteRow, data.locale);
-    const status: ArticleStatus = data.status || 'published';
+    const timeZone = String(data.timezone || '').trim() || getUserTimezone(user, siteRow);
+    const nowIso = new Date().toISOString();
+    const explicitStatus = typeof data.status === 'string' && data.status.trim() ? (data.status.trim() as ArticleStatus) : undefined;
+    let status: ArticleStatus = explicitStatus || 'draft';
     const summary = data.summary || '';
     const contentRaw = data.contentRaw || '[]';
     const commitMessage = (data.commitMessage || '').trim();
@@ -148,6 +174,10 @@ export async function persistPageWithVcs(
         b && typeof b === 'object' && (b.component === '@slot:page_content' || b.component === 'slot:page_content' || b.id === '@slot:page_content');
 
     const metaObj: Record<string, any> = { ...(data.metadata || {}) };
+    if ((data as any).folder !== undefined && metaObj.folder === undefined) {
+        metaObj.folder = (data as any).folder;
+    }
+    pruneEmptyOptionalMetaFields(metaObj);
     if (data.visibility !== undefined && data.metadata?.access_permission === undefined) {
         delete metaObj.access_permission;
     }
@@ -163,7 +193,11 @@ export async function persistPageWithVcs(
             effectiveContentRaw = JSON.stringify(filtered);
         }
     } else if (parsedBlocks && Array.isArray(parsedBlocks.blocks)) {
-        metaObj.blocks = isTemplatePage ? parsedBlocks.blocks : parsedBlocks.blocks.filter((b: any) => !isPageContentSlotBlock(b));
+        const filtered = isTemplatePage ? parsedBlocks.blocks : parsedBlocks.blocks.filter((b: any) => !isPageContentSlotBlock(b));
+        metaObj.blocks = filtered;
+        if (!isTemplatePage && filtered.length !== parsedBlocks.blocks.length) {
+            effectiveContentRaw = JSON.stringify({ ...parsedBlocks, blocks: filtered });
+        }
     } else if (!Array.isArray(metaObj.blocks)) {
         metaObj.blocks = [];
     } else if (!isTemplatePage) {
@@ -226,7 +260,7 @@ export async function persistPageWithVcs(
 
     const existing = isEdit ? await findPageForVcs(dal.db, pageId) : null;
     if (isEdit && existing && existing.site_id !== siteId) {
-        throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+        denyCrossSite();
     }
     const existingMetaStr = existing
         ? (typeof existing.metadata === 'string' ? existing.metadata : JSON.stringify(existing.metadata || {}))
@@ -262,12 +296,20 @@ export async function persistPageWithVcs(
     const isSpecialStatusPage = routePath === '/404' || routePath === '/500' || routePath === '/503' || routePath === '/maintenance';
     const effectiveRouteVis = isSpecialStatusPage ? 'unlisted' : normalizedVis;
     const resolvedStatusCode = isRedirectPage
-        ? (parseInt(data.metadata?.redirect_code) || 302)
+        ? (String(data.metadata?.redirect_code) === '301' ? 301 : 302)
         : (routePath === '/404' ? 404 : (routePath === '/500' ? 500 : ((routePath === '/503' || routePath === '/maintenance') ? 503 : 200)));
 
-    const buildPageRouteStmts = (): D1PreparedStatement[] => {
-        const nowIso = new Date().toISOString();
-        const isLiveRoute = !isTemplatePage && status === 'published' && normalizedVis !== 'api_only';
+    const buildPageRouteStmts = (effectiveStatus: ArticleStatus, resolvedPublishedAt?: string | null): D1PreparedStatement[] => {
+        const nowTs = Date.now();
+        const rawSchedAt = String(
+            resolvedPublishedAt !== undefined
+                ? (resolvedPublishedAt || '')
+                : (data.publishedAt || data.published_at || metaObj.scheduled_at || '')
+        ).trim();
+        const normSchedIso = rawSchedAt ? (normalizePublishedAtInput(rawSchedAt, undefined, timeZone) || rawSchedAt.replace(' ', 'T')) : '';
+        const schedTs = normSchedIso ? Date.parse(normSchedIso) : NaN;
+        const isFutureScheduled = Boolean(normSchedIso && (!Number.isNaN(schedTs) ? schedTs > nowTs : normSchedIso > nowIso));
+        const isLiveRoute = !isTemplatePage && effectiveStatus === 'published' && normalizedVis !== 'api_only' && !isFutureScheduled;
         const keepPaths = (isLiveRoute && !isRedirectPage) ? [localizedPath, ...normalizedAliases] : [localizedPath];
         const stmts: D1PreparedStatement[] = [
             buildDeleteOtherSiteRoutesStatement(dal.db, siteId, pageId, keepPaths)
@@ -333,7 +375,7 @@ export async function persistPageWithVcs(
         verNum: number,
         unchanged: boolean,
         isEditMode: boolean,
-        extra?: { extraDirtyPaths?: string[]; extraPurgePaths?: string[]; oldTranslationGroupId?: string | null }
+        extra?: { extraDirtyPaths?: string[]; extraPurgePaths?: string[]; oldTranslationGroupId?: string | null; publishedAt?: string | null }
     ): SaveEntityResult => ({
         id: pageId,
         nodeId: pageId,
@@ -351,24 +393,47 @@ export async function persistPageWithVcs(
         oldTranslationGroupId: extra?.oldTranslationGroupId ?? null,
         extraDirtyPaths: extra?.extraDirtyPaths,
         extraPurgePaths: extra?.extraPurgePaths,
-        isTemplate: isTemplatePage
+        isTemplate: isTemplatePage,
+        publishedAt: extra?.publishedAt,
+        visibility,
+        metadata: pageMeta
     });
 
     if (isEdit && existing) {
-        const latestVer = await findLatestPageVersion(dal.db, pageId);
+        if (existing.deleted_at) {
+            throw new Error('CANNOT_EDIT_TRASHED_ENTITY');
+        }
+        const latestVer = (existing.current_version_id ? await findEntityVersionById(dal.db, existing.current_version_id, siteId) : null)
+            || await findLatestPageVersion(dal.db, pageId);
+        if (!latestVer) {
+            throw new Error('ENTITY_VERSION_NOT_FOUND');
+        }
 
         // Preserve fields omitted by the PageEditor HTML form (e.g. AI-seeded seo_title, seo_description, template_slug) when untouched.
-        if (metaObj.seo_title === undefined && existingMetaObj.seo_title) {
+        if (metaObj.seo_title === undefined && data.metadata?.seo_title === undefined && existingMetaObj.seo_title) {
             metaObj.seo_title = existingMetaObj.seo_title;
         }
-        if (metaObj.seo_description === undefined && existingMetaObj.seo_description && existingMetaObj.seo_description === summary) {
+        if (metaObj.seo_description === undefined && data.metadata?.seo_description === undefined && existingMetaObj.seo_description && existingMetaObj.seo_description === summary) {
             metaObj.seo_description = existingMetaObj.seo_description;
         }
-        if (metaObj.template_slug === undefined && existingMetaObj.template_slug && (metaObj.template_page_id || '') === (existingMetaObj.template_page_id || '')) {
+        if (metaObj.template_slug === undefined && data.metadata?.template_slug === undefined && existingMetaObj.template_slug && (metaObj.template_page_id || '') === (existingMetaObj.template_page_id || '')) {
             metaObj.template_slug = existingMetaObj.template_slug;
         }
-        if (data.metadata?.folder === undefined && typeof existingMetaObj.folder === 'string' && existingMetaObj.folder.trim() && existingMetaObj.folder.trim() !== '/') {
+        if (data.metadata?.folder === undefined && (data as any).folder === undefined && typeof existingMetaObj.folder === 'string' && existingMetaObj.folder.trim() && existingMetaObj.folder.trim() !== '/') {
             metaObj.folder = existingMetaObj.folder.trim();
+        }
+        const clearPub = isExplicitPublishedAtNull(data);
+        const explicitPublishedAt = clearPub ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, existing.published_at || null, timeZone);
+        const pubState = resolveNormalizedPublishState({
+            requestedStatus: explicitStatus || existing.status || 'draft',
+            explicitPublishedAt,
+            clearPublishedAt: clearPub,
+            existingPublishedAt: existing.published_at || null,
+            nowIso
+        });
+        status = pubState.status;
+        if (status === 'scheduled' && pubState.publishedAt) {
+            metaObj.scheduled_at = pubState.publishedAt;
         }
         const effectiveMetaStr = JSON.stringify(metaObj);
         const oldTgId = existing.translation_group_id || existingMetaObj.translation_group_id || null;
@@ -399,9 +464,11 @@ export async function persistPageWithVcs(
             };
 
             if (latestVer) {
+                assertExpectedVersionMatch(existing, data.expectedVersionId ?? data.expected_version_id);
                 const isContentUnchanged = isPageContentSemanticallyEqual(latestVer.content_raw || '', effectiveContentRaw);
-                const explicitPublishedAt = normalizePublishedAtInput(data.publishedAt ?? data.published_at, existing.published_at || null);
-                const isPublishedAtUnchanged = !explicitPublishedAt || explicitPublishedAt === (existing.published_at || '');
+                const resolvedPublishedAt = pubState.publishedAt;
+                const resolvedClearPub = resolvedPublishedAt === null;
+                const isPublishedAtUnchanged = (existing.published_at || null) === resolvedPublishedAt;
                 const oldAliases = normalizeAliasesList(existingMetaObj.aliases);
                 const aliasPurgePaths = Array.from(new Set([...oldAliases, ...normalizedAliases]));
 
@@ -409,11 +476,15 @@ export async function persistPageWithVcs(
                     return makeResult(latestVer.id, latestVer.version_number, true, true);
                 }
 
+                const slugDupPurge = (!isSlugUnchanged || !isLocaleUnchanged)
+                    ? buildPurgeTrashedBySlugStatements(dal.db, 'pages', 'page', siteId, slug, locale)
+                    : [];
                 const cascade = await buildHierarchyCascade();
                 const allPurgePaths = Array.from(new Set([...cascade.purgePaths, ...aliasPurgePaths]));
 
                 if (isContentUnchanged) {
                     await dal.batch([
+                        ...slugDupPurge,
                         buildUpdatePageMetadataOnlyStatement(dal.db, {
                             title,
                             slug,
@@ -423,7 +494,8 @@ export async function persistPageWithVcs(
                             visibility,
                             summary,
                             metadataStr: effectiveMetaStr,
-                            publishedAt: explicitPublishedAt ?? null,
+                            publishedAt: resolvedPublishedAt,
+                            clearPublishedAt: resolvedClearPub,
                             pageId,
                             siteId
                         }),
@@ -433,23 +505,24 @@ export async function persistPageWithVcs(
                             metadataSnapshot: effectiveMetaStr,
                             versionId: latestVer.id
                         }),
-                        ...buildPageRouteStmts(),
+                        ...buildPageRouteStmts(status, pubState.routePublishedAt),
                         ...cascade.stmts
                     ]);
                     invalidateSiteMemoryCache(siteId);
                     return makeResult(latestVer.id, latestVer.version_number, false, true, {
                         extraDirtyPaths: cascade.dirtyPaths,
                         extraPurgePaths: allPurgePaths,
-                        oldTranslationGroupId: oldTgId
+                        oldTranslationGroupId: oldTgId,
+                        publishedAt: resolvedPublishedAt
                     });
                 }
 
                 const maxVer = await findMaxEntityVersionNumber(dal.db, 'page', pageId);
                 const nextVersionNumber = Math.max(latestVer.version_number, maxVer) + 1;
                 const newVersionId = nanoId('ver');
-                const nowIso = new Date().toISOString();
 
                 await dal.batch([
+                    ...slugDupPurge,
                     buildInsertPageVersionStatement(dal.db, {
                         id: newVersionId,
                         siteId,
@@ -473,29 +546,45 @@ export async function persistPageWithVcs(
                         summary,
                         metadataStr: effectiveMetaStr,
                         versionId: newVersionId,
-                        publishedAt: explicitPublishedAt ?? null,
+                        publishedAt: resolvedPublishedAt,
+                        clearPublishedAt: resolvedClearPub,
                         pageId,
                         siteId
                     }),
-                    ...buildPageRouteStmts(),
+                    ...buildPageRouteStmts(status, pubState.routePublishedAt),
                     ...cascade.stmts
                 ]);
                 invalidateSiteMemoryCache(siteId);
+                await syncWikiRelationsBatch(dal, siteId, pageId, 'page', collectStringsFromBlocks(parseJson(effectiveContentRaw, [])), locale);
 
                 return makeResult(newVersionId, nextVersionNumber, false, true, {
                     extraDirtyPaths: cascade.dirtyPaths,
                     extraPurgePaths: allPurgePaths,
-                    oldTranslationGroupId: oldTgId
+                    oldTranslationGroupId: oldTgId,
+                    publishedAt: resolvedPublishedAt
                 });
             }
     }
 
     const newVersionId = nanoId('ver');
-    const nowIso = new Date().toISOString();
-    const publishedAt = normalizePublishedAtInput(data.publishedAt ?? data.published_at) || (status === 'published' ? nowIso : null);
+    const clearPubNew = isExplicitPublishedAtNull(data);
+    const explicitPublishedAtNew = clearPubNew ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, undefined, timeZone);
+    const pubStateNew = resolveNormalizedPublishState({
+        requestedStatus: explicitStatus || 'draft',
+        explicitPublishedAt: explicitPublishedAtNew,
+        clearPublishedAt: clearPubNew,
+        existingPublishedAt: null,
+        nowIso
+    });
+    status = pubStateNew.status;
+    const publishedAt = pubStateNew.publishedAt;
+    if (status === 'scheduled' && publishedAt) {
+        metaObj.scheduled_at = publishedAt;
+    }
+    const finalNewMetadataStr = JSON.stringify(metaObj);
 
     await dal.batch([
-        buildDeleteSoftDeletedPageDuplicatesStatement(dal.db, siteId, slug, locale),
+        ...buildPurgeTrashedBySlugStatements(dal.db, 'pages', 'page', siteId, slug, locale),
         buildInsertPageStatement(dal.db, {
             id: pageId,
             siteId,
@@ -505,7 +594,7 @@ export async function persistPageWithVcs(
             visibility,
             title,
             summary,
-            metadataStr,
+            metadataStr: finalNewMetadataStr,
             currentVersionId: newVersionId,
             curatorId: authorId,
             publishedAt,
@@ -520,16 +609,17 @@ export async function persistPageWithVcs(
             title,
             summary,
             contentRaw: effectiveContentRaw,
-            metadataSnapshot: metadataStr,
+            metadataSnapshot: finalNewMetadataStr,
             commitMessage: commitMessage || 'Initial page snapshot',
             authorId,
             createdAt: nowIso
         }),
-        ...buildPageRouteStmts()
+        ...buildPageRouteStmts(status, pubStateNew.routePublishedAt)
     ]);
     invalidateSiteMemoryCache(siteId);
+    await syncWikiRelationsBatch(dal, siteId, pageId, 'page', collectStringsFromBlocks(parseJson(effectiveContentRaw, [])), locale);
 
-    return makeResult(newVersionId, 1, false, false);
+    return makeResult(newVersionId, 1, false, false, { publishedAt });
 }
 
 export interface CreatePageFromJsonPayload {
@@ -621,28 +711,9 @@ export const pagePlugin: WalnutPlugin = {
             }
 
             if (grants.meta && pageType === 'single') {
-                const tplSlugRef = String(rawMeta.template_slug ?? rawMeta.templateSlug ?? raw.template_slug ?? rawLegacyMeta.template_slug ?? '').trim();
-                const tplIdRef = String(rawMeta.template_page_id ?? rawMeta.template_id ?? raw.template_id ?? rawLegacyMeta.template_page_id ?? rawLegacyMeta.template_id ?? '').trim();
-                if (tplSlugRef) {
-                    const tplMatch = await findPageLookupTargetBySlug(dal.db, siteId, tplSlugRef, 'template', locale);
-                    if (tplMatch) {
-                        resolvedTemplatePageId = tplMatch.id;
-                        resolvedTemplateSlug = tplMatch.slug;
-                    }
-                } else if (tplIdRef) {
-                    const existingTpl = await findPageForVcs(dal.db, tplIdRef, siteId);
-                    const existingTplMeta = parseJson<Record<string, any>>(existingTpl?.metadata, {});
-                    if (existingTpl && existingTplMeta.page_type === 'template') {
-                        resolvedTemplatePageId = existingTpl.id;
-                        resolvedTemplateSlug = existingTpl.slug;
-                    } else {
-                        const slugMatch = await findPageLookupTargetBySlug(dal.db, siteId, tplIdRef, 'template', locale);
-                        if (slugMatch) {
-                            resolvedTemplatePageId = slugMatch.id;
-                            resolvedTemplateSlug = slugMatch.slug;
-                        }
-                    }
-                }
+                const tplRef = await resolveTemplateRefFromJsonContract(dal.db, siteId, locale, rawMeta, raw, rawLegacyMeta);
+                resolvedTemplatePageId = tplRef.id;
+                resolvedTemplateSlug = tplRef.slug;
             }
 
             const redirectUrl = (grants.meta && pageType === 'redirect')
@@ -733,7 +804,7 @@ export const pagePlugin: WalnutPlugin = {
                 await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
                 const isSuper = ctx.user?.global_role === 'superadmin';
                 const node = await findNodeSiteAndSlug(ctx.dal.db, pageId, isSuper ? undefined : scopeSiteId);
-                if (!node) throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+                if (!node || node.type !== 'page') denyCrossSite();
                 const pageRow = await findPageForVcs(ctx.dal.db, pageId, node.site_id);
                 const pageMeta = parseJson<Record<string, any>>(pageRow?.metadata, {});
                 const isTemplate = pageMeta.page_type === 'template';
@@ -746,10 +817,11 @@ export const pagePlugin: WalnutPlugin = {
                 const site = await ctx.dal.findSiteById(node.site_id);
                 const siteDefaultLocale = site?.default_locale || 'zh-CN';
                 const localizedPath = buildLocalizedRoutePath(normalizeRoutePath(node.slug), pageRow?.locale || siteDefaultLocale, siteDefaultLocale);
-                const translationGroupId = pageMeta.translation_group_id || null;
+                const translationGroupId = (pageRow as any)?.translation_group_id || pageMeta.translation_group_id || null;
 
                 await ctx.dal.batch([
-                    ...buildSoftDeleteNodeStatements(ctx.dal.db, pageId, 'page', node.site_id)
+                    ...buildSoftDeleteNodeStatements(ctx.dal.db, pageId, 'page', node.site_id),
+                    buildDeleteEntitySiteRoutesStatement(ctx.dal.db, node.site_id, pageId)
                 ]);
 
                 return {
@@ -774,16 +846,19 @@ export const pagePlugin: WalnutPlugin = {
                     const descendantPaths = (!ctx.result.isTemplate && ctx.result.localizedPath)
                         ? await markDescendantRoutesDirty(ctx.dal.db, sId, ctx.result.localizedPath)
                         : [];
+                    const site = await ctx.dal.findSiteById(sId);
+                    const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, sId, ctx.data.id, ctx.result.slug ? [ctx.result.slug] : [], site?.default_locale || 'zh-CN');
+                    const extraDirty = Array.from(new Set([...buildSiteFeedAndSystemPaths(site), ...inboundPaths]));
+                    await markRoutesDirtyByDependency(ctx.dal.db, sId, ['page:*'], extraDirty);
                     if (ctx.result.isTemplate) {
                         await buildMarkAllNonRedirectSiteRoutesDirtyStatement(ctx.dal.db, sId).run();
                     }
                     await purgeEdgeAndZoneCache(
                         ctx.dal.db,
                         sId,
-                        [ctx.result.localizedPath || '/', ...(ctx.result.descendantPurgePaths || []), ...descendantPaths, ...peerPaths, '/', '/sitemap.xml'],
+                        [ctx.result.localizedPath || '/', ...(ctx.result.descendantPurgePaths || []), ...descendantPaths, ...peerPaths, ...extraDirty],
                         { purgeEverything: Boolean(ctx.result.isTemplate) }
                     );
-                    const site = await ctx.dal.findSiteById(sId);
                     if (site) {
                         await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
                     }

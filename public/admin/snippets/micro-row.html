@@ -37,7 +37,8 @@
     <td class="px-6 py-2.5 text-center space-x-2 col-actions whitespace-nowrap" data-col="actions">
         <button
             type="button"
-            onclick="window.convertMicroToArticle('{{id}}')"
+            data-id="{{id}}"
+            onclick="window.convertMicroToArticle && window.convertMicroToArticle(this.getAttribute('data-id'))"
             class="p-1 rounded-md text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] hover:bg-[var(--admin-accent-soft)] cursor-pointer inline-flex items-center justify-center align-middle transition"
             title="{{btn_convert_to_article}}"
         >

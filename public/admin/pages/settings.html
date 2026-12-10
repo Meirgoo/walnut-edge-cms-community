@@ -1,11 +1,11 @@
 <div class="w-full h-full overflow-y-auto thin-scrollbar">
-    <div class="px-6 md:px-10 py-8 w-full space-y-6">
+    <div class="px-4 py-5 sm:px-6 md:px-10 md:py-8 w-full space-y-6">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-2">
             <div>
                 <h1 class="text-xl font-bold text-[var(--admin-text)] tracking-tight">{{settings_title}}</h1>
                 <p class="text-xs text-[var(--admin-text-muted)] mt-1">{{settings_subtitle}}</p>
             </div>
-            <div class="flex items-center space-x-3 shrink-0">
+            <div class="flex flex-wrap items-center gap-2 sm:gap-3">
                 <div id="settings-msg" class="text-xs font-bold"></div>
                 <span id="settings-master-badge" class="{{master_badge_class}} text-[11px] font-semibold bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2.5 py-1 rounded-lg inline-flex items-center gap-1">
                     <span class="material-symbols-outlined text-[14px]">verified_user</span>
@@ -78,6 +78,7 @@
             <input type="hidden" id="settings-site-id-input" name="site_id" value="{{site_id}}" />
 
             <div id="settings-panel-basic" class="settings-tab-panel space-y-8">
+                {{vault_guardrail_html}}
                 <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-8 border-b border-[var(--admin-border)]">
                     <div class="space-y-1">
                         <div class="flex items-center space-x-2">
@@ -110,7 +111,7 @@
                                 <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_domain}} *</label>
                                 <input type="text" name="primary_domain" value="{{primary_domain}}" required placeholder="example.com" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
                             </div>
-                            <edge-select class="block relative" id="dropdown-box-locale" data-input-id="settings-locale-input" data-label-id="settings-locale-label" data-menu-id="dropdown-menu-locale" onchange="window.syncSiteSupportedLocales && window.syncSiteSupportedLocales()">
+                            <edge-select class="block relative" id="dropdown-box-locale" data-input-id="settings-locale-input" data-label-id="settings-locale-label" data-menu-id="dropdown-menu-locale">
                                 <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_locale}}</label>
                                 <input type="hidden" name="default_locale" id="settings-locale-input" value="{{default_locale}}" />
                                 <button
@@ -529,9 +530,6 @@
                             <h2 class="text-sm font-bold text-[var(--admin-text)]">{{sec_scripts}}</h2>
                         </div>
                         <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{sec_scripts_desc}}</p>
-                        <span class="inline-block mt-2 text-[10px] font-semibold bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2 py-0.5 rounded-full font-mono {{pro_script_badge_class}}">
-                            {{pro_scripts_badge}}
-                        </span>
                     </div>
 
                     <div class="lg:col-span-2 space-y-4">
@@ -550,10 +548,33 @@
                         <div class="space-y-1.5 {{footer_scripts_class}}">
                             <div class="flex items-center justify-between">
                                 <label class="block text-xs font-semibold text-[var(--admin-text-muted)]">{{field_footer_scripts}}</label>
-                                <span class="text-[10px] bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2 py-0.5 rounded-full font-semibold font-mono">{{settings.badge_pro_extension}}</span>
+                                {{slot_footer_scripts_badge}}
                             </div>
                             <textarea name="footer_scripts" placeholder="&lt;script&gt;/* Custom Scripts */&lt;/script&gt;" class="w-full border border-[var(--admin-border)] rounded-lg p-3 text-xs font-mono h-28 resize-none focus:border-[var(--admin-accent)] outline-none bg-[var(--admin-surface)] text-[var(--admin-text)] leading-relaxed">{{footer_scripts}}</textarea>
                             <span class="text-[11px] text-[var(--admin-text-muted)] block">{{tip_footer_scripts}}</span>
+                        </div>
+
+                        <div class="space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)]">{{field_form_inbox_mode}}</label>
+                                <a href="/admin/webhooks/inbox" class="text-[11px] font-semibold text-[var(--admin-accent-text)] hover:underline inline-flex items-center gap-1">
+                                    <span class="material-symbols-outlined text-[14px]">inbox</span>
+                                    <span>{{btn_open_form_inbox}}</span>
+                                </a>
+                            </div>
+                            <edge-select class="block relative max-w-md" id="dropdown-box-form-inbox" data-input-id="settings-form-inbox-input" data-label-id="settings-form-inbox-label" data-menu-id="dropdown-menu-form-inbox">
+                                <input type="hidden" name="form_inbox_mode" id="settings-form-inbox-input" value="{{current_form_inbox_mode}}" />
+                                <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                    <span id="settings-form-inbox-label">{{form_inbox_mode_label}}</span>
+                                    <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                </button>
+                                <div id="dropdown-menu-form-inbox" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs divide-y divide-[var(--admin-border)]">
+                                    <div data-value="fallback" data-label="{{form_inbox_fallback}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{form_inbox_fallback}}</div>
+                                    <div data-value="always" data-label="{{form_inbox_always}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{form_inbox_always}}</div>
+                                    <div data-value="off" data-label="{{form_inbox_off}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{form_inbox_off}}</div>
+                                </div>
+                            </edge-select>
+                            <span class="text-[11px] text-[var(--admin-text-muted)] block">{{tip_form_inbox_mode}}</span>
                         </div>
 
                         {{slot_commercial_edge_services}}

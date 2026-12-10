@@ -2,12 +2,23 @@
     'use strict';
 
     const t = function(k, params) {
+        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.t === 'function') {
+            return window.__WALNUT_UTILS__.t(k, params);
+        }
         const fn = window.__EDGE_I18N__ && window.__EDGE_I18N__.t;
         return typeof fn === 'function' ? fn(k, params) : k;
     };
 
     window.$ = function(selector) { return document.querySelector(selector); };
     window.$$ = function(selector) { return document.querySelectorAll(selector); };
+    window.escapeAdminHtml = window.escapeAdminHtml || (window.__WALNUT_UTILS__ && window.__WALNUT_UTILS__.escapeHtml) || function(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    };
     window.alert = function(msg) { if (window.showToast) window.showToast(msg, 'info'); };
 
     window.showToast = function(msg, type) {
@@ -28,7 +39,13 @@
         }
 
         toast.className = 'toast-animate px-4 py-2.5 rounded-xl shadow-2xl border text-xs font-bold flex items-center space-x-2 pointer-events-auto backdrop-blur-md ' + colorClasses;
-        toast.innerHTML = '<span class="material-symbols-outlined text-[18px]">' + iconName + '</span><span>' + msg + '</span>';
+        const iconSpan = document.createElement('span');
+        iconSpan.className = 'material-symbols-outlined text-[18px]';
+        iconSpan.textContent = iconName;
+        const textSpan = document.createElement('span');
+        textSpan.textContent = String(msg ?? '');
+        toast.appendChild(iconSpan);
+        toast.appendChild(textSpan);
 
         container.appendChild(toast);
 
@@ -40,7 +57,12 @@
         }, 3000);
     };
 
+    let activeConfirmCleanup = null;
+
     window.showConfirmDialog = function(opts) {
+        if (activeConfirmCleanup) {
+            activeConfirmCleanup();
+        }
         opts = opts || {};
         const modal = document.getElementById('global-confirm-modal');
         const titleElem = document.getElementById('confirm-modal-title');
@@ -52,43 +74,60 @@
         if (titleElem) titleElem.innerText = opts.title || t('common.prompt_confirm');
         if (msgElem) msgElem.innerText = opts.message || '';
         if (iconElem && opts.icon) iconElem.innerText = opts.icon;
+        if (cancelBtn) cancelBtn.classList.toggle('hidden', Boolean(opts.hideCancel));
 
         if (modal) modal.classList.remove('hidden');
 
-        const cleanup = function() {
-            if (modal) modal.classList.add('hidden');
-            if (okBtn) okBtn.onclick = null;
-            if (cancelBtn) cancelBtn.onclick = null;
-            document.removeEventListener('keydown', handleKey);
+        const finishClose = function() {
+            cleanup();
+            if (opts.onClose) opts.onClose();
         };
 
         var handleKey = function(e) {
-            if (e.key === 'Escape') cleanup();
+            if (e.key === 'Escape') finishClose();
         };
+
+        const cleanup = function() {
+            activeConfirmCleanup = null;
+            if (modal) {
+                modal.classList.add('hidden');
+                modal.onclick = null;
+            }
+            if (okBtn) okBtn.onclick = null;
+            if (cancelBtn) {
+                cancelBtn.onclick = null;
+                cancelBtn.classList.remove('hidden');
+            }
+            document.removeEventListener('keydown', handleKey);
+        };
+        activeConfirmCleanup = cleanup;
 
         if (okBtn) {
             okBtn.onclick = function() {
                 cleanup();
                 if (opts.onConfirm) opts.onConfirm();
+                else if (opts.onClose) opts.onClose();
             };
         }
 
-        if (cancelBtn) cancelBtn.onclick = cleanup;
+        if (cancelBtn) cancelBtn.onclick = finishClose;
         if (modal) {
             modal.onclick = function(e) {
-                if (e.target === modal) cleanup();
+                if (e.target === modal) finishClose();
             };
         }
         document.addEventListener('keydown', handleKey);
     };
 
-    // Zero out HTMX swap delay to eliminate blank-flash frames between swaps.
+    // Zero out HTMX swap delay and sync <main> navigation swaps without cancelling sibling API/modal requests on <body>.
     if (window.htmx) {
         window.htmx.config.defaultSwapDelay = 0;
     }
-
-    if (document.body && !document.body.hasAttribute('hx-sync')) {
-        document.body.setAttribute('hx-sync', 'this:replace');
+    const adminMain = (typeof document !== 'undefined' && typeof document.querySelector === 'function')
+        ? document.querySelector('main.admin-ambient-canvas')
+        : null;
+    if (adminMain && !adminMain.hasAttribute('hx-sync')) {
+        adminMain.setAttribute('hx-sync', 'this:replace');
     }
 
     document.addEventListener('htmx:confirm', function(evt) {
@@ -334,9 +373,13 @@
         if (leftSb) leftSb.classList.remove('mobile-drawer-open');
         const rightSb = document.getElementById('editor-inspector-sidebar');
         if (rightSb) rightSb.classList.remove('mobile-inspector-open');
+        const pageRightSb = document.getElementById('page-inspector-sidebar');
+        if (pageRightSb) pageRightSb.classList.remove('mobile-inspector-open');
         const backdrop = document.getElementById('mobile-drawer-backdrop');
         if (backdrop) backdrop.classList.add('hidden');
     };
+
+    window.__walnutEnsureMobileDrawerBackdrop = ensureMobileDrawerBackdrop;
 
     window.toggleMobileSidebarDrawer = function() {
         const leftSb = document.getElementById('admin-sidebar');
@@ -367,21 +410,103 @@
         } catch {}
     };
 
+    window.setAdminPalette = function(nextPalette) {
+        const valid = ['walnut', 'monochrome', 'cosmic'];
+        const p = valid.indexOf(nextPalette) !== -1 ? nextPalette : 'walnut';
+        if (document.documentElement && document.documentElement.dataset) {
+            document.documentElement.dataset.palette = p;
+        }
+        try { localStorage.setItem('edge_admin_palette', p); } catch {}
+        document.querySelectorAll('.palette-dot-btn').forEach(function(btn) {
+            if (btn && btn.classList) {
+                btn.classList.toggle('is-selected', typeof btn.getAttribute === 'function' && btn.getAttribute('data-palette-dot') === p);
+            }
+        });
+    };
+
+    window.highlightActiveSidebarItem = function() {
+        const path = (window.location && window.location.pathname) || '';
+        const links = document.querySelectorAll('#admin-sidebar a.sidebar-item[href^="/admin"]');
+        let bestMatch = null;
+        let bestLen = -1;
+        links.forEach(function(link) {
+            if (!link) return;
+            const href = typeof link.getAttribute === 'function' ? (link.getAttribute('href') || '') : '';
+            if (link.classList) link.classList.remove('is-active', 'font-semibold');
+            if (href === '/admin') {
+                if (path === '/admin' || path === '/admin/') {
+                    bestMatch = link;
+                    bestLen = 6;
+                }
+            } else if (href && (path === href || path.startsWith(href + '/'))) {
+                if (href.length > bestLen) {
+                    bestMatch = link;
+                    bestLen = href.length;
+                }
+            }
+        });
+        if (bestMatch && bestMatch.classList) {
+            bestMatch.classList.add('is-active', 'font-semibold');
+        }
+    };
+
+    function syncSidebarTimezoneOffset() {
+        try {
+            const sbEl = document.getElementById('admin-sidebar');
+            const tzOffsetEl = document.getElementById('sidebar-tz-offset');
+            if (sbEl && tzOffsetEl && sbEl.getAttribute('data-user-has-tz') !== 'true') {
+                const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                if (browserTz) {
+                    const offsetMins = -new Date().getTimezoneOffset();
+                    const sign = offsetMins >= 0 ? '+' : '-';
+                    const absMins = Math.abs(offsetMins);
+                    const hrs = Math.floor(absMins / 60);
+                    const mins = absMins % 60;
+                    tzOffsetEl.textContent = 'UTC' + sign + hrs + (mins > 0 ? ':' + String(mins).padStart(2, '0') : '');
+                }
+            }
+        } catch {}
+    }
+
     function initSidebar() {
         const sidebar = document.getElementById('admin-sidebar');
         if (!sidebar) return;
-        const isEditorRoute = /^\/admin\/(articles|pages|micro)\/(new|edit)(\/|$)/.test(window.location.pathname);
+        const isEditorRoute = /^\/admin\/(articles|pages|micros?)\/(new|edit)(\/|$)/.test(window.location.pathname);
         const cachedCollapsed = localStorage.getItem('walnut_sidebar_collapsed');
         const shouldCollapse = isEditorRoute || window.innerWidth < 1280 ? true : (cachedCollapsed === 'true');
         window.setSidebarCollapse(shouldCollapse);
         bindSidebarTooltipEvents();
-        if (window.highlightActiveSidebarItem) window.highlightActiveSidebarItem();
+        window.highlightActiveSidebarItem();
+        window.setAdminPalette(document.documentElement.dataset.palette || 'walnut');
+        syncSidebarTimezoneOffset();
+
+        const sbEl = document.getElementById('admin-sidebar');
+        if (sbEl && !sbEl.__walnutMobileNavCloseBound && typeof sbEl.addEventListener === 'function') {
+            sbEl.__walnutMobileNavCloseBound = '1';
+            sbEl.addEventListener('click', function(e) {
+                if (window.innerWidth >= 768) return;
+                const navLink = e.target && e.target.closest ? e.target.closest('a.sidebar-item') : null;
+                if (navLink) window.closeMobileDrawers();
+            });
+        }
+        if (!window.__walnutMobileDrawerKeyBound) {
+            window.__walnutMobileDrawerKeyBound = true;
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape') {
+                    const leftOpen = document.getElementById('admin-sidebar')?.classList.contains('mobile-drawer-open');
+                    const rightOpen = document.getElementById('editor-inspector-sidebar')?.classList.contains('mobile-inspector-open')
+                        || document.getElementById('page-inspector-sidebar')?.classList.contains('mobile-inspector-open');
+                    if (leftOpen || rightOpen) window.closeMobileDrawers();
+                }
+            });
+        }
     }
 
     document.addEventListener('htmx:afterSwap', function() {
         prepareSidebarTooltipTargets(document);
         if (window.hideSidebarTooltip) window.hideSidebarTooltip();
-        if (window.highlightActiveSidebarItem) window.highlightActiveSidebarItem();
+        window.highlightActiveSidebarItem();
+        syncSidebarTimezoneOffset();
     });
 
     if (document.readyState === 'loading') {
@@ -405,7 +530,10 @@
                 if (leftSb && leftSb.classList.contains('mobile-drawer-open')) {
                     leftSb.classList.remove('mobile-drawer-open');
                     const rightSb = document.getElementById('editor-inspector-sidebar');
-                    if (!rightSb || !rightSb.classList.contains('mobile-inspector-open')) {
+                    const pageRightSb = document.getElementById('page-inspector-sidebar');
+                    const hasRightOpen = (rightSb && rightSb.classList.contains('mobile-inspector-open'))
+                        || (pageRightSb && pageRightSb.classList.contains('mobile-inspector-open'));
+                    if (!hasRightOpen) {
                         const bd = document.getElementById('mobile-drawer-backdrop');
                         if (bd) bd.classList.add('hidden');
                     }
@@ -485,22 +613,17 @@
             fd.append('status', 'published');
             fd.append('csrf_token', 'edge-admin-csrf-valid-token');
 
-            try {
-                const res = await fetch('/admin/api/save', {
-                    method: 'POST',
-                    headers: { 'Accept': 'application/json' },
-                    body: fd
-                });
-                const data = await res.json();
-                if (data.success) {
-                    modal.classList.add('hidden');
-                    if (window.showToast) window.showToast(t('micro.save_micro_success'), 'success');
-                    setTimeout(function() { window.location.reload(); }, 300);
-                } else {
-                    if (window.showToast) window.showToast(data.error || t('common.error'), 'error');
-                }
-            } catch (err) {
-                if (window.showToast) window.showToast(err.message || t('common.error'), 'error');
+            const r = await window.walnutFetchJson('/admin/api/save', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json' },
+                body: fd
+            }, t('common.error'));
+            if (r.ok) {
+                modal.classList.add('hidden');
+                if (window.showToast) window.showToast(t('micro.save_micro_success'), 'success');
+                setTimeout(function() { window.location.reload(); }, 300);
+            } else {
+                if (window.showToast) window.showToast(r.error || t('common.error'), 'error');
             }
         };
     };
@@ -513,25 +636,81 @@
                 message: t('micro.confirm_convert_to_article'),
                 icon: 'article',
                 onConfirm: async function() {
-                    try {
-                        const res = await fetch('/admin/micros/api/convert-to-article/' + encodeURIComponent(id), {
-                            method: 'POST',
-                            headers: { 'Accept': 'application/json' }
-                        });
-                        const data = await res.json();
-                        if (data && data.success && data.articleId) {
-                            if (window.showToast) window.showToast(t('micro.convert_success'), 'success');
-                            setTimeout(function() {
-                                window.location.href = '/admin/articles/edit/' + encodeURIComponent(data.articleId);
-                            }, 400);
-                        } else {
-                            if (window.showToast) window.showToast(t('micro.convert_failed', { reason: data.error || 'Unknown error' }), 'error');
-                        }
-                    } catch (err) {
-                        if (window.showToast) window.showToast(t('micro.convert_failed', { reason: err.message }), 'error');
+                    const r = await window.walnutFetchJson('/admin/micros/api/convert-to-article/' + encodeURIComponent(id), {
+                        method: 'POST',
+                        headers: { 'Accept': 'application/json' }
+                    }, t('common.error'));
+                    if (r.ok && r.data && r.data.articleId) {
+                        if (window.showToast) window.showToast(t('micro.convert_success'), 'success');
+                        setTimeout(function() {
+                            window.location.href = '/admin/articles/edit/' + encodeURIComponent(r.data.articleId);
+                        }, 400);
+                    } else {
+                        if (window.showToast) window.showToast(t('micro.convert_failed', { reason: r.error || 'Unknown error' }), 'error');
                     }
                 }
             });
+        }
+    };
+
+    function injectSrcdocHtml(iframe, rawHtml) {
+        const originAttr = String(window.location.origin).replace(/"/g, '&quot;');
+        const injectedHead = `<base href="${originAttr}/"><meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none';">`;
+        const readOnlyGuardScript = '<script>document.addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest("a");if(a){e.preventDefault();}},true);document.addEventListener("submit",function(e){e.preventDefault();},true);</' + 'script>';
+        let cleanHtml = String(rawHtml || '')
+            .replace(/<base\b[^>]*>/gi, '')
+            .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '');
+        if (/<head\b[^>]*>/i.test(cleanHtml)) {
+            cleanHtml = cleanHtml.replace(/<head\b[^>]*>/i, (m) => m + injectedHead + readOnlyGuardScript);
+        } else {
+            cleanHtml = injectedHead + readOnlyGuardScript + cleanHtml;
+        }
+        iframe.removeAttribute('src');
+        iframe.setAttribute('sandbox', 'allow-scripts');
+        iframe.srcdoc = cleanHtml;
+    }
+
+    window.renderInMemorySandboxedPreview = async function(opts) {
+        const cfg = opts && typeof opts === 'object' ? opts : {};
+        const modal = document.getElementById('sandboxed-preview-modal');
+        const iframe = document.getElementById('sandboxed-preview-iframe');
+        const titleElem = document.getElementById('sandboxed-preview-title');
+        const urlElem = document.getElementById('sandboxed-preview-url');
+        const extLink = document.getElementById('sandboxed-preview-external-link');
+        if (!modal || !iframe) return;
+
+        if (titleElem) titleElem.innerText = cfg.title || (t('common.preview') || 'Preview');
+        if (urlElem) urlElem.innerText = cfg.displayPath || '/';
+        if (extLink) extLink.classList.add('hidden');
+
+        window.setPreviewViewport('100%');
+        const reqId = (Number(iframe.dataset.previewSeq || '0') || 0) + 1;
+        iframe.dataset.previewSeq = String(reqId);
+        iframe.removeAttribute('src');
+        iframe.removeAttribute('onload');
+        iframe.onload = null;
+        iframe.setAttribute('sandbox', 'allow-scripts');
+        iframe.srcdoc = '<!doctype html><html><body style="font-family:sans-serif;padding:2rem;color:#78716c;font-size:13px;">Loading preview...</body></html>';
+        modal.classList.remove('hidden');
+
+        try {
+            const res = await window.walnutFetchJson('/admin/preview/render', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(cfg.payload || {})
+            }, t('common.network_error') || 'Preview load failed');
+            if (iframe.dataset.previewSeq !== String(reqId) || modal.classList.contains('hidden')) return;
+            if (!res.ok || !res.data || !res.data.success) {
+                iframe.srcdoc = '';
+                if (window.showToast) window.showToast((res && res.error) || t('common.error'), 'error');
+                return;
+            }
+            if (urlElem && res.data.path) urlElem.innerText = res.data.path;
+            injectSrcdocHtml(iframe, res.data.html || '');
+        } catch {
+            if (iframe.dataset.previewSeq !== String(reqId) || modal.classList.contains('hidden')) return;
+            iframe.srcdoc = '';
+            if (window.showToast) window.showToast(t('common.network_error') || 'Preview load failed', 'error');
         }
     };
 
@@ -558,82 +737,60 @@
 
         if (titleElem) titleElem.innerText = title || (t('common.preview') || 'Preview');
         if (urlElem) urlElem.innerText = normPath;
-        if (extLink) extLink.href = previewUrl;
+        if (extLink) {
+            extLink.classList.remove('hidden');
+            extLink.href = previewUrl;
+        }
+
+        let parsedUrl;
+        try {
+            parsedUrl = new URL(previewUrl, window.location.origin);
+        } catch {
+            return;
+        }
+        if (parsedUrl.origin !== window.location.origin || parsedUrl.pathname.startsWith('/admin') || parsedUrl.pathname.startsWith('/api')) {
+            if (window.showToast) {
+                window.showToast(t('preview.admin_blocked') || 'Admin access blocked in preview mode', 'error');
+            }
+            return;
+        }
 
         window.setPreviewViewport('100%');
+        const reqId = (Number(iframe.dataset.previewSeq || '0') || 0) + 1;
+        iframe.dataset.previewSeq = String(reqId);
+        iframe.removeAttribute('onload');
+        iframe.onload = null;
+        iframe.srcdoc = '<!doctype html><html><body style="font-family:sans-serif;padding:2rem;color:#78716c;font-size:13px;">Loading preview...</body></html>';
+        modal.classList.remove('hidden');
 
-        // Neutralize navigation, form submission, and network APIs inside the preview iframe so previews remain read-only.
-        iframe.onload = function() {
+        // Render fetched preview HTML inside an opaque-origin sandboxed srcdoc frame so theme/user scripts cannot reach admin cookies or parent DOM.
+        fetch(parsedUrl.pathname + parsedUrl.search, {
+            credentials: 'same-origin',
+            headers: { 'X-Edge-Preview': '1' }
+        }).then(async function(res) {
+            if (iframe.dataset.previewSeq !== String(reqId) || modal.classList.contains('hidden')) return;
             try {
-                const iDoc = iframe.contentDocument;
-                const iWin = iframe.contentWindow;
-                if (!iDoc || !iWin) return;
-
-                const curPath = (iWin.location && iWin.location.pathname) || '';
-                if (curPath.startsWith('/admin') || curPath.startsWith('/api')) {
-                    iframe.src = 'about:blank';
+                const finalUrl = new URL(res.url || parsedUrl.href, window.location.origin);
+                if (finalUrl.origin !== window.location.origin || finalUrl.pathname.startsWith('/admin') || finalUrl.pathname.startsWith('/api')) {
+                    iframe.srcdoc = '';
                     if (window.showToast) {
                         window.showToast(t('preview.admin_blocked') || 'Admin access blocked in preview mode', 'error');
                     }
                     return;
                 }
-
-                iDoc.addEventListener('click', function(e) {
-                    const link = e.target && e.target.closest ? e.target.closest('a') : null;
-                    if (link) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        if (window.showToast) {
-                            window.showToast(t('preview.navigation_blocked') || 'Navigation is blocked in preview mode', 'warning');
-                        }
-                        return false;
-                    }
-                }, true);
-
-                iDoc.addEventListener('submit', function(e) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (window.showToast) {
-                        window.showToast(t('preview.requests_blocked') || 'Form submissions and network requests are blocked in preview mode', 'warning');
-                    }
-                    return false;
-                }, true);
-
-                iWin.fetch = function() {
-                    console.warn('[Walnut Preview Sandbox] fetch blocked: network is disabled in preview mode.');
-                    return Promise.reject(new Error('Network requests disabled in preview mode'));
-                };
-
-                const OrigXHR = iWin.XMLHttpRequest;
-                iWin.XMLHttpRequest = function() {
-                    const xhr = new OrigXHR();
-                    xhr.open = function(method, url) {
-                        console.warn('[Walnut Preview Sandbox] XHR blocked: ' + method + ' ' + url);
-                    };
-                    xhr.send = function() {
-                        console.warn('[Walnut Preview Sandbox] XHR send blocked');
-                    };
-                    return xhr;
-                };
-
-                if (iWin.navigator) {
-                    iWin.navigator.sendBeacon = function() {
-                        console.warn('[Walnut Preview Sandbox] sendBeacon blocked');
-                        return false;
-                    };
-                }
-
-                try {
-                    iWin.WebSocket = undefined;
-                    iWin.EventSource = undefined;
-                } catch {}
-            } catch (err) {
-                console.warn('[Walnut Preview Sandbox] Sandbox attachment notice:', err);
+            } catch {
+                return;
             }
-        };
-
-        iframe.src = previewUrl;
-        modal.classList.remove('hidden');
+            const rawHtml = await res.text();
+            if (iframe.dataset.previewSeq !== String(reqId) || modal.classList.contains('hidden')) return;
+            injectSrcdocHtml(iframe, rawHtml);
+        }).catch(function() {
+            if (iframe.dataset.previewSeq !== String(reqId) || modal.classList.contains('hidden')) return;
+            iframe.srcdoc = '';
+            if (window.showToast) {
+                window.showToast(t('common.network_error') || 'Preview load failed', 'error');
+            }
+        });
     };
 
     window.closeSandboxedPreview = function() {
@@ -641,7 +798,9 @@
         const iframe = document.getElementById('sandboxed-preview-iframe');
         if (modal) modal.classList.add('hidden');
         if (iframe) {
+            iframe.dataset.previewSeq = String((Number(iframe.dataset.previewSeq || '0') || 0) + 1);
             iframe.onload = null;
+            iframe.removeAttribute('srcdoc');
             iframe.src = 'about:blank';
         }
     };
@@ -693,11 +852,6 @@
         if (typeof window.syncThemePreviewsDarkMode === 'function') {
             window.syncThemePreviewsDarkMode(isDark);
         }
-
-        const select = document.getElementById('settings-theme-mode-select');
-        if (select && select.value !== mode) {
-            select.value = mode;
-        }
     };
 
     window.toggleAdminThemeMode = function() {
@@ -727,25 +881,20 @@
             }
         }
 
-        if (window.matchMedia) {
-            window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function() {
-                if (window.getAdminThemeMode() === 'system') {
+        if (!window.__walnutThemeSyncBound) {
+            window.__walnutThemeSyncBound = true;
+            if (window.matchMedia) {
+                window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function() {
+                    if (window.getAdminThemeMode() === 'system') {
+                        window.applyThemeMode('system');
+                    }
+                });
+            }
+            setInterval(function() {
+                if (!document.hidden && window.getAdminThemeMode() === 'system') {
                     window.applyThemeMode('system');
                 }
-            });
-        }
-
-        setInterval(function() {
-            if (window.getAdminThemeMode() === 'system') {
-                window.applyThemeMode('system');
-            }
-        }, 15000);
-
-        const select = document.getElementById('settings-theme-mode-select');
-        if (select) {
-            select.addEventListener('change', function() {
-                window.applyThemeMode(this.value);
-            });
+            }, 60000);
         }
     }
 
@@ -758,14 +907,14 @@
         btn.disabled = true;
         if (span && btn.dataset.labelLoading) span.innerText = btn.dataset.labelLoading;
         try {
-            const res = await fetch('/api/ecosystem/pair', {
+            const r = await window.walnutFetchJson('/api/ecosystem/pair', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ siteId: siteId, app: appName })
-            });
-            const json = await res.json();
-            if (!res.ok || !json.code) {
-                window.showToast && window.showToast(json.error || 'Pairing failed', 'error');
+            }, 'Pairing failed');
+            const json = r.data || {};
+            if (!r.ok || !json.code) {
+                window.showToast && window.showToast(r.error || json.error || 'Pairing failed', 'error');
                 return;
             }
             const resBox = document.getElementById('epub-pair-result');
@@ -773,12 +922,20 @@
             if (codeEl) codeEl.textContent = json.code;
             if (resBox) resBox.classList.remove('hidden');
             if (callbackUrl) {
-                const cbMsg = document.getElementById('epub-callback-msg');
-                if (cbMsg) cbMsg.classList.remove('hidden');
-                const sep = callbackUrl.includes('?') ? '&' : '?';
-                setTimeout(function() {
-                    window.location.href = callbackUrl + sep + 'code=' + encodeURIComponent(json.code);
-                }, 900);
+                try {
+                    const cbParsed = new URL(callbackUrl);
+                    const cbHost = cbParsed.hostname.toLowerCase();
+                    const cbIsLocal = cbHost === 'localhost' || cbHost === '127.0.0.1';
+                    if (cbParsed.protocol === 'https:' || (cbIsLocal && cbParsed.protocol === 'http:')) {
+                        const cbMsg = document.getElementById('epub-callback-msg');
+                        if (cbMsg) cbMsg.classList.remove('hidden');
+                        cbParsed.searchParams.set('code', json.code);
+                        const finalCbUrl = cbParsed.toString();
+                        setTimeout(function() {
+                            window.location.href = finalCbUrl;
+                        }, 900);
+                    }
+                } catch {}
             }
         } catch {
             window.showToast && window.showToast('Network error', 'error');
@@ -787,28 +944,6 @@
             if (span && btn.dataset.labelDefault) span.innerText = btn.dataset.labelDefault;
         }
     };
-
-    function initFastMemoSubmitListener() {
-        const memoTitle = document.getElementById('memo-title');
-        const memoContent = document.getElementById('memo-content');
-        const autoSlug = document.getElementById('auto-slug');
-
-        if (memoContent && autoSlug) {
-            const form = memoContent.closest('form');
-            if (form) {
-                form.addEventListener('submit', function() {
-                    const content = memoContent.value.trim();
-                    if (memoTitle && !memoTitle.value.trim() && content) {
-                        const firstLine = content.split('\n')[0].replace(/^#+\s*/, '').slice(0, 30);
-                        memoTitle.value = firstLine || (t('fast_memo.default_title_prefix') + new Date().toLocaleDateString());
-                    }
-                    if (!autoSlug.value) {
-                        autoSlug.value = 'memo-' + Date.now().toString(36);
-                    }
-                });
-            }
-        }
-    }
 
     document.addEventListener('click', function(e) {
         const schemaBox = document.getElementById('dropdown-box-dataset-schema');
@@ -906,6 +1041,12 @@
     }
     document.addEventListener('DOMContentLoaded', initSettingsTabFromQuery);
     document.addEventListener('htmx:afterSettle', initSettingsTabFromQuery);
+    document.addEventListener('change', function(e) {
+        const tgt = e.target;
+        if (tgt && (tgt.id === 'settings-locale-input' || tgt.hasAttribute('data-supported-locale-cb'))) {
+            if (typeof window.syncSiteSupportedLocales === 'function') window.syncSiteSupportedLocales();
+        }
+    });
 
     window.filterDashboardTimeline = function(filterKey) {
         const target = filterKey || 'all';
@@ -930,18 +1071,61 @@
             btn.style.opacity = '0.7';
         }
         try {
-            const res = await fetch('/admin/api/rebuild-dirty-routes', { method: 'POST' });
-            const data = await res.json();
-            if (res.ok && data.success) {
-                if (window.showToast) window.showToast(data.message || t('common.success'), 'success');
+            const r = await window.walnutFetchJson('/admin/api/rebuild-dirty-routes', { method: 'POST' }, t('common.error'));
+            if (r.ok) {
+                if (window.showToast) window.showToast(r.data.message || t('common.success'), 'success');
                 setTimeout(function() { window.location.reload(); }, 450);
             } else {
-                if (window.showToast) window.showToast(data.error || t('common.error'), 'error');
+                if (window.showToast) window.showToast(r.error || t('common.error'), 'error');
                 if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
             }
         } catch {
             if (window.showToast) window.showToast(t('common.network_error'), 'error');
             if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
+        }
+    };
+
+    window.reencryptVaultSecrets = async function(btn) {
+        const siteId = (btn && btn.getAttribute('data-site-id')) || '';
+        const origHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.style.opacity = '0.6';
+        }
+        try {
+            const out = await window.walnutFetchJson('/admin/settings/api/vault-reencrypt', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(siteId ? { 'X-Walnut-Site-Id': siteId } : {})
+                },
+                body: JSON.stringify({ siteId })
+            });
+            const data = out && out.data ? out.data : {};
+            if (out && out.ok && data.success) {
+                const msgTpl = t('settings.vault_reencrypt_success') || 'Re-encrypted {migrated} secret(s)';
+                const msg = msgTpl
+                    .replace(/\{migrated\}/g, String(data.migratedCount || 0))
+                    .replace(/\{skipped\}/g, String(data.skippedAlreadyCurrent || 0));
+                if (window.showToast) window.showToast(msg, 'success');
+                setTimeout(function() { window.location.reload(); }, 500);
+            } else {
+                const errTpl = t('settings.vault_reencrypt_failed') || 'Failed: {reason}';
+                const errMsg = errTpl.replace(/\{reason\}/g, String(data.error || t('common.error')));
+                if (window.showToast) window.showToast(errMsg, 'error');
+                if (btn) {
+                    btn.disabled = false;
+                    btn.style.opacity = '1';
+                    btn.innerHTML = origHtml;
+                }
+            }
+        } catch {
+            if (window.showToast) window.showToast(t('common.network_error'), 'error');
+            if (btn) {
+                btn.disabled = false;
+                btn.style.opacity = '1';
+                btn.innerHTML = origHtml;
+            }
         }
     };
 
@@ -981,13 +1165,19 @@
     };
 
     document.addEventListener('DOMContentLoaded', function() {
-        if (document.body && !document.body.hasAttribute('hx-sync')) {
-            document.body.setAttribute('hx-sync', 'this:replace');
+        const adminMainEl = document.querySelector('main.admin-ambient-canvas');
+        if (adminMainEl && !adminMainEl.hasAttribute('hx-sync')) {
+            adminMainEl.setAttribute('hx-sync', 'this:replace');
         }
         unlockFoucCloak();
-        initFastMemoSubmitListener();
         initThemeSystemSync();
     });
+    if (typeof document.addEventListener === 'function' && !window.__walnutAdminAfterSettleBound) {
+        window.__walnutAdminAfterSettleBound = true;
+        document.addEventListener('htmx:afterSettle', function() {
+            initThemeSystemSync();
+        });
+    }
 
     window.toggleWizardInitMode = function(mode) {
         const cp = document.getElementById('wizard-clone-panel');
@@ -1090,51 +1280,19 @@
     if (document.readyState !== 'loading') syncSettingsInternalModeUi();
     else document.addEventListener('DOMContentLoaded', syncSettingsInternalModeUi);
 
-    const EDGE_FORBIDDEN_ROUTE_PREFIX_KEYS = {
-        'admin': 'common.route_forbidden_admin',
-        'api': 'common.route_forbidden_api',
-        'desk': 'common.route_forbidden_desk',
-        'shared': 'common.route_forbidden_shared',
-        'assets': 'common.route_forbidden_assets',
-        'content': 'common.route_forbidden_content',
-        'theme': 'common.route_forbidden_theme',
-        'commercial': 'common.route_forbidden_commercial',
-        'cdn-cgi': 'common.route_forbidden_cdncgi',
-        '.well-known': 'common.route_forbidden_wellknown'
-    };
-
-    const EDGE_FORBIDDEN_EXACT_ROUTE_KEYS = {
-        '/sitemap.xml': { key: 'common.route_forbidden_sitemap' },
-        '/robots.txt': { key: 'common.route_forbidden_robots' },
-        '/favicon.ico': { key: 'common.route_forbidden_favicon' },
-        '/app.css': { key: 'common.route_forbidden_appcss' },
-        '/zh-cn': { key: 'common.route_forbidden_locale', params: { path: '/zh-CN' } },
-        '/en-us': { key: 'common.route_forbidden_locale', params: { path: '/en-US' } }
-    };
-
     window.inspectEdgeSpecialRouteSlug = function(rawVal, fullPath) {
-        const rawTrimmed = (rawVal || '').trim();
-        const lowerPath = (fullPath || '/').toLowerCase();
-        const firstSeg = lowerPath.replace(/^\/+/, '').split('/')[0] || '';
         const trFn = (typeof window.__EDGE_I18N__?.t === 'function')
             ? function(k, p) { return window.__EDGE_I18N__.t(k, p); }
             : function(k) { return k; };
 
-        if (EDGE_FORBIDDEN_EXACT_ROUTE_KEYS[lowerPath]) {
-            const rule = EDGE_FORBIDDEN_EXACT_ROUTE_KEYS[lowerPath];
-            return { level: 'forbidden', message: trFn(rule.key, rule.params) };
-        }
-        if (firstSeg && EDGE_FORBIDDEN_ROUTE_PREFIX_KEYS[firstSeg]) {
-            return { level: 'forbidden', message: trFn(EDGE_FORBIDDEN_ROUTE_PREFIX_KEYS[firstSeg]) };
-        }
-        if (lowerPath === '/') {
-            const isRawIndex = rawTrimmed.replace(/^\/+|\/+$/g, '').toLowerCase() === 'index';
-            return { level: 'warning', message: trFn(isRawIndex ? 'common.route_warn_home_index' : 'common.route_warn_home_root') };
-        }
-        if (lowerPath === '/404') return { level: 'warning', message: trFn('common.route_warn_404') };
-        if (lowerPath === '/500') return { level: 'warning', message: trFn('common.route_warn_500') };
-        if (lowerPath === '/503' || lowerPath === '/maintenance') {
-            return { level: 'warning', message: trFn('common.route_warn_503', { path: fullPath }) };
+        const rules = window.WalnutContentRules;
+        if (rules && typeof rules.inspectSpecialRouteRule === 'function') {
+            const extraLocales = Array.isArray(window.__EDGE_SITE_LOCALES__) ? window.__EDGE_SITE_LOCALES__ : undefined;
+            const check = rules.inspectSpecialRouteRule(rawVal || fullPath || '/', null, extraLocales);
+            return {
+                level: check.level,
+                message: check.i18nKey ? trFn(check.i18nKey, check.i18nParams) : ''
+            };
         }
         return { level: 'none', message: '' };
     };
@@ -1190,7 +1348,7 @@
         document.body.appendChild(a);
         a.click();
         a.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
     };
 
     window.walnutReadFileInput = function(inputEl, onLoaded) {
@@ -1228,6 +1386,9 @@
     window.handleContentStatusChange = function(val) {
         const statusInput = document.getElementById('form-status-input');
         if (statusInput) statusInput.value = val;
+        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.syncPublishScheduleUi === 'function') {
+            window.__WALNUT_UTILS__.syncPublishScheduleUi();
+        }
         const scheduledBox = document.getElementById('field-box-scheduled-at');
         if (scheduledBox) {
             scheduledBox.classList.toggle('hidden', val !== 'scheduled');
@@ -1298,6 +1459,51 @@
             img.onerror = function() {
                 URL.revokeObjectURL(url);
                 resolve(file);
+            };
+            img.src = url;
+        });
+    };
+
+    window.walnutGenerateImageVariants = function(file) {
+        if (!file || !file.type || !file.type.startsWith('image/') || file.type === 'image/svg+xml' || file.type === 'image/gif') {
+            return Promise.resolve({});
+        }
+        if (typeof Image === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || typeof document === 'undefined') {
+            return Promise.resolve({});
+        }
+        return new Promise(function(resolve) {
+            const img = new Image();
+            const url = URL.createObjectURL(file);
+            img.onload = async function() {
+                URL.revokeObjectURL(url);
+                const renderWidth = function(maxW) {
+                    return new Promise(function(resBlob) {
+                        try {
+                            if (img.width <= maxW + 40) return resBlob(null);
+                            const ratio = maxW / img.width;
+                            const canvas = document.createElement('canvas');
+                            canvas.width = maxW;
+                            canvas.height = Math.max(1, Math.round(img.height * ratio));
+                            const ctx = canvas.getContext('2d');
+                            if (!ctx || typeof canvas.toBlob !== 'function') return resBlob(null);
+                            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                            canvas.toBlob(function(blob) {
+                                if (!blob || blob.size >= file.size) return resBlob(null);
+                                const rawName = file.name || 'image';
+                                const base = rawName.substring(0, rawName.lastIndexOf('.')) || rawName;
+                                resBlob(new File([blob], base + '__w' + maxW + '.webp', { type: 'image/webp' }));
+                            }, 'image/webp', 0.82);
+                        } catch {
+                            resBlob(null);
+                        }
+                    });
+                };
+                const [sm, md] = await Promise.all([renderWidth(480), renderWidth(960)]);
+                resolve({ sm: sm || undefined, md: md || undefined });
+            };
+            img.onerror = function() {
+                URL.revokeObjectURL(url);
+                resolve({});
             };
             img.src = url;
         });

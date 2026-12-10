@@ -8,12 +8,14 @@ export * from './sites.dal';
 export * from './themes.dal';
 export * from './datasets.dal';
 export * from './cache-index.dal';
+export * from './cache-purge.dal';
 export * from './route-fallback.dal';
 export * from './site-feeds.dal';
 export * from './tasks.dal';
 export * from './audit.dal';
 export * from './tokens.dal';
 export * from './storage.dal';
+export * from './d1-session';
 
 // Bounded in-memory rate limiter to prevent spoofed IPs from exhausting Worker memory (OOM).
 const MAX_RATE_LIMIT_ENTRIES = 2000;
@@ -84,7 +86,7 @@ export function invalidateQueryCache(siteId?: string): void {
         queryCacheStore.clear();
         return;
     }
-    const prefixes = [`content:${siteId}:`, `datasets:${siteId}:`, `feed:${siteId}:`, `media:${siteId}:`];
+    const prefixes = [`content:${siteId}:`, `datasets:${siteId}:`, `feed:${siteId}:`, `media:${siteId}:`, `search:${siteId}:`];
     for (const key of queryCacheStore.keys()) {
         if (prefixes.some(p => key.startsWith(p))) {
             queryCacheStore.delete(key);

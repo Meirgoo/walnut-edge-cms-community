@@ -1,14 +1,15 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Theme, BrokenComponentsDiagnostic } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, t, parseJson, escapeHtmlAttr, ENGINE_CORE_VERSION } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, t, parseJson, escapeHtmlAttr, escapeJsAttr, ENGINE_CORE_VERSION } from '../../engine';
 import { processThemeMarkdownComponents } from '../../engine/render';
 
 export function buildThemePreviewIframeSrcdoc(contentHtml: string, themeAssetPrefix = '', isComp = false, rawMode = false, themeVersion = ''): string {
     const coreVer = encodeURIComponent(ENGINE_CORE_VERSION);
     const cssVer = encodeURIComponent(themeVersion || ENGINE_CORE_VERSION);
-    const themeCssLink = themeAssetPrefix ? `<link rel="stylesheet" href="${themeAssetPrefix}/assets/css/style.css?v=${cssVer}">` : '';
-    const html = `<!DOCTYPE html><html class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=${isComp ? 1080 : 1280}"><link rel="stylesheet" href="/shared/app.css?v=${coreVer}"><link rel="stylesheet" href="/shared/material-symbols.css?v=${coreVer}">${themeCssLink}<style>*{box-sizing:border-box}html,body{margin:0;padding:0;overflow-x:hidden;font-family:ui-sans-serif,system-ui,sans-serif}.fixed,.sticky{position:relative!important}[id*="mobile"],[class*="mobile"],[class*="drawer"],[class*="backdrop"],.fixed.inset-0,[x-cloak]{display:none!important}${isComp ? 'body{min-height:auto;padding:12px 16px!important}body>*{width:100%}.h-screen,.min-h-screen{height:480px!important;min-height:480px!important}' : ''}</style><script>function __applyDocTheme(isDark){if(isDark){document.documentElement.classList.add('dark');if(document.body){document.body.classList.remove('bg-white','text-stone-900');document.body.classList.add('bg-[#0b1120]','text-stone-100');}}else{document.documentElement.classList.remove('dark');if(document.body){document.body.classList.remove('bg-[#0b1120]','text-stone-100');document.body.classList.add('bg-white','text-stone-900');}}}try{var p=window.parent;if(p&&p.document&&p.document.documentElement){var isDark=p.document.documentElement.classList.contains('dark')||p.document.documentElement.getAttribute('data-theme-mode')==='dark';if(!isDark){__applyDocTheme(false);}}}catch(_){}window.addEventListener('message',function(e){if(e.data&&e.data.type==='walnut:theme_mode'&&typeof e.data.isDark==='boolean'){__applyDocTheme(e.data.isDark);}});${isComp ? "window.addEventListener('load',function(){try{window.parent?.adaptThemeComponentHeight?.(window.frameElement)}catch(_){}});" : ''}</script></head><body class="bg-[#0b1120] text-stone-100 p-6 antialiased">${contentHtml}</body></html>`;
+    const safePrefix = escapeHtmlAttr(themeAssetPrefix);
+    const themeCssLink = safePrefix ? `<link rel="stylesheet" href="${safePrefix}/assets/css/style.css?v=${cssVer}">` : '';
+    const html = `<!DOCTYPE html><html class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=${isComp ? 1080 : 1280}"><link rel="stylesheet" href="/shared/app.css?v=${coreVer}"><link rel="stylesheet" href="/shared/material-symbols.css?v=${coreVer}">${themeCssLink}<style>*{box-sizing:border-box}html,body{margin:0;padding:0;overflow-x:hidden;font-family:ui-sans-serif,system-ui,sans-serif}.fixed,.sticky{position:relative!important}[id*="mobile"],[class*="mobile"],[class*="drawer"],[class*="backdrop"],.fixed.inset-0,[x-cloak]{display:none!important}${isComp ? 'body{min-height:auto;padding:12px 16px!important}body>*{width:100%}.h-screen,.min-h-screen{height:480px!important;min-height:480px!important}' : ''}</style><script>function __applyDocTheme(isDark){if(isDark){document.documentElement.classList.add('dark');if(document.body){document.body.classList.remove('bg-white','text-stone-900');document.body.classList.add('bg-[#0b1120]','text-stone-100');}}else{document.documentElement.classList.remove('dark');if(document.body){document.body.classList.remove('bg-[#0b1120]','text-stone-100');document.body.classList.add('bg-white','text-stone-900');}}}window.addEventListener('message',function(e){if(e.data&&e.data.type==='walnut:theme_mode'&&typeof e.data.isDark==='boolean'){__applyDocTheme(e.data.isDark);}});${isComp ? "window.addEventListener('load',function(){try{var b=document.body;var ch=b&&b.firstElementChild?(b.firstElementChild.offsetHeight||b.firstElementChild.scrollHeight||0):0;var h=Math.max(b?(b.offsetHeight||b.scrollHeight||0):0,ch);if(h>0&&window.parent)window.parent.postMessage({type:'walnut:preview_height',height:h},'*');}catch(_){}});" : ''}</script></head><body class="bg-[#0b1120] text-stone-100 p-6 antialiased">${contentHtml}</body></html>`;
     return rawMode ? html : escapeHtmlAttr(html);
 }
 
@@ -88,21 +89,21 @@ export const ThemesListPage = async (props: {
                 : `<span class="list-pill list-pill-draft">${i18n.installed_status}</span>`;
 
         const isRepoTheme = !!meta.repo_config?.url;
-        const safeTitle = (th.title || th.name || '').replace(/'/g, "\\'");
-        const safeDesc = (th.summary || th.description || '').replace(/'/g, "\\'");
-        const safeAuthor = (th.author || meta.author || '').replace(/'/g, "\\'");
+        const rawTitle = th.title || th.name || '';
+        const rawDesc = th.summary || th.description || '';
+        const rawAuthor = th.author || meta.author || '';
 
         return renderTemplate(themeCardTemplate, {
-            id: th.id,
+            id: escapeHtmlAttr(th.id),
             border_class: borderClass,
-            slug: th.slug,
+            slug: escapeHtmlAttr(th.slug),
             status_badge_html: statusBadge,
             repo_badge_class: isRepoTheme ? '' : 'hidden',
-            repo_url: meta.repo_config?.url || '',
-            version: th.version || meta.version || '1.0.0',
-            title: safeTitle,
-            summary: safeDesc,
-            author: safeAuthor,
+            repo_url: escapeHtmlAttr(meta.repo_config?.url || ''),
+            version: escapeHtmlAttr(th.version || meta.version || '1.0.0'),
+            title: escapeHtmlAttr(rawTitle),
+            summary: escapeHtmlAttr(rawDesc),
+            author: escapeHtmlAttr(rawAuthor),
             update_btn_class: isRepoTheme ? '' : 'hidden',
             activate_btn_class: !isCurrent ? '' : 'hidden',
             active_indicator_class: isCurrent ? '' : 'hidden',
@@ -119,7 +120,14 @@ export const ThemesListPage = async (props: {
     const themesTrashContentHtml = gridWrap(
         deletedThemes,
         renderEmptyBlock('delete_sweep', t(locale, 'themes.trash_empty_title'), t(locale, 'themes.trash_empty_desc')),
-        th => renderTemplate(trashThemeCardTemplate, { id: th.id, slug: th.slug, title: th.title || th.name, summary: th.summary || th.description || '' }, i18n),
+        th => renderTemplate(trashThemeCardTemplate, {
+            id: escapeHtmlAttr(th.id),
+            slug: escapeHtmlAttr(th.slug),
+            status_label: escapeHtmlAttr(i18n.themes?.tab_trash || t(locale, 'themes.tab_trash')),
+            title: escapeHtmlAttr(th.title || th.name || ''),
+            summary: escapeHtmlAttr(th.summary || th.description || ''),
+            confirm_purge: escapeHtmlAttr(`${i18n.themes?.btn_purge || i18n.common?.delete} 「${th.title || th.name || th.slug || ''}」?`)
+        }, i18n),
         'md:grid-cols-3'
     );
 
@@ -152,15 +160,15 @@ export const ThemesListPage = async (props: {
                 return tplHtml ? renderTemplate(tplHtml, propsObj) : '';
             }).filter(Boolean).join('\n') || `<div class="p-8 text-center text-xs text-stone-400">${i18n.themes?.no_preview_comps || 'No preview components'}</div>`;
 
-            const safeTitle = (tpl.title || tpl.name || tpl.slug || '').replace(/'/g, "\\'");
-            const safeSummary = (tpl.summary || tpl.description || '').replace(/'/g, "\\'");
+            const safeTitle = escapeJsAttr(tpl.title || tpl.name || tpl.slug || '');
+            const safeSummary = escapeJsAttr(tpl.summary || tpl.description || '');
 
             return renderTemplate(templateCardTemplate, {
-                id: tpl.id,
-                title: tpl.title,
+                id: escapeHtmlAttr(tpl.id),
+                title: escapeHtmlAttr(tpl.title),
                 safe_title: safeTitle,
-                slug: tpl.slug,
-                summary: tpl.summary || i18n.themes.no_description,
+                slug: escapeHtmlAttr(tpl.slug),
+                summary: escapeHtmlAttr(tpl.summary || i18n.themes.no_description),
                 safe_summary: safeSummary,
                 preview_html: previewHtml,
                 safe_template_srcdoc: buildTemplateIframeSrcdoc(previewHtml)
@@ -174,9 +182,9 @@ export const ThemesListPage = async (props: {
             return `<tr><td colspan="3" class="py-3 px-3 text-center text-xs text-stone-400 italic">${i18n.themes?.no_schema_fields || ''}</td></tr>`;
         }
         return fields.map((f: any) => {
-            const key = f.key || f.name || '-';
-            const label = f.label || f.title || f.name || key;
-            const type = f.type || f.widget || 'text';
+            const key = escapeHtmlAttr(f.key || f.name || '-');
+            const label = escapeHtmlAttr(f.label || f.title || f.name || f.key || '-');
+            const type = escapeHtmlAttr(f.type || f.widget || 'text');
             return `<tr class="hover:bg-stone-50/60 dark:hover:bg-stone-800/40 transition">
                 <td class="py-2 px-3 font-mono font-medium text-amber-600 dark:text-amber-400 text-xs">${key}</td>
                 <td class="py-2 px-3 font-medium text-stone-700 dark:text-stone-200 text-xs">${label}</td>
@@ -198,24 +206,24 @@ export const ThemesListPage = async (props: {
             const slotsArr = Array.isArray(rawSlots) ? rawSlots : (typeof rawSlots === 'string' ? rawSlots.split(',').map((s: string) => s.trim()).filter(Boolean) : ['main']);
             const safeSlotsAttr = encodeURIComponent(JSON.stringify(slotsArr));
             const slotsBadgesHtml = slotsArr.length > 0
-                ? slotsArr.map((s: string) => `<span class="list-pill list-pill-locale">${s}</span>`).join(' ')
+                ? slotsArr.map((s: string) => `<span class="list-pill list-pill-locale">${escapeHtmlAttr(s)}</span>`).join(' ')
                 : `<span class="list-pill list-pill-locale">main</span>`;
 
-            const safeTitle = (comp.title || comp.slug || '').replace(/'/g, "\\'");
-            const safeSummary = (comp.summary || i18n.themes.no_description || '').replace(/'/g, "\\'");
+            const safeTitle = escapeJsAttr(comp.title || comp.slug || '');
+            const safeSummary = escapeJsAttr(comp.summary || i18n.themes.no_description || '');
             const safeTemplateHtml = encodeURIComponent(tplHtml);
             const safeDefaultPropsJson = encodeURIComponent(JSON.stringify(defaultProps, null, 2));
             const safePropsSchemaJson = encodeURIComponent(JSON.stringify(cMeta.schema || cMeta.props_schema || {}, null, 2));
 
             return renderTemplate(componentCardTemplate, {
-                id: comp.id,
-                theme_id: activeTheme?.id || '',
-                title: comp.title,
+                id: escapeHtmlAttr(comp.id),
+                theme_id: escapeHtmlAttr(activeTheme?.id || ''),
+                title: escapeHtmlAttr(comp.title),
                 safe_title: safeTitle,
-                slug: comp.slug,
-                version: String(cMeta.version || 1),
-                icon: cMeta.icon || 'widgets',
-                summary: comp.summary || i18n.themes.no_description,
+                slug: escapeHtmlAttr(comp.slug),
+                version: escapeHtmlAttr(String(cMeta.version || 1)),
+                icon: escapeHtmlAttr(cMeta.icon || 'widgets'),
+                summary: escapeHtmlAttr(comp.summary || i18n.themes.no_description),
                 safe_summary: safeSummary,
                 slots_attr: safeSlotsAttr,
                 slots_badges_html: slotsBadgesHtml,
@@ -236,8 +244,8 @@ export const ThemesListPage = async (props: {
         key => {
             const rawSample = processThemeMarkdownComponents(`[[${key}: ${mdSampleText}]]`, themeMeta);
             return renderTemplate(mdComponentCardTemplate, {
-                key,
-                theme_id: activeTheme?.id || '',
+                key: escapeHtmlAttr(key),
+                theme_id: escapeHtmlAttr(activeTheme?.id || ''),
                 syntax_prefix: t(locale, 'themes.syntax_prefix'),
                 live_preview: t(locale, 'themes.live_preview'),
                 safe_md_srcdoc: buildComponentIframeSrcdoc(rawSample)
@@ -253,9 +261,11 @@ export const ThemesListPage = async (props: {
             const sMeta = parseJson<Record<string, any>>(schema.metadata, {});
             const fields = sMeta.fields || (sMeta.schema?.fields) || [];
             return renderTemplate(schemaCardTemplate, {
-                id: schema.id, title: schema.title, safe_title: schema.title.replace(/'/g, "\\'"), slug: schema.slug,
-                summary: schema.summary || i18n.themes.schema_default_summary,
+                id: escapeHtmlAttr(schema.id), title: escapeHtmlAttr(schema.title), safe_title: escapeJsAttr(schema.title || ''), slug: escapeHtmlAttr(schema.slug),
+                summary: escapeHtmlAttr(schema.summary || i18n.themes.schema_default_summary),
                 safe_json_attr: encodeURIComponent(JSON.stringify(sMeta, null, 2)),
+                export_title: escapeHtmlAttr(i18n.themes?.export_schema_title || t(locale, 'themes.export_schema_title')),
+                btn_export: escapeHtmlAttr(t(locale, 'schemas.btn_export_short')),
                 fields_count_label: t(locale, 'themes.schema_fields_count_def', { count: fields.length }),
                 fields_table_rows: renderFieldTableRows(fields)
             }, i18n);
@@ -273,7 +283,7 @@ export const ThemesListPage = async (props: {
                 <span class="text-xs font-semibold text-amber-900 dark:text-amber-200">${escapeHtmlAttr(t(locale, 'themes.broken_blocks_banner_title', { pages: brokenDiag.broken_pages_count, blocks: brokenDiag.broken_blocks_count }))}</span>
             </div>
             <div class="flex items-center space-x-2 shrink-0">
-                <a href="/admin" class="h-7 px-3 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text)] text-xs font-semibold inline-flex items-center transition">${escapeHtmlAttr(t(locale, 'themes.btn_goto_dashboard'))}</a>
+                <a href="/admin" class="w-btn-chrome !h-7">${escapeHtmlAttr(t(locale, 'themes.btn_goto_dashboard'))}</a>
                 <a href="/admin/pages" class="h-7 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center transition">${escapeHtmlAttr(t(locale, 'themes.btn_goto_pages'))}</a>
             </div>
         </div>`

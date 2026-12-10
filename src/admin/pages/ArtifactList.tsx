@@ -3,7 +3,7 @@ import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
 import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { escapeHtmlAttr, formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderContentTransferModalHtml } from '../routes/common';
+import { escapeHtmlAttr, formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
 
 export interface ArticleRow {
     id: string;
@@ -31,6 +31,7 @@ export const ArtifactListPage = async (props: {
     canUseFeature?: (feature?: string) => boolean;
     locale?: string;
     trashCount?: number;
+    pagination?: { page: number; limit: number; total: number; totalRows?: number };
     templatePages?: Array<{ id: string; title: string; slug: string; locale?: string; status?: string }>;
     mdComponents?: string[];
     siteTaxonomy?: { folders: string[]; tags: string[]; categories: string[] };
@@ -90,17 +91,17 @@ export const ArtifactListPage = async (props: {
     const folderChipsHtml = renderFolderChips(distinctFolders, 'articles-table', 'articles-folder-chips');
 
     const renderArticleRow = (item: ArticleRow, groupItems?: ArticleRow[]) => {
-        const safeTitle = escapeHtmlAttr(item.title || '').replace(/'/g, "\\'");
         const displayTitle = escapeHtmlAttr(item.title || '');
         const safeSlug = escapeHtmlAttr(item.slug || '');
-        const titleHtml = `<div class="flex items-center space-x-2 min-w-0"><a href="/admin/articles/edit/${item.id}" class="font-bold text-stone-900 dark:text-white hover:text-amber-700 dark:hover:text-amber-400 truncate">${displayTitle}</a><button type="button" onclick="window.openSandboxedPreview('/${safeSlug}', '${safeTitle}')" class="text-[11px] text-stone-400 hover:text-amber-600 font-mono bg-stone-100 dark:bg-stone-800 px-1.5 py-0.5 rounded truncate max-w-[180px] shrink-0 cursor-pointer">/${safeSlug}</button></div>`;
+        const safeId = escapeHtmlAttr(item.id || '');
+        const titleHtml = `<div class="flex items-center space-x-2 min-w-0"><a href="/admin/articles/edit/${encodeURIComponent(item.id)}" class="font-bold text-stone-900 dark:text-white hover:text-amber-700 dark:hover:text-amber-400 truncate">${displayTitle}</a><button type="button" data-preview-path="/${safeSlug}" data-preview-title="${displayTitle}" onclick="window.openSandboxedPreview(this.getAttribute('data-preview-path'), this.getAttribute('data-preview-title'))" class="text-[11px] text-stone-400 hover:text-amber-600 font-mono bg-stone-100 dark:bg-stone-800 px-1.5 py-0.5 rounded truncate max-w-[180px] shrink-0 cursor-pointer">/${safeSlug}</button></div>`;
 
         const tagsHtml = formatTagsHtml(item.tags);
         const maturityHtml = formatProgressBadgeHtml(item.progress || item.maturity, i18n);
         const { badgeClass: statusBadgeClass, badgeText: statusBadgeText } = formatStatusBadgeInfo(item.status, i18n);
 
         const transGroupBadgeHtml = item.translation_group_name
-            ? `<span class="text-xs font-mono text-indigo-600 dark:text-indigo-400 max-w-[160px] truncate inline-block align-middle" title="${item.translation_group_name}">${item.translation_group_name}</span>`
+            ? `<span class="text-xs font-mono text-indigo-600 dark:text-indigo-400 max-w-[160px] truncate inline-block align-middle" title="${escapeHtmlAttr(item.translation_group_name)}">${escapeHtmlAttr(item.translation_group_name)}</span>`
             : `<span class="text-stone-300 dark:text-stone-600 text-xs">-</span>`;
 
         const variants = groupItems && groupItems.length > 1
@@ -112,7 +113,7 @@ export const ArtifactListPage = async (props: {
             : [item];
         const localeBadgesHtml = `<div class="inline-flex items-center gap-1 whitespace-nowrap justify-center">${variants.map(v => {
             const isCurrent = v.id === item.id;
-            return `<a href="/admin/articles/edit/${v.id}" class="list-pill ${isCurrent ? 'list-pill-locale-active' : 'list-pill-locale'}" title="${v.title}">${v.locale}</a>`;
+            return `<a href="/admin/articles/edit/${encodeURIComponent(v.id)}" class="list-pill ${isCurrent ? 'list-pill-locale-active' : 'list-pill-locale'}" title="${escapeHtmlAttr(v.title || '')}">${escapeHtmlAttr(v.locale || '')}</a>`;
         }).join('')}</div>`;
 
         const ts = formatRelativeOrShortTime(item.updated_at, locale, timezone);
@@ -122,22 +123,22 @@ export const ArtifactListPage = async (props: {
             : `<span class="text-stone-400 dark:text-stone-500 text-xs">${escapeHtmlAttr(i18n.common?.uncategorized || i18n.uncategorized || '')}</span>`;
 
         return renderTemplate(articleRowTemplate, {
-            id: item.id,
+            id: safeId,
             folder: escapeHtmlAttr(folderVal),
             folder_badge_html: folderBadgeHtml,
-            title: item.title,
+            title: displayTitle,
             title_html: titleHtml,
             trans_group_badge_html: transGroupBadgeHtml,
-            slug: item.slug,
+            slug: safeSlug,
             locale_badges_html: localeBadgesHtml,
             tags_html: tagsHtml,
             maturity_html: maturityHtml,
             status_badge_class: statusBadgeClass,
             status_badge_text: statusBadgeText,
-            updated_at: item.updated_at,
-            updated_at_formatted: ts.short,
-            updated_at_full: ts.full,
-            domain,
+            updated_at: escapeHtmlAttr(item.updated_at || ''),
+            updated_at_formatted: escapeHtmlAttr(ts.short),
+            updated_at_full: escapeHtmlAttr(ts.full),
+            domain: escapeHtmlAttr(domain),
             preview: i18n.preview,
             edit: i18n.edit,
             confirm_delete: i18n.confirm_delete,
@@ -155,9 +156,20 @@ export const ArtifactListPage = async (props: {
             return renderArticleRow(entry.items[0]);
         }).join('');
 
-    const totalRecordsText = groupedEntries.length !== props.nodes.length
-        ? i18n.format(i18n.total_grouped_records, { groups: groupedEntries.length, count: props.nodes.length })
-        : i18n.format(i18n.total_records, { count: props.nodes.length });
+    const totalGroupsCount = props.pagination ? props.pagination.total : groupedEntries.length;
+    const totalRowsCount = props.pagination?.totalRows !== undefined ? props.pagination.totalRows : props.nodes.length;
+    const totalRecordsText = totalGroupsCount !== totalRowsCount
+        ? i18n.format(i18n.total_grouped_records, { groups: totalGroupsCount, count: totalRowsCount })
+        : i18n.format(i18n.total_records, { count: totalRowsCount });
+    const paginationHtml = props.pagination
+        ? renderAdminPaginationHtml({
+            basePath: '/admin/articles',
+            page: props.pagination.page,
+            limit: props.pagination.limit,
+            total: props.pagination.total,
+            locale
+        })
+        : '';
 
     const articleContractData = {
         availableTemplates: (props.templatePages || []).filter(tp => !tp.status || tp.status === 'published'),
@@ -174,6 +186,7 @@ export const ArtifactListPage = async (props: {
         total_records_text: totalRecordsText,
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         articles_table_body: articlesTableBodyHtml,
+        pagination_html: paginationHtml,
         content_transfer_modal: contentTransferModalHtml,
         article_contract_json: safeJsonStringify(articleContractData),
         engine_version: ENGINE_CORE_VERSION

@@ -18,20 +18,38 @@ import {
     rebuildSiteSitemapRoute,
     rebuildSiteFeedRoute,
     rebuildSiteLlmTxtRoute,
+    rebuildSiteSearchIndexRoute,
     isSystemInstalled,
     matchSpecialRouteFromEdgeCache,
     putSpecialRouteToEdgeCache,
-    renderFallbackErrorHtml
+    recordEdgeCacheOrigin,
+    persistEdgeOriginIfNeeded,
+    renderFallbackErrorHtml,
+    getRequestDb,
+    getRequestEnv,
+    checkQueryRateLimit,
+    D1_BOOKMARK_COOKIE,
+    type SiteRouteRow
 } from '../core/dal';
-import { getSessionUserId, getSessionSecret, resolveCurrentUser } from '../core/auth';
-import { DEFAULT_DEV_HOST, buildAbsoluteUrl, resolveEffectiveDomain, normalizeHostKey, isLocalHost, applyPublicAssetDomainToHtml } from '../core/url';
-import { loadAdminLocales, buildLocalizedRoutePath, normalizeLocaleCode, getSiteSupportedLocales } from '../core/i18n';
-import { parseJson, isPreviewRequest, getCookieValue, sanitizeRedirectTarget, isSiteAdminUser } from '../core/utils';
+import { getSessionSecret, resolveCurrentUser } from '../core/auth';
+import { resolveValidAnalyticsId } from '../services';
+import { DEFAULT_DEV_HOST, buildAbsoluteUrl, resolveEffectiveDomain, normalizeHostKey, isLocalHost, isSecureContext, applyPublicAssetDomainToHtml, ensureRelativePath } from '../core/url';
+import { loadAdminLocales, buildLocalizedRoutePath, normalizeLocaleCode, getSiteSupportedLocales, parseUtcDate } from '../core/i18n';
+import { getEdgeCache } from '../core/platform';
+import { parseJson, isPreviewRequest, getCookieValue, sanitizeRedirectTarget, isSiteAdminUser, extractClientIp } from '../core/utils';
 
 const visitorApp = new Hono<AppHonoEnv>();
 
+const VISITOR_CSP_TAIL = "base-uri 'self'; object-src 'none'; frame-ancestors 'self';";
 const VISITOR_CSP_HEADER =
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: blob:; connect-src 'self' https://cloudflareinsights.com; frame-ancestors 'self';";
+    `default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: blob:; connect-src 'self' https://cloudflareinsights.com; ${VISITOR_CSP_TAIL}`;
+
+function buildVisitorCspHeader(site?: Site | null): string {
+    if (!resolveValidAnalyticsId(site?.settings)) {
+        return VISITOR_CSP_HEADER;
+    }
+    return `default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: blob:; connect-src 'self' https://cloudflareinsights.com https://www.google-analytics.com https://analytics.google.com https://region1.google-analytics.com https://www.googletagmanager.com; ${VISITOR_CSP_TAIL}`;
+}
 
 function sanitizeHeaderBrand(raw: string | undefined, fallback: string, isWhitelabel: boolean): string {
     const ascii = String(raw || '')
@@ -68,16 +86,50 @@ function makeHtmlHeaders(
     ver: string | number,
     bypassCache = false,
     isWhitelabel = false,
-    robotsTag = 'index, follow'
+    robotsTag = 'index, follow',
+    cspHeader = VISITOR_CSP_HEADER
 ): Headers {
     return makeVisitorHeaders(provider, copyright, cacheTag, {
         'Content-Type': 'text/html; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
         'Cache-Control': bypassCache ? 'private, no-store, no-cache, must-revalidate' : 'public, max-age=0, s-maxage=60, stale-while-revalidate=86400',
         'ETag': etag,
-        'Content-Security-Policy': VISITOR_CSP_HEADER,
+        'Content-Security-Policy': cspHeader,
         'X-Route-Version': String(ver),
         'X-Robots-Tag': robotsTag
     }, isWhitelabel);
+}
+
+async function renderPasswordGateResponse(
+    site: Site,
+    nodeId: string,
+    targetPath: string,
+    locale: string,
+    env: any,
+    status: 200 | 401 | 429 = 200,
+    hasError = false
+): Promise<Response> {
+    await loadAdminLocales(env);
+    const { renderPasswordGateHtml } = await import('./password-gate');
+    const gateHtml = await renderPasswordGateHtml({
+        siteName: resolveSitePublicName(site),
+        primaryColor: site.settings?.primary_color,
+        nodeId,
+        targetPath,
+        locale,
+        hasError,
+        env
+    });
+    return new Response(gateHtml, {
+        status,
+        headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'no-store, private',
+            'X-Robots-Tag': 'noindex, nofollow',
+            'Content-Security-Policy': VISITOR_CSP_HEADER
+        }
+    });
 }
 
 function extractMetaRobotsTag(html?: string | null, fallback = 'index, follow'): string {
@@ -105,6 +157,8 @@ export async function handleSpecialRouteFallback(
     internalConfig?: { title?: string; message?: string }
 ): Promise<Response> {
     c.header('X-Robots-Tag', 'noindex, nofollow');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Content-Security-Policy', buildVisitorCspHeader(site));
     if (code === 503 || internalConfig) {
         c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
     }
@@ -113,10 +167,14 @@ export async function handleSpecialRouteFallback(
     }
     const hasCustomInternalCopy = Boolean(internalConfig?.title || internalConfig?.message);
     const sId = site?.id;
+    const assetDomain = c.env?.PUBLIC_ASSETS_DOMAIN;
+    if (code === 404 || code === 500 || code === 503) {
+        c.header('X-Robots-Tag', 'noindex, nofollow');
+    }
     if (sId && !hasCustomInternalCopy) {
         try {
-            const edgeRes = await matchSpecialRouteFromEdgeCache(sId, String(code) as '404' | '500' | '503');
-            if (edgeRes) return c.html(edgeRes.html, edgeRes.status as any);
+            const edgeRes = await matchSpecialRouteFromEdgeCache(sId, String(code) as '404' | '500' | '503', c.env);
+            if (edgeRes) return c.html(applyPublicAssetDomainToHtml(edgeRes.html, assetDomain), edgeRes.status as any);
         } catch {}
     }
     if (sId && db && !hasCustomInternalCopy) {
@@ -124,17 +182,21 @@ export async function handleSpecialRouteFallback(
             const route = await findSiteRouteByPath(db, sId, `/${code}`) || (code === 503 ? await findSiteRouteByPath(db, sId, '/maintenance') : null);
             if (route?.rendered_html && route.is_dirty === 0) {
                 if (code === 404 || code === 500 || code === 503) {
-                    putSpecialRouteToEdgeCache(sId, String(code) as '404' | '500' | '503', route.rendered_html, code, executionCtx).catch(() => {});
+                    putSpecialRouteToEdgeCache(sId, String(code) as '404' | '500' | '503', route.rendered_html, code, executionCtx, c.env).catch(() => {});
                 }
-                return c.html(route.rendered_html, code);
+                return c.html(applyPublicAssetDomainToHtml(route.rendered_html, assetDomain), code);
             }
-            if (code === 404 && site && route?.entity_id) {
-                const compiled = await compileAndSaveSiteRoute(db, site, '/404', c.get?.('host'));
-                if (compiled?.html) return c.html(compiled.html, 404);
+            if ((code === 404 || code === 500 || code === 503) && site && route?.entity_id) {
+                const targetPath = route.path || `/${code}`;
+                const compiled = await compileAndSaveSiteRoute(db, site, targetPath, c.get?.('host'));
+                if (compiled?.html) return c.html(applyPublicAssetDomainToHtml(compiled.html, assetDomain), code);
             }
         } catch {}
     }
-    const fallbackHtml = renderFallbackErrorHtml(code, resolveSitePublicName(site), locale, internalConfig?.title, internalConfig?.message);
+    const fallbackHtml = applyPublicAssetDomainToHtml(
+        renderFallbackErrorHtml(code, resolveSitePublicName(site), locale, internalConfig?.title, internalConfig?.message),
+        assetDomain
+    );
     // Precompile and persist default fallback 404 into site_routes + POP special cache so bot scans never fall through repeatedly.
     if (code === 404 && sId && db && !hasCustomInternalCopy) {
         const persistTask = (async () => {
@@ -153,7 +215,7 @@ export async function handleSpecialRouteFallback(
                     isDirty: 0,
                     priority: 0.1
                 }).run();
-                await putSpecialRouteToEdgeCache(sId, '404', fallbackHtml, 404);
+                await putSpecialRouteToEdgeCache(sId, '404', fallbackHtml, 404, executionCtx, c.env);
             } catch {}
         })();
         if (executionCtx && typeof executionCtx.waitUntil === 'function') {
@@ -163,14 +225,27 @@ export async function handleSpecialRouteFallback(
     return c.html(fallbackHtml, code);
 }
 
+// Abort async route persistence if a concurrent mutation deleted the route or marked it dirty mid-render.
+async function hasConcurrentRouteInvalidation(
+    db: D1Database,
+    siteId: string,
+    path: string,
+    snapshotRoute: SiteRouteRow | null | undefined
+): Promise<boolean> {
+    const latest = await findSiteRouteByPath(db, siteId, path).catch(() => null);
+    if (!latest) return Boolean(snapshotRoute);
+    if (!snapshotRoute) return latest.is_dirty === 1;
+    return latest.is_dirty === 1 && (latest.version !== (snapshotRoute.version || 0) || snapshotRoute.is_dirty === 0);
+}
+
 visitorApp.post('/_unlock', async (c) => {
-    const db = c.env.DB;
+    const db = getRequestDb(c, 'first-primary');
     const host = c.get('host') || DEFAULT_DEV_HOST;
     const locale = c.get('locale') || 'zh-CN';
     const body = await c.req.parseBody();
     const nodeId = String(body.node_id || '').trim();
     const rawTargetPath = String(body.path || '/').trim();
-    const safeTargetPath = (rawTargetPath.startsWith('/') && !rawTargetPath.startsWith('//')) ? rawTargetPath : '/';
+    const safeTargetPath = sanitizeRedirectTarget(ensureRelativePath(rawTargetPath, '/'), '/');
     const submittedPw = String(body.password || '').trim();
 
     if (!db || !nodeId) {
@@ -185,41 +260,27 @@ visitorApp.post('/_unlock', async (c) => {
     const node = await findNodeById(db, nodeId);
     const nodeMeta = parseJson<Record<string, any>>(node?.metadata, {});
     const isPasswordPage = Boolean(node && (node.visibility === 'password' || nodeMeta.access_permission === 'password_protected'));
-    if (!node || node.site_id !== site.id || node.deleted_at || node.status !== 'published' || !isPasswordPage) {
+    const pubAtIso = node?.published_at ? String(node.published_at).replace(' ', 'T') : '';
+    const isFutureScheduled = Boolean(pubAtIso && pubAtIso > new Date().toISOString());
+    if (!node || node.site_id !== site.id || node.deleted_at || node.status !== 'published' || isFutureScheduled || !isPasswordPage) {
         return c.redirect(safeTargetPath, 302);
     }
 
-    const { getUnlockCookieName, verifyPasswordMatch, createUnlockToken, renderPasswordGateHtml } = await import('./password-gate');
+    const { getUnlockCookieName, verifyPasswordMatch, createUnlockToken } = await import('./password-gate');
+    if (!checkQueryRateLimit(`unlock:${extractClientIp(c)}:${nodeId}`, 15)) {
+        return renderPasswordGateResponse(site, nodeId, safeTargetPath, locale, c.env, 429, true);
+    }
     const expectedPw = String(nodeMeta.access_password || '').trim();
     if (!verifyPasswordMatch(submittedPw, expectedPw)) {
-        await loadAdminLocales(c.env);
-        const gateHtml = await renderPasswordGateHtml({
-            siteName: resolveSitePublicName(site),
-            primaryColor: site.settings?.primary_color,
-            nodeId,
-            targetPath: safeTargetPath,
-            locale,
-            hasError: true,
-            env: c.env
-        });
-        return new Response(gateHtml, {
-            status: 401,
-            headers: {
-                'Content-Type': 'text/html; charset=utf-8',
-                'Cache-Control': 'no-store, private',
-                'X-Robots-Tag': 'noindex, nofollow',
-                'Content-Security-Policy': VISITOR_CSP_HEADER
-            }
-        });
+        return renderPasswordGateResponse(site, nodeId, safeTargetPath, locale, c.env, 401, true);
     }
 
     const token = await createUnlockToken(getSessionSecret(c), nodeId, expectedPw);
-    const reqUrl = new URL(c.req.url);
     setCookie(c, getUnlockCookieName(nodeId), token, {
         httpOnly: true,
         sameSite: 'Lax',
         path: '/',
-        secure: reqUrl.protocol === 'https:',
+        secure: isSecureContext(c),
         maxAge: 24 * 60 * 60
     });
     return c.redirect(safeTargetPath, 302);
@@ -229,7 +290,7 @@ visitorApp.get('/*', async (c) => {
     let executionCtx: any;
     try { executionCtx = c.executionCtx; } catch { executionCtx = undefined; }
 
-    const db = c.env.DB;
+    const db = getRequestDb(c);
     const host = c.get('host') || DEFAULT_DEV_HOST;
     let locale = c.get('locale') || 'zh-CN';
     const timing = c.get('serverTiming' as any) as any;
@@ -241,24 +302,28 @@ visitorApp.get('/*', async (c) => {
     const isFeedXmlReq = rawPathname === '/feed.xml' || rawPathname === 'feed.xml';
     const isRssXmlReq = rawPathname === '/rss.xml' || rawPathname === 'rss.xml';
     const isFeedJsonReq = rawPathname === '/feed.json' || rawPathname === 'feed.json';
+    const isSearchIndexReq = rawPathname === '/search-index.json' || rawPathname === 'search-index.json';
     const isLlmTxtReq = rawPathname === '/llm.txt' || rawPathname === 'llm.txt' || rawPathname === '/llms.txt' || rawPathname === 'llms.txt';
     const isRobotsReq = rawPathname === '/robots.txt' || rawPathname === 'robots.txt';
     const normPath = isSitemapReq
         ? '/sitemap.xml'
-        : isFeedXmlReq
-            ? '/feed.xml'
-            : isRssXmlReq
-                ? '/rss.xml'
-                : isFeedJsonReq
-                    ? '/feed.json'
-                    : isLlmTxtReq
-                        ? (rawPathname.includes('llms.txt') ? '/llms.txt' : '/llm.txt')
-                        : (isRobotsReq ? '/robots.txt' : normalizeRoutePath(rawPathname));
+        : isSearchIndexReq
+            ? '/search-index.json'
+            : isFeedXmlReq
+                ? '/feed.xml'
+                : isRssXmlReq
+                    ? '/rss.xml'
+                    : isFeedJsonReq
+                        ? '/feed.json'
+                        : isLlmTxtReq
+                            ? (rawPathname.includes('llms.txt') ? '/llms.txt' : '/llm.txt')
+                            : (isRobotsReq ? '/robots.txt' : normalizeRoutePath(rawPathname));
 
     const cookieHeader = c.req.header('cookie') || '';
     const sessionToken = getCookieValue(cookieHeader, 'edge_session');
     const hasValidSessionShape = Boolean(sessionToken && sessionToken.length >= 16);
-    const hasCfAccess = Boolean((c.env as any)?.CF_ACCESS_TEAM_NAME && (c.req.header('cf-access-jwt-assertion') || c.req.header('Cf-Access-Jwt-Assertion')));
+    const cfJwtHdr = c.req.header('cf-access-jwt-assertion') || c.req.header('Cf-Access-Jwt-Assertion');
+    const hasCfAccess = Boolean((c.env as any)?.CF_ACCESS_TEAM_NAME && (c.env as any)?.CF_ACCESS_AUD && cfJwtHdr && cfJwtHdr.split('.').length === 3 && getCookieValue(cookieHeader, 'edge_no_auto_cfa') !== '1');
     let user = c.get('user') || null;
     if (!user && db && (hasValidSessionShape || hasCfAccess)) {
         user = await resolveCurrentUser(c).catch(() => null);
@@ -274,18 +339,17 @@ visitorApp.get('/*', async (c) => {
         const activeSiteCookie = getCookie(c, 'edge_active_site');
         if (activeSiteCookie) {
             try {
-                const sessionUid = user?.id || (await getSessionUserId(c));
+                const sessionUid = user?.id || null;
                 if (sessionUid) {
                     const switchedSite = await findSiteById(db, activeSiteCookie);
                     if (switchedSite && switchedSite.status === 'active') {
                         const sd = normalizeHostKey(switchedSite.primary_domain);
                         const ch = normalizeHostKey(host);
-                        if (wantsPreview && user && isSiteAdminUser(user)) {
-                            const canPreviewSwitched = user.global_role === 'superadmin' || (await findSiteMemberRole(db, switchedSite.id, user.id)) === 'admin';
-                            if (canPreviewSwitched) {
-                                site = switchedSite;
-                            }
-                        } else if (!site && (!sd || switchedSite.primary_domain === '*' || sd === ch || isLocalHost(host))) {
+                        const hasSwitchedAccess = Boolean(
+                            user && (user.global_role === 'superadmin'
+                            || (await findSiteMemberRole(db, switchedSite.id, user.id)) === 'admin')
+                        );
+                        if (hasSwitchedAccess && (wantsPreview || (!site && (!sd || switchedSite.primary_domain === '*' || sd === ch || isLocalHost(host))))) {
                             site = switchedSite;
                         }
                     }
@@ -298,7 +362,12 @@ visitorApp.get('/*', async (c) => {
     }
     if (timing?.add) timing.add('site', performance.now() - tSiteStart);
     if (!site) {
-        return c.redirect('/admin/setup');
+        c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const installed = await isSystemInstalled(db).catch(() => false);
+        if (!installed) {
+            return c.redirect('/admin/setup', 302);
+        }
+        return handleSpecialRouteFallback(c, undefined, 404, locale, executionCtx, undefined);
     }
 
     site.settings = parseJson<Record<string, any>>(site.settings, {});
@@ -354,17 +423,29 @@ visitorApp.get('/*', async (c) => {
     const bypassEdgeCache = isPreview
         || Boolean(user)
         || hasValidSessionShape
-        || hasCfAccess
         || isInternalMode
+        || cookieHeader.includes(`${D1_BOOKMARK_COOKIE}=`)
         || cookieHeader.includes('edge_unlock_')
         || cacheCtrlHeader.includes('no-cache');
 
-    const edgeCache: Cache | undefined = (globalThis as any).caches?.default;
-    const edgeKeyPath = normalizeRoutePath(reqUrl.pathname);
-    const edgeCacheKey = new Request(`${reqUrl.origin}${edgeKeyPath}`, { method: 'GET' });
+    const edgeCache = getEdgeCache(c.env);
+    const rawReqPathname = reqUrl.pathname || '/';
+    const hasTrailingSlash = rawReqPathname !== '/' && rawReqPathname.endsWith('/');
+    const edgeKeyPath = normalizeRoutePath(rawReqPathname);
+    const trailingSlashRedirectTarget = `${edgeKeyPath}${reqUrl.search || ''}`;
+    const TRAILING_SLASH_REDIRECT_STATUS = 301 as const;
+    const redirectTrailingSlashIfAllowed = () => {
+        if (hasTrailingSlash && !isPreview && edgeKeyPath !== rawReqPathname) {
+            return c.redirect(trailingSlashRedirectTarget, TRAILING_SLASH_REDIRECT_STATUS);
+        }
+        return null;
+    };
+    const cacheHost = normalizeHostKey(host) || reqUrl.host;
+    const edgeCacheKey = new Request(`${reqUrl.protocol}//${cacheHost}${edgeKeyPath}`, { method: 'GET' });
+    const allowSiteRoutePersistForHost = !((site.primary_domain === '*' || isLocalHost(site.primary_domain)) && !isLocalHost(host));
 
     // Serve anonymous GET requests from caches.default with 15s SWR to bypass cross-region D1 queries on hot paths.
-    if (!bypassEdgeCache && !isSitemapReq && !isFeedXmlReq && !isRssXmlReq && !isFeedJsonReq && !isLlmTxtReq && !isRobotsReq && edgeCache) {
+    if (!bypassEdgeCache && !isSitemapReq && !isSearchIndexReq && !isFeedXmlReq && !isRssXmlReq && !isFeedJsonReq && !isLlmTxtReq && !isRobotsReq && edgeCache) {
         const tEdgeStart = performance.now();
         try {
             const edgeHit = await edgeCache.match(edgeCacheKey);
@@ -372,47 +453,60 @@ visitorApp.get('/*', async (c) => {
                 const cachedAt = Number(edgeHit.headers.get('X-Edge-Cached-At') || '0');
                 const ageMs = cachedAt > 0 ? Math.max(0, Date.now() - cachedAt) : 0;
                 if (ageMs <= EDGE_SWR_GRACE_MS) {
+                    const slashRedirect = redirectTrailingSlashIfAllowed();
+                    if (slashRedirect) {
+                        return slashRedirect;
+                    }
                     const isStale = ageMs > EDGE_SWR_FRESH_MS;
                     const edgeHeaders = new Headers(edgeHit.headers);
                     edgeHeaders.delete('X-Edge-Cached-At');
                     edgeHeaders.set('X-Edge-Cache', isStale ? 'EDGE-STALE' : 'EDGE-HIT');
                     if (timing?.add) timing.add('edge', performance.now() - tEdgeStart);
 
-                    const ifNoneMatchEdge = c.req.header('if-none-match');
-                    const edgeEtag = edgeHeaders.get('ETag');
-                    if (ifNoneMatchEdge && edgeEtag) {
-                        const verIdx = edgeEtag.lastIndexOf('_');
-                        const edgeVerPrefix = verIdx > 0 ? edgeEtag.slice(0, verIdx) : edgeEtag;
-                        if (ifNoneMatchEdge === edgeEtag || ifNoneMatchEdge.startsWith(edgeVerPrefix)) {
-                            edgeHeaders.set('X-Edge-Cache', 'HIT-304-VERSION');
-                            return new Response(null, { status: 304, headers: edgeHeaders });
-                        }
-                    }
-
                     if (isStale && db && executionCtx?.waitUntil) {
                         executionCtx.waitUntil(
                             (async () => {
+                                const evictEdgeEntry = () => edgeCache.delete(edgeCacheKey).catch(() => false);
                                 try {
                                     const bgSite = await resolveSiteWithMemoryCache(db, host);
-                                    if (!bgSite) return;
+                                    if (!bgSite) { await evictEdgeEntry(); return; }
                                     bgSite.settings = parseJson<Record<string, any>>(bgSite.settings, {});
                                     const bgRawMode = bgSite.settings?.site_mode as string | undefined;
                                     if (bgRawMode === 'internal' || bgRawMode === 'maintenance' || bgSite.settings?.routing?.maintenance_mode === 1) {
+                                        await evictEdgeEntry();
                                         return;
                                     }
                                     const bgBrand = resolveSiteBrandInfo(bgSite);
                                     const bgIsWl = Boolean(bgBrand.hasStickyWhitelabel || bgBrand.hidePoweredBy);
+                                    const bgCsp = buildVisitorCspHeader(bgSite);
                                     const bgSiteDefaultLocale = bgSite.default_locale || 'zh-CN';
                                     const bgLocale = c.get('locale') ? locale : bgSiteDefaultLocale;
                                     const bgLocalizedPath = buildLocalizedRoutePath(normPath, bgLocale, bgSiteDefaultLocale);
+                                    if (bgLocalizedPath !== edgeKeyPath) {
+                                        await evictEdgeEntry();
+                                        return;
+                                    }
+                                    const bgAllowPersist = !((bgSite.primary_domain === '*' || isLocalHost(bgSite.primary_domain)) && !isLocalHost(host));
+                                    const bgDefaultRobots = bgSite.settings?.seo?.robots || bgSite.settings?.robots_control || 'index, follow';
                                     const bgRoute = await findSiteRouteByPath(db, bgSite.id, bgLocalizedPath);
                                     if (bgRoute && normalizeLocaleCode(bgRoute.locale || bgSiteDefaultLocale) === normalizeLocaleCode(bgLocale) && bgRoute.is_dirty === 0 && bgRoute.rendered_html) {
+                                        const bgRouteVis = normalizeContentVisibility(bgRoute.visibility);
+                                        if (bgRouteVis === 'password' || bgRouteVis === 'private' || bgRouteVis === 'api_only' || (bgRoute.status_code || 200) !== 200) {
+                                            await evictEdgeEntry();
+                                            return;
+                                        }
                                         const bgVer = `v${bgRoute.version || 1}_${String(bgRoute.updated_at || bgSite.updated_at || '1').replace(/\s+/g, '_')}`;
                                         const bgEtag = `W/"${bgSite.id}-${bgLocalizedPath}-${bgVer}"`;
-                                        const bgRes = new Response(bgRoute.rendered_html, {
-                                            status: bgRoute.status_code || 200,
-                                            headers: makeHtmlHeaders(bgBrand.providerName, bgBrand.copyrightText, 'HIT', bgEtag, bgRoute.version || 1, false, bgIsWl)
+                                        let bgRobots = extractMetaRobotsTag(bgRoute.rendered_html, bgDefaultRobots);
+                                        if (bgRouteVis === 'unlisted' && !bgRobots.toLowerCase().includes('noindex')) {
+                                            bgRobots = 'noindex, follow';
+                                        }
+                                        const bgHtml = applyPublicAssetDomainToHtml(bgRoute.rendered_html, c.env?.PUBLIC_ASSETS_DOMAIN);
+                                        const bgRes = new Response(bgHtml, {
+                                            status: 200,
+                                            headers: makeHtmlHeaders(bgBrand.providerName, bgBrand.copyrightText, 'HIT', bgEtag, bgRoute.version || 1, false, bgIsWl, bgRobots, bgCsp)
                                         });
+                                        recordEdgeCacheOrigin(bgSite.id, `${reqUrl.protocol}//${cacheHost}`);
                                         await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRes));
                                         return;
                                     }
@@ -423,27 +517,59 @@ visitorApp.get('/*', async (c) => {
                                         hasExplicitLocalePrefix: Boolean(c.get('locale')),
                                         env: c.env
                                     });
-                                    if (!bgRendered.redirectUrl && bgRendered.status === 200) {
-                                        const nextV = (bgRoute?.version || 0) + 1;
-                                        const bgEtag = `W/"${bgSite.id}-${bgLocalizedPath}-v${nextV}_${new Date().toISOString()}"`;
-                                        const bgRes = new Response(bgRendered.html, {
-                                            status: bgRendered.status,
-                                            headers: makeHtmlHeaders(bgBrand.providerName, bgBrand.copyrightText, 'MISS', bgEtag, nextV, false, bgIsWl)
-                                        });
+                                    const bgVis = normalizeContentVisibility(bgRendered.visibility);
+                                    const isCacheableBg = Boolean(
+                                        !bgRendered.redirectUrl &&
+                                        !bgRendered.noCache &&
+                                        !bgRendered.passwordRequired &&
+                                        bgRendered.status === 200 &&
+                                        bgRendered.html &&
+                                        bgVis !== 'password' &&
+                                        bgVis !== 'private' &&
+                                        bgVis !== 'api_only'
+                                    );
+                                    if (!isCacheableBg) {
+                                        await evictEdgeEntry();
+                                        return;
+                                    }
+                                    const nextV = (bgRoute?.version || 0) + 1;
+                                    const bgEtag = `W/"${bgSite.id}-${bgLocalizedPath}-v${nextV}_${new Date().toISOString()}"`;
+                                    let bgRobots = extractMetaRobotsTag(bgRendered.html, bgDefaultRobots);
+                                    if (bgVis === 'unlisted' && !bgRobots.toLowerCase().includes('noindex')) {
+                                        bgRobots = 'noindex, follow';
+                                    }
+                                    const bgHtml = applyPublicAssetDomainToHtml(bgRendered.html, c.env?.PUBLIC_ASSETS_DOMAIN);
+                                    const bgRes = new Response(bgHtml, {
+                                        status: bgRendered.status,
+                                        headers: makeHtmlHeaders(bgBrand.providerName, bgBrand.copyrightText, 'MISS', bgEtag, nextV, false, bgIsWl, bgRobots, bgCsp)
+                                    });
+                                    if (await hasConcurrentRouteInvalidation(db, bgSite.id, bgLocalizedPath, bgRoute)) {
+                                        await evictEdgeEntry();
+                                        return;
+                                    }
+                                    if (bgAllowPersist && !bgRendered.skipSiteRoutesPersist && bgRendered.entityType !== 'micro') {
                                         await buildUpsertSiteRouteStatement(db, {
                                             id: bgRoute?.id, siteId: bgSite.id, path: bgLocalizedPath,
                                             entityType: bgRendered.entityType || bgRoute?.entity_type || 'page',
                                             entityId: bgRendered.entityId || bgRoute?.entity_id || null,
                                             locale: bgRendered.locale || bgLocale, translationGroupId: bgRendered.translationGroupId || bgRoute?.translation_group_id || null,
                                             title: bgRendered.title || bgRoute?.title || bgSite.name, renderedHtml: bgRendered.html,
-                                            statusCode: bgRendered.status, redirectTarget: null, isDirty: 0,
+                                            statusCode: bgRendered.status, visibility: bgVis, redirectTarget: null, isDirty: 0,
                                             dependencies: Array.isArray(bgRendered.dependencies) ? bgRendered.dependencies : []
                                         }).run();
-                                        await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRes));
                                     }
+                                    recordEdgeCacheOrigin(bgSite.id, `${reqUrl.protocol}//${cacheHost}`);
+                                    await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRes));
                                 } catch {}
                             })()
                         );
+                    }
+
+                    const ifNoneMatchEdge = c.req.header('if-none-match');
+                    const edgeEtag = edgeHeaders.get('ETag');
+                    if (!isStale && ifNoneMatchEdge && edgeEtag && ifNoneMatchEdge === edgeEtag) {
+                        edgeHeaders.set('X-Edge-Cache', 'HIT-304-VERSION');
+                        return new Response(null, { status: 304, headers: edgeHeaders });
                     }
 
                     return new Response(edgeHit.body, { status: edgeHit.status, headers: edgeHeaders });
@@ -453,6 +579,9 @@ visitorApp.get('/*', async (c) => {
     }
 
     if (isRobotsReq) {
+        if (c.get('locale')) {
+            return handleSpecialRouteFallback(c, site, 404, locale, executionCtx, db);
+        }
         const primaryDomain = resolveEffectiveDomain(site.primary_domain, host);
         const defaultRobotsTxt = `User-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\n\nSitemap: ${buildAbsoluteUrl('/sitemap.xml', primaryDomain)}`;
         let robotsBody = (site.robots_txt && site.robots_txt.trim())
@@ -475,32 +604,45 @@ visitorApp.get('/*', async (c) => {
         return new Response(robotsBody, { status: 200, headers: robotsHeaders });
     }
 
-    // Reuse site_routes is_dirty snapshots for sitemap/feed/llm.txt routes to avoid full table scans per request.
-    if (isSitemapReq || isFeedXmlReq || isRssXmlReq || isFeedJsonReq || isLlmTxtReq) {
+    // Reuse site_routes is_dirty snapshots for sitemap/search-index/feed/llm.txt routes to avoid full table scans per request.
+    if (isSitemapReq || isSearchIndexReq || isFeedXmlReq || isRssXmlReq || isFeedJsonReq || isLlmTxtReq) {
+        if (!isFeedXmlReq && !isRssXmlReq && !isFeedJsonReq && c.get('locale')) {
+            return handleSpecialRouteFallback(c, site, 404, locale, executionCtx, db);
+        }
+        if ((isFeedXmlReq || isRssXmlReq || isFeedJsonReq) && c.get('locale')) {
+            const supportedSet = new Set(getSiteSupportedLocales(site).map(l => normalizeLocaleCode(l).toLowerCase()));
+            if (!supportedSet.has(normalizeLocaleCode(locale).toLowerCase())) {
+                return handleSpecialRouteFallback(c, site, 404, locale, executionCtx, db);
+            }
+        }
         const aggCachePath = (isFeedXmlReq || isRssXmlReq || isFeedJsonReq)
             ? buildLocalizedRoutePath(normPath, locale, site.default_locale || 'zh-CN')
             : normPath;
-        const aggRoute = await findSiteRouteByPath(db, site.id, aggCachePath);
+        const aggRoute = allowSiteRoutePersistForHost ? await findSiteRouteByPath(db, site.id, aggCachePath) : null;
         const isHit = aggRoute && aggRoute.is_dirty === 0 && aggRoute.rendered_html;
         const payload = isHit
             ? aggRoute.rendered_html!
             : (isSitemapReq
-                ? await rebuildSiteSitemapRoute(db, site, host)
-                : isLlmTxtReq
-                    ? await rebuildSiteLlmTxtRoute(db, site, host, normPath as '/llm.txt' | '/llms.txt')
-                    : await rebuildSiteFeedRoute(db, site, host, isFeedJsonReq ? 'json' : 'xml', aggCachePath, locale));
+                ? await rebuildSiteSitemapRoute(db, site, host, undefined, allowSiteRoutePersistForHost)
+                : isSearchIndexReq
+                    ? await rebuildSiteSearchIndexRoute(db, site, host, allowSiteRoutePersistForHost)
+                    : isLlmTxtReq
+                        ? await rebuildSiteLlmTxtRoute(db, site, host, normPath as '/llm.txt' | '/llms.txt', allowSiteRoutePersistForHost)
+                        : await rebuildSiteFeedRoute(db, site, host, isFeedJsonReq ? 'json' : 'xml', aggCachePath, locale, allowSiteRoutePersistForHost));
         const contentType = isLlmTxtReq
             ? 'text/plain; charset=utf-8'
-            : isFeedJsonReq
-                ? 'application/feed+json; charset=utf-8'
-                : (isFeedXmlReq || isRssXmlReq)
-                    ? 'application/rss+xml; charset=utf-8'
-                    : 'application/xml; charset=utf-8';
+            : isSearchIndexReq
+                ? 'application/json; charset=utf-8'
+                : isFeedJsonReq
+                    ? 'application/feed+json; charset=utf-8'
+                    : (isFeedXmlReq || isRssXmlReq)
+                        ? 'application/rss+xml; charset=utf-8'
+                        : 'application/xml; charset=utf-8';
         const siteDefaultRobots = site.settings?.seo?.robots || site.settings?.robots_control || 'index, follow';
         const aggHeaders = makeVisitorHeaders(providerName, copyrightText, isHit ? 'HIT' : 'MISS', {
             'Content-Type': contentType,
             'Cache-Control': 'public, max-age=3600',
-            'X-Robots-Tag': siteDefaultRobots
+            'X-Robots-Tag': isSearchIndexReq ? 'noindex, follow' : siteDefaultRobots
         }, isWhitelabel);
         return new Response(payload, { status: 200, headers: aggHeaders });
     }
@@ -512,17 +654,25 @@ visitorApp.get('/*', async (c) => {
     // Bypass canonical site_routes fast-path when request carries a redundant default-locale prefix (e.g. /zh/slug on a zh-CN site) so dynamic canonicalization/fallback runs.
     const isPathCanonicalMatch = edgeKeyPath === localizedReqPath;
     const supportedLocales = getSiteSupportedLocales(site);
-    const candidatePaths = Array.from(new Set([
-        localizedReqPath,
-        edgeKeyPath,
-        normPath,
-        ...supportedLocales.map(loc => buildLocalizedRoutePath(normPath, loc, siteDefaultLocale))
-    ]));
     const tDbStart = performance.now();
-    const candidateRows = await findSiteRouteCandidatesByPaths(db, site.id, candidatePaths);
-    const routeRow = isPathCanonicalMatch
-        ? (candidateRows.find(r => r.path === localizedReqPath) || null)
+
+    // Fast-path: single indexed lookup on the canonical path avoids multi-locale IN (...) scans on direct hits and bot 404s.
+    let routeRow: SiteRouteRow | null = isPathCanonicalMatch
+        ? await findSiteRouteByPath(db, site.id, localizedReqPath)
         : null;
+    let candidateRows: SiteRouteRow[] = routeRow ? [routeRow] : [];
+    if (!routeRow && (!isPathCanonicalMatch || !isRouteSourceOfTruth || supportedLocales.length > 1 || hasExplicitLocalePrefix)) {
+        const candidatePaths = Array.from(new Set([
+            localizedReqPath,
+            edgeKeyPath,
+            normPath,
+            ...supportedLocales.map(loc => buildLocalizedRoutePath(normPath, loc, siteDefaultLocale))
+        ]));
+        candidateRows = await findSiteRouteCandidatesByPaths(db, site.id, candidatePaths);
+        routeRow = isPathCanonicalMatch
+            ? (candidateRows.find(r => r.path === localizedReqPath) || null)
+            : null;
+    }
     if (timing?.add) timing.add('db', performance.now() - tDbStart);
 
     if (routeRow && isPathCanonicalMatch) {
@@ -546,35 +696,37 @@ visitorApp.get('/*', async (c) => {
             }
         }
         if (!isPreview && routeVis === 'password' && routeRow.entity_id) {
-            const { getUnlockCookieName, renderPasswordGateHtml } = await import('./password-gate');
+            const pwNode = await findNodeById(db, routeRow.entity_id, undefined, site.id);
+            const pwPubTs = pwNode?.published_at ? (parseUtcDate(pwNode.published_at)?.getTime() ?? NaN) : NaN;
+            if (!pwNode || pwNode.deleted_at || pwNode.status !== 'published' || (!Number.isNaN(pwPubTs) && pwPubTs > Date.now())) {
+                if (executionCtx?.waitUntil) {
+                    executionCtx.waitUntil(buildDeleteSiteRouteByPathStatement(db, site.id, localizedReqPath).run().catch(() => {}));
+                }
+                return handleSpecialRouteFallback(c, site, 404, locale, executionCtx, db);
+            }
+            const { getUnlockCookieName, verifyUnlockToken } = await import('./password-gate');
             const unlockCookieName = getUnlockCookieName(routeRow.entity_id);
-            if (!cookieHeader.includes(`${unlockCookieName}=`)) {
-                await loadAdminLocales(c.env);
-                const gateHtml = await renderPasswordGateHtml({
-                    siteName: resolveSitePublicName(site),
-                    primaryColor: site.settings?.primary_color,
-                    nodeId: routeRow.entity_id,
-                    targetPath: reqUrl.pathname || normPath,
-                    locale,
-                    env: c.env
-                });
-                return new Response(gateHtml, {
-                    status: 200,
-                    headers: {
-                        'Content-Type': 'text/html; charset=utf-8',
-                        'Cache-Control': 'no-store, private',
-                        'X-Robots-Tag': 'noindex, nofollow',
-                        'Content-Security-Policy': VISITOR_CSP_HEADER
-                    }
-                });
+            const unlockCookieVal = getCookieValue(cookieHeader, unlockCookieName) || undefined;
+            const pwMeta = parseJson<Record<string, any>>(pwNode.metadata, {});
+            const expectedPw = String(pwMeta.access_password || '').trim();
+            const isUnlocked = Boolean(unlockCookieVal && expectedPw && await verifyUnlockToken(getSessionSecret(c), unlockCookieVal, routeRow.entity_id, expectedPw));
+            if (!isUnlocked) {
+                const slashRedirect = redirectTrailingSlashIfAllowed();
+                if (slashRedirect) return slashRedirect;
+                return renderPasswordGateResponse(site, routeRow.entity_id, reqUrl.pathname || normPath, locale, c.env, 200, false);
             }
         }
 
-        const isLocaleMatch = normalizeLocaleCode(routeRow.locale || siteDefaultLocale) === normalizeLocaleCode(locale);
-        if (isLocaleMatch && (routeRow.entity_type === 'redirect' || routeRow.status_code === 301 || routeRow.status_code === 302)) {
+        if (!isPreview && (routeRow.entity_type === 'redirect' || routeRow.status_code === 301 || routeRow.status_code === 302)) {
+            const slashRedirect = redirectTrailingSlashIfAllowed();
+            if (slashRedirect) return slashRedirect;
             const safeTarget = sanitizeRedirectTarget(routeRow.redirect_target || '/', '/');
             if (normalizeRoutePath(safeTarget) !== localizedReqPath) {
-                return c.redirect(safeTarget, (routeRow.status_code || 302) as any);
+                const code = (routeRow.status_code || 302) as 301 | 302;
+                if (code !== 301) {
+                    c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+                }
+                return c.redirect(safeTarget, code);
             }
         }
 
@@ -587,36 +739,47 @@ visitorApp.get('/*', async (c) => {
             || renderedHtml.includes('edge-component-fallback')
             || renderedHtml.trim().startsWith('[');
 
+        const isLocaleMatch = normalizeLocaleCode(routeRow.locale || siteDefaultLocale) === normalizeLocaleCode(locale);
         if ((isLocaleMatch || (normPath === '/404' && routeRow.entity_type === 'error')) && !user && routeRow.is_dirty === 0 && routeRow.rendered_html && !shouldBypassCachedHtml) {
-            const routeVersionToken = `v${routeRow.version || 1}_${String(routeRow.updated_at || site.updated_at || '1').replace(/\s+/g, '_')}`;
-            const routeEtag = `W/"${site.id}-${localizedReqPath}-${routeVersionToken}"`;
-
-            const ifNoneMatch = c.req.header('if-none-match');
-            const routeVersionPrefix = `W/"${site.id}-${localizedReqPath}-v${routeRow.version || 1}`;
-            if (ifNoneMatch && (ifNoneMatch === routeEtag || ifNoneMatch.startsWith(routeVersionPrefix))) {
-                return new Response(null, {
-                    status: 304,
-                    headers: makeHtmlHeaders(providerName, copyrightText, bypassEdgeCache ? 'BYPASS' : 'HIT-304-VERSION', routeEtag, routeRow.version || 1, bypassEdgeCache, isWhitelabel)
-                });
-            }
-
             const routeStatus = normPath === '/404' ? 404 : (normPath === '/500' ? 500 : (normPath === '/503' || normPath === '/maintenance' ? 503 : (routeRow.status_code || 200)));
+            if (routeStatus === 200 && !['/404', '/500', '/503', '/maintenance'].includes(normPath)) {
+                const slashRedirect = redirectTrailingSlashIfAllowed();
+                if (slashRedirect) return slashRedirect;
+            }
             const siteDefaultRobots = site.settings?.seo?.robots || site.settings?.robots_control || 'index, follow';
             let hitRobotsTag = routeStatus !== 200 ? 'noindex, nofollow' : extractMetaRobotsTag(routeRow.rendered_html, siteDefaultRobots);
             if (routeVis === 'unlisted' && !hitRobotsTag.toLowerCase().includes('noindex')) {
                 hitRobotsTag = 'noindex, follow';
             }
-            const hitHeaders = makeHtmlHeaders(providerName, copyrightText, bypassEdgeCache ? 'BYPASS' : 'HIT', routeEtag, routeRow.version || 1, bypassEdgeCache, isWhitelabel, hitRobotsTag);
+            const routeVersionToken = `v${routeRow.version || 1}_${String(routeRow.updated_at || site.updated_at || '1').replace(/\s+/g, '_')}`;
+            const routeEtag = `W/"${site.id}-${localizedReqPath}-${routeVersionToken}"`;
+            const siteCspHeader = buildVisitorCspHeader(site);
+
+            const ifNoneMatch = c.req.header('if-none-match');
+            if (ifNoneMatch && ifNoneMatch === routeEtag) {
+                return new Response(null, {
+                    status: 304,
+                    headers: makeHtmlHeaders(providerName, copyrightText, bypassEdgeCache ? 'BYPASS' : 'HIT-304-VERSION', routeEtag, routeRow.version || 1, bypassEdgeCache, isWhitelabel, hitRobotsTag, siteCspHeader)
+                });
+            }
+
+            const hitHeaders = makeHtmlHeaders(providerName, copyrightText, bypassEdgeCache ? 'BYPASS' : 'HIT', routeEtag, routeRow.version || 1, bypassEdgeCache, isWhitelabel, hitRobotsTag, siteCspHeader);
             const hitHtml = applyPublicAssetDomainToHtml(routeRow.rendered_html, c.env?.PUBLIC_ASSETS_DOMAIN);
             const hitRes = new Response(hitHtml, { status: routeStatus, headers: hitHeaders });
             if (!bypassEdgeCache && routeStatus === 200 && edgeCache && executionCtx?.waitUntil) {
+                recordEdgeCacheOrigin(site.id, `${reqUrl.protocol}//${cacheHost}`);
                 executionCtx.waitUntil(edgeCache.put(edgeCacheKey, cloneForEdgeCache(hitRes.clone())).catch(() => {}));
             }
             return hitRes;
         }
     } else if (isRouteSourceOfTruth && !isPreview && candidateRows.length === 0) {
-        // When Route Single Source of Truth is enabled, unindexed/unknown paths return 404 without probing content tables.
-        return handleSpecialRouteFallback(c, site, 404, locale, executionCtx, db);
+        // Declarative virtual archive/pagination routes are resolved lazily and persisted into site_routes on first valid hit.
+        const isVirtualArchivePath = /^\/(?:tags?|category|categories)\/[^/]+(?:\/page\/\d+)?$/i.test(normPath)
+            || /^\/(?:.+\/)?page\/\d+$/i.test(normPath);
+        if (!isVirtualArchivePath) {
+            // When Route Single Source of Truth is enabled, unindexed/unknown paths return 404 without probing content tables.
+            return handleSpecialRouteFallback(c, site, 404, locale, executionCtx, db);
+        }
     }
 
     // Lazy-load the dynamic renderer only on cache miss or dirty routes to keep the fast-path bundle and CPU budget minimal.
@@ -633,7 +796,7 @@ visitorApp.get('/*', async (c) => {
         result = await renderDynamicVisitorPage(db, site, normPath, host, locale, user || undefined, isPreview, verifyPasswordUnlock, {
             requestPath: edgeKeyPath,
             hasExplicitLocalePrefix,
-            env: c.env
+            env: getRequestEnv(c)
         });
     } catch (renderErr) {
         console.error(`[VisitorRouter] Render error on ${normPath}:`, renderErr);
@@ -641,11 +804,15 @@ visitorApp.get('/*', async (c) => {
     }
     if (timing?.add) timing.add('render', performance.now() - tRenderStart);
     if (result.redirectUrl) {
+        if (!result.preserveQuery) {
+            const slashRedirect = redirectTrailingSlashIfAllowed();
+            if (slashRedirect) return slashRedirect;
+        }
         if (!result.noCache && !user && executionCtx?.waitUntil) {
             executionCtx.waitUntil(
                 buildUpsertSiteRouteStatement(db, {
                     id: routeRow?.id, siteId: site.id, path: localizedReqPath, entityType: 'redirect',
-                    entityId: routeRow?.entity_id || null, locale, title: routeRow?.title || site.name,
+                    entityId: result.entityId || routeRow?.entity_id || null, locale, title: result.title || routeRow?.title || site.name,
                     renderedHtml: null, statusCode: result.status || 302, redirectTarget: result.redirectUrl || '/', isDirty: 0
                 }).run().catch(() => {})
             );
@@ -654,28 +821,16 @@ visitorApp.get('/*', async (c) => {
             c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
             c.header('Pragma', 'no-cache');
         }
-        return c.redirect(result.redirectUrl, (result.status || 302) as any);
+        const redirectTarget = (result.preserveQuery && reqUrl.search && !String(result.redirectUrl).includes('?'))
+            ? `${result.redirectUrl}${reqUrl.search}`
+            : result.redirectUrl;
+        return c.redirect(redirectTarget, (result.status || 302) as any);
     }
 
     if (result.passwordRequired && result.entityId) {
-        const { renderPasswordGateHtml } = await import('./password-gate');
-        const gateHtml = await renderPasswordGateHtml({
-            siteName: resolveSitePublicName(site),
-            primaryColor: site.settings?.primary_color,
-            nodeId: result.entityId,
-            targetPath: reqUrl.pathname || normPath,
-            locale,
-            env: c.env
-        });
-        return new Response(gateHtml, {
-            status: 200,
-            headers: {
-                'Content-Type': 'text/html; charset=utf-8',
-                'Cache-Control': 'no-store, private',
-                'X-Robots-Tag': 'noindex, nofollow',
-                'Content-Security-Policy': VISITOR_CSP_HEADER
-            }
-        });
+        const slashRedirect = redirectTrailingSlashIfAllowed();
+        if (slashRedirect) return slashRedirect;
+        return renderPasswordGateResponse(site, result.entityId, reqUrl.pathname || normPath, locale, c.env, 200, false);
     }
 
     const nextVersion = (routeRow?.version || 0) + 1;
@@ -685,7 +840,7 @@ visitorApp.get('/*', async (c) => {
     const missRobotsTag = (result.status !== 200 || isPreview)
         ? 'noindex, nofollow'
         : (result.robots || (result.noCache ? 'noindex, nofollow' : siteDefaultRobots));
-    const resHeaders = makeHtmlHeaders(providerName, copyrightText, (bypassEdgeCache || result.noCache) ? 'BYPASS' : 'MISS', freshEtag, nextVersion, Boolean(bypassEdgeCache || result.noCache), isWhitelabel, missRobotsTag);
+    const resHeaders = makeHtmlHeaders(providerName, copyrightText, (bypassEdgeCache || result.noCache) ? 'BYPASS' : 'MISS', freshEtag, nextVersion, Boolean(bypassEdgeCache || result.noCache), isWhitelabel, missRobotsTag, buildVisitorCspHeader(site));
     if (isPreview) {
         resHeaders.set('X-Preview-Mode', '1');
     }
@@ -696,7 +851,12 @@ visitorApp.get('/*', async (c) => {
     const isSpecial503 = normPath === '/503' || normPath === '/maintenance';
     const isSpecialRoute = normPath === '/404' || isSpecial500 || isSpecial503;
 
-    // Persist compiled HTML and prune stale 404 routes asynchronously via waitUntil so TTFB is unaffected.
+    if (result.status === 200 && !isSpecialRoute) {
+        const slashRedirect = redirectTrailingSlashIfAllowed();
+        if (slashRedirect) return slashRedirect;
+    }
+
+    const persistAllowed = !result.skipSiteRoutesPersist && allowSiteRoutePersistForHost;
     if (result.status === 404 && !isSpecialRoute && routeRow && executionCtx?.waitUntil) {
         executionCtx.waitUntil(buildDeleteSiteRouteByPathStatement(db, site.id, localizedReqPath).run().catch(() => {}));
     } else if ((result.status === 200 || isSpecialRoute) && !user && !result.noCache && executionCtx?.waitUntil) {
@@ -704,7 +864,11 @@ visitorApp.get('/*', async (c) => {
         executionCtx.waitUntil(
             (async () => {
                 try {
-                    if (!result.skipSiteRoutesPersist) {
+                    if (await hasConcurrentRouteInvalidation(db, site.id, localizedReqPath, routeRow)) {
+                        if (edgeCache) await edgeCache.delete(edgeCacheKey).catch(() => {});
+                        return;
+                    }
+                    if (persistAllowed && result.entityType !== 'micro') {
                         await buildUpsertSiteRouteStatement(db, {
                             id: routeRow?.id, siteId: site.id, path: localizedReqPath,
                             entityType: result.entityType || (routeRow?.entity_type && routeRow.entity_type !== 'home' ? routeRow.entity_type : 'page'),
@@ -718,6 +882,11 @@ visitorApp.get('/*', async (c) => {
                         }).run();
                     }
                     if (edgeClone && edgeCache) {
+                        const originUrl = `${reqUrl.protocol}//${cacheHost}`;
+                        const isNewOrigin = recordEdgeCacheOrigin(site.id, originUrl);
+                        if (isNewOrigin && !isLocalHost(cacheHost)) {
+                            await persistEdgeOriginIfNeeded(db, site.id, originUrl).catch(() => {});
+                        }
                         await edgeCache.put(edgeCacheKey, edgeClone).catch(() => {});
                     }
                 } catch (err) {

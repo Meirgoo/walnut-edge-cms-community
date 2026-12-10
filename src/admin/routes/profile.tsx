@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { setCookie } from 'hono/cookie';
 import type { AppHonoEnv } from '../../engine';
 import {
     getUserPasswordHash,
@@ -8,7 +9,11 @@ import {
     getAdminI18nSlice,
     t,
     hashPassword,
-    verifyPassword
+    verifyPassword,
+    getRequestDb,
+    setSessionCookie,
+    isCFAccessBuildEnabled,
+    isSecureContext
 } from '../../engine';
 import { UserProfilePage } from '../pages/UserProfile';
 import { getAdminRouteContext, runAdminPipeline, renderStatusMessage } from './common';
@@ -46,7 +51,7 @@ profileRouter.get('/', async (c) => {
 
 profileRouter.post('/api/change-password', async (c) => {
     const formData = await c.req.parseBody();
-    const db = c.env.DB;
+    const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
     const currentUser = c.get('user');
     const isSuperAdmin = c.get('isSuperAdmin') || currentUser?.global_role === 'superadmin';
     const cfAccessEmail = c.get('cfAccessEmail');
@@ -96,6 +101,7 @@ profileRouter.post('/api/change-password', async (c) => {
         await runAdminPipeline<{ userId: string; newPasswordHash: string }, { success: boolean }>(
             c, 'USER_PASSWORD_CHANGE', { userId: currentUser.id, newPasswordHash }
         );
+        await setSessionCookie(c, currentUser.id, 7, undefined, currentUser.auth_provider === 'cf_access' ? 'cf_access' : 'session');
 
         const i18n = getAdminI18nSlice(locale, 'profile');
         return renderStatusMessage(c, i18n.profile.password_update_success, 'success');
@@ -143,6 +149,11 @@ profileRouter.post('/api/unbind-cfa', async (c) => {
 
     try {
         await runAdminPipeline(c, 'USER_UNBIND_CF_ACCESS', { userId: currentUser.id, siteId }, siteId);
+        // Prevent immediate auto-rebind by CFA email on HX-Refresh while issuing a fresh password session cookie.
+        if (isCFAccessBuildEnabled()) {
+            setCookie(c, 'edge_no_auto_cfa', '1', { path: '/', httpOnly: true, sameSite: 'Lax', secure: isSecureContext(c) });
+        }
+        await setSessionCookie(c, currentUser.id, 7, undefined, 'session');
         if (c.req.header('HX-Request')) {
             c.header('HX-Refresh', 'true');
             return c.body(null, 200);

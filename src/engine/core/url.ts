@@ -7,7 +7,11 @@ export const DEFAULT_DEV_HOST = 'localhost:8787';
 
 export function isLocalHost(host?: string | null): boolean {
   if (!host) return false;
-  const cleanHost = host.trim().toLowerCase().split(':')[0];
+  const trimmed = host.trim().toLowerCase();
+  if (!trimmed) return false;
+  const cleanHost = trimmed.startsWith('[')
+    ? trimmed.replace(/^\[([^\]]+)\](?::\d+)?$/, '$1')
+    : (trimmed.split(':').length > 2 ? trimmed : trimmed.split(':')[0]);
   if (!cleanHost) return false;
 
   return (
@@ -15,7 +19,6 @@ export function isLocalHost(host?: string | null): boolean {
     cleanHost === '127.0.0.1' ||
     cleanHost === '0.0.0.0' ||
     cleanHost === '::1' ||
-    cleanHost === '[::1]' ||
     cleanHost.endsWith('.localhost') ||
     cleanHost.endsWith('.local') ||
     cleanHost.endsWith('.internal')
@@ -61,21 +64,33 @@ export function resolveEffectiveDomain(siteDomain?: string | null, reqHost?: str
   return cleanReq || DEFAULT_DEV_HOST;
 }
 
+function hasTrustedProxySignal(context?: { req?: { header?: (name: string) => string | undefined }; env?: Record<string, any> } | null): boolean {
+  if (!context) return false;
+  if (context.req?.header?.('cf-ray')) return true;
+  return String(context.env?.TRUST_PROXY || '').trim().toLowerCase() === 'true';
+}
+
 export function resolveHostProtocol(
   host?: string | null,
-  context?: { req?: { url?: string; header?: (name: string) => string | undefined } } | string | null
+  context?: { req?: { url?: string; header?: (name: string) => string | undefined }; env?: Record<string, any> } | string | null
 ): 'http' | 'https' {
   const urlStr = typeof context === 'string' ? context : context?.req?.url;
   if (urlStr) {
     if (urlStr.startsWith('https://')) return 'https';
-    if (urlStr.startsWith('http://')) return 'http';
+    if (urlStr.startsWith('http://')) {
+      if (typeof context === 'object' && context !== null && hasTrustedProxySignal(context)) {
+        const forwarded = context.req?.header?.('x-forwarded-proto') || context.req?.header?.('cf-visitor');
+        if (forwarded && forwarded.toLowerCase().includes('https')) return 'https';
+      }
+      return 'http';
+    }
   }
 
-  if (typeof context === 'object' && context?.req?.header) {
+  if (typeof context === 'object' && hasTrustedProxySignal(context) && context?.req?.header) {
     const protoHeader = context.req.header('x-forwarded-proto') || context.req.header('cf-visitor');
     if (protoHeader) {
-      if (protoHeader.includes('https')) return 'https';
-      if (protoHeader.includes('http')) return 'http';
+      if (protoHeader.toLowerCase().includes('https')) return 'https';
+      if (protoHeader.toLowerCase().includes('http')) return 'http';
     }
   }
 
@@ -123,43 +138,67 @@ export function buildAbsoluteUrl(
   return `${baseUrl}${normalizedPath}`;
 }
 
-// Neutralize protocol-relative URLs (//evil.com -> /evil.com) against open redirects.
+/**
+ * Normalizes a URL or path into a canonical origin + slashless-pathname form (preserving '/' only for root),
+ * stripping query strings and hash fragments so tracking parameters never create duplicate canonicals.
+ */
+export function buildCanonicalUrl(
+  pathOrUrl?: string | null,
+  host?: string | null,
+  context?: { req?: { url?: string; header?: (name: string) => string | undefined } } | string | null
+): string {
+  const abs = buildAbsoluteUrl(pathOrUrl, host, context);
+  try {
+    const parsed = new URL(abs);
+    const collapsed = parsed.pathname.replace(/\/+/g, '/');
+    const cleanPath = collapsed === '/' ? '/' : (collapsed.replace(/\/+$/, '') || '/');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    const cleanStr = abs.split('#')[0].split('?')[0];
+    return cleanStr.length > 1 ? (cleanStr.replace(/\/+$/, '') || '/') : cleanStr;
+  }
+}
+
+// Neutralize protocol-relative URLs (//evil.com, /\evil.com, \\evil.com) and control chars against open redirects.
 export function ensureRelativePath(path?: string | null, fallback: string = '/'): string {
   if (!path) return fallback;
-  const trimmed = path.trim();
+  const trimmed = path.replace(/[\x00-\x1f\x7f]+/g, '').trim();
   if (!trimmed) return fallback;
 
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+  let candidate = trimmed;
+  if (/^https?:\/\//i.test(candidate)) {
     try {
-      const parsed = new URL(trimmed);
-      return `${parsed.pathname}${parsed.search}${parsed.hash}` || fallback;
+      const parsed = new URL(candidate);
+      candidate = `${parsed.pathname}${parsed.search}${parsed.hash}` || fallback;
     } catch {
       return fallback;
     }
   }
 
-  if (trimmed.startsWith('//')) {
-    const sanitized = '/' + trimmed.replace(/^\/+/, '');
+  if (candidate.startsWith('//') || candidate.startsWith('/\\') || candidate.startsWith('\\')) {
+    const sanitized = '/' + candidate.replace(/^[/\\]+/, '');
     return sanitized || fallback;
   }
 
-  if (trimmed.startsWith('/')) {
-    return trimmed;
+  if (candidate.startsWith('/')) {
+    return candidate;
   }
 
-  return `/${trimmed}`;
+  return `/${candidate}`;
 }
 
-export function isSecureContext(c?: { req?: { url?: string; header?: (name: string) => string | undefined } } | null): boolean {
+// Ignore x-forwarded-proto/cf-visitor on direct plaintext HTTP unless backed by a trusted proxy signal (cf-ray / TRUST_PROXY).
+export function isSecureContext(c?: { req?: { url?: string; header?: (name: string) => string | undefined }; env?: Record<string, any> } | null): boolean {
   if (!c) return false;
   const url = c.req?.url;
   if (url && url.startsWith('https://')) return true;
+  if (!hasTrustedProxySignal(c)) return false;
 
   const forwardedProto = c.req?.header?.('x-forwarded-proto');
   if (forwardedProto && forwardedProto.toLowerCase().includes('https')) return true;
 
   const cfVisitor = c.req?.header?.('cf-visitor');
-  return !!(cfVisitor && cfVisitor.includes('https'));
+  return !!(cfVisitor && cfVisitor.toLowerCase().includes('https'));
 }
 
 export function applyPublicAssetDomain(url: string, publicAssetsDomain?: string | null): string {
@@ -172,4 +211,56 @@ export function applyPublicAssetDomainToHtml(html: string, publicAssetsDomain?: 
   const cleanDomain = String(publicAssetsDomain || '').trim().replace(/\/+$/, '');
   if (!cleanDomain || !html || !html.includes('/content/')) return html;
   return html.replace(/((?:src|href|poster|content|data-src)\s*=\s*["']|url\(\s*["']?)(\/content\/)/gi, `$1${cleanDomain}$2`);
+}
+
+const SKIP_VARIANT_EXT_RE = /\.(?:svg|gif|pdf|txt|md|json|xml|mp4|webm|mp3|zip)$/i;
+
+export function resolveMediaVariantR2Key(
+  cleanKey: string,
+  widthParam?: string | null,
+  sizeParam?: string | null
+): { tier: 'sm' | 'md'; variantKey: string } | null {
+  if (!cleanKey || !cleanKey.startsWith('content/') || SKIP_VARIANT_EXT_RE.test(cleanKey) || /__w(?:480|960)\.webp$/i.test(cleanKey)) {
+    return null;
+  }
+  const sz = String(sizeParam || '').trim().toLowerCase();
+  const wNum = Number(widthParam || 0);
+  let tier: 'sm' | 'md' | null = null;
+  if (sz === 'sm' || sz === 'thumb' || sz === 'thumbnail' || (Number.isFinite(wNum) && wNum > 0 && wNum <= 640)) {
+    tier = 'sm';
+  } else if (sz === 'md' || sz === 'card' || sz === 'medium' || (Number.isFinite(wNum) && wNum > 640 && wNum <= 1280)) {
+    tier = 'md';
+  }
+  if (!tier) return null;
+  const baseKey = cleanKey.replace(/\.[^/.]+$/, '');
+  return {
+    tier,
+    variantKey: `${baseKey}__w${tier === 'sm' ? '480' : '960'}.webp`
+  };
+}
+
+export function buildContentVariantUrl(
+  rawUrl?: string | null,
+  size: 'sm' | 'md' = 'sm',
+  opts?: { cfImageResizing?: boolean }
+): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('/cdn-cgi/image/') || SKIP_VARIANT_EXT_RE.test(trimmed.split('?')[0])) return trimmed;
+  let contentPath = '';
+  if (trimmed.startsWith('/content/')) {
+    contentPath = trimmed;
+  } else {
+    try {
+      const u = new URL(trimmed);
+      if (u.pathname.startsWith('/content/')) contentPath = trimmed;
+    } catch {}
+  }
+  if (!contentPath) return trimmed;
+  const width = size === 'sm' ? 480 : 960;
+  if (opts?.cfImageResizing && trimmed.startsWith('/content/')) {
+    return `/cdn-cgi/image/width=${width},quality=82,format=auto${trimmed}`;
+  }
+  if (/[?&](?:w|size)=/i.test(trimmed)) return trimmed;
+  return `${trimmed}${trimmed.includes('?') ? '&' : '?'}w=${width}`;
 }

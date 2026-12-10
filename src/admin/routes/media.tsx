@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { setCookie } from 'hono/cookie';
 import type { AppHonoEnv, MediaAsset } from '../../engine';
 import {
     findMediaAssetsBySite,
@@ -8,7 +9,9 @@ import {
     extractMediaAssetFolder,
     normalizeMediaFolderPath,
     parseJson,
-    t
+    t,
+    getRequestDb,
+    isSecureContext
 } from '../../engine';
 import { MediaListPage } from '../pages/MediaList';
 import { getAdminRouteContext, runAdminPipeline } from './common';
@@ -31,6 +34,15 @@ mediaRouter.get('/', async (c) => {
     if (activeSiteId === null) {
         return c.text('Forbidden', 403);
     }
+    if (siteIdFromQuery && activeSiteId && activeSiteId !== ctx.siteId) {
+        setCookie(c, 'edge_active_site', activeSiteId, {
+            path: '/',
+            httpOnly: true,
+            sameSite: 'Lax',
+            maxAge: 2592000,
+            secure: isSecureContext(c)
+        });
+    }
     const activeSite = ctx.sites.find(s => s.id === activeSiteId) || ctx.activeSite;
     const siteSettings = parseJson<Record<string, any>>(activeSite?.settings, {});
     const explicitFolders = Array.isArray(siteSettings.media_folders) ? siteSettings.media_folders : [];
@@ -52,7 +64,7 @@ mediaRouter.get('/', async (c) => {
 });
 
 mediaRouter.get('/api/list', async (c) => {
-    const db = c.env.DB;
+    const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
     const user = c.get('user');
     const isSuper = user?.global_role === 'superadmin';
     const reqSiteId = c.req.query('site_id');
@@ -127,15 +139,25 @@ mediaRouter.post('/api/upload', async (c) => {
 
     try {
         const formData = await c.req.formData();
-        const files: File[] = [];
+        const files: Array<{ file: File; variants?: { sm?: File; md?: File } }> = [];
         const rawFolder = formData.get('folder');
         const folder = typeof rawFolder === 'string'
             ? rawFolder
             : (c.req.query('folder') || '');
 
-        for (const [, val] of formData.entries()) {
-            if (val instanceof File && val.size > 0) {
-                files.push(val);
+        let idx = 0;
+        for (const [key, val] of formData.entries()) {
+            if ((key === 'files' || key === 'file' || key === 'image') && val instanceof File && val.size > 0) {
+                const smRaw = formData.get(`variant_sm_${idx}`) || (idx === 0 ? formData.get('variant_sm') : null);
+                const mdRaw = formData.get(`variant_md_${idx}`) || (idx === 0 ? formData.get('variant_md') : null);
+                const variants = (smRaw instanceof File || mdRaw instanceof File)
+                    ? {
+                        sm: smRaw instanceof File && smRaw.size > 0 ? smRaw : undefined,
+                        md: mdRaw instanceof File && mdRaw.size > 0 ? mdRaw : undefined
+                    }
+                    : undefined;
+                files.push({ file: val, variants });
+                idx++;
             }
         }
 
@@ -145,14 +167,14 @@ mediaRouter.post('/api/upload', async (c) => {
         }
 
         const uploadedAssets: MediaAsset[] = [];
-        for (const file of files) {
+        for (const item of files) {
             const asset = await runAdminPipeline<
-                { file: File; siteId: string; uploaderId?: string; folder?: string },
+                { file: File; siteId: string; uploaderId?: string; folder?: string; variants?: { sm?: File; md?: File } },
                 MediaAsset
             >(
                 c,
                 'MEDIA_UPLOAD',
-                { file, siteId: targetSiteId, uploaderId: ctx.user?.id, folder },
+                { file: item.file, siteId: targetSiteId, uploaderId: ctx.user?.id, folder, variants: item.variants },
                 targetSiteId
             );
             uploadedAssets.push(asset);

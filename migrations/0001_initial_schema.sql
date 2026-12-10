@@ -279,16 +279,32 @@ CREATE TABLE IF NOT EXISTS webhooks (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- 13. 核心索引优化
+-- 13. 站点受保护表单收件箱 (Protected Write-Only Form Fallback Inbox)
+CREATE TABLE IF NOT EXISTS form_submissions (
+    id TEXT PRIMARY KEY,
+    site_id TEXT NOT NULL,
+    form_id TEXT NOT NULL DEFAULT 'default',
+    form_name TEXT,
+    payload TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'unread',
+    delivery_state TEXT NOT NULL DEFAULT 'stored_no_webhook',
+    last_error TEXT,
+    client_ip TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 14. 核心索引优化
+CREATE INDEX IF NOT EXISTS idx_site_members_user ON site_members(user_id, site_id);
 CREATE INDEX IF NOT EXISTS idx_articles_lookup ON articles(site_id, status, visibility, deleted_at);
-CREATE INDEX IF NOT EXISTS idx_articles_slug ON articles(site_id, slug, locale);
+CREATE INDEX IF NOT EXISTS idx_articles_pub_sched ON articles(site_id, status, deleted_at, published_at);
+CREATE INDEX IF NOT EXISTS idx_articles_trans_group ON articles(site_id, translation_group_id);
 
 CREATE INDEX IF NOT EXISTS idx_micros_lookup ON micros(site_id, status, visibility, deleted_at);
-CREATE INDEX IF NOT EXISTS idx_micros_slug ON micros(site_id, slug, locale);
+CREATE INDEX IF NOT EXISTS idx_micros_pub_sched ON micros(site_id, status, deleted_at, published_at);
 
 CREATE INDEX IF NOT EXISTS idx_pages_lookup ON pages(site_id, status, visibility, deleted_at);
-CREATE INDEX IF NOT EXISTS idx_pages_slug ON pages(site_id, slug, locale);
 CREATE INDEX IF NOT EXISTS idx_pages_trans_group ON pages(site_id, translation_group_id);
+CREATE INDEX IF NOT EXISTS idx_pages_pub_sched ON pages(site_id, status, deleted_at, published_at);
 
 CREATE INDEX IF NOT EXISTS idx_themes_site ON themes(site_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_entity_versions_lookup ON entity_versions(entity_type, entity_id, version_number DESC);
@@ -296,22 +312,22 @@ CREATE INDEX IF NOT EXISTS idx_entity_versions_site ON entity_versions(site_id, 
 
 CREATE INDEX IF NOT EXISTS idx_relations_source ON content_relations(site_id, source_id);
 CREATE INDEX IF NOT EXISTS idx_relations_target ON content_relations(site_id, target_slug);
+CREATE INDEX IF NOT EXISTS idx_relations_target_id ON content_relations(site_id, target_id);
 
-CREATE INDEX IF NOT EXISTS idx_media_site ON media_assets(site_id, deleted_at);
+CREATE INDEX IF NOT EXISTS idx_media_site_created ON media_assets(site_id, deleted_at, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_dataset_collections_site ON dataset_collections(site_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_datasets_site_collection ON datasets(site_id, collection_id, status, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_datasets_sort_order ON datasets(site_id, collection_id, sort_order DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_datasets_site_schema ON datasets(site_id, schema_slug, status, deleted_at);
-CREATE INDEX IF NOT EXISTS idx_datasets_slug ON datasets(site_id, collection_id, slug);
 CREATE INDEX IF NOT EXISTS idx_tasks_run ON scheduled_tasks(status, next_run_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_site ON scheduled_tasks(site_id, status);
-CREATE INDEX IF NOT EXISTS idx_site_routes_lookup ON site_routes(site_id, path);
 CREATE INDEX IF NOT EXISTS idx_site_routes_entity ON site_routes(site_id, entity_id);
-CREATE INDEX IF NOT EXISTS idx_site_routes_dirty ON site_routes(site_id, is_dirty);
 CREATE INDEX IF NOT EXISTS idx_site_routes_visibility ON site_routes(site_id, visibility);
+CREATE INDEX IF NOT EXISTS idx_site_routes_dirty_type ON site_routes(site_id, is_dirty, entity_type);
 CREATE INDEX IF NOT EXISTS idx_webhooks_site ON webhooks(site_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_form_submissions_site ON form_submissions(site_id, created_at DESC);
 
--- 14. 开放授权与生态直连令牌表 (API & Ecosystem Tokens)
+-- 15. 开放授权与生态直连令牌表 (API & Ecosystem Tokens)
 CREATE TABLE IF NOT EXISTS api_tokens (
     id TEXT PRIMARY KEY,
     site_id TEXT NOT NULL,
@@ -324,4 +340,3 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     last_used_at TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_api_tokens_lookup ON api_tokens(site_id, token_hash);

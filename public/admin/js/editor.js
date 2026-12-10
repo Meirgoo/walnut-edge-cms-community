@@ -6,23 +6,28 @@
         return typeof fn === 'function' ? fn(k, params) : k;
     };
 
-    (window.__EDGE_RUNTIME__ = window.__EDGE_RUNTIME__ || {}).vcsVersionsMap = (function() {
-        try {
-            const el = document.getElementById('vcs-versions-data');
-            return el ? JSON.parse(el.textContent || '{}') : {};
-        } catch (e) {
-            return {};
-        }
-    })();
+    function syncEditorBootstrapData() {
+        (window.__EDGE_RUNTIME__ = window.__EDGE_RUNTIME__ || {}).vcsVersionsMap = (function() {
+            try {
+                const el = document.getElementById('vcs-versions-data');
+                return el ? JSON.parse(el.textContent || '{}') : {};
+            } catch (e) {
+                return {};
+            }
+        })();
 
-    let currentTags = (function () {
-        try {
-            const el = document.getElementById('article-tags-data');
-            return el ? JSON.parse(el.textContent || '[]') : [];
-        } catch (e) {
-            return [];
-        }
-    })();
+        currentTags = (function () {
+            try {
+                const el = document.getElementById('article-tags-data');
+                return el ? JSON.parse(el.textContent || '[]') : [];
+            } catch (e) {
+                return [];
+            }
+        })();
+    }
+
+    let currentTags = [];
+    syncEditorBootstrapData();
 
     window.toggleEditorSidebar = function() {
         const sidebar = document.getElementById('editor-inspector-sidebar');
@@ -56,16 +61,16 @@
         if (sidebar.classList.contains('hidden')) {
             sidebar.classList.remove('hidden');
             if (icon) icon.innerText = 'dock_to_right';
-            localStorage.setItem('walnut_editor_sidebar_collapsed', 'false');
+            try { localStorage.setItem('walnut_editor_sidebar_collapsed', 'false'); } catch {}
         } else {
             sidebar.classList.add('hidden');
             if (icon) icon.innerText = 'view_sidebar';
-            localStorage.setItem('walnut_editor_sidebar_collapsed', 'true');
+            try { localStorage.setItem('walnut_editor_sidebar_collapsed', 'true'); } catch {}
         }
     };
 
     function applyResponsiveEditorLayout(prevWidth) {
-        const w = window.innerWidth;
+        const w = typeof window.innerWidth === 'number' ? window.innerWidth : 1280;
         const sidebar = document.getElementById('editor-inspector-sidebar');
         const icon = document.getElementById('editor-sidebar-toggle-icon');
         if (sidebar) {
@@ -75,7 +80,8 @@
                 if (icon) icon.innerText = 'view_sidebar';
             } else if (w >= 1024 && prevWidth !== undefined && prevWidth < 1024) {
                 sidebar.classList.remove('mobile-inspector-open');
-                const isCollapsed = localStorage.getItem('walnut_editor_sidebar_collapsed') === 'true';
+                let isCollapsed = false;
+                try { isCollapsed = localStorage.getItem('walnut_editor_sidebar_collapsed') === 'true'; } catch {}
                 sidebar.classList.toggle('hidden', isCollapsed);
                 if (icon) icon.innerText = isCollapsed ? 'view_sidebar' : 'dock_to_right';
             }
@@ -87,30 +93,37 @@
                 sourcePane.classList.remove('w-1/2');
             }
         } else if (prevWidth !== undefined && prevWidth < 768) {
-            const savedViewMode = localStorage.getItem('edge_editor_view_mode') || 'edit';
+            let savedViewMode = 'edit';
+            try { savedViewMode = localStorage.getItem('edge_editor_view_mode') || 'edit'; } catch {}
             if (window.setEditorViewMode) window.setEditorViewMode(savedViewMode);
         }
     }
 
     function initEditorSidebar() {
-        const isCollapsed = localStorage.getItem('walnut_editor_sidebar_collapsed') === 'true' || window.innerWidth < 1024;
+        let cachedCollapse = false;
+        try { cachedCollapse = localStorage.getItem('walnut_editor_sidebar_collapsed') === 'true'; } catch {}
+        const w = typeof window.innerWidth === 'number' ? window.innerWidth : 1280;
+        const isCollapsed = cachedCollapse || w < 1024;
         const sidebar = document.getElementById('editor-inspector-sidebar');
         const icon = document.getElementById('editor-sidebar-toggle-icon');
-        if (isCollapsed && sidebar) {
+        if (isCollapsed && sidebar && sidebar.classList) {
             sidebar.classList.add('hidden');
             if (icon) icon.innerText = 'view_sidebar';
         }
         applyResponsiveEditorLayout(undefined);
-        let editorResizeTimer;
-        let lastEditorWidth = window.innerWidth;
-        window.addEventListener('resize', function() {
-            clearTimeout(editorResizeTimer);
-            editorResizeTimer = setTimeout(function() {
-                const cur = window.innerWidth;
-                applyResponsiveEditorLayout(lastEditorWidth);
-                lastEditorWidth = cur;
-            }, 120);
-        });
+        if (!window.__walnutEditorResizeBound && typeof window.addEventListener === 'function') {
+            window.__walnutEditorResizeBound = true;
+            let editorResizeTimer;
+            let lastEditorWidth = w;
+            window.addEventListener('resize', function() {
+                clearTimeout(editorResizeTimer);
+                editorResizeTimer = setTimeout(function() {
+                    const cur = window.innerWidth;
+                    applyResponsiveEditorLayout(lastEditorWidth);
+                    lastEditorWidth = cur;
+                }, 120);
+            });
+        }
     }
 
     const ALL_TABS = ['props', 'seo', 'links', 'versions'];
@@ -142,18 +155,18 @@
         const sourcePane = document.getElementById('editor-pane-source');
         const sourceInner = document.getElementById('editor-source-inner');
         const preview = document.getElementById('preview-core');
-        if (sourcePane) {
+        if (sourcePane && sourcePane.classList) {
             sourcePane.classList.toggle('w-full', resolved === 'edit');
             sourcePane.classList.toggle('w-1/2', resolved === 'split');
         }
-        if (sourceInner) {
+        if (sourceInner && sourceInner.classList) {
             sourceInner.classList.toggle('max-w-4xl', resolved === 'edit');
             sourceInner.classList.toggle('mx-auto', resolved === 'edit');
             sourceInner.classList.toggle('px-8', resolved === 'edit');
             sourceInner.classList.toggle('px-10', resolved === 'split');
             sourceInner.classList.toggle('lg:px-12', resolved === 'split');
         }
-        if (preview) {
+        if (preview && preview.classList) {
             preview.classList.toggle('hidden', resolved !== 'split');
         }
         document.querySelectorAll('#editor-view-toggle button[data-mode]').forEach(function(btn) {
@@ -211,7 +224,7 @@
 
         const menu = document.getElementById('dropdown-menu-schema');
         if (menu) menu.classList.add('hidden');
-        switchSchemaTemplate(val);
+        if (typeof window.switchSchemaTemplate === 'function') window.switchSchemaTemplate(val);
     };
 
     window.selectArticleRobotsOption = function(val) {
@@ -285,6 +298,10 @@
     }
 
     function captureEditorDraftSnapshot() {
+        const form = document.getElementById('article-edit-form');
+        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.captureFormDraftFields === 'function') {
+            return window.__WALNUT_UTILS__.captureFormDraftFields(form);
+        }
         const titleEl = document.getElementById('article-title-input');
         const editorEl = document.getElementById('editor-core');
         const summaryEl = document.getElementById('summary-input');
@@ -301,11 +318,12 @@
 
     function snapshotsEqual(a, b) {
         if (!a || !b) return false;
-        return a.title === b.title
-            && a.content_raw === b.content_raw
-            && a.summary === b.summary
-            && a.slug === b.slug
-            && a.meta_tags === b.meta_tags;
+        const keys = Array.from(new Set([...Object.keys(a), ...Object.keys(b)]));
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            if (a[k] !== b[k]) return false;
+        }
+        return true;
     }
 
     function formatDraftTime(ts) {
@@ -348,15 +366,11 @@
         const now = Date.now();
         localDraftDirty = true;
         try {
-            localStorage.setItem(getLocalDraftKey(), JSON.stringify({
-                v: 1,
+            localStorage.setItem(getLocalDraftKey(), JSON.stringify(Object.assign({
+                v: 2,
                 savedAt: now,
-                title: current.title,
-                content_raw: current.content_raw,
-                summary: current.summary,
-                slug: current.slug,
-                meta_tags: current.meta_tags
-            }));
+                fields: current
+            }, current)));
         } catch {}
         updateLocalDraftStatusUi(now);
     }
@@ -395,22 +409,20 @@
             document.getElementById('editor-local-draft-banner')?.classList.add('hidden');
             return;
         }
-        const titleEl = document.getElementById('article-title-input');
-        const editorEl = document.getElementById('editor-core');
-        const summaryEl = document.getElementById('summary-input');
+        const form = document.getElementById('article-edit-form');
+        const savedFields = (parsed.fields && typeof parsed.fields === 'object') ? parsed.fields : parsed;
+        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.applyFormDraftFields === 'function') {
+            window.__WALNUT_UTILS__.applyFormDraftFields(form, savedFields);
+        }
         const slugEl = document.getElementById('slug-input');
         const previewSlugText = document.getElementById('preview-slug-text');
-
-        if (titleEl && typeof parsed.title === 'string') titleEl.value = parsed.title;
-        if (editorEl && typeof parsed.content_raw === 'string') editorEl.value = parsed.content_raw;
-        if (summaryEl && typeof parsed.summary === 'string') summaryEl.value = parsed.summary;
-        if (slugEl && typeof parsed.slug === 'string') {
-            slugEl.value = parsed.slug;
-            updateArticleSlugHint(parsed.slug);
-            if (previewSlugText) previewSlugText.innerText = parsed.slug === '/' ? '' : (parsed.slug || 'slug');
+        if (slugEl && typeof savedFields.slug === 'string') {
+            slugEl.value = savedFields.slug;
+            updateArticleSlugHint(savedFields.slug);
+            if (previewSlugText) previewSlugText.innerText = savedFields.slug === '/' ? '' : (savedFields.slug || 'slug');
         }
-        if (typeof parsed.meta_tags === 'string') {
-            currentTags = parsed.meta_tags.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+        if (typeof savedFields.meta_tags === 'string') {
+            currentTags = savedFields.meta_tags.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
             if (typeof window.renderTagChips === 'function') window.renderTagChips();
         }
         localDraftDirty = !(localDraftBaseline && snapshotsEqual(captureEditorDraftSnapshot(), localDraftBaseline));
@@ -444,16 +456,16 @@
         } catch {}
 
         if (saved && typeof saved === 'object') {
-            const hasDiff = !snapshotsEqual(
-                {
+            const savedFields = (saved.fields && typeof saved.fields === 'object')
+                ? saved.fields
+                : {
                     title: String(saved.title || ''),
                     content_raw: String(saved.content_raw || ''),
                     summary: String(saved.summary || ''),
                     slug: String(saved.slug || ''),
                     meta_tags: String(saved.meta_tags || '')
-                },
-                localDraftBaseline
-            );
+                };
+            const hasDiff = !snapshotsEqual(savedFields, localDraftBaseline);
             if (hasDiff) {
                 const banner = document.getElementById('editor-local-draft-banner');
                 const bannerText = document.getElementById('editor-local-draft-banner-text');
@@ -481,6 +493,14 @@
             e.returnValue = '';
         };
         window.addEventListener('beforeunload', window.__walnutEditorBeforeUnload);
+        if (!window.__walnutEditorHtmxFlushBound && typeof document.addEventListener === 'function') {
+            window.__walnutEditorHtmxFlushBound = true;
+            document.addEventListener('htmx:beforeRequest', function() {
+                if (document.getElementById('article-edit-form') && localDraftDirty) {
+                    flushLocalDraftToStorage();
+                }
+            });
+        }
     }
 
     window.handleTagInputKey = function(e) {
@@ -535,288 +555,12 @@
         window.renderTagChips();
     };
 
-    const ARTICLE_TG_KEY_RE = /^[a-z0-9_-]{1,64}$/;
-
-    function syncArticleTransGroupUi(groupId) {
-        const cleanId = String(groupId || '').trim().toLowerCase();
-        const input = document.getElementById('form-translation-group-id');
-        const combobox = document.getElementById('trans-group-combobox');
-        const leaveBtn = document.getElementById('btn-leave-trans-group');
-        const invalidHint = document.getElementById('article-tg-invalid-hint');
-        if (input) input.value = cleanId;
-        if (combobox) combobox.value = cleanId;
-        if (leaveBtn) leaveBtn.classList.toggle('hidden', !cleanId);
-        if (invalidHint) invalidHint.classList.add('hidden');
-    }
-
-    function filterArticleTransGroupMenu(rawQuery) {
-        const menu = document.getElementById('dropdown-menu-article-tg');
-        const createRow = document.getElementById('article-tg-create-row');
-        const createKeyEl = document.getElementById('article-tg-create-key');
-        const invalidHint = document.getElementById('article-tg-invalid-hint');
-        if (!menu) return;
-        const norm = String(rawQuery || '').trim().toLowerCase();
-        const isInvalid = Boolean(norm) && !ARTICLE_TG_KEY_RE.test(norm);
-        if (invalidHint) invalidHint.classList.toggle('hidden', !isInvalid);
-
-        let exactMatch = false;
-        menu.querySelectorAll('[data-value]').forEach(function(row) {
-            const val = (row.getAttribute('data-value') || '').toLowerCase();
-            if (!val) {
-                row.classList.toggle('hidden', Boolean(norm));
-                return;
-            }
-            if (val === norm) exactMatch = true;
-            const hay = (row.getAttribute('data-search') || val).toLowerCase();
-            row.classList.toggle('hidden', Boolean(norm) && !hay.includes(norm));
-        });
-
-        if (createRow && createKeyEl) {
-            const canOfferCreate = Boolean(norm) && !isInvalid && !exactMatch;
-            createKeyEl.textContent = norm;
-            createRow.classList.toggle('hidden', !canOfferCreate);
-        }
-    }
-
-    window.openTransGroupMenu = function() {
-        const menu = document.getElementById('dropdown-menu-article-tg');
-        const combobox = document.getElementById('trans-group-combobox');
-        if (!menu) return;
-        menu.classList.remove('hidden');
-        if (combobox) combobox.setAttribute('aria-expanded', 'true');
-        filterArticleTransGroupMenu('');
-    };
-
-    window.closeTransGroupMenu = function() {
-        const menu = document.getElementById('dropdown-menu-article-tg');
-        const combobox = document.getElementById('trans-group-combobox');
-        if (menu) menu.classList.add('hidden');
-        if (combobox) combobox.setAttribute('aria-expanded', 'false');
-    };
-
-    window.onTransGroupComboboxInput = function(rawVal) {
-        const menu = document.getElementById('dropdown-menu-article-tg');
-        const combobox = document.getElementById('trans-group-combobox');
-        const input = document.getElementById('form-translation-group-id');
-        const leaveBtn = document.getElementById('btn-leave-trans-group');
-        if (menu) menu.classList.remove('hidden');
-        if (combobox) combobox.setAttribute('aria-expanded', 'true');
-        const norm = String(rawVal || '').trim().toLowerCase();
-        if (!norm) {
-            if (input) input.value = '';
-            if (leaveBtn) leaveBtn.classList.add('hidden');
-        } else if (ARTICLE_TG_KEY_RE.test(norm)) {
-            if (input) input.value = norm;
-            if (leaveBtn) leaveBtn.classList.remove('hidden');
-        }
-        filterArticleTransGroupMenu(norm);
-    };
-
-    window.commitTransGroupCombobox = function() {
-        const combobox = document.getElementById('trans-group-combobox');
-        const norm = combobox ? combobox.value.trim().toLowerCase() : '';
-        if (!norm) {
-            syncArticleTransGroupUi('');
-            window.closeTransGroupMenu();
-            return;
-        }
-        if (!ARTICLE_TG_KEY_RE.test(norm)) {
-            const invalidHint = document.getElementById('article-tg-invalid-hint');
-            if (invalidHint) invalidHint.classList.remove('hidden');
-            if (window.showToast) window.showToast(t('editor.trans_group_key_invalid_hint'), 'warning');
-            return;
-        }
-        syncArticleTransGroupUi(norm);
-        window.closeTransGroupMenu();
-        if (window.showToast) window.showToast(t('articles.col_trans_group') + ': ' + norm, 'info');
-    };
-
-    if (!document.__walnutArticleTgOutsideBound) {
-        document.__walnutArticleTgOutsideBound = true;
-        document.addEventListener('click', function(e) {
-            const wrap = document.getElementById('article-tg-combobox-wrap');
-            if (wrap && !wrap.contains(e.target)) {
-                window.closeTransGroupMenu();
-            }
-        });
-    }
-
-    window.selectTransGroup = function(groupId) {
-        syncArticleTransGroupUi(groupId);
-        window.closeTransGroupMenu();
-        const label = groupId ? String(groupId).trim().toLowerCase() : t('editor.trans_group_not_joined');
-        if (window.showToast) window.showToast(t('articles.col_trans_group') + ': ' + label, 'info');
-    };
-
-    window.deleteTransGroup = async function(groupId) {
-        const doDelete = async function () {
-            try {
-                await fetch('/admin/articles/api/translation-groups/delete/' + encodeURIComponent(groupId), {method: 'DELETE'});
-                const input = document.getElementById('form-translation-group-id');
-                if (input && input.value === groupId) {
-                    syncArticleTransGroupUi('');
-                }
-                const item = document.getElementById('trans-group-item-' + groupId);
-                if (item) item.remove();
-                if (window.showToast) window.showToast(t('common.success'), 'success');
-            } catch (e) {
-            }
-        };
-        if (window.showConfirmDialog) {
-            window.showConfirmDialog({ title: t('editor.delete_trans_group'), message: t('common.prompt_confirm'), onConfirm: doDelete });
-        } else {
-            doDelete();
-        }
-    };
-
-    window.leaveTransGroup = function() {
-        syncArticleTransGroupUi('');
-        window.closeTransGroupMenu();
-    };
-
-    window.fillTransGroupFromSlug = function() {
-        const slugInput = document.getElementById('slug-input');
-        const rawSlug = slugInput ? slugInput.value : '';
-        const key = typeof window.extractSlugLastSegmentForTransGroup === 'function'
-            ? window.extractSlugLastSegmentForTransGroup(rawSlug)
-            : '';
-        if (!key || !ARTICLE_TG_KEY_RE.test(key)) {
-            if (window.showToast) window.showToast(t('editor.trans_group_from_slug_empty'), 'warning');
-            return;
-        }
-        syncArticleTransGroupUi(key);
-        window.closeTransGroupMenu();
-        if (window.showToast) window.showToast(t('articles.col_trans_group') + ': ' + key, 'info');
-    };
-
-    function getFolderComboboxEls() {
-        const input = document.getElementById('article-folder-input') || document.getElementById('micro-folder-input');
-        return {
-            wrap: document.getElementById('folder-combobox-wrap'),
-            input,
-            menu: document.getElementById('dropdown-menu-folder'),
-            clearBtn: document.getElementById('btn-clear-folder'),
-            createRow: document.getElementById('folder-create-row'),
-            createLabel: document.getElementById('folder-create-label')
-        };
-    }
-
-    function syncFolderOptionActiveState(val) {
-        const { menu, clearBtn } = getFolderComboboxEls();
-        const cleanVal = String(val || '').trim();
-        if (clearBtn) clearBtn.classList.toggle('hidden', !cleanVal);
-        if (!menu) return;
-        menu.querySelectorAll('[data-value]').forEach(function(row) {
-            const rowVal = row.getAttribute('data-value') || '';
-            const active = Boolean(cleanVal) && rowVal === cleanVal;
-            row.classList.toggle('bg-[var(--admin-accent-soft)]', active);
-            row.classList.toggle('text-[var(--admin-accent-text)]', active);
-            row.classList.toggle('font-semibold', active);
-            row.classList.toggle('text-[var(--admin-text)]', !active);
-            row.classList.toggle('font-medium', !active);
-            const check = row.querySelector('[data-folder-check]');
-            if (check) check.classList.toggle('hidden', !active);
-        });
-    }
-
-    function filterFolderMenu(rawQuery) {
-        const { menu, createRow, createLabel } = getFolderComboboxEls();
-        if (!menu) return false;
-        const query = String(rawQuery || '').trim();
-        const norm = query.toLowerCase();
-        let exactMatch = false;
-        let visibleCount = 0;
-
-        menu.querySelectorAll('[data-value]').forEach(function(row) {
-            const val = row.getAttribute('data-value') || '';
-            const hay = (row.getAttribute('data-search') || val).toLowerCase();
-            if (val.toLowerCase() === norm && norm) exactMatch = true;
-            const visible = !norm || hay.includes(norm);
-            row.classList.toggle('hidden', !visible);
-            if (visible) visibleCount++;
-        });
-
-        if (createRow && createLabel) {
-            const showCreate = Boolean(query) && !exactMatch;
-            createLabel.textContent = query;
-            createRow.classList.toggle('hidden', !showCreate);
-            if (showCreate) visibleCount++;
-        }
-        return visibleCount > 0;
-    }
-
-    window.openFolderMenu = function() {
-        const { input, menu } = getFolderComboboxEls();
-        if (!menu) return;
-        const hasVisible = filterFolderMenu('');
-        menu.classList.toggle('hidden', !hasVisible);
-        if (input) input.setAttribute('aria-expanded', hasVisible ? 'true' : 'false');
-    };
-
-    window.closeFolderMenu = function() {
-        const { input, menu } = getFolderComboboxEls();
-        if (menu) menu.classList.add('hidden');
-        if (input) input.setAttribute('aria-expanded', 'false');
-    };
-
-    window.toggleFolderMenu = function() {
-        const { menu } = getFolderComboboxEls();
-        if (!menu) return;
-        if (menu.classList.contains('hidden')) {
-            window.openFolderMenu();
-        } else {
-            window.closeFolderMenu();
-        }
-    };
-
-    window.onFolderComboboxInput = function(rawVal) {
-        const { input, menu } = getFolderComboboxEls();
-        syncFolderOptionActiveState(rawVal);
-        const hasVisible = filterFolderMenu(rawVal);
-        if (menu && input && document.activeElement === input) {
-            menu.classList.toggle('hidden', !hasVisible);
-            input.setAttribute('aria-expanded', hasVisible ? 'true' : 'false');
-        }
-    };
-
-    window.selectArticleFolder = function(folderVal) {
-        const { input } = getFolderComboboxEls();
-        const cleanVal = String(folderVal || '').trim();
-        if (input) input.value = cleanVal;
-        syncFolderOptionActiveState(cleanVal);
-        window.closeFolderMenu();
-    };
-
-    window.commitFolderCombobox = function() {
-        const { input } = getFolderComboboxEls();
-        window.selectArticleFolder(input ? input.value : '');
-    };
-
-    if (!document.__walnutFolderOutsideBound) {
-        document.__walnutFolderOutsideBound = true;
-        document.addEventListener('click', function(e) {
-            const { wrap } = getFolderComboboxEls();
-            if (wrap && !wrap.contains(e.target)) {
-                window.closeFolderMenu();
-            }
-        });
-    }
-
     window.updateWikiOutgoingLinks = function() {
         const editor = document.getElementById('editor-core');
         if (!editor) return;
-        // Strip fenced and inline code before scanning [[...]] so code examples and extension containers are not listed as wiki links.
-        const stripped = (editor.value || '')
-            .replace(/```[\s\S]*?```/g, '')
-            .replace(/`[^`]*`/g, '');
-        const wikiRegex = new RegExp('\\[\\[([^\\]|]+)(?:\\|[^\\]]+)?\\]\\]', 'g');
-        const extPrefixRe = /^(?:tip|warn|warning|info|note|step|quote|callout|details|tabs|card):/i;
-        const matches = Array.from(stripped.matchAll(wikiRegex));
-        const uniqueTargets = [];
-        for (let i = 0; i < matches.length; i++) {
-            const m = matches[i][1].trim();
-            if (m && !extPrefixRe.test(m) && uniqueTargets.indexOf(m) === -1) uniqueTargets.push(m);
-        }
+        const uniqueTargets = window.WalnutMdCore && typeof window.WalnutMdCore.extractWikiSlugs === 'function'
+            ? window.WalnutMdCore.extractWikiSlugs(editor.value || '')
+            : [];
 
         const countBadge = document.getElementById('wiki-outgoing-count');
         const listElem = document.getElementById('wiki-outgoing-list');
@@ -919,118 +663,19 @@
         return cachedThemeMdComps;
     }
 
-    const FALLBACK_MD_STYLES = {
-        callout: '<div class="my-4 p-4 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800/70 text-sm text-stone-700 dark:text-stone-200"><div class="font-bold text-xs uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-1">CALLOUT</div><div>{{content}}</div></div>',
-        tip: '<div class="my-4 p-4 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/40 text-sm text-amber-900 dark:text-amber-200"><div class="font-bold text-xs uppercase tracking-wider text-amber-600 dark:text-amber-400 mb-1">TIP</div><div>{{content}}</div></div>',
-        warning: '<div class="my-4 p-4 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/70 dark:bg-amber-950/40 text-sm text-amber-900 dark:text-amber-200"><div class="font-bold text-xs uppercase tracking-wider text-amber-600 dark:text-amber-400 mb-1">WARNING</div><div>{{content}}</div></div>',
-        quote: '<blockquote class="my-4 pl-4 py-2 border-l-4 border-amber-500 bg-stone-50/60 dark:bg-stone-800/40 rounded-r-xl italic text-stone-700 dark:text-stone-300">{{content}}</blockquote>',
-        step: '<div class="my-4 pl-4 py-2 border-l-2 border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/30 rounded-r-xl text-sm text-stone-800 dark:text-stone-200">{{content}}</div>'
-    };
-
-    function escWikiText(str) {
-        return String(str || '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
-
-    function renderWikiLinks(html) {
-        var protectedTokens = [];
-        var stash = function(m) {
-            var idx = protectedTokens.length;
-            protectedTokens.push(m);
-            return '\x00EDHTML' + idx + '\x00';
-        };
-        // Protect <pre>, <code>, existing <a> links, and raw HTML tags so code examples and attributes keep literal [[slug]].
-        var protectedStr = String(html || '')
-            .replace(/<pre\b[^>]*>[\s\S]*?<\/pre>/gi, stash)
-            .replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, stash)
-            .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, stash)
-            .replace(/<[^>]+>/g, stash);
-        protectedStr = protectedStr
-            .replace(/\[\[([^\[\]\n|]+)\|([^\[\]\n]+)\]\]/g, function(_, slug, label) {
-                var cleanSlug = String(slug || '').trim().replace(/^\/+/, '');
-                return '<a href="/' + escWikiText(cleanSlug) + '" class="text-amber-600 dark:text-amber-400 font-semibold hover:underline">' + escWikiText(label.trim()) + '</a>';
-            })
-            .replace(/\[\[([^\[\]\n:：]+)\]\]/g, function(_, slug) {
-                var cleanSlug = String(slug || '').trim().replace(/^\/+/, '');
-                return '<a href="/' + escWikiText(cleanSlug) + '" class="text-amber-600 dark:text-amber-400 font-semibold hover:underline">' + escWikiText(slug.trim()) + '</a>';
-            });
-        return protectedStr.replace(/\x00EDHTML(\d+)\x00/g, function(_, idx) {
-            return protectedTokens[Number(idx)] || '';
-        });
+    function escText(str) {
+        return window.WalnutMdCore?.escapeHtmlText
+            ? window.WalnutMdCore.escapeHtmlText(str)
+            : String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
     function renderCustomMarkdownPreview(rawMd) {
         if (!rawMd || !window.marked) return '';
         const themeComps = getThemeMdComps();
-        const getTpl = function(tag) {
-            const k = String(tag || '').toLowerCase();
-            return themeComps[tag] || themeComps[k] || FALLBACK_MD_STYLES[k] || '';
-        };
-        const placeholders = [];
-        const makeBlock = function(tag, inner) {
-            const tpl = getTpl(tag);
-            if (!tpl) return null;
-            const parsedInner = window.marked.parse(String(inner || '').trim()).replace(/^<p[^>]*>([\s\S]*)<\/p>\s*$/i, '$1');
-            const innerHtml = renderWikiLinks(parsedInner);
-            const rendered = tpl.replace(/\{\{\{?\s*content\s*\}?\}\}/g, function() { return innerHtml; });
-            const idx = placeholders.length;
-            placeholders.push(rendered);
-            return '\n\nWALNUTPREVIEWMD' + idx + 'TOKEN\n\n';
-        };
-
-        let processed = String(rawMd);
-        const allTags = Array.from(new Set(Object.keys(FALLBACK_MD_STYLES).concat(Object.keys(themeComps).map(function(k) { return k.toLowerCase(); }))));
-        if (allTags.length > 0) {
-            const escTags = allTags.map(function(t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('|');
-            const htmlTagRe = new RegExp('<(' + escTags + ')\\b[^>]*>([\\s\\S]*?)<\\/\\1>', 'gi');
-            processed = processed.replace(htmlTagRe, function(m, tag, inner) {
-                return makeBlock(tag, inner) || m;
-            });
-            const fenceRe = new RegExp(':::(' + escTags + ')(?:[ \\t]+[^\\n]*)?\\r?\\n([\\s\\S]*?)\\r?\\n:::', 'gi');
-            processed = processed.replace(fenceRe, function(m, tag, inner) {
-                return makeBlock(tag, inner) || m;
-            });
+        if (typeof window.marked.parseComponents === 'function') {
+            return window.marked.parseComponents(String(rawMd), themeComps);
         }
-
-        // Track bracket depth so nested [[wiki]] links inside [[tag: ...]] blocks do not terminate the outer block prematurely.
-        const prefixRe = /\[\[([a-zA-Z0-9_\u4e00-\u9fa5-]+)\s*[:：]\s*/g;
-        let match;
-        let lastIdx = 0;
-        let out = '';
-        while ((match = prefixRe.exec(processed)) !== null) {
-            const tag = match[1];
-            if (!getTpl(tag)) continue;
-            const startIdx = match.index;
-            const contentStart = startIdx + match[0].length;
-            let depth = 0;
-            let closeIdx = -1;
-            for (let i = contentStart; i < processed.length - 1; i++) {
-                if (processed[i] === '[' && processed[i + 1] === '[') { depth++; i++; }
-                else if (processed[i] === ']' && processed[i + 1] === ']') {
-                    if (depth > 0) { depth--; i++; }
-                    else { closeIdx = i; break; }
-                }
-            }
-            if (closeIdx !== -1) {
-                out += processed.slice(lastIdx, startIdx);
-                const tok = makeBlock(tag, processed.slice(contentStart, closeIdx));
-                out += tok || processed.slice(startIdx, closeIdx + 2);
-                lastIdx = closeIdx + 2;
-                prefixRe.lastIndex = lastIdx;
-            }
-        }
-        out += processed.slice(lastIdx);
-
-        let html = renderWikiLinks(window.marked.parse(out));
-        placeholders.forEach(function(compHtml, idx) {
-            const tokRe = new RegExp('<p[^>]*>\\s*WALNUTPREVIEWMD' + idx + 'TOKEN\\s*</p>|WALNUTPREVIEWMD' + idx + 'TOKEN', 'g');
-            html = html.replace(tokRe, function() { return compHtml; });
-        });
-        return html;
+        return window.marked.parse(String(rawMd));
     }
 
     function findMissingAltImageRanges(rawText) {
@@ -1080,13 +725,13 @@
                     const r = ranges[i];
                     if (r.start < cursor) continue;
                     if (r.start > cursor) {
-                        html += escWikiText(text.slice(cursor, r.start));
+                        html += escText(text.slice(cursor, r.start));
                     }
-                    html += '<mark class="walnut-alt-missing-mark">' + escWikiText(text.slice(r.start, r.end)) + '</mark>';
+                    html += '<mark class="walnut-alt-missing-mark">' + escText(text.slice(r.start, r.end)) + '</mark>';
                     cursor = r.end;
                 }
                 if (cursor < text.length) {
-                    html += escWikiText(text.slice(cursor));
+                    html += escText(text.slice(cursor));
                 }
                 if (text.endsWith('\n')) html += ' ';
                 backdrop.innerHTML = html;
@@ -1136,17 +781,13 @@
     };
 
     function sanitizeSlug(raw) {
+        if (window.WalnutContentRules && typeof window.WalnutContentRules.normalizeContentSlug === 'function') {
+            const typeInput = document.getElementById('form-type-input');
+            const kind = typeInput && typeInput.value === 'micro' ? 'micro' : 'article';
+            return window.WalnutContentRules.normalizeContentSlug(raw, kind);
+        }
         if (!raw) return '';
-        const trimmed = String(raw).trim();
-        if (trimmed === '/' || trimmed.replace(/\/+/g, '/') === '/' || trimmed.toLowerCase() === 'index') {
-            return '/';
-        }
-        const parts = trimmed.toLowerCase().split('/');
-        const clean = [];
-        for (let i = 0; i < parts.length; i++) {
-            if (parts[i]) clean.push(parts[i]);
-        }
-        return clean.join('/');
+        return String(raw).trim().toLowerCase().replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
     }
 
     function inspectArticleSpecialSlug(rawVal) {
@@ -1187,80 +828,64 @@
         }, { once: true });
     }
 
-    window.submitWithStatus = async function(statusValue) {
+    function applySavedEntityIdsToForm(form, nodeId, versionId) {
+        if (!form) return;
+        const nodeIdIn = document.getElementById('form-node-id');
+        if (nodeIdIn && nodeId) nodeIdIn.value = nodeId;
+        const isEditIn = form.querySelector('input[name="is_edit"]');
+        if (isEditIn && nodeId) isEditIn.value = 'true';
+        const expVerIn = document.getElementById('form-expected-version-id');
+        if (expVerIn && versionId) expVerIn.value = versionId;
+        if (nodeId && typeof window.history?.replaceState === 'function') {
+            window.history.replaceState(null, '', '/admin/articles/edit/' + encodeURIComponent(nodeId));
+        }
+    }
+
+    window.submitWithStatus = async function(statusValue, options) {
+        const opts = options && typeof options === 'object' ? options : {};
         const statusInput = document.getElementById('form-status-input');
         statusValue = statusValue || (statusInput ? statusInput.value : '') || 'published';
         const form = document.getElementById('article-edit-form');
-        if (!form) return;
+        if (!form) return { ok: false };
 
-        const publishBtn = document.getElementById('publish-main-btn');
+        const publishBtn = document.getElementById('article-save-top-btn') || document.getElementById('publish-main-btn');
         const typeInput = document.getElementById('form-type-input');
         const titleInput = document.getElementById('article-title-input');
         const editor = document.getElementById('editor-core');
         const slugInput = document.getElementById('slug-input');
-        const summaryInput = document.getElementById('summary-input');
-        const clipUrlInput = document.getElementById('clip-url-input');
-
         const selectedType = typeInput ? typeInput.value : 'article';
         const titleVal = titleInput ? titleInput.value.trim() : '';
         const contentVal = editor ? editor.value.trim() : '';
         const slugVal = slugInput ? sanitizeSlug(slugInput.value) : '';
 
-        if (selectedType === 'clip' && clipUrlInput && !clipUrlInput.value.trim()) {
-            highlightInvalidField(clipUrlInput, '⚠️ ' + t('editor.field_source_url'), 'meta');
-            return;
-        }
-
         if (selectedType === 'article') {
             if (!titleVal) {
                 highlightInvalidField(titleInput, '⚠️ ' + t('editor.field_title'), null);
-                return;
+                return { ok: false };
             }
             if (!slugVal) {
                 highlightInvalidField(slugInput, '⚠️ ' + t('editor.field_slug'), 'meta');
-                return;
+                return { ok: false };
             }
             const specialCheck = inspectArticleSpecialSlug(slugInput ? slugInput.value : slugVal);
             if (specialCheck.level === 'forbidden') {
                 updateArticleSlugHint(slugInput ? slugInput.value : slugVal);
                 highlightInvalidField(slugInput, specialCheck.message, 'meta');
-                return;
+                return { ok: false };
             }
             if (!contentVal) {
                 highlightInvalidField(editor, '⚠️ ' + t('editor.placeholder_content'), null);
-                return;
+                return { ok: false };
             }
-        } else if (selectedType === 'topic') {
-            if (!titleVal) {
-                highlightInvalidField(titleInput, '⚠️ ' + t('editor.field_title'), null);
-                return;
-            }
-            if (summaryInput && !summaryInput.value.trim()) {
-                highlightInvalidField(summaryInput, '⚠️ ' + t('editor.field_summary'), 'seo');
-                return;
-            }
-        } else if (selectedType === 'clip') {
-            if (!titleVal) {
-                highlightInvalidField(titleInput, '⚠️ ' + t('editor.field_title'), null);
-                return;
-            }
-        } else if (selectedType === 'note' || selectedType === 'memo') {
+        } else {
             if (!contentVal) {
                 highlightInvalidField(editor, '⚠️ ' + t('editor.placeholder_content'), null);
-                return;
+                return { ok: false };
             }
             if (!titleVal && titleInput) {
                 const lines = contentVal.split('\n');
                 const firstLine = lines.length > 0 ? lines[0].replace(/#/g, '').replace(/\*/g, '').trim() : '';
                 titleInput.value = firstLine.slice(0, 20) || t('editor.type_note');
-            }
-        } else if (selectedType === 'log') {
-            if (!contentVal) {
-                highlightInvalidField(editor, '⚠️ ' + t('editor.placeholder_content'), null);
-                return;
-            }
-            if (!titleVal && titleInput) {
-                titleInput.value = t('editor.type_log') + ' ' + new Date().toLocaleDateString();
             }
         }
 
@@ -1279,84 +904,86 @@
         try {
             const rawContent = editor ? editor.value : '';
             if (selectedType === 'article' && typeof window.walnutSaveLongArticleChunks === 'function' && new Blob([rawContent]).size > 50 * 1024) {
-                const tagsRaw = String(fd.get('meta_tags') || '').trim();
-                const chunkMeta = {};
-                if (tagsRaw) {
-                    chunkMeta.tags = chunkMeta.keywords = tagsRaw.split(',').map(s => s.trim()).filter(Boolean);
-                }
-                const ogImg = String(fd.get('meta_og_image') || '').trim();
-                if (ogImg) chunkMeta.og_image = ogImg;
-                if (fd.get('meta_og_use_first_image') === '1') chunkMeta.og_use_first_image = true;
-                const tplId = String(fd.get('meta_template_page_id') || '').trim();
-                if (tplId) { chunkMeta.template_page_id = tplId; chunkMeta.template_id = tplId; }
-                const visVal = String(fd.get('visibility') || 'public').trim();
-                const accessPw = String(fd.get('meta_access_password') || '').trim();
-                if (accessPw) chunkMeta.access_password = accessPw;
-                const aliasesRaw = String(fd.get('meta_aliases') || '').trim();
-                if (aliasesRaw) {
-                    chunkMeta.aliases = aliasesRaw.split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean);
-                }
-                const schedAtRaw = String(fd.get('meta_scheduled_at') || '').trim();
-                if (schedAtRaw) chunkMeta.scheduled_at = schedAtRaw;
-                const pubAtRaw = (statusValue === 'scheduled' && schedAtRaw)
-                    ? schedAtRaw
-                    : String(fd.get('published_at') || '').trim();
-                const res = await window.walnutSaveLongArticleChunks({
-                    id: String(fd.get('id') || ''),
-                    title: String(fd.get('title') || ''),
-                    slug: String(fd.get('slug') || ''),
-                    summary: String(fd.get('summary') || ''),
-                    locale: String(fd.get('locale') || 'zh-CN'),
-                    status: statusValue,
-                    visibility: visVal,
-                    maturity: String(fd.get('progress') || fd.get('maturity') || 'none'),
-                    publishedAt: pubAtRaw || undefined,
-                    translationGroupId: String(fd.get('translation_group_id') || '') || null,
-                    metadata: chunkMeta,
-                    contentRaw: rawContent
-                });
+                const chunkPayload = typeof window.walnutBuildChunkedArticlePayload === 'function'
+                    ? window.walnutBuildChunkedArticlePayload(fd, rawContent, statusValue)
+                    : {
+                        id: String(fd.get('id') || ''),
+                        title: String(fd.get('title') || ''),
+                        slug: String(fd.get('slug') || ''),
+                        summary: String(fd.get('summary') || ''),
+                        locale: String(fd.get('locale') || 'zh-CN'),
+                        status: statusValue,
+                        visibility: String(fd.get('visibility') || 'public').trim(),
+                        maturity: String(fd.get('progress') || fd.get('maturity') || 'none'),
+                        translationGroupId: String(fd.get('translation_group_id') || '') || null,
+                        metadata: {},
+                        contentRaw: rawContent
+                    };
+                const res = await window.walnutSaveLongArticleChunks(chunkPayload);
                 if (window.showToast) window.showToast(t('common.success'), 'success');
                 markEditorLocalDraftClean();
                 if (!fd.get('id') && res && res.id) {
-                    window.location.href = '/admin/articles/edit/' + res.id;
+                    if (opts.stayInEditor) {
+                        applySavedEntityIdsToForm(form, res.id, res.versionId);
+                        if (window.refreshVcsPanel) window.refreshVcsPanel('/admin/articles/edit/' + res.id);
+                    } else {
+                        window.location.href = '/admin/articles/edit/' + res.id;
+                    }
+                } else if (res && res.id) {
+                    if (res.versionId) {
+                        const expVerInput = document.getElementById('form-expected-version-id');
+                        if (expVerInput) expVerInput.value = res.versionId;
+                    }
+                    if (window.refreshVcsPanel) window.refreshVcsPanel();
                 }
-                if (publishBtn) {
-                    publishBtn.disabled = false;
-                    publishBtn.style.opacity = '1';
-                }
-                return;
+                return { ok: true, slug: slugVal };
             }
 
-            const res = await fetch('/admin/articles/api/save', {
+            const r = await window.walnutFetchJson('/admin/articles/api/save', {
                 method: 'POST',
                 headers: {'Accept': 'application/json'},
                 body: fd
-            });
+            }, t('common.error'));
+            const data = r.data || {};
 
-            const data = await res.json();
-
-            if (res.ok && data.success) {
+            if (r.ok && data.success) {
                 markEditorLocalDraftClean();
                 if (data.unchanged) {
-                    window.showToast('ℹ️ ' + t('editor.no_changes_detected'), 'warning');
+                    if (!opts.silentUnchanged && window.showToast) {
+                        window.showToast('ℹ️ ' + t('editor.no_changes_detected'), 'warning');
+                    }
                 } else if (data.isNew) {
-                    window.showToast(t('articles.save_success_redirect'), 'success');
-                    setTimeout(function() {
-                        window.location.href = data.redirectUrl || '/admin/articles';
-                    }, 400);
+                    if (opts.stayInEditor && data.nodeId) {
+                        applySavedEntityIdsToForm(form, data.nodeId, data.versionId);
+                        if (window.showToast) {
+                            window.showToast(t('articles.save_success_version', { version: data.versionNumber || '1' }), 'success');
+                        }
+                        if (window.refreshVcsPanel) window.refreshVcsPanel('/admin/' + (selectedType === 'micro' ? 'micros' : 'articles') + '/edit/' + data.nodeId);
+                    } else {
+                        window.showToast(t('articles.save_success_redirect'), 'success');
+                        setTimeout(function() {
+                            window.location.href = data.redirectUrl || '/admin/articles';
+                        }, 400);
+                    }
                 } else {
+                    const expVerInput = document.getElementById('form-expected-version-id');
+                    if (expVerInput && data.versionId) expVerInput.value = data.versionId;
                     window.showToast(data.message || t('articles.save_success_version', { version: data.versionNumber || '1' }), 'success');
                     const vcsBadge = document.getElementById('vcs-versions-count');
                     if (vcsBadge && data.versionNumber) {
                         vcsBadge.innerText = t('editor.versions_count', { count: data.versionNumber });
                     }
+                    if (window.refreshVcsPanel) window.refreshVcsPanel();
                 }
+                return { ok: true, slug: data.slug || data.rawSlug || slugVal };
             } else {
                 window.showToast(t('articles.save_rejected', { reason: data.error || '' }), 'error');
+                return { ok: false };
             }
         } catch (err) {
             console.error('[Editor]', err);
             window.showToast('❌ ' + t('common.network_error'), 'error');
+            return { ok: false };
         } finally {
             if (publishBtn) {
                 publishBtn.disabled = false;
@@ -1364,6 +991,63 @@
             }
         }
     };
+
+    window.previewArticleInMemory = async function() {
+        const previewBtn = document.getElementById('article-preview-top-btn');
+        const form = document.getElementById('article-edit-form');
+        if (!form || (previewBtn && previewBtn.disabled)) return;
+        const fd = new FormData(form);
+        const editorEl = document.getElementById('editor-core');
+        const titleVal = String(fd.get('title') || document.getElementById('article-title-input')?.value || '').trim();
+        const rawSlug = String(fd.get('slug') || document.getElementById('slug-input')?.value || '').trim();
+        const contentRaw = editorEl ? String(editorEl.value || '') : String(fd.get('content_raw') || '');
+        const rawTags = String(fd.get('meta_tags') || '').split(/[,，]+/).map(function(s) { return s.trim(); }).filter(Boolean);
+        const meta = {
+            folder: String(fd.get('meta_folder') || '').trim(),
+            category: String(fd.get('meta_category') || '').trim(),
+            tags: rawTags,
+            template_id: String(fd.get('meta_template_id') || '').trim(),
+            template_slug: String(fd.get('meta_template_slug') || '').trim(),
+            og_image: String(fd.get('meta_og_image') || '').trim(),
+            canonical_url: String(fd.get('meta_canonical_url') || '').trim(),
+            robots: String(fd.get('meta_robots') || '').trim(),
+            og_use_first_image: fd.get('meta_og_use_first_image') === '1' || fd.get('meta_og_use_first_image') === 'true'
+        };
+        const payload = {
+            type: String(fd.get('type') || 'article'),
+            id: String(fd.get('id') || '').trim() || undefined,
+            site_id: String(fd.get('site_id') || '').trim() || undefined,
+            title: titleVal,
+            slug: rawSlug,
+            locale: String(fd.get('locale') || '').trim() || undefined,
+            status: String(fd.get('status') || 'draft'),
+            visibility: String(fd.get('visibility') || 'public'),
+            summary: String(fd.get('summary') || ''),
+            content_raw: contentRaw,
+            translation_group_id: String(fd.get('translation_group_id') || '').trim() || undefined,
+            metadata: meta
+        };
+        const previewPath = rawSlug.startsWith('/') ? rawSlug : ('/' + rawSlug);
+        if (previewBtn) {
+            previewBtn.disabled = true;
+            previewBtn.style.opacity = '0.7';
+        }
+        try {
+            if (typeof window.renderInMemorySandboxedPreview === 'function') {
+                await window.renderInMemorySandboxedPreview({
+                    payload: payload,
+                    title: titleVal,
+                    displayPath: previewPath
+                });
+            }
+        } finally {
+            if (previewBtn) {
+                previewBtn.disabled = false;
+                previewBtn.style.opacity = '1';
+            }
+        }
+    };
+    window.saveAndOpenSandboxedPreview = window.previewArticleInMemory;
 
     function focusEditorPreserveScroll(editor) {
         if (!editor || typeof editor.focus !== 'function') return;
@@ -1434,1152 +1118,204 @@
         window.insertFormat(tableMarkdown, '');
     };
 
-    let savedInsertRange = null;
-    let currentModalMode = 'image';
-    let currentModalPanel = 'picker';
-    let editorImageMediaItems = [];
-    let editorImageMediaFolders = [];
-    let editorPickerFolder = '';
-    let editorPickerViewMode = 'grid';
-    try {
-        if (typeof localStorage !== 'undefined' && localStorage.getItem('walnut_picker_view_mode') === 'list') {
-            editorPickerViewMode = 'list';
+    let mdCompSyntaxMode = 'fence';
+    let mdCompSavedRange = null;
+
+    function buildMdCompSnippet(tagName, innerBody, mode) {
+        const body = String(innerBody || '').trim();
+        if (mode === 'tag') {
+            return '<' + tagName + '>\n' + body + '\n</' + tagName + '>';
         }
-    } catch {}
-    let selectedMediaIdsOrder = [];
-    let selectedInternalPathsOrder = [];
-    let mediaListFetchAttempted = false;
-    let batchExcelRows = [{ url: '', label: '' }];
-
-    function normalizePickerFolder(raw) {
-        const cleaned = String(raw || '').replace(/\\/g, '/').replace(/[\x00-\x1f<>"]/g, '').trim();
-        if (!cleaned || cleaned === '/') return '';
-        return cleaned.split('/').map(function(s) { return s.trim(); }).filter(function(s) { return s && s !== '.' && s !== '..'; }).slice(0, 10).join('/');
-    }
-
-    function getPickerParentFolder(folderPath) {
-        const norm = normalizePickerFolder(folderPath);
-        if (!norm) return '';
-        const idx = norm.lastIndexOf('/');
-        return idx === -1 ? '' : norm.slice(0, idx);
-    }
-
-    function getPickerFolderName(folderPath) {
-        const norm = normalizePickerFolder(folderPath);
-        if (!norm) return '';
-        const idx = norm.lastIndexOf('/');
-        return idx === -1 ? norm : norm.slice(idx + 1);
-    }
-
-    function expandPickerFolders(folders, assets) {
-        const set = new Set();
-        const addPath = function(raw) {
-            const norm = normalizePickerFolder(raw);
-            if (!norm) return;
-            const segs = norm.split('/');
-            let acc = '';
-            for (let i = 0; i < segs.length; i++) {
-                acc = acc ? (acc + '/' + segs[i]) : segs[i];
-                set.add(acc);
-            }
-        };
-        (folders || []).forEach(addPath);
-        (assets || []).forEach(function(a) { addPath(a && a.folder); });
-        return Array.from(set).sort(function(a, b) { return a.localeCompare(b); });
-    }
-
-    function buildMarkdownTokenForMode(mode, url, label) {
-        const cleanUrl = String(url || '').trim();
-        const cleanLabel = String(label || '').replace(/[\r\n]+/g, ' ').replace(/[\[\]]/g, '').trim();
-        return (mode === 'link' ? '[' : '![') + cleanLabel + '](' + cleanUrl + ')';
-    }
-
-    function insertMarkdownAtSavedRange(snippet) {
-        const editor = document.getElementById('editor-core');
-        if (!editor || !snippet) return;
-        const val = String(editor.value || '');
-        const hasSaved = savedInsertRange && typeof savedInsertRange.start === 'number';
-        const start = hasSaved
-            ? Math.min(savedInsertRange.start, val.length)
-            : (typeof editor.selectionStart === 'number' ? editor.selectionStart : val.length);
-        const end = hasSaved
-            ? Math.min(savedInsertRange.end, val.length)
-            : (typeof editor.selectionEnd === 'number' ? editor.selectionEnd : start);
-        savedInsertRange = null;
-        replaceEditorRangePreserveScroll(editor, start, end, snippet, start + snippet.length, start + snippet.length);
-    }
-
-    function getSiteInternalRouteItems() {
-        const el = document.getElementById('article-contract-data');
-        if (!el || !el.textContent) return [];
-        try {
-            const parsed = JSON.parse(el.textContent) || {};
-            return Array.isArray(parsed.existingRoutes) ? parsed.existingRoutes : [];
-        } catch (_) {
-            return [];
+        if (mode === 'wiki') {
+            return '[[' + tagName + ': ' + body + ']]';
         }
+        return ':::' + tagName + '\n' + body + '\n:::';
     }
 
-    function updatePickerSelectionBar() {
-        const activeOrder = currentModalMode === 'link' ? selectedInternalPathsOrder : selectedMediaIdsOrder;
-        const count = activeOrder.length;
-        const hintEl = document.getElementById('editor-image-selection-hint');
-        const clearBtn = document.getElementById('editor-image-clear-btn');
-        const toBatchBtn = document.getElementById('editor-image-to-batch-btn');
-        const batchBtn = document.getElementById('editor-image-batch-insert-btn');
-        const batchLabel = document.getElementById('editor-image-batch-insert-label');
-
-        if (hintEl) {
-            hintEl.textContent = count > 0
-                ? t('editor.image_selected_summary', { count: count })
-                : t(currentModalMode === 'link' ? 'editor.link_multi_hint' : 'editor.image_multi_hint');
-        }
-        if (clearBtn) clearBtn.classList.toggle('hidden', count === 0);
-        if (toBatchBtn) toBatchBtn.disabled = count === 0;
-        if (batchBtn) batchBtn.disabled = count === 0;
-        if (batchLabel) {
-            batchLabel.textContent = count > 0
-                ? (t('editor.btn_insert_selected_images') + ' (' + count + ')')
-                : t('editor.btn_insert_selected_images');
-        }
-    }
-
-    function renderInternalRoutePickerGrid() {
-        const grid = document.getElementById('editor-image-media-grid');
+    function renderMdCompGrid() {
+        const grid = document.getElementById('editor-md-comp-grid');
         if (!grid) return;
-        const searchEl = document.getElementById('editor-image-media-search');
+        const searchEl = document.getElementById('editor-md-comp-search');
+        const bodyEl = document.getElementById('editor-md-comp-body-input');
         const q = searchEl ? String(searchEl.value || '').trim().toLowerCase() : '';
-        const routes = getSiteInternalRouteItems().filter(function(r) {
-            if (!r || !r.path) return false;
+        const bodySample = (bodyEl && String(bodyEl.value || '').trim()) || t('editor.md_comp_sample_text');
+        const comps = getThemeMdComps();
+        const keys = Object.keys(comps).filter(function(k) {
             if (!q) return true;
-            const hay = (String(r.title || '') + ' ' + String(r.path || '') + ' ' + String(r.slug || '')).toLowerCase();
-            return hay.indexOf(q) !== -1;
+            return k.toLowerCase().indexOf(q) !== -1 || String(comps[k] || '').toLowerCase().indexOf(q) !== -1;
         });
 
-        grid.className = 'flex-1 min-h-[14rem] overflow-y-auto thin-scrollbar p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5 content-start';
         grid.innerHTML = '';
-        if (routes.length === 0) {
-            const emptyDiv = document.createElement('div');
-            emptyDiv.className = 'col-span-full py-10 text-center text-xs text-[var(--admin-text-muted)]';
-            emptyDiv.textContent = t('editor.link_internal_empty');
-            grid.appendChild(emptyDiv);
-            updatePickerSelectionBar();
+        if (keys.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'py-10 text-center text-xs text-[var(--admin-text-muted)]';
+            empty.textContent = Object.keys(comps).length === 0
+                ? t('themes.empty_md_components')
+                : t('editor.md_comp_search_empty');
+            grid.appendChild(empty);
             return;
         }
 
-        routes.forEach(function(route) {
-            const pathKey = String(route.path || '').trim();
-            const orderIdx = selectedInternalPathsOrder.indexOf(pathKey);
-            const isSelected = orderIdx !== -1;
+        const sanitize = window.__EDGE_SANITIZE_PREVIEW_HTML__;
+        const parsedSample = window.marked ? window.marked.parseInline(bodySample) : escText(bodySample);
 
-            const card = document.createElement('button');
-            card.type = 'button';
-            card.setAttribute('data-route-path', pathKey);
-            card.className = 'p-3 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-2 '
-                + (isSelected
-                    ? 'border-[var(--admin-accent)] bg-[var(--admin-accent-soft)]/50 ring-1 ring-[var(--admin-accent-border)]'
-                    : 'border-[var(--admin-border)] bg-[var(--admin-chrome)]/40 hover:border-[var(--admin-accent)]');
+        keys.forEach(function(tagName) {
+            const tpl = String(comps[tagName] || '');
+            const renderedRaw = window.marked && typeof window.marked.renderComponentTemplate === 'function'
+                ? window.marked.renderComponentTemplate(tpl, { content: parsedSample, raw_content: escText(bodySample), title: escText(tagName) })
+                : tpl.replace(/\{\{\{?\s*(?:content|raw_content)\s*\}?\}\}/g, function() { return parsedSample; });
+            const safeRendered = typeof sanitize === 'function' ? sanitize(renderedRaw) : escText(bodySample);
+            const syntaxExample = buildMdCompSnippet(tagName, bodySample, mdCompSyntaxMode);
 
-            const metaCol = document.createElement('div');
-            metaCol.className = 'min-w-0 flex-1';
+            const card = document.createElement('div');
+            card.className = 'rounded-xl border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:border-[var(--admin-accent)] transition overflow-hidden';
 
-            const titleEl = document.createElement('div');
-            titleEl.className = 'text-xs font-semibold text-[var(--admin-text)] truncate';
-            titleEl.textContent = route.title || pathKey;
-            metaCol.appendChild(titleEl);
+            const topBar = document.createElement('div');
+            topBar.className = 'px-4 py-2.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)]/60 flex items-center justify-between gap-2';
 
-            const pathEl = document.createElement('div');
-            pathEl.className = 'text-[11px] font-mono text-[var(--admin-text-muted)] truncate mt-0.5';
-            pathEl.textContent = pathKey;
-            metaCol.appendChild(pathEl);
-
+            const leftInfo = document.createElement('div');
+            leftInfo.className = 'flex items-center space-x-2 min-w-0';
             const badge = document.createElement('span');
-            badge.className = 'w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 '
-                + (isSelected
-                    ? 'bg-[var(--admin-accent)] text-[var(--admin-accent-on)]'
-                    : 'border border-[var(--admin-border)] text-[var(--admin-text-muted)]');
-            badge.textContent = isSelected ? String(orderIdx + 1) : '';
+            badge.className = 'px-2 py-0.5 rounded-md bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] font-mono text-xs font-bold';
+            badge.textContent = tagName;
+            leftInfo.appendChild(badge);
 
-            card.appendChild(metaCol);
-            card.appendChild(badge);
-            card.onclick = function() {
-                const idx = selectedInternalPathsOrder.indexOf(pathKey);
-                if (idx !== -1) selectedInternalPathsOrder.splice(idx, 1);
-                else selectedInternalPathsOrder.push(pathKey);
-                renderInternalRoutePickerGrid();
-            };
-            grid.appendChild(card);
-        });
+            const codeHint = document.createElement('span');
+            codeHint.className = 'text-[11px] font-mono text-[var(--admin-text-muted)] truncate';
+            codeHint.textContent = mdCompSyntaxMode === 'tag'
+                ? ('<' + tagName + '>...</' + tagName + '>')
+                : (mdCompSyntaxMode === 'wiki' ? ('[[' + tagName + ': ...]]') : (':::' + tagName + ' ... :::'));
+            leftInfo.appendChild(codeHint);
+            topBar.appendChild(leftInfo);
 
-        updatePickerSelectionBar();
-    }
-
-    function renderEditorPickerBreadcrumbs() {
-        const nav = document.getElementById('editor-media-breadcrumb');
-        const upBtn = document.getElementById('editor-media-nav-up-btn');
-        if (upBtn) upBtn.disabled = !editorPickerFolder;
-        if (!nav) return;
-
-        nav.innerHTML = '';
-        const addCrumb = function(label, folderPath, isRoot, isCurrent) {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'inline-flex items-center space-x-1 px-1.5 py-0.5 rounded font-semibold transition cursor-pointer '
-                + (isCurrent
-                    ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]'
-                    : 'text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)]');
-            if (isRoot) {
-                const ico = document.createElement('span');
-                ico.className = 'material-symbols-outlined text-[13px]';
-                ico.textContent = 'home';
-                btn.appendChild(ico);
-            }
+            const insertBtn = document.createElement('button');
+            insertBtn.type = 'button';
+            insertBtn.className = 'h-7 px-2.5 rounded-md bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-xs font-semibold inline-flex items-center space-x-1 transition cursor-pointer shrink-0';
+            const ico = document.createElement('span');
+            ico.className = 'material-symbols-outlined text-[14px]';
+            ico.textContent = 'add';
             const txt = document.createElement('span');
-            txt.textContent = label;
-            btn.appendChild(txt);
-            btn.onclick = function() { window.navigateEditorMediaFolder(folderPath); };
-            nav.appendChild(btn);
-        };
+            txt.textContent = t('editor.md_comp_btn_insert');
+            insertBtn.appendChild(ico);
+            insertBtn.appendChild(txt);
+            insertBtn.onclick = function() { window.insertThemeMdComponent(tagName); };
+            topBar.appendChild(insertBtn);
+            card.appendChild(topBar);
 
-        const segs = editorPickerFolder ? editorPickerFolder.split('/').filter(Boolean) : [];
-        addCrumb(t('editor.media_root_folder'), '', true, segs.length === 0);
-        let acc = '';
-        segs.forEach(function(seg, idx) {
-            const sep = document.createElement('span');
-            sep.className = 'material-symbols-outlined text-[13px] text-[var(--admin-text-muted)]';
-            sep.textContent = 'chevron_right';
-            nav.appendChild(sep);
-            acc = acc ? (acc + '/' + seg) : seg;
-            addCrumb(seg, acc, false, idx === segs.length - 1);
-        });
-    }
+            const previewBody = document.createElement('div');
+            previewBody.className = 'p-3.5 text-xs space-y-2';
+            const renderedWrap = document.createElement('div');
+            renderedWrap.className = 'md-preview-prose walnut-prose rounded-lg border border-dashed border-[var(--admin-border)] bg-[var(--admin-canvas)]/60 px-3 py-2 text-[var(--admin-text)]';
+            renderedWrap.innerHTML = safeRendered;
+            const snippetPre = document.createElement('pre');
+            snippetPre.className = 'text-[11px] font-mono text-[var(--admin-text-muted)] bg-[var(--admin-canvas)] px-2.5 py-1.5 rounded-md overflow-x-auto whitespace-pre-wrap';
+            snippetPre.textContent = syntaxExample;
+            previewBody.appendChild(renderedWrap);
+            previewBody.appendChild(snippetPre);
+            card.appendChild(previewBody);
 
-    function renderEditorPickerViewButtons() {
-        const gridBtn = document.getElementById('editor-media-view-grid-btn');
-        const listBtn = document.getElementById('editor-media-view-list-btn');
-        const activeCls = 'h-7 px-2 rounded-md text-xs font-semibold inline-flex items-center space-x-1 transition cursor-pointer bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]';
-        const idleCls = 'h-7 px-2 rounded-md text-xs font-semibold inline-flex items-center space-x-1 transition cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]';
-        if (gridBtn) gridBtn.className = editorPickerViewMode === 'grid' ? activeCls : idleCls;
-        if (listBtn) listBtn.className = editorPickerViewMode === 'list' ? activeCls : idleCls;
-    }
-
-    function countEditorFolderImages(folderPath) {
-        const subCount = editorImageMediaFolders.filter(function(f) { return getPickerParentFolder(f) === folderPath; }).length;
-        const imgCount = editorImageMediaItems.filter(function(a) { return normalizePickerFolder(a.folder) === folderPath; }).length;
-        return subCount + imgCount;
-    }
-
-    window.navigateEditorMediaFolder = function(folderPath) {
-        editorPickerFolder = normalizePickerFolder(folderPath);
-        renderEditorImageMediaGrid();
-    };
-
-    window.navigateEditorMediaUp = function() {
-        if (!editorPickerFolder) return;
-        editorPickerFolder = getPickerParentFolder(editorPickerFolder);
-        renderEditorImageMediaGrid();
-    };
-
-    window.setEditorMediaViewMode = function(mode) {
-        editorPickerViewMode = mode === 'list' ? 'list' : 'grid';
-        try { localStorage.setItem('walnut_picker_view_mode', editorPickerViewMode); } catch {}
-        renderEditorImageMediaGrid();
-    };
-
-    window.uploadEditorPickerFiles = async function(fileList) {
-        if (!fileList || !fileList.length) return;
-        const fd = new FormData();
-        if (editorPickerFolder) fd.append('folder', editorPickerFolder);
-        for (let i = 0; i < fileList.length; i++) {
-            const processed = typeof window.walnutConvertImageToWebp === 'function'
-                ? await window.walnutConvertImageToWebp(fileList[i])
-                : fileList[i];
-            fd.append('files', processed);
-        }
-        try {
-            const res = await fetch('/admin/media/api/upload', { method: 'POST', body: fd });
-            const data = await res.json().catch(function() { return {}; });
-            if (res.ok && data.success) {
-                if (window.showToast) window.showToast(t('editor.media_upload_done'), 'success');
-                await window.loadEditorImageMediaGrid(true);
-            } else {
-                if (window.showToast) window.showToast(data.error || t('common.error'), 'error');
-            }
-        } catch {
-            if (window.showToast) window.showToast(t('common.network_error'), 'error');
-        }
-    };
-
-    function renderEditorImageMediaGrid() {
-        if (currentModalMode === 'link') {
-            renderInternalRoutePickerGrid();
-            return;
-        }
-        const grid = document.getElementById('editor-image-media-grid');
-        if (!grid) return;
-
-        renderEditorPickerBreadcrumbs();
-        renderEditorPickerViewButtons();
-
-        const isList = editorPickerViewMode === 'list';
-        grid.className = isList
-            ? 'flex-1 min-h-[14rem] overflow-y-auto thin-scrollbar p-3 flex flex-col gap-1.5 content-start'
-            : 'flex-1 min-h-[14rem] overflow-y-auto thin-scrollbar p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 content-start';
-
-        const searchEl = document.getElementById('editor-image-media-search');
-        const q = searchEl ? String(searchEl.value || '').trim().toLowerCase() : '';
-        const visibleFolders = q
-            ? editorImageMediaFolders.filter(function(f) { return f.toLowerCase().indexOf(q) !== -1; })
-            : editorImageMediaFolders.filter(function(f) { return getPickerParentFolder(f) === editorPickerFolder; });
-
-        const filtered = editorImageMediaItems.filter(function(item) {
-            const folder = normalizePickerFolder(item.folder);
-            if (!q) return folder === editorPickerFolder;
-            const hay = (String(item.file_name || '') + ' ' + String(item.alt || '') + ' ' + folder).toLowerCase();
-            return hay.indexOf(q) !== -1;
-        });
-
-        grid.innerHTML = '';
-        if (visibleFolders.length === 0 && filtered.length === 0) {
-            const emptyDiv = document.createElement('div');
-            emptyDiv.className = 'col-span-full py-10 text-center text-xs text-[var(--admin-text-muted)]';
-            emptyDiv.textContent = (!q && editorPickerFolder) ? t('editor.media_picker_empty_folder') : t('editor.media_picker_empty');
-            grid.appendChild(emptyDiv);
-            updatePickerSelectionBar();
-            return;
-        }
-
-        visibleFolders.forEach(function(folderPath) {
-            const name = getPickerFolderName(folderPath);
-            const cnt = countEditorFolderImages(folderPath);
-            const folderEl = document.createElement('button');
-            folderEl.type = 'button';
-            folderEl.setAttribute('data-folder-path', folderPath);
-
-            if (isList) {
-                folderEl.className = 'w-full px-3 py-2 rounded-xl border border-[var(--admin-border)] bg-[var(--admin-chrome)]/40 hover:border-[var(--admin-accent)] hover:bg-[var(--admin-surface-hover)] flex items-center justify-between gap-3 text-left transition cursor-pointer';
-                const leftWrap = document.createElement('div');
-                leftWrap.className = 'flex items-center space-x-2.5 min-w-0';
-                const ico = document.createElement('span');
-                ico.className = 'material-symbols-outlined text-[20px] text-amber-500 shrink-0';
-                ico.textContent = 'folder';
-                const meta = document.createElement('div');
-                meta.className = 'min-w-0';
-                const nameEl = document.createElement('div');
-                nameEl.className = 'text-xs font-semibold text-[var(--admin-text)] truncate';
-                nameEl.textContent = name;
-                const pathEl = document.createElement('div');
-                pathEl.className = 'text-[10px] font-mono text-[var(--admin-text-muted)] truncate';
-                pathEl.textContent = '/' + folderPath;
-                meta.appendChild(nameEl);
-                meta.appendChild(pathEl);
-                leftWrap.appendChild(ico);
-                leftWrap.appendChild(meta);
-                const rightCnt = document.createElement('span');
-                rightCnt.className = 'text-[11px] font-mono text-[var(--admin-text-muted)] shrink-0';
-                rightCnt.textContent = String(cnt);
-                folderEl.appendChild(leftWrap);
-                folderEl.appendChild(rightCnt);
-            } else {
-                folderEl.className = 'group aspect-[4/3] w-full rounded-xl border border-[var(--admin-border)] bg-amber-50/35 dark:bg-amber-950/20 hover:border-[var(--admin-accent)] flex flex-col items-center justify-center p-2.5 transition cursor-pointer text-center';
-                const ico = document.createElement('span');
-                ico.className = 'material-symbols-outlined text-[36px] text-amber-500 group-hover:scale-105 transition';
-                ico.textContent = 'folder';
-                const nameEl = document.createElement('div');
-                nameEl.className = 'mt-1 text-xs font-semibold text-[var(--admin-text)] truncate max-w-full';
-                nameEl.textContent = name;
-                const pathEl = document.createElement('div');
-                pathEl.className = 'text-[10px] font-mono text-[var(--admin-text-muted)] truncate max-w-full';
-                pathEl.textContent = '/' + folderPath;
-                folderEl.appendChild(ico);
-                folderEl.appendChild(nameEl);
-                folderEl.appendChild(pathEl);
-            }
-
-            folderEl.onclick = function() { window.navigateEditorMediaFolder(folderPath); };
-            grid.appendChild(folderEl);
-        });
-
-        filtered.forEach(function(asset) {
-            const orderIdx = selectedMediaIdsOrder.indexOf(asset.id);
-            const isSelected = orderIdx !== -1;
-            const assetFolder = normalizePickerFolder(asset.folder);
-
-            const card = document.createElement('button');
-            card.type = 'button';
-            card.setAttribute('data-media-id', asset.id);
-
-            if (isList) {
-                card.className = 'w-full px-3 py-2 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-3 '
-                    + (isSelected
-                        ? 'border-[var(--admin-accent)] bg-[var(--admin-accent-soft)]/50 ring-1 ring-[var(--admin-accent-border)]'
-                        : 'border-[var(--admin-border)] bg-[var(--admin-surface)] hover:border-[var(--admin-accent)]');
-
-                const left = document.createElement('div');
-                left.className = 'flex items-center space-x-2.5 min-w-0 flex-1';
-
-                const thumbBox = document.createElement('div');
-                thumbBox.className = 'w-10 h-10 rounded-lg overflow-hidden bg-[var(--admin-chrome)] border border-[var(--admin-border)] shrink-0';
-                const img = document.createElement('img');
-                img.src = asset.public_url;
-                img.alt = asset.alt || asset.file_name || '';
-                img.loading = 'lazy';
-                img.className = 'w-full h-full object-cover';
-                thumbBox.appendChild(img);
-                left.appendChild(thumbBox);
-
-                const info = document.createElement('div');
-                info.className = 'min-w-0 flex-1';
-                const titleEl = document.createElement('div');
-                titleEl.className = 'text-xs font-semibold text-[var(--admin-text)] truncate';
-                titleEl.textContent = asset.file_name || asset.public_url;
-                const subEl = document.createElement('div');
-                subEl.className = 'text-[10px] font-mono text-[var(--admin-text-muted)] truncate mt-0.5';
-                subEl.textContent = (assetFolder ? ('/' + assetFolder) : '/') + (asset.alt ? (' · ' + asset.alt) : '');
-                info.appendChild(titleEl);
-                info.appendChild(subEl);
-                left.appendChild(info);
-
-                const badge = document.createElement('span');
-                badge.className = 'w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 '
-                    + (isSelected
-                        ? 'bg-[var(--admin-accent)] text-[var(--admin-accent-on)]'
-                        : 'border border-[var(--admin-border)] text-[var(--admin-text-muted)]');
-                badge.textContent = isSelected ? String(orderIdx + 1) : '';
-
-                card.appendChild(left);
-                card.appendChild(badge);
-            } else {
-                card.className = 'group relative aspect-[4/3] w-full rounded-xl overflow-hidden bg-[var(--admin-chrome)] border-2 transition cursor-pointer text-left '
-                    + (isSelected
-                        ? 'border-[var(--admin-accent)] ring-2 ring-[var(--admin-accent-soft)]'
-                        : 'border-[var(--admin-border)] hover:border-[var(--admin-accent)]');
-
-                const img = document.createElement('img');
-                img.src = asset.public_url;
-                img.alt = asset.alt || asset.file_name || '';
-                img.loading = 'lazy';
-                img.className = 'w-full h-full object-cover transition-transform duration-150 group-hover:scale-105';
-                card.appendChild(img);
-
-                const badge = document.createElement('span');
-                badge.className = 'absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold shadow-sm transition '
-                    + (isSelected
-                        ? 'bg-[var(--admin-accent)] text-[var(--admin-accent-on)]'
-                        : 'bg-black/45 text-white/80 opacity-80 group-hover:opacity-100');
-                if (isSelected) {
-                    badge.textContent = String(orderIdx + 1);
-                } else {
-                    const icon = document.createElement('span');
-                    icon.className = 'material-symbols-outlined text-[14px]';
-                    icon.textContent = 'check';
-                    badge.appendChild(icon);
-                }
-                card.appendChild(badge);
-
-                if (asset.file_name) {
-                    const cap = document.createElement('div');
-                    cap.className = 'pointer-events-none absolute inset-x-0 bottom-0 px-2 py-1 bg-gradient-to-t from-black/70 via-black/35 to-transparent text-[10px] text-white truncate opacity-0 group-hover:opacity-100 transition-opacity';
-                    cap.textContent = (q && assetFolder) ? ('[' + assetFolder + '] ' + asset.file_name) : asset.file_name;
-                    card.appendChild(cap);
-                }
-            }
-
-            card.onclick = function() {
-                const existingIdx = selectedMediaIdsOrder.indexOf(asset.id);
-                if (existingIdx !== -1) selectedMediaIdsOrder.splice(existingIdx, 1);
-                else selectedMediaIdsOrder.push(asset.id);
-                renderEditorImageMediaGrid();
-            };
             grid.appendChild(card);
         });
-
-        updatePickerSelectionBar();
     }
 
-    window.loadEditorImageMediaGrid = async function(forceRefresh) {
-        if (currentModalMode === 'link') {
-            renderInternalRoutePickerGrid();
-            return;
-        }
-        const grid = document.getElementById('editor-image-media-grid');
-        if (!grid) return;
-        if (!forceRefresh && mediaListFetchAttempted && editorImageMediaItems.length > 0) {
-            renderEditorImageMediaGrid();
-            return;
-        }
-        grid.innerHTML = '';
-        const loadingDiv = document.createElement('div');
-        loadingDiv.className = 'col-span-full py-10 text-center text-xs text-[var(--admin-text-muted)]';
-        loadingDiv.textContent = t('editor.media_picker_loading');
-        grid.appendChild(loadingDiv);
-
-        try {
-            mediaListFetchAttempted = true;
-            const res = await fetch('/admin/media/api/list', { headers: { 'Accept': 'application/json' } });
-            const data = await res.json().catch(function() { return {}; });
-            if (!res.ok || !data.success) {
-                throw new Error(data.error || 'Failed to load media');
-            }
-            editorImageMediaItems = (data.assets || []).filter(function(a) {
-                return a && a.mime_type && a.mime_type.indexOf('image/') === 0 && a.public_url;
-            });
-            editorImageMediaFolders = expandPickerFolders(data.folders || [], editorImageMediaItems);
-            if (editorPickerFolder && !editorImageMediaFolders.includes(editorPickerFolder)) {
-                editorPickerFolder = '';
-            }
-            renderEditorImageMediaGrid();
-        } catch (err) {
-            grid.innerHTML = '';
-            const errDiv = document.createElement('div');
-            errDiv.className = 'col-span-full py-10 text-center text-xs text-red-500';
-            errDiv.textContent = t('editor.media_picker_error');
-            grid.appendChild(errDiv);
-        }
+    window.setEditorMdCompSyntaxMode = function(mode) {
+        mdCompSyntaxMode = (mode === 'tag' || mode === 'wiki') ? mode : 'fence';
+        const activeCls = 'px-2 py-1 rounded-md font-semibold cursor-pointer transition bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]';
+        const idleCls = 'px-2 py-1 rounded-md font-semibold cursor-pointer transition text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]';
+        const fenceBtn = document.getElementById('editor-md-comp-syntax-fence');
+        const tagBtn = document.getElementById('editor-md-comp-syntax-tag');
+        const wikiBtn = document.getElementById('editor-md-comp-syntax-wiki');
+        if (fenceBtn) fenceBtn.className = mdCompSyntaxMode === 'fence' ? activeCls : idleCls;
+        if (tagBtn) tagBtn.className = mdCompSyntaxMode === 'tag' ? activeCls : idleCls;
+        if (wikiBtn) wikiBtn.className = mdCompSyntaxMode === 'wiki' ? activeCls : idleCls;
+        renderMdCompGrid();
     };
 
-    window.filterEditorImageMedia = function() {
-        renderEditorImageMediaGrid();
+    window.filterEditorMdComponents = function() {
+        renderMdCompGrid();
     };
 
-    window.clearEditorImageSelection = function() {
-        if (currentModalMode === 'link') selectedInternalPathsOrder = [];
-        else selectedMediaIdsOrder = [];
-        renderEditorImageMediaGrid();
-    };
-
-    function parseBatchLinkLines(rawText) {
-        const lines = String(rawText || '').split(/\r?\n/);
-        const items = [];
-        const isUrlToken = function(s) {
-            return /^(?:https?:\/\/|\/)\S+$/i.test(String(s || '').trim());
-        };
-        const mediaAltByUrl = {};
-        editorImageMediaItems.forEach(function(m) {
-            if (m && m.public_url && m.alt) mediaAltByUrl[String(m.public_url).trim()] = String(m.alt).trim();
-        });
-
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i].trim();
-            if (!line) continue;
-
-            const mdMatch = line.match(/^!?\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)$/);
-            if (mdMatch) {
-                items.push({ url: mdMatch[2].trim(), label: mdMatch[1].trim() });
-                continue;
-            }
-
-            if (line.indexOf('\t') !== -1 || line.indexOf(' | ') !== -1) {
-                const cols = line.split(line.indexOf('\t') !== -1 ? '\t' : /\s+\|\s+/).map(function(c) { return c.trim(); });
-                if (cols.length >= 2) {
-                    if (isUrlToken(cols[0])) {
-                        items.push({ url: cols[0], label: cols.slice(1).join(' ').trim() });
-                        continue;
-                    }
-                    if (isUrlToken(cols[1])) {
-                        items.push({ url: cols[1], label: cols[0] });
-                        continue;
-                    }
-                }
-            }
-
-            const multiUrls = line.match(/https?:\/\/[^\s]+/gi);
-            if (multiUrls && multiUrls.length > 1 && line.replace(/https?:\/\/[^\s]+/gi, '').trim() === '') {
-                multiUrls.forEach(function(u) {
-                    const cleanU = u.trim();
-                    items.push({ url: cleanU, label: currentModalMode === 'image' ? (mediaAltByUrl[cleanU] || '') : '' });
-                });
-                continue;
-            }
-
-            items.push({
-                url: line,
-                label: currentModalMode === 'image' ? (mediaAltByUrl[line] || '') : ''
-            });
-        }
-        return items;
-    }
-
-    function updateBatchExcelControls() {
-        const validCount = batchExcelRows.filter(function(r) { return r && String(r.url || '').trim(); }).length;
-        const badge = document.getElementById('editor-batch-rows-badge');
-        const insertBtn = document.getElementById('editor-batch-insert-btn');
-        const insertLabel = document.getElementById('editor-batch-insert-label');
-
-        if (badge) {
-            badge.textContent = String(validCount);
-            badge.classList.toggle('hidden', validCount === 0);
-        }
-        if (insertBtn) insertBtn.disabled = validCount === 0;
-        if (insertLabel) {
-            insertLabel.textContent = validCount > 0
-                ? (t('editor.btn_insert_batch_all') + ' (' + validCount + ')')
-                : t('editor.btn_insert_batch_all');
-        }
-    }
-
-    function focusExcelCell(rowIdx, col) {
-        const tbody = document.getElementById('editor-batch-tbody');
-        if (!tbody) return;
-        const target = tbody.querySelector('input[data-excel-row="' + rowIdx + '"][data-excel-col="' + col + '"]');
-        if (target && typeof target.focus === 'function') {
-            target.focus();
-            if (typeof target.select === 'function' && !target.value) target.select();
-        }
-    }
-
-    function renderBatchExcelTable(focusRowIdx, focusCol) {
-        const tbody = document.getElementById('editor-batch-tbody');
-        const thumbTh = document.getElementById('editor-batch-thumb-th');
-        const labelTh = document.getElementById('editor-batch-label-th');
-        if (!tbody) return;
-
-        const isImage = currentModalMode === 'image';
-        if (thumbTh) thumbTh.classList.toggle('hidden', !isImage);
-        if (labelTh) labelTh.textContent = t(isImage ? 'editor.excel_col_alt' : 'editor.excel_col_link_text');
-
-        if (!batchExcelRows.length) {
-            batchExcelRows = [{ url: '', label: '' }];
-        }
-
-        tbody.innerHTML = '';
-        batchExcelRows.forEach(function(row, rowIdx) {
-            const tr = document.createElement('tr');
-            tr.className = 'hover:bg-[var(--admin-chrome)]/40 transition-colors';
-
-            const numTd = document.createElement('td');
-            numTd.className = 'py-1 px-2 text-center font-mono text-[11px] text-[var(--admin-text-muted)] border-r border-[var(--admin-border)] select-none';
-            numTd.textContent = String(rowIdx + 1);
-            tr.appendChild(numTd);
-
-            if (isImage) {
-                const thumbTd = document.createElement('td');
-                thumbTd.className = 'py-1 px-1.5 text-center border-r border-[var(--admin-border)]';
-                const box = document.createElement('div');
-                box.className = 'w-8 h-8 mx-auto rounded bg-[var(--admin-chrome)] border border-[var(--admin-border)] overflow-hidden flex items-center justify-center';
-                const cleanU = String(row.url || '').trim();
-                if (cleanU) {
-                    const thumbImg = document.createElement('img');
-                    thumbImg.src = cleanU;
-                    thumbImg.alt = row.label || '';
-                    thumbImg.className = 'w-full h-full object-cover';
-                    box.appendChild(thumbImg);
-                } else {
-                    const ph = document.createElement('span');
-                    ph.className = 'material-symbols-outlined text-[14px] text-[var(--admin-text-muted)]';
-                    ph.textContent = 'image';
-                    box.appendChild(ph);
-                }
-                thumbTd.appendChild(box);
-                tr.appendChild(thumbTd);
-            }
-
-            const makeCellInput = function(colName, val, phText, extraCls) {
-                const td = document.createElement('td');
-                td.className = 'p-0 border-r border-[var(--admin-border)]';
-                const inp = document.createElement('input');
-                inp.type = 'text';
-                inp.value = val || '';
-                inp.placeholder = phText;
-                inp.setAttribute('data-excel-row', String(rowIdx));
-                inp.setAttribute('data-excel-col', colName);
-                inp.className = 'w-full h-9 px-2.5 bg-transparent focus:bg-[var(--admin-accent-soft)]/30 border-0 outline-none text-xs text-[var(--admin-text)] ' + (extraCls || '');
-
-                inp.oninput = function() {
-                    batchExcelRows[rowIdx][colName] = inp.value;
-                    updateBatchExcelControls();
-                };
-                if (colName === 'url' && isImage) {
-                    inp.onblur = function() {
-                        const prevSibling = td.previousElementSibling;
-                        const box = prevSibling && prevSibling.querySelector ? prevSibling.querySelector('div') : null;
-                        if (box) {
-                            const nextUrl = String(inp.value || '').trim();
-                            box.innerHTML = '';
-                            if (nextUrl) {
-                                const imgEl = document.createElement('img');
-                                imgEl.src = nextUrl;
-                                imgEl.className = 'w-full h-full object-cover';
-                                box.appendChild(imgEl);
-                            }
-                        }
-                    };
-                }
-                inp.addEventListener('paste', function(e) {
-                    if (colName !== 'url') return;
-                    const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
-                    if (!/\r?\n|\t/.test(text)) return;
-                    const parsed = parseBatchLinkLines(text);
-                    if (parsed.length <= 1 && text.indexOf('\t') === -1) return;
-                    e.preventDefault();
-                    const head = batchExcelRows.slice(0, rowIdx);
-                    const tail = batchExcelRows.slice(rowIdx + 1);
-                    batchExcelRows = head.concat(parsed).concat(tail);
-                    renderBatchExcelTable(rowIdx, 'label');
-                });
-                inp.addEventListener('keydown', function(e) {
-                    if (e.isComposing || e.keyCode === 229) return;
-                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                        e.preventDefault();
-                        window.insertBatchTableLinksFromModal();
-                        return;
-                    }
-                    if (e.key === 'ArrowUp') {
-                        if (rowIdx > 0) {
-                            e.preventDefault();
-                            focusExcelCell(rowIdx - 1, colName);
-                        }
-                        return;
-                    }
-                    if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        if (rowIdx + 1 < batchExcelRows.length) {
-                            focusExcelCell(rowIdx + 1, colName);
-                        } else if (String(batchExcelRows[rowIdx].url || '').trim() || String(batchExcelRows[rowIdx].label || '').trim()) {
-                            batchExcelRows.push({ url: '', label: '' });
-                            renderBatchExcelTable(rowIdx + 1, colName);
-                        }
-                        return;
-                    }
-                    if (e.key === 'Enter') {
-                        e.preventDefault();
-                        if (colName === 'url') {
-                            focusExcelCell(rowIdx, 'label');
-                        } else if (rowIdx + 1 < batchExcelRows.length) {
-                            focusExcelCell(rowIdx + 1, 'label');
-                        } else {
-                            const confirmBtn = document.getElementById('editor-batch-insert-btn');
-                            if (confirmBtn && !confirmBtn.disabled) confirmBtn.focus();
-                        }
-                    }
-                });
-                td.appendChild(inp);
-                return td;
-            };
-
-            tr.appendChild(makeCellInput('url', row.url, 'https://...', 'font-mono'));
-            tr.appendChild(makeCellInput('label', row.label, t(isImage ? 'editor.excel_cell_alt_ph' : 'editor.excel_cell_text_ph')));
-
-            const delTd = document.createElement('td');
-            delTd.className = 'p-0 text-center';
-            const delBtn = document.createElement('button');
-            delBtn.type = 'button';
-            delBtn.className = 'w-7 h-7 rounded hover:bg-red-500/10 text-[var(--admin-text-muted)] hover:text-red-500 inline-flex items-center justify-center cursor-pointer transition';
-            const delIcon = document.createElement('span');
-            delIcon.className = 'material-symbols-outlined text-[15px]';
-            delIcon.textContent = 'close';
-            delBtn.appendChild(delIcon);
-            delBtn.onclick = function() {
-                batchExcelRows.splice(rowIdx, 1);
-                if (!batchExcelRows.length) batchExcelRows.push({ url: '', label: '' });
-                renderBatchExcelTable();
-            };
-            delTd.appendChild(delBtn);
-            tr.appendChild(delTd);
-
-            tbody.appendChild(tr);
-        });
-
-        updateBatchExcelControls();
-        if (typeof focusRowIdx === 'number' && focusCol) {
-            focusExcelCell(focusRowIdx, focusCol);
-        }
-    }
-
-    function applyModalModeUi() {
-        const isLink = currentModalMode === 'link';
-        const imgModeBtn = document.getElementById('editor-insert-mode-image');
-        const linkModeBtn = document.getElementById('editor-insert-mode-link');
-        const syntaxBadge = document.getElementById('editor-insert-syntax-badge');
-        const singleTitle = document.getElementById('editor-image-single-title');
-        const urlInput = document.getElementById('editor-image-ext-url');
-        const altInput = document.getElementById('editor-image-ext-alt');
-        const pickerTabIcon = document.getElementById('editor-insert-tab-picker-icon');
-        const pickerTabLabel = document.getElementById('editor-insert-tab-picker-label');
-        const searchInput = document.getElementById('editor-image-media-search');
-        const refreshBtn = document.getElementById('editor-image-refresh-btn');
-        const pickerActions = document.getElementById('editor-media-picker-actions');
-        const folderBar = document.getElementById('editor-media-folder-bar');
-
-        const activeModeCls = 'px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center space-x-1.5 transition cursor-pointer bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]';
-        const idleModeCls = 'px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center space-x-1.5 transition cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]';
-        if (imgModeBtn) imgModeBtn.className = isLink ? idleModeCls : activeModeCls;
-        if (linkModeBtn) linkModeBtn.className = isLink ? activeModeCls : idleModeCls;
-        if (syntaxBadge) syntaxBadge.textContent = isLink ? '[text](url)' : '![alt](url)';
-        if (singleTitle) singleTitle.textContent = t(isLink ? 'editor.link_external_title' : 'editor.image_external_title');
-        if (urlInput) urlInput.placeholder = t(isLink ? 'editor.link_ext_url_ph' : 'editor.image_ext_url_ph');
-        if (altInput) altInput.placeholder = t(isLink ? 'editor.link_ext_text_ph' : 'editor.image_ext_alt_ph');
-        if (pickerTabIcon) pickerTabIcon.textContent = isLink ? 'article' : 'photo_library';
-        if (pickerTabLabel) pickerTabLabel.textContent = t(isLink ? 'editor.link_internal_section' : 'editor.image_media_section');
-        if (searchInput) {
-            searchInput.placeholder = t(isLink ? 'editor.link_internal_search_ph' : 'editor.image_media_search_ph');
-            searchInput.value = '';
-        }
-        if (refreshBtn) refreshBtn.classList.toggle('hidden', isLink);
-        if (pickerActions) pickerActions.classList.toggle('hidden', isLink);
-        if (folderBar) folderBar.classList.toggle('hidden', isLink);
-    }
-
-    window.switchEditorInsertPanel = function(panel) {
-        currentModalPanel = panel === 'batch' ? 'batch' : 'picker';
-        const pickerTab = document.getElementById('editor-insert-tab-picker');
-        const batchTab = document.getElementById('editor-insert-tab-batch');
-        const pickerPanel = document.getElementById('editor-insert-panel-picker');
-        const batchPanel = document.getElementById('editor-insert-panel-batch');
-
-        const activeTabCls = 'px-3.5 py-2.5 border-b-2 border-[var(--admin-accent)] text-[var(--admin-text)] cursor-pointer transition inline-flex items-center space-x-1.5';
-        const idleTabCls = 'px-3.5 py-2.5 border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition inline-flex items-center space-x-1.5';
-
-        if (pickerTab) pickerTab.className = currentModalPanel === 'picker' ? activeTabCls : idleTabCls;
-        if (batchTab) batchTab.className = currentModalPanel === 'batch' ? activeTabCls : idleTabCls;
-        if (pickerPanel) pickerPanel.classList.toggle('hidden', currentModalPanel !== 'picker');
-        if (batchPanel) batchPanel.classList.toggle('hidden', currentModalPanel !== 'batch');
-
-        if (currentModalPanel === 'picker') {
-            window.loadEditorImageMediaGrid(false);
-        } else {
-            renderBatchExcelTable();
-        }
-    };
-
-    window.switchEditorInsertMode = function(mode) {
-        currentModalMode = mode === 'link' ? 'link' : 'image';
-        applyModalModeUi();
-        if (currentModalPanel === 'picker') {
-            window.loadEditorImageMediaGrid(false);
-        } else {
-            renderBatchExcelTable();
-        }
-    };
-
-    window.addBatchTableRow = function(shouldFocus) {
-        const nextIdx = batchExcelRows.length;
-        batchExcelRows.push({ url: '', label: '' });
-        renderBatchExcelTable(shouldFocus ? nextIdx : undefined, shouldFocus ? 'url' : undefined);
-    };
-
-    window.clearBatchTableRows = function() {
-        batchExcelRows = [{ url: '', label: '' }];
-        const pasteBox = document.getElementById('editor-batch-paste-input');
-        if (pasteBox) pasteBox.value = '';
-        renderBatchExcelTable();
-    };
-
-    window.importBatchLinksToTable = function() {
-        const pasteBox = document.getElementById('editor-batch-paste-input');
-        const raw = pasteBox ? pasteBox.value : '';
-        const parsed = parseBatchLinkLines(raw);
-        if (!parsed.length) {
-            if (window.showToast) window.showToast(t('editor.batch_paste_empty'), 'warning');
-            if (pasteBox) pasteBox.focus();
-            return;
-        }
-        const existingNonEmpty = batchExcelRows.filter(function(r) {
-            return r && (String(r.url || '').trim() || String(r.label || '').trim());
-        });
-        const startFocusRow = existingNonEmpty.length;
-        batchExcelRows = existingNonEmpty.concat(parsed);
-        if (pasteBox) pasteBox.value = '';
-        let targetRow = startFocusRow;
-        for (let i = startFocusRow; i < batchExcelRows.length; i++) {
-            if (!String(batchExcelRows[i].label || '').trim()) {
-                targetRow = i;
-                break;
-            }
-        }
-        renderBatchExcelTable(targetRow, 'label');
-    };
-
-    window.importSelectedPickerToBatch = function() {
-        const rows = [];
-        if (currentModalMode === 'link') {
-            const routeMap = {};
-            getSiteInternalRouteItems().forEach(function(r) {
-                if (r && r.path) routeMap[String(r.path).trim()] = r;
-            });
-            selectedInternalPathsOrder.forEach(function(p) {
-                const r = routeMap[p];
-                if (r) rows.push({ url: r.path, label: String(r.title || '').trim() });
-            });
-        } else {
-            const assetMap = {};
-            editorImageMediaItems.forEach(function(a) {
-                if (a && a.id) assetMap[a.id] = a;
-            });
-            selectedMediaIdsOrder.forEach(function(id) {
-                const a = assetMap[id];
-                if (a && a.public_url) rows.push({ url: a.public_url, label: String(a.alt || '').trim() });
-            });
-        }
-        if (!rows.length) return;
-        const existingNonEmpty = batchExcelRows.filter(function(r) {
-            return r && (String(r.url || '').trim() || String(r.label || '').trim());
-        });
-        const firstNewRow = existingNonEmpty.length;
-        batchExcelRows = existingNonEmpty.concat(rows);
-        window.clearEditorImageSelection();
-        window.switchEditorInsertPanel('batch');
-        let firstEmptyLabelRow = firstNewRow;
-        for (let i = firstNewRow; i < batchExcelRows.length; i++) {
-            if (!String(batchExcelRows[i].label || '').trim()) {
-                firstEmptyLabelRow = i;
-                break;
-            }
-        }
-        renderBatchExcelTable(firstEmptyLabelRow, 'label');
-    };
-
-    window.openEditorInsertModal = function(mode) {
+    window.openEditorMdComponentsModal = function() {
+        const modal = document.getElementById('editor-md-comp-modal');
         const editor = document.getElementById('editor-core');
-        const modal = document.getElementById('editor-image-modal');
         if (!modal) return;
-
+        cachedThemeMdComps = null;
         if (editor) {
             const start = typeof editor.selectionStart === 'number' ? editor.selectionStart : (editor.value || '').length;
             const end = typeof editor.selectionEnd === 'number' ? editor.selectionEnd : start;
-            savedInsertRange = { start: start, end: end };
+            mdCompSavedRange = { start: start, end: end };
+            const selected = end > start ? String(editor.value || '').slice(start, end).trim() : '';
+            const bodyEl = document.getElementById('editor-md-comp-body-input');
+            if (bodyEl) bodyEl.value = selected;
         } else {
-            savedInsertRange = null;
+            mdCompSavedRange = null;
         }
-
-        currentModalMode = mode === 'link' ? 'link' : 'image';
-        const urlInput = document.getElementById('editor-image-ext-url');
-        const altInput = document.getElementById('editor-image-ext-alt');
-        const pasteInput = document.getElementById('editor-batch-paste-input');
-        const selectedText = (editor && savedInsertRange && savedInsertRange.end > savedInsertRange.start)
-            ? (editor.value || '').slice(savedInsertRange.start, savedInsertRange.end).trim()
-            : '';
-
-        if (urlInput) {
-            urlInput.value = /^(https?:\/\/|\/)\S+$/i.test(selectedText) ? selectedText : '';
-        }
-        if (altInput) {
-            altInput.value = (selectedText && !/^(https?:\/\/|\/)\S+$/i.test(selectedText) && selectedText.indexOf('\n') === -1)
-                ? selectedText
-                : '';
-        }
-        if (pasteInput) pasteInput.value = '';
-        selectedMediaIdsOrder = [];
-        selectedInternalPathsOrder = [];
-        batchExcelRows = [{ url: '', label: '' }];
-        applyModalModeUi();
-        updatePickerSelectionBar();
-        updateBatchExcelControls();
-
+        const searchEl = document.getElementById('editor-md-comp-search');
+        if (searchEl) searchEl.value = '';
         modal.classList.remove('hidden');
-        // Default image toolbar opens Media Library picker; hyperlink toolbar opens Batch Links & Table.
-        window.switchEditorInsertPanel(currentModalMode === 'link' ? 'batch' : 'picker');
-        if (currentModalMode === 'link' && pasteInput && !selectedText) {
-            pasteInput.focus();
-        } else if (urlInput) {
-            urlInput.focus();
-        }
+        window.setEditorMdCompSyntaxMode(mdCompSyntaxMode);
+        if (searchEl) searchEl.focus();
     };
 
-    window.openEditorImageModal = function() {
-        window.openEditorInsertModal('image');
-    };
-
-    window.openEditorLinkModal = function() {
-        window.openEditorInsertModal('link');
-    };
-
-    window.closeEditorImageModal = function() {
-        const modal = document.getElementById('editor-image-modal');
+    window.closeEditorMdComponentsModal = function() {
+        const modal = document.getElementById('editor-md-comp-modal');
         if (modal) modal.classList.add('hidden');
     };
 
-    window.insertExternalImageFromModal = function() {
-        const urlInput = document.getElementById('editor-image-ext-url');
-        const altInput = document.getElementById('editor-image-ext-alt');
-        const url = urlInput ? String(urlInput.value || '').trim() : '';
-        if (!url) {
-            if (window.showToast) window.showToast(t('editor.image_url_required'), 'warning');
-            if (urlInput) urlInput.focus();
-            return;
-        }
-        const label = altInput ? String(altInput.value || '') : '';
-        const md = buildMarkdownTokenForMode(currentModalMode, url, label);
-        const modeUsed = currentModalMode;
-        window.closeEditorImageModal();
-        insertMarkdownAtSavedRange(md);
+    window.insertThemeMdComponent = function(tagName) {
+        const editor = document.getElementById('editor-core');
+        if (!editor || !tagName) return;
+        const bodyEl = document.getElementById('editor-md-comp-body-input');
+        const innerText = (bodyEl && String(bodyEl.value || '').trim()) || t('editor.md_comp_sample_text');
+        const snippet = buildMdCompSnippet(tagName, innerText, mdCompSyntaxMode);
+        const val = String(editor.value || '');
+        const hasSaved = mdCompSavedRange && typeof mdCompSavedRange.start === 'number';
+        const start = hasSaved ? Math.min(mdCompSavedRange.start, val.length) : (typeof editor.selectionStart === 'number' ? editor.selectionStart : val.length);
+        const end = hasSaved ? Math.min(mdCompSavedRange.end, val.length) : (typeof editor.selectionEnd === 'number' ? editor.selectionEnd : start);
+        mdCompSavedRange = null;
+        const prefixNeedNl = start > 0 && val[start - 1] !== '\n' ? '\n' : '';
+        const fullInsert = prefixNeedNl + snippet + '\n';
+        const innerOffset = mdCompSyntaxMode === 'tag'
+            ? (tagName.length + 3)
+            : (mdCompSyntaxMode === 'wiki' ? (tagName.length + 4) : (tagName.length + 4));
+        const cStart = start + prefixNeedNl.length + innerOffset;
+        const cEnd = cStart + innerText.length;
+        window.closeEditorMdComponentsModal();
+        replaceEditorRangePreserveScroll(editor, start, end, fullInsert, cStart, cEnd);
         if (window.showToast) {
-            window.showToast(t(modeUsed === 'link' ? 'editor.link_inserted_count' : 'editor.image_inserted_count', { count: 1 }), 'success');
+            window.showToast(t('editor.md_comp_inserted', { tag: tagName }), 'success');
         }
     };
 
-    window.insertSelectedMediaFromModal = function() {
-        const lines = [];
-        if (currentModalMode === 'link') {
-            if (!selectedInternalPathsOrder.length) return;
-            const routeMap = {};
-            getSiteInternalRouteItems().forEach(function(r) {
-                if (r && r.path) routeMap[String(r.path).trim()] = r;
-            });
-            selectedInternalPathsOrder.forEach(function(p) {
-                const r = routeMap[p];
-                if (r) lines.push(buildMarkdownTokenForMode('link', r.path, r.title || ''));
-            });
-        } else {
-            if (!selectedMediaIdsOrder.length) return;
-            const assetMap = {};
-            editorImageMediaItems.forEach(function(item) {
-                if (item && item.id) assetMap[item.id] = item;
-            });
-            selectedMediaIdsOrder.forEach(function(id) {
-                const asset = assetMap[id];
-                if (asset && asset.public_url) {
-                    lines.push(buildMarkdownTokenForMode('image', asset.public_url, asset.alt || ''));
-                }
-            });
-        }
-        if (!lines.length) return;
-        const modeUsed = currentModalMode;
-        window.closeEditorImageModal();
-        insertMarkdownAtSavedRange(lines.join('\n'));
-        if (window.showToast) {
-            window.showToast(t(modeUsed === 'link' ? 'editor.link_inserted_count' : 'editor.image_inserted_count', { count: lines.length }), 'success');
-        }
+
+    window.__walnutEditorApi = {
+        renderPreview: renderCustomMarkdownPreview,
+        scheduleDraft: scheduleLocalDraftSave,
+        markDraftClean: markEditorLocalDraftClean,
+        flushTags: flushPendingTagInput,
+        replaceRange: replaceEditorRangePreserveScroll
     };
 
-    window.insertBatchTableLinksFromModal = function() {
-        const lines = [];
-        for (let i = 0; i < batchExcelRows.length; i++) {
-            const row = batchExcelRows[i];
-            const cleanUrl = row ? String(row.url || '').trim() : '';
-            if (!cleanUrl) continue;
-            lines.push(buildMarkdownTokenForMode(currentModalMode, cleanUrl, row.label || ''));
-        }
-        if (!lines.length) return;
-        const modeUsed = currentModalMode;
-        window.closeEditorImageModal();
-        insertMarkdownAtSavedRange(lines.join('\n'));
-        if (window.showToast) {
-            window.showToast(t(modeUsed === 'link' ? 'editor.link_inserted_count' : 'editor.image_inserted_count', { count: lines.length }), 'success');
-        }
-    };
-
-    window.inspectVersionById = function(versionId, vNum) {
-        if (window.setEditorViewMode) window.setEditorViewMode('split');
-        const content = window.__EDGE_RUNTIME__?.vcsVersionsMap ? window.__EDGE_RUNTIME__?.vcsVersionsMap[versionId] : '';
-        const preview = document.getElementById('preview-core');
-        const diffBanner = document.getElementById('vcs-diff-banner');
-        const diffLabel = document.getElementById('vcs-diff-label');
-
-        if (!preview || !window.marked) return;
-        preview.innerHTML = renderCustomMarkdownPreview(content || '');
-        if (diffBanner && diffLabel) {
-            diffLabel.innerText = t('editor.viewing_snapshot', { version: vNum });
-            diffBanner.classList.remove('hidden');
-        }
-    };
-
-    window.returnToLiveEdit = function() {
-        const diffBanner = document.getElementById('vcs-diff-banner');
-        if (diffBanner) diffBanner.classList.add('hidden');
-        window.updatePreview();
-    };
-
-    window.rollbackToVersionById = function(versionId, vNum) {
-        const content = window.__EDGE_RUNTIME__?.vcsVersionsMap ? window.__EDGE_RUNTIME__?.vcsVersionsMap[versionId] : '';
-        window.showConfirmDialog({
-            title: t('editor.btn_rollback_snapshot'),
-            message: t('editor.confirm_rollback', { version: vNum }),
-            icon: 'history',
-            onConfirm: function() {
-                const editor = document.getElementById('editor-core');
-                if (editor) {
-                    editor.value = content || '';
-                    const commitInput = document.querySelector('input[name="commit_message"]');
-                    if (commitInput) commitInput.value = t('editor.rollback_commit_prefix', { version: vNum });
-                    window.updatePreview();
-                    window.returnToLiveEdit();
-                    scheduleLocalDraftSave();
-                    window.showToast('✔️ ' + t('editor.rollback_success', { version: vNum }), 'success');
-                }
-            }
-        });
-    };
-
-    window.deletePastVersion = function(vId, vNum) {
-        window.showConfirmDialog({
-            title: t('common.delete'),
-            message: 'v' + vNum,
-            icon: 'delete',
-            onConfirm: async function() {
-                const nodeId = document.getElementById('form-node-id')?.value || '';
-                const res = await fetch('/admin/articles/api/version/' + vId + '?node_id=' + nodeId, {method: 'DELETE'});
-                if (res.ok) {
-                    document.getElementById('version-card-' + vId)?.remove();
-                    window.showToast('✔️ ' + t('common.success'), 'success');
-                }
-            }
-        });
-    };
-
-    window.confirmSoftDeleteArticle = function() {
-        const nodeType = document.getElementById('form-type-input')?.value || 'article';
-        const isMicro = nodeType === 'micro';
-        window.showConfirmDialog({
-            title: isMicro ? t('common.btn_move_to_trash') : t('editor.btn_trash_article'),
-            message: isMicro ? t('micro.confirm_delete') : t('articles.confirm_delete'),
-            icon: 'delete',
-            onConfirm: async function() {
-                const nodeId = document.getElementById('form-node-id')?.value || '';
-                const delBase = isMicro ? '/admin/micros/api/delete/' : '/admin/articles/api/delete/';
-                await fetch(delBase + encodeURIComponent(nodeId), { method: 'DELETE' });
-                window.location.href = isMicro ? '/admin/micros' : '/admin/articles';
-            }
-        });
-    };
-
-    function switchSchemaTemplate(schemaType) {
-        const groups = document.querySelectorAll('.schema-fields-group');
-        groups.forEach(function(el) { el.classList.add('hidden'); });
-
-        const targetId = 'schema-fields-' + (schemaType || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
-        const target = document.getElementById(targetId);
-        if (target) {
-            target.classList.remove('hidden');
-        }
-    }
-
-    window.deleteSchemaModel = function(schemaId, schemaTitle) {
-        if (!schemaId) return;
-        window.showConfirmDialog({
-            title: t('editor.btn_delete_schema'),
-            message: (schemaTitle || schemaId),
-            icon: 'delete',
-            onConfirm: async function() {
-                try {
-                    const res = await fetch('/admin/schemas/api/delete/' + encodeURIComponent(schemaId), {
-                        method: 'DELETE'
-                    });
-                    const data = await res.json();
-                    if (res.ok && data.success) {
-                        if (window.showToast) window.showToast(t('editor.schema_deleted'), 'success');
-                        window.selectSchemaOption('default', t('editor.schema_standard'));
-
-                        const optItem = document.getElementById('schema-item-' + schemaId)
-                            || document.querySelector('#dropdown-menu-schema [data-value="' + schemaId + '"]');
-                        if (optItem) optItem.remove();
-
-                        const fieldsGroup = document.querySelector('[data-schema-id="' + schemaId + '"]');
-                        if (fieldsGroup) fieldsGroup.remove();
-                    } else {
-                        if (window.showToast) window.showToast(data.error || t('common.error'), 'error');
-                    }
-                } catch(e) {
-                    if (window.showToast) window.showToast(t('common.network_error'), 'error');
-                }
-            }
-        });
-    };
-
-    document.addEventListener('DOMContentLoaded', function() {
+    function initArticleEditor() {
+        cachedThemeMdComps = null;
+        const form = document.getElementById('article-edit-form');
         const editor = document.getElementById('editor-core');
         const slugInput = document.getElementById('slug-input');
         const previewSlugText = document.getElementById('preview-slug-text');
+        if (!form && !editor && !slugInput) return;
+        const hostGuardEl = form || editor || slugInput;
+        if (hostGuardEl.__walnutEditorInitDone) return;
+        hostGuardEl.__walnutEditorInitDone = '1';
+
+        try {
+            const tagsEl = document.getElementById('article-tags-data');
+            currentTags = tagsEl ? JSON.parse(tagsEl.textContent || '[]') : [];
+        } catch {
+            currentTags = [];
+        }
+        if (window.__walnutEditorMediaModal && typeof window.__walnutEditorMediaModal.reset === 'function') {
+            window.__walnutEditorMediaModal.reset();
+        }
 
         async function uploadAndInsertImageFiles(editorEl, rawFiles) {
             const imageFiles = Array.from(rawFiles || []).filter(function(f) {
@@ -2610,16 +1346,24 @@
                     const fileName = processedFile.name || ('pasted-image-' + Date.now() + '.' + fallbackExt);
                     const fd = new FormData();
                     fd.append('file', processedFile, fileName);
+                    if (typeof window.walnutGenerateImageVariants === 'function') {
+                        const vars = await window.walnutGenerateImageVariants(processedFile);
+                        if (vars && vars.sm) fd.append('variant_sm', vars.sm);
+                        if (vars && vars.md) fd.append('variant_md', vars.md);
+                    }
 
-                    const res = await fetch('/admin/api/upload', {
-                        method: 'POST',
-                        headers: { 'X-Admin-CSRF-Token': 'edge-admin-csrf-valid-token' },
-                        body: fd
-                    });
-                    const data = await res.json().catch(function() { return {}; });
+                    const uploadRes = typeof window.walnutFetchJson === 'function'
+                        ? await window.walnutFetchJson('/admin/api/upload', { method: 'POST', body: fd }, t('common.error'))
+                        : await (async function() {
+                            const r = await fetch('/admin/api/upload', { method: 'POST', body: fd });
+                            const d = await r.json().catch(function() { return {}; });
+                            return { ok: r.ok, data: d, error: d.error };
+                        })();
+                    const data = (uploadRes && uploadRes.data) || {};
                     const tokenIdx = editorEl.value.indexOf(entry.placeholder);
-                    if (res.ok && data.url) {
-                        const mdImg = '![' + (data.file_name || 'image') + '](' + data.url + ')';
+                    if (uploadRes && uploadRes.ok && data.url) {
+                        const safeAlt = String(data.file_name || 'image').replace(/[\r\n\[\]]+/g, ' ').trim() || 'image';
+                        const mdImg = '![' + safeAlt + '](' + data.url + ')';
                         if (tokenIdx !== -1) {
                             replaceEditorRangePreserveScroll(editorEl, tokenIdx, tokenIdx + entry.placeholder.length, mdImg, tokenIdx + mdImg.length, tokenIdx + mdImg.length);
                         }
@@ -2664,65 +1408,66 @@
         }
 
         if (editor) {
-            editor.addEventListener('input', function() {
-                schedulePreview();
-            });
-            editor.addEventListener('scroll', function() {
-                const backdrop = document.getElementById('editor-highlight-backdrop');
-                if (backdrop) {
-                    backdrop.scrollTop = editor.scrollTop;
-                    backdrop.scrollLeft = editor.scrollLeft;
-                }
-            });
+            if (typeof editor.addEventListener === 'function') {
+                editor.addEventListener('input', function() {
+                    schedulePreview();
+                });
+                editor.addEventListener('scroll', function() {
+                    const backdrop = document.getElementById('editor-highlight-backdrop');
+                    if (backdrop) {
+                        backdrop.scrollTop = editor.scrollTop;
+                        backdrop.scrollLeft = editor.scrollLeft;
+                    }
+                });
+                editor.addEventListener('paste', async function(e) {
+                    const clipboard = e.clipboardData || window.clipboardData;
+                    const imageFiles = collectImageFilesFromDataTransfer(clipboard);
+                    if (!imageFiles.length) return;
+                    e.preventDefault();
+                    await uploadAndInsertImageFiles(editor, imageFiles);
+                });
+                editor.addEventListener('dragover', function(e) {
+                    const dt = e.dataTransfer;
+                    const hasFiles = dt && dt.types && Array.from(dt.types).includes('Files');
+                    if (!hasFiles && (!dt || !dt.files || dt.files.length === 0)) return;
+                    e.preventDefault();
+                    editor.classList.add('ring-2', 'ring-[var(--admin-accent)]', 'rounded-xl');
+                });
+                editor.addEventListener('dragleave', function() {
+                    editor.classList.remove('ring-2', 'ring-[var(--admin-accent)]', 'rounded-xl');
+                });
+                editor.addEventListener('drop', async function(e) {
+                    editor.classList.remove('ring-2', 'ring-[var(--admin-accent)]', 'rounded-xl');
+                    const imageFiles = collectImageFilesFromDataTransfer(e.dataTransfer);
+                    if (!imageFiles.length) return;
+                    e.preventDefault();
+                    await uploadAndInsertImageFiles(editor, imageFiles);
+                });
+            }
             syncEditorAltHighlights();
-            editor.addEventListener('paste', async function(e) {
-                const clipboard = e.clipboardData || window.clipboardData;
-                const imageFiles = collectImageFilesFromDataTransfer(clipboard);
-                if (!imageFiles.length) return;
-                e.preventDefault();
-                await uploadAndInsertImageFiles(editor, imageFiles);
-            });
-            editor.addEventListener('dragover', function(e) {
-                const dt = e.dataTransfer;
-                const hasFiles = dt && dt.types && Array.from(dt.types).includes('Files');
-                if (!hasFiles && (!dt || !dt.files || dt.files.length === 0)) return;
-                e.preventDefault();
-                editor.classList.add('ring-2', 'ring-[var(--admin-accent)]', 'rounded-xl');
-            });
-            editor.addEventListener('dragleave', function() {
-                editor.classList.remove('ring-2', 'ring-[var(--admin-accent)]', 'rounded-xl');
-            });
-            editor.addEventListener('drop', async function(e) {
-                editor.classList.remove('ring-2', 'ring-[var(--admin-accent)]', 'rounded-xl');
-                const imageFiles = collectImageFilesFromDataTransfer(e.dataTransfer);
-                if (!imageFiles.length) return;
-                e.preventDefault();
-                await uploadAndInsertImageFiles(editor, imageFiles);
-            });
         }
 
         if (slugInput) {
-            slugInput.addEventListener('input', function(e) {
-                const raw = e.target.value;
-                const clean = sanitizeSlug(raw);
-                if (previewSlugText) previewSlugText.innerText = clean === '/' ? '' : (clean || 'slug');
-                updateArticleSlugHint(raw);
-            });
-            slugInput.addEventListener('blur', function(e) {
-                const raw = e.target.value;
-                updateArticleSlugHint(raw);
-                e.target.value = sanitizeSlug(raw);
-                if (previewSlugText) previewSlugText.innerText = e.target.value === '/' ? '' : (e.target.value || 'slug');
-            });
+            if (typeof slugInput.addEventListener === 'function') {
+                slugInput.addEventListener('input', function(e) {
+                    const raw = e.target.value;
+                    const clean = sanitizeSlug(raw);
+                    if (previewSlugText) previewSlugText.innerText = clean === '/' ? '' : (clean || 'slug');
+                    updateArticleSlugHint(raw);
+                });
+                slugInput.addEventListener('blur', function(e) {
+                    const raw = e.target.value;
+                    updateArticleSlugHint(raw);
+                    e.target.value = sanitizeSlug(raw);
+                    if (previewSlugText) previewSlugText.innerText = e.target.value === '/' ? '' : (e.target.value || 'slug');
+                });
+            }
             updateArticleSlugHint(slugInput.value);
-            window.addEventListener('walnut:i18n-loaded', function() {
-                updateArticleSlugHint(slugInput.value);
-            });
         }
 
         const previewCore = document.getElementById('preview-core');
-        if (previewCore && !previewCore.dataset.navGuardBound) {
-            previewCore.dataset.navGuardBound = '1';
+        if (previewCore && !previewCore.__walnutNavGuardBound && typeof previewCore.addEventListener === 'function') {
+            previewCore.__walnutNavGuardBound = '1';
             // Keep preview strictly visual-only so accidental clicks on links or buttons never navigate away from the editor.
             previewCore.addEventListener('click', function(e) {
                 const interactive = e.target && e.target.closest ? e.target.closest('a, button, form') : null;
@@ -2733,7 +1478,38 @@
             }, true);
         }
 
+        syncEditorBootstrapData();
+        const editFormEl = document.getElementById('article-edit-form');
+        const defaultSplitPref = (editFormEl && editFormEl.getAttribute('data-default-view-mode')) || 'edit';
+        let savedViewMode = defaultSplitPref;
+        try { savedViewMode = localStorage.getItem('edge_editor_view_mode') || defaultSplitPref; } catch (e) {}
+        window.setEditorViewMode(savedViewMode);
+        window.renderTagChips();
+        initEditorSidebar();
+        initLocalDraftCache();
+        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.bindPublishScheduleSync === 'function') {
+            window.__WALNUT_UTILS__.bindPublishScheduleSync({
+                formId: 'article-edit-form',
+                buttonId: 'article-save-top-btn'
+            });
+        }
+    }
+
+    if (typeof window.addEventListener === 'function' && !window.__walnutArticleEditorGlobalBound) {
+        window.__walnutArticleEditorGlobalBound = true;
+        window.addEventListener('walnut:i18n-loaded', function() {
+            const si = document.getElementById('slug-input');
+            if (si) updateArticleSlugHint(si.value);
+        });
         document.addEventListener('keydown', function(e) {
+            const mdCompModal = document.getElementById('editor-md-comp-modal');
+            if (mdCompModal && !mdCompModal.classList.contains('hidden')) {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    window.closeEditorMdComponentsModal();
+                }
+                return;
+            }
             const imgModal = document.getElementById('editor-image-modal');
             if (!imgModal || imgModal.classList.contains('hidden')) return;
             if (e.key === 'Escape') {
@@ -2744,137 +1520,14 @@
                 window.insertExternalImageFromModal();
             }
         });
-
-        let savedViewMode = 'edit';
-        try { savedViewMode = localStorage.getItem('edge_editor_view_mode') || 'edit'; } catch (e) {}
-        window.setEditorViewMode(savedViewMode);
-        window.renderTagChips();
-        initEditorSidebar();
-        initLocalDraftCache();
-    });
-
-    if (document.readyState !== 'loading') {
-        initLocalDraftCache();
-    }
-    document.addEventListener('htmx:afterSettle', initLocalDraftCache);
-
-    function splitContentSmartChunks(text, targetBytes) {
-        const encoder = new TextEncoder();
-        if (encoder.encode(text).length <= 50 * 1024 && targetBytes >= 40 * 1024) {
-            return [text];
-        }
-        const chunks = [];
-        let start = 0;
-        const approxCharsPerByte = text.length / Math.max(1, encoder.encode(text).length);
-        while (start < text.length) {
-            const estSpan = Math.max(1024, Math.floor(targetBytes * approxCharsPerByte));
-            const maxChunkBytes = targetBytes + 8 * 1024;
-            if (start + estSpan >= text.length && encoder.encode(text.slice(start)).length <= maxChunkBytes) {
-                chunks.push(text.slice(start));
-                break;
-            }
-            let cut = Math.min(text.length, start + estSpan);
-            const doubleNl = text.lastIndexOf('\n\n', cut);
-            if (doubleNl > start + Math.floor(estSpan * 0.4)) {
-                cut = doubleNl + 2;
-            } else {
-                const singleNl = text.lastIndexOf('\n', cut);
-                if (singleNl > start + Math.floor(estSpan * 0.4)) {
-                    cut = singleNl + 1;
-                }
-            }
-            // Enforce <= 48KB UTF-8 byte cap (when targetBytes is 40KB) so newline-free payloads stay within request limits.
-            while (cut > start + 1 && encoder.encode(text.slice(start, cut)).length > maxChunkBytes) {
-                cut = start + Math.max(1, Math.floor((cut - start) * 0.8));
-            }
-            chunks.push(text.slice(start, cut));
-            start = cut;
-        }
-        return chunks;
     }
 
-    window.walnutSaveLongArticleChunks = async function(payload) {
-        const isCpuLimit = window.__EDGE_RUNTIME__ && window.__EDGE_RUNTIME__.isCpuLimitResponse;
-        const fullText = String(payload.contentRaw || '');
-        let targetBytes = 40 * 1024;
-        let chunks = splitContentSmartChunks(fullText, targetBytes);
-        let articleId = payload.id || '';
-        let versionId = '';
-        let idx = 0;
-
-        while (idx < chunks.length) {
-            const mode = idx === 0 ? 'init' : (idx === chunks.length - 1 ? 'commit' : 'append');
-            if (window.showToast) {
-                window.showToast(t('common.chunk_save_progress', { current: idx + 1, total: chunks.length }), 'info');
-            }
-            const res = await fetch('/admin/articles/api/save-chunk', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    articleId: articleId || undefined,
-                    versionId: versionId || undefined,
-                    chunkMode: mode,
-                    chunkText: chunks[idx],
-                    title: payload.title,
-                    slug: payload.slug,
-                    summary: payload.summary,
-                    locale: payload.locale,
-                    status: payload.status,
-                    maturity: payload.maturity,
-                    translationGroupId: payload.translationGroupId,
-                    metadata: payload.metadata
-                })
-            });
-            const bodyText = await res.clone().text();
-            if (typeof isCpuLimit === 'function' && isCpuLimit(res.status, bodyText) && targetBytes > 8 * 1024) {
-                targetBytes = Math.max(8 * 1024, Math.floor(targetBytes / 2));
-                const remaining = chunks.slice(idx).join('');
-                const reChunks = splitContentSmartChunks(remaining, targetBytes);
-                chunks = chunks.slice(0, idx).concat(reChunks);
-                await new Promise(function(r) { setTimeout(r, 500); });
-                continue;
-            }
-            const json = JSON.parse(bodyText || '{}');
-            if (!res.ok || !json.success) {
-                throw new Error(json.error || t('common.error'));
-            }
-            articleId = json.id || articleId;
-            versionId = json.versionId || versionId;
-            idx++;
-        }
-        return { id: articleId, versionId: versionId, chunks: chunks.length };
-    };
-
-    document.addEventListener('submit', async function(evt) {
-        const form = evt.target;
-        if (!form || form.id !== 'editor-form') return;
-        const typeInput = form.querySelector('input[name="type"]');
-        const contentInput = form.querySelector('textarea[name="content_raw"]') || document.getElementById('editor-core');
-        if (!typeInput || typeInput.value !== 'article' || !contentInput) return;
-        const raw = contentInput.value || '';
-        if (new Blob([raw]).size <= 50 * 1024) return;
-
-        evt.preventDefault();
-        evt.stopPropagation();
-        try {
-            flushPendingTagInput();
-            const fd = new FormData(form);
-            const res = await window.walnutSaveLongArticleChunks({
-                id: fd.get('id') || '',
-                title: fd.get('title') || '',
-                slug: fd.get('slug') || '',
-                summary: fd.get('summary') || '',
-                locale: fd.get('locale') || 'zh-CN',
-                status: fd.get('status') || 'published',
-                contentRaw: raw
-            });
-            if (window.showToast) window.showToast(t('common.success'), 'success');
-            markEditorLocalDraftClean();
-            if (!fd.get('id') && res.id) {
-                window.location.href = '/admin/articles/edit/' + res.id;
-            }
-        } catch (err) {
-            if (window.showToast) window.showToast(err.message || t('common.error'), 'error');
-        }
-    }, true);
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initArticleEditor);
+    } else {
+        initArticleEditor();
+    }
+    if (typeof document.addEventListener === 'function') {
+        document.addEventListener('htmx:afterSettle', initArticleEditor);
+    }
 })();

@@ -1,5 +1,6 @@
 import type { ExecutionContext } from '@cloudflare/workers-types';
 import { DAL } from './dal';
+import { getRequestDb, createD1Session, isD1SessionDatabase } from './core/dal/d1-session';
 import { DEFAULT_DEV_HOST } from './core/url';
 import { extractClientIp } from './core/utils';
 import type {
@@ -168,6 +169,23 @@ export class PluginEngine implements IPluginEngine {
     }
 }
 
+export function extractTrustedEventLoopMeta(c?: { req?: { header?: (name: string) => string | undefined } } | null): Record<string, any> {
+    const headerFn = typeof c?.req?.header === 'function' ? (name: string) => c.req!.header!(name) : null;
+    if (!headerFn) return {};
+    const rawOrigin = String(headerFn('X-Edge-Event-Origin') || '').trim().toLowerCase();
+    const safeOrigin = /^[a-z0-9][a-z0-9_-]{0,63}$/.test(rawOrigin) ? rawOrigin : '';
+    const rawDepth = headerFn('X-Edge-Event-Depth');
+    const parsedDepth = rawDepth !== undefined && rawDepth !== '' ? Number(rawDepth) : NaN;
+    const out: Record<string, any> = {};
+    if (safeOrigin) out.eventOrigin = safeOrigin;
+    if (Number.isFinite(parsedDepth) && parsedDepth >= 0) {
+        out.eventDepth = Math.min(10, Math.trunc(parsedDepth));
+    } else if (safeOrigin) {
+        out.eventDepth = 1;
+    }
+    return out;
+}
+
 export function createHookContext<TData = any, TResult = any>(
     options: CreateHookContextOptions<TData>
 ): HookContext<TData, TResult> {
@@ -188,8 +206,13 @@ export function createHookContext<TData = any, TResult = any>(
         }
     }
 
+    const rawOrSessionDb = c ? (getRequestDb(c, options.dbConstraint || 'first-primary') ?? env.DB) : env.DB;
+    const sessionDb = isD1SessionDatabase(rawOrSessionDb)
+        ? rawOrSessionDb
+        : createD1Session(rawOrSessionDb, options.dbConstraint || 'first-primary').sessionDb;
+    const reqEnv = sessionDb === env.DB ? env : { ...env, DB: sessionDb };
     const dal = options.dal ?? (typeof (c?.get as any) === 'function' ? (c?.get as any)('dal') : undefined) ?? new DAL({
-        DB: env.DB,
+        DB: sessionDb,
         BUCKET: env.BUCKET,
         BUCKET_BACKUP: env.BUCKET_BACKUP,
         KV: env.KV
@@ -210,7 +233,7 @@ export function createHookContext<TData = any, TResult = any>(
     return {
         action,
         data,
-        env,
+        env: reqEnv,
         executionCtx,
         dal,
         user,
@@ -276,13 +299,20 @@ export async function forwardWorkerBridgeProxy(
     siteId: string
 ): Promise<Response> {
     const slug = (c.req.param('slug') || '').trim().toLowerCase();
+    const contentLen = Number(c.req.header('content-length') || 0);
+    if (Number.isFinite(contentLen) && contentLen > 512 * 1024) {
+        return c.text('Payload Too Large', 413);
+    }
     const reqUrl = new URL(c.req.url);
     const prefix = `${prefixBase}/${slug}`;
-    const restPath = reqUrl.pathname.startsWith(prefix) ? (reqUrl.pathname.slice(prefix.length) || '/') : '/';
+    const restPath = reqUrl.pathname.toLowerCase().startsWith(prefix) ? (reqUrl.pathname.slice(prefix.length) || '/') : '/';
     const forwardPath = `${restPath}${reqUrl.search || ''}`;
     const headers: Record<string, string> = {};
     c.req.raw.headers.forEach((v: string, k: string) => { headers[k] = v; });
     const bodyText = (c.req.method !== 'GET' && c.req.method !== 'HEAD') ? await c.req.text() : '';
+    if (bodyText && new TextEncoder().encode(bodyText).byteLength > 512 * 1024) {
+        return c.text('Payload Too Large', 413);
+    }
     try {
         const res = await pluginEngine.runPipeline(createHookContext({
             action: 'WORKER_BRIDGE_PROXY',

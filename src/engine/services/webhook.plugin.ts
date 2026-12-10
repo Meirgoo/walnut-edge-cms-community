@@ -4,11 +4,16 @@ import {
     findSiteById,
     findSiteSettings,
     findWebhooksBySite,
+    findWebhookSiteId,
     buildUpsertWebhookStatement,
-    buildDeleteWebhookStatement
+    buildDeleteWebhookStatement,
+    insertFormSubmission,
+    updateFormSubmissionStatus,
+    deleteFormSubmission
 } from '../core/dal';
 import { parseJson } from '../core/utils';
-import { assertAdminUser, resolveActiveSiteId } from './common.helper';
+import { vaultDecrypt, vaultEncrypt } from '../core/crypto';
+import { assertAdminUser, resolveActiveSiteId, requireScopedSiteAdmin, denyCrossSite } from './common.helper';
 
 const CONTENT_CHANGE_ACTIONS = new Set([
     'ARTICLE_SAVE',
@@ -29,9 +34,12 @@ const CONTENT_CHANGE_ACTIONS = new Set([
 
 function isPrivateIpv4Octets(o1: number, o2: number): boolean {
     if (o1 === 0 || o1 === 10 || o1 === 127) return true;
+    if (o1 === 100 && o2 >= 64 && o2 <= 127) return true;
     if (o1 === 169 && o2 === 254) return true;
     if (o1 === 172 && o2 >= 16 && o2 <= 31) return true;
     if (o1 === 192 && o2 === 168) return true;
+    if (o1 === 198 && (o2 === 18 || o2 === 19)) return true;
+    if (o1 >= 224) return true;
     return false;
 }
 
@@ -103,7 +111,11 @@ export function isSafeCoreWebhookUrl(rawUrl: string, selfHosts: string[] = []): 
                 cleanV6 === '::' ||
                 cleanV6 === '::1' ||
                 cleanV6 === '0:0:0:0:0:0:0:0' ||
-                cleanV6 === '0:0:0:0:0:0:0:1'
+                cleanV6 === '0:0:0:0:0:0:0:1' ||
+                cleanV6.startsWith('ff') ||
+                cleanV6.startsWith('64:ff9b:') ||
+                cleanV6.startsWith('2002:') ||
+                cleanV6.startsWith('100::')
             ) {
                 return false;
             }
@@ -114,8 +126,8 @@ export function isSafeCoreWebhookUrl(rawUrl: string, selfHosts: string[] = []): 
             if (mappedDot) {
                 return !isPrivateIpv4Octets(Number(mappedDot[1]), Number(mappedDot[2]));
             }
-            // WHATWG URL serializes [::ffff:127.0.0.1] as ::ffff:7f00:1, so decode both 16-bit hex groups.
-            const mappedHex = cleanV6.match(/^(?:::ffff|(?:0{1,4}:){5}ffff|::(?:0{1,4}:){0,5}):?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
+            // WHATWG URL serializes [::ffff:127.0.0.1] as ::ffff:7f00:1 and ::ffff:0:7f00:1 (IPv4-translated).
+            const mappedHex = cleanV6.match(/^(?:::ffff(?::0{1,4})?|(?:0{1,4}:){5}ffff|::(?:0{1,4}:){0,5}):?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i)
                 || cleanV6.match(/^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
             if (mappedHex) {
                 const hi = parseInt(mappedHex[1], 16);
@@ -147,12 +159,65 @@ export function sanitizeCoreWebhookFields(rawFields: Record<string, unknown> | u
     return sanitized;
 }
 
+async function resolveDecryptedWebhookUrl(
+    rawUrl: unknown,
+    siteId: string,
+    formId: string | undefined,
+    ctx: HookContext<any, any>
+): Promise<string> {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return '';
+    if (!trimmed.startsWith('enc:v1:')) return trimmed;
+    const key1 = await vaultDecrypt(trimmed, siteId, `webhook_url_${formId || 'default'}`, ctx.env, ctx.dal.db).catch(() => '');
+    if (key1) return key1;
+    return await vaultDecrypt(trimmed, siteId, 'form_webhook_url', ctx.env, ctx.dal.db).catch(() => '');
+}
+
+export type FormInboxMode = 'fallback' | 'always' | 'off';
+
+export function resolveFormInboxMode(settings: Record<string, any> | null | undefined): FormInboxMode {
+    const raw = String(settings?.form_inbox_mode || settings?.forms?.inbox_mode || 'fallback').trim().toLowerCase();
+    return raw === 'off' ? 'off' : (raw === 'always' ? 'always' : 'fallback');
+}
+
+export async function saveCoreFormInboxFallback(
+    ctx: HookContext<any, any>,
+    params: {
+        siteId: string;
+        submissionId: string;
+        formId: string;
+        formName?: string;
+        fields: Record<string, unknown>;
+        deliveryState: 'stored_no_webhook' | 'stored_forwarded' | 'fallback_failed';
+        lastError?: string | null;
+    }
+): Promise<boolean> {
+    if (!ctx.dal?.db || !params.fields || Object.keys(params.fields).length === 0) return false;
+    const settings = await findSiteSettings(ctx.dal.db, params.siteId).catch(() => ({}));
+    const mode = resolveFormInboxMode(settings);
+    if (mode === 'off') return false;
+    if (params.deliveryState === 'stored_forwarded' && mode !== 'always') return false;
+
+    const payloadJson = JSON.stringify(params.fields).slice(0, 16000);
+    return await insertFormSubmission(ctx.dal.db, {
+        id: params.submissionId,
+        siteId: params.siteId,
+        formId: params.formId || 'default',
+        formName: params.formName || params.formId || 'default',
+        payloadJson,
+        deliveryState: params.deliveryState,
+        lastError: params.lastError ? String(params.lastError).slice(0, 500) : null,
+        clientIp: ctx.clientIp || '127.0.0.1'
+    });
+}
+
 export async function dispatchCoreWebhookSubmit(ctx: HookContext<any, any>): Promise<any> {
     const siteId = await resolveActiveSiteId(ctx.dal, ctx.siteId || ctx.data?.siteId);
     const formId = String(ctx.data?.formId || 'default').trim();
+    const formName = String(ctx.data?.formName || formId).trim();
     const rawFields = ctx.data?.fields || {};
     if (rawFields && typeof rawFields === 'object' && ('_honeypot' in rawFields || '_gotcha' in rawFields) && (rawFields._honeypot || rawFields._gotcha)) {
-        return { submissionId: nanoId('sub'), forwarded: false, spamBlocked: true, success: true };
+        return { submissionId: nanoId('sub'), forwarded: false, spamBlocked: true, inboxSaved: false, success: true };
     }
 
     const fields = sanitizeCoreWebhookFields(rawFields);
@@ -161,26 +226,56 @@ export async function dispatchCoreWebhookSubmit(ctx: HookContext<any, any>): Pro
         findSiteSettings(ctx.dal.db, siteId),
         resolveSiteSelfHosts(ctx.dal.db, siteId, ctx.host)
     ]);
-    const activeRules: any[] = tableRows
+    const matchedTableRows = tableRows
         .filter((r) => r.is_active !== 0 && (!r.form_id || r.form_id === formId || r.form_id === '*'))
-        .map((r) => ({ id: r.id, form_webhook_url: r.url }));
+        .sort((a, b) => ((a.form_id === formId ? 0 : 1) - (b.form_id === formId ? 0 : 1)));
+    const activeRules: any[] = [];
+    for (const r of matchedTableRows) {
+        const plainUrl = await resolveDecryptedWebhookUrl(r.url, siteId, r.form_id || formId, ctx);
+        if (plainUrl) activeRules.push({ id: r.id, form_webhook_url: plainUrl });
+    }
     if (activeRules.length === 0 && Array.isArray(settings.webhooks)) {
         for (const r of settings.webhooks) {
             if (r.is_active !== 0 && (!r.form_id || r.form_id === formId || r.form_id === '*')) {
-                activeRules.push(r);
+                const plainUrl = await resolveDecryptedWebhookUrl(r.form_webhook_url, siteId, r.form_id || formId, ctx);
+                if (plainUrl) activeRules.push({ ...r, form_webhook_url: plainUrl });
             }
         }
     }
     if (activeRules.length === 0 && settings.form_webhook_url) {
-        activeRules.push({ id: 'whk_default', form_webhook_url: settings.form_webhook_url });
+        const decryptedUrl = await resolveDecryptedWebhookUrl(settings.form_webhook_url, siteId, 'default', ctx);
+        if (decryptedUrl) {
+            activeRules.push({ id: 'whk_default', form_webhook_url: decryptedUrl });
+        }
     }
 
     const targets = activeRules
         .map((r) => r.form_webhook_url)
         .filter((u): u is string => Boolean(u && isSafeCoreWebhookUrl(u, selfHosts)));
 
+    const submissionId = nanoId('sub');
+    const inboxMode = resolveFormInboxMode(settings);
+    let inboxSaved = false;
+    if (Object.keys(fields).length > 0 && (targets.length === 0 || inboxMode === 'always')) {
+        inboxSaved = await saveCoreFormInboxFallback(ctx, {
+            siteId,
+            submissionId,
+            formId,
+            formName,
+            fields,
+            deliveryState: targets.length === 0 ? 'stored_no_webhook' : 'stored_forwarded'
+        });
+    }
+
     if (targets.length > 0) {
         ctx.meta.coreWebhookDispatch = {
+            siteId,
+            submissionId,
+            formId,
+            formName,
+            fields,
+            inboxAlreadySaved: inboxSaved,
+            inboxMode,
             targets,
             payload: JSON.stringify({
                 event: 'WEBHOOK_SUBMIT',
@@ -192,7 +287,7 @@ export async function dispatchCoreWebhookSubmit(ctx: HookContext<any, any>): Pro
         };
     }
 
-    return { submissionId: nanoId('sub'), forwarded: targets.length > 0, success: true };
+    return { submissionId, forwarded: targets.length > 0, inboxSaved, success: true };
 }
 
 function buildWebhookFetchInit(body: string): RequestInit {
@@ -214,26 +309,45 @@ export const webhookCorePlugin: WalnutPlugin = {
         engine.registerService<any, any>('WEBHOOK_CONFIG_SAVE', async (ctx) => {
             assertAdminUser(ctx);
             const data = ctx.data || {};
-            const siteId = await resolveActiveSiteId(ctx.dal, data.siteId || ctx.siteId);
+            const siteId = await requireScopedSiteAdmin(ctx, data.site_id || data.siteId || ctx.siteId);
             const name = String(data.name || '').trim();
             const formId = String(data.form_id || 'default').trim() || 'default';
             const rawUrl = String(data.form_webhook_url || data.url || '').trim();
             const isActive = data.is_active === 0 ? 0 : 1;
             const selfHosts = await resolveSiteSelfHosts(ctx.dal.db, siteId, ctx.host);
 
-            if (!name || !rawUrl) throw new Error('VALIDATION_FAILED');
-            if (!isSafeCoreWebhookUrl(rawUrl, selfHosts)) throw new Error('FORM_INVALID_WEBHOOK_URL: Target URL blocked by SSRF policy');
-
             const id = String(data.id || nanoId('whk')).trim();
-            const secret = data.form_webhook_secret || data.secret ? String(data.form_webhook_secret || data.secret).trim() : null;
+            const existingOwnerSite = id ? await findWebhookSiteId(ctx.dal.db, id) : null;
+            if (existingOwnerSite && existingOwnerSite !== siteId) {
+                denyCrossSite();
+            }
+
+            let storedUrl = '';
+            if (rawUrl === '******' || rawUrl === '••••••••') {
+                const existing = (await findWebhooksBySite(ctx.dal.db, siteId)).find(r => r.id === id);
+                if (!existing?.url) throw new Error('VALIDATION_FAILED');
+                storedUrl = existing.url;
+            } else {
+                if (!isSafeCoreWebhookUrl(rawUrl, selfHosts)) throw new Error('FORM_INVALID_WEBHOOK_URL: Target URL blocked by SSRF policy');
+                storedUrl = await vaultEncrypt(rawUrl, siteId, `webhook_url_${formId}`, ctx.env, ctx.dal.db);
+            }
+            const rawSecretInput = data.form_webhook_secret ?? data.secret;
+            const trimmedSecret = rawSecretInput !== undefined && rawSecretInput !== null ? String(rawSecretInput).trim() : '';
+            let secret: string | null = null;
+            if (trimmedSecret === '******' || trimmedSecret === '••••••••') {
+                const existing = (await findWebhooksBySite(ctx.dal.db, siteId)).find(r => r.id === id);
+                secret = existing?.secret || null;
+            } else if (trimmedSecret) {
+                secret = await vaultEncrypt(trimmedSecret, siteId, `webhook_secret_${formId}`, ctx.env, ctx.dal.db);
+            }
             const eventsJson = JSON.stringify(Array.isArray(data.events) ? data.events : [formId]);
 
             const nextItem = {
                 id,
                 form_id: formId,
                 name,
-                form_webhook_url: rawUrl,
-                form_webhook_secret: secret,
+                form_webhook_url: storedUrl.startsWith('enc:v1:') ? '••••••••' : rawUrl,
+                form_webhook_secret: secret ? '••••••••' : null,
                 is_active: isActive,
                 updated_at: new Date().toISOString()
             };
@@ -244,7 +358,7 @@ export const webhookCorePlugin: WalnutPlugin = {
                     siteId,
                     formId,
                     name,
-                    url: rawUrl,
+                    url: storedUrl,
                     eventsJson,
                     secret,
                     isActive
@@ -256,7 +370,7 @@ export const webhookCorePlugin: WalnutPlugin = {
 
         engine.registerService<{ id: string }, { success: boolean }>('WEBHOOK_CONFIG_DELETE', async (ctx) => {
             assertAdminUser(ctx);
-            const siteId = await resolveActiveSiteId(ctx.dal, (ctx.data as any)?.siteId || ctx.siteId);
+            const siteId = await requireScopedSiteAdmin(ctx, (ctx.data as any)?.site_id || (ctx.data as any)?.siteId || ctx.siteId);
             const id = String(ctx.data?.id || '').trim();
             if (!id) throw new Error('VALIDATION_FAILED');
 
@@ -272,11 +386,57 @@ export const webhookCorePlugin: WalnutPlugin = {
 
         engine.tapAfter<any, any>('WEBHOOK_SUBMIT', async (ctx) => {
             if (ctx.meta?.webhookHandledByPro === true) return;
-            const job = ctx.meta?.coreWebhookDispatch as { targets?: string[]; payload?: string } | undefined;
+            const job = ctx.meta?.coreWebhookDispatch as {
+                siteId?: string;
+                submissionId?: string;
+                formId?: string;
+                formName?: string;
+                fields?: Record<string, unknown>;
+                inboxAlreadySaved?: boolean;
+                inboxMode?: FormInboxMode;
+                targets?: string[];
+                payload?: string;
+            } | undefined;
             if (!job?.targets?.length || !job.payload) return;
-            await Promise.allSettled(
+            const outcomes = await Promise.allSettled(
                 job.targets.map((url) => fetch(url, buildWebhookFetchInit(job.payload!)))
             );
+            const anyDelivered = outcomes.some((o) => o.status === 'fulfilled' && o.value.ok);
+            if (!anyDelivered && !job.inboxAlreadySaved && job.inboxMode === 'fallback' && job.siteId && job.submissionId && job.fields) {
+                const firstErr = outcomes.find(o => o.status === 'rejected') as PromiseRejectedResult | undefined;
+                const firstBad = outcomes.find(o => o.status === 'fulfilled' && !o.value.ok) as PromiseFulfilledResult<Response> | undefined;
+                const errReason = firstErr ? String(firstErr.reason) : (firstBad ? `HTTP ${firstBad.value.status}` : 'Dispatch failed');
+                await saveCoreFormInboxFallback(ctx, {
+                    siteId: job.siteId,
+                    submissionId: job.submissionId,
+                    formId: job.formId || 'default',
+                    formName: job.formName || job.formId || 'default',
+                    fields: job.fields,
+                    deliveryState: 'fallback_failed',
+                    lastError: errReason
+                }).catch(() => {});
+            }
+        });
+
+        engine.registerService<{ id: string; status: 'unread' | 'read' | 'archived'; siteId?: string }, { success: boolean }>('FORM_INBOX_UPDATE_STATUS', async (ctx) => {
+            assertAdminUser(ctx);
+            const siteId = await requireScopedSiteAdmin(ctx, ctx.data?.siteId || ctx.siteId);
+            const id = String(ctx.data?.id || '').trim();
+            const status = ctx.data?.status;
+            if (!id || !['unread', 'read', 'archived'].includes(String(status))) throw new Error('VALIDATION_FAILED');
+            const ok = await updateFormSubmissionStatus(ctx.dal.db, siteId, id, status);
+            if (!ok) throw new Error('NOT_FOUND');
+            return { success: true };
+        });
+
+        engine.registerService<{ id: string; siteId?: string }, { success: boolean }>('FORM_INBOX_DELETE', async (ctx) => {
+            assertAdminUser(ctx);
+            const siteId = await requireScopedSiteAdmin(ctx, ctx.data?.siteId || ctx.siteId);
+            const id = String(ctx.data?.id || '').trim();
+            if (!id) throw new Error('VALIDATION_FAILED');
+            const ok = await deleteFormSubmission(ctx.dal.db, siteId, id);
+            if (!ok) throw new Error('NOT_FOUND');
+            return { success: true };
         });
 
         engine.tapAfter('*', async (ctx) => {
@@ -284,7 +444,7 @@ export const webhookCorePlugin: WalnutPlugin = {
             if (!CONTENT_CHANGE_ACTIONS.has(ctx.action)) return;
             if ((ctx.result as any)?.unchanged === true || (ctx.result as any)?.success === false) return;
 
-            const siteId = await resolveActiveSiteId(ctx.dal, (ctx.data as any)?.siteId || ctx.siteId);
+            const siteId = await resolveActiveSiteId(ctx.dal, (ctx.result as any)?.siteId || (ctx.data as any)?.siteId || ctx.siteId);
             const tableRows = await findWebhooksBySite(ctx.dal.db, siteId);
             const settings = await findSiteSettings(ctx.dal.db, siteId);
             const selfHosts = await resolveSiteSelfHosts(ctx.dal.db, siteId, ctx.host);
@@ -292,17 +452,39 @@ export const webhookCorePlugin: WalnutPlugin = {
 
             const targets = new Set<string>();
             for (const r of tableRows) {
-                if (r.is_active !== 0 && isSafeCoreWebhookUrl(r.url, selfHosts)) targets.add(r.url);
+                if (r.is_active === 0) continue;
+                const evs = parseJson<string[]>(r.events, []);
+                const subscribesContent = evs.includes(ctx.action) || evs.includes('*');
+                if (!subscribesContent) continue;
+                const u = await resolveDecryptedWebhookUrl(r.url, siteId, r.form_id || 'default', ctx);
+                if (u && isSafeCoreWebhookUrl(u, selfHosts)) targets.add(u);
             }
             for (const r of settingRules) {
-                if (r.is_active !== 0 && isSafeCoreWebhookUrl(r.form_webhook_url, selfHosts)) targets.add(r.form_webhook_url);
+                if (r.is_active === 0) continue;
+                const evs = Array.isArray(r.events) ? r.events : [];
+                const subscribesContent = evs.includes(ctx.action) || evs.includes('*');
+                if (!subscribesContent) continue;
+                const u = await resolveDecryptedWebhookUrl(r.form_webhook_url, siteId, r.form_id || 'default', ctx);
+                if (u && isSafeCoreWebhookUrl(u, selfHosts)) targets.add(u);
             }
             if (targets.size === 0) return;
 
+            const rawPayload = (ctx.result || ctx.data || {}) as Record<string, any>;
+            const sensitiveKeys = new Set(['password', 'passwordPlain', 'access_password', 'secret', 'token', 'licenseKey', 'cfApiToken', 'cf_api_token', 'formWebhookUrl', 'form_webhook_url', 'form_webhook_secret', 'encrypted_token', 'token_iv', 'tokenHash']);
+            const scrubPayload = (val: any, depth = 0): any => {
+                if (depth > 4 || val === null || val === undefined || typeof val !== 'object') return val;
+                if (Array.isArray(val)) return val.map(v => scrubPayload(v, depth + 1));
+                const out: Record<string, any> = {};
+                for (const [k, v] of Object.entries(val)) {
+                    if (!sensitiveKeys.has(k)) out[k] = scrubPayload(v, depth + 1);
+                }
+                return out;
+            };
+            const safeData = scrubPayload(rawPayload);
             const body = JSON.stringify({
                 event: ctx.action,
                 site_id: siteId,
-                data: ctx.result || ctx.data || {},
+                data: safeData,
                 timestamp: new Date().toISOString()
             });
 

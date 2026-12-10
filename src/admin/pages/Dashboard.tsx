@@ -102,9 +102,9 @@ export const DashboardPage = async (props: {
             badge_class: badgeClass,
             type_icon: typeIcon,
             type_label: typeLabel,
-            target_url: targetUrl,
-            title: item.title,
-            slug_display: slugDisplay,
+            target_url: escapeHtmlAttr(targetUrl),
+            title: escapeHtmlAttr(item.title),
+            slug_display: escapeHtmlAttr(slugDisplay),
             time_short: item.timeShort || item.time,
             time_full: item.time,
             action_tip: isSystem ? i18n.view_all : i18n.edit
@@ -160,13 +160,13 @@ export const DashboardPage = async (props: {
                 item_box_class: cfg.boxClass,
                 icon_class: cfg.iconClass,
                 icon: item.icon,
-                title: displayTitle,
+                title: escapeHtmlAttr(displayTitle),
                 meta_class: item.meta ? '' : 'hidden',
-                meta: item.meta || '',
+                meta: escapeHtmlAttr(item.meta || ''),
                 action_html: resolveAlertActionHtml(item, locale)
             }, i18n);
         }).join('');
-        return `<div class="space-y-2"><div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${cfg.headerClass}"><span class="w-1.5 h-1.5 rounded-full ${cfg.dotClass}"></span>${cfg.label}</span><span class="text-[11px] font-mono text-[var(--admin-text-muted)]">${items.length}</span></div><div class="space-y-2">${rows}</div></div>`;
+        return `<div class="space-y-2"><div class="flex items-center justify-between"><span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${cfg.headerClass}"><span class="w-1.5 h-1.5 rounded-full ${cfg.dotClass}"></span>${escapeHtmlAttr(cfg.label)}</span><span class="text-[11px] font-mono text-[var(--admin-text-muted)]">${items.length}</span></div><div class="space-y-2">${rows}</div></div>`;
     }).filter(Boolean).join('');
 
     const actionAlertsHtml = tierBlocksHtml || `
@@ -213,7 +213,7 @@ export const DashboardPage = async (props: {
 
     const pageHtml = renderTemplate(dashboardTemplate, {
         broken_components_alert_html: brokenComponentsAlertHtml,
-        current_site_name: props.stats.currentSiteName,
+        current_site_name: escapeHtmlAttr(props.stats.currentSiteName),
         total_nodes: props.stats.totalNodes,
         published_count: props.stats.publishedCount,
         draft_count: props.stats.draftCount,

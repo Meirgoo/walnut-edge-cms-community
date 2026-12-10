@@ -1,6 +1,7 @@
 <button
     type="button"
-    onclick="window.insertWikiLink('{{slug}}')"
+    data-slug="{{slug}}"
+    onclick="window.insertWikiLink(this.getAttribute('data-slug'))"
     class="w-full text-left px-2.5 py-1.5 hover:bg-amber-50 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-200 hover:text-amber-800 dark:hover:text-amber-300 rounded-lg flex items-center justify-between cursor-pointer group transition"
     title="{{quick_insert}} [[{{slug}}]]"
 >

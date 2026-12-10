@@ -1,9 +1,11 @@
 <form
     id="article-edit-form"
+    data-default-view-mode="{{default_editor_view_mode}}"
     class="flex-1 flex flex-col h-full w-full min-h-0 bg-[var(--admin-canvas)] overflow-hidden"
     onsubmit="event.preventDefault(); window.submitWithStatus();"
 >
     <input type="hidden" id="form-node-id" name="id" value="{{node_id}}" />
+    <input type="hidden" id="form-expected-version-id" name="expected_version_id" value="{{expected_version_id}}" />
     <input type="hidden" name="site_id" value="{{site_id}}" />
     <input type="hidden" name="is_edit" value="{{is_edit}}" />
     <input type="hidden" id="form-type-input" name="type" value="{{initial_type}}" />
@@ -101,7 +103,7 @@
                             <button type="button" onclick="insertHeading('## ')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md text-sm font-semibold leading-none cursor-pointer" title="{{format_h2}}">H2</button>
                             <button type="button" onclick="insertHeading('### ')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md text-sm font-semibold leading-none cursor-pointer" title="{{format_h3}}">H3</button>
                             <span class="w-px h-4 bg-[var(--admin-border)] mx-0.5 shrink-0"></span>
-                            <button type="button" onclick="insertFormat('> ')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_quote}}"><svg class="w-4 h-4" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="m228-240 92-160q-66 0-113-47t-47-113q0-66 47-113t113-47q66 0 113 47t47 113q0 23-5.5 42.5T458-480L320-240h-92Zm360 0 92-160q-66 0-113-47t-47-113q0-66 47-113t113-47q66 0 113 47t47 113q0 23-5.5 42.5T818-480L680-240h-92ZM320-500q25 0 42.5-17.5T380-560q0-25-17.5-42.5T320-620q-25 0-42.5 17.5T260-560q0 25 17.5 42.5T320-500Zm360 0q25 0 42.5-17.5T740-560q0-25-17.5-42.5T680-620q-25 0-42.5 17.5T620-560q0 25 17.5 42.5T680-500Z"/></svg></button>
+                            <button type="button" onclick="insertFormat('> ')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_quote}}"><span class="material-symbols-outlined text-[16px]">format_quote</span></button>
                             <button type="button" onclick="insertFormat('`', '`')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_code_inline}}"><span class="material-symbols-outlined text-[16px]">code</span></button>
                             <button type="button" onclick="insertFormat('```typescript\n', '\n```')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_code_block}}"><span class="material-symbols-outlined text-[16px]">data_object</span></button>
                             <span class="w-px h-4 bg-[var(--admin-border)] mx-0.5 shrink-0"></span>
@@ -114,6 +116,7 @@
                             <button type="button" onclick="window.openEditorLinkModal && window.openEditorLinkModal()" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_link}}"><span class="material-symbols-outlined text-[16px]">link</span></button>
                             <button type="button" onclick="window.openEditorImageModal && window.openEditorImageModal()" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_image}}"><span class="material-symbols-outlined text-[16px]">image</span></button>
                             <button type="button" onclick="insertFormat('[[', ']]')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-accent-text)] rounded-md cursor-pointer transition-colors" title="{{format_wiki}}"><span class="material-symbols-outlined text-[16px]">hub</span></button>
+                            <button type="button" id="editor-btn-md-components" onclick="window.openEditorMdComponentsModal && window.openEditorMdComponentsModal()" class="{{md_comp_btn_class}} w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-accent-text)] rounded-md cursor-pointer transition-colors" title="{{format_md_components}}"><span class="material-symbols-outlined text-[16px]">widgets</span></button>
                         </div>
 
                         <div id="editor-local-draft-banner" class="hidden w-full px-3 py-2 rounded-lg border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
@@ -155,7 +158,7 @@
 
                 <div
                     id="preview-core"
-                    class="hidden w-1/2 min-w-0 h-full px-10 lg:px-12 pt-[78px] pb-6 walnut-prose overflow-y-auto no-scrollbar bg-[var(--admin-canvas)] text-[var(--admin-text)] border-l border-[var(--admin-border)]"
+                    class="hidden w-1/2 min-w-0 h-full px-10 lg:px-12 pt-[78px] pb-6 md-preview-prose walnut-prose overflow-y-auto no-scrollbar bg-[var(--admin-canvas)] text-[var(--admin-text)] border-l border-[var(--admin-border)]"
                 ></div>
 
                 <div id="vcs-diff-banner" class="hidden absolute top-3 right-6 bg-[var(--admin-surface)] text-[var(--admin-text)] text-xs px-4 py-2 rounded-xl shadow-xl border border-[var(--admin-border)] flex items-center space-x-3 z-20">
@@ -180,13 +183,17 @@
 <script type="application/json" id="theme-md-components-data">WALNUT_MD_COMPONENTS_JSON_PLACEHOLDER</script>
 <input type="hidden" id="msg-no-outgoing-links" value="{{no_outgoing_links}}" />
 
-<script src="/admin/js/md-preview.js?v={{engine_version}}" defer></script>
+<script src="/shared/md-core.js?v={{engine_version}}"></script>
+<script src="/admin/js/md-preview.js?v={{engine_version}}"></script>
 {{modal_new_schema}}
 {{content_transfer_modal}}
 {{editor_image_modal}}
+{{editor_md_comp_modal}}
 <script type="application/json" id="content-transfer-data">{{content_transfer_json}}</script>
 <script type="application/json" id="article-contract-data">{{article_contract_json}}</script>
 <script src="/admin/js/editor.js?v={{engine_version}}"></script>
+<script src="/admin/js/editor-media-modal.js?v={{engine_version}}"></script>
+<script src="/admin/js/editor-vcs-meta.js?v={{engine_version}}"></script>
 <script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
 <script src="/admin/js/article-contract-modal.js?v={{engine_version}}"></script>
 <script src="/admin/js/datasets-schemas.js?v={{engine_version}}" defer></script>

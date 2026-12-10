@@ -1,6 +1,43 @@
 (function() {
     'use strict';
 
+    if (!window.__edgeMount) {
+        const cleanups = new WeakMap();
+        const cleanTree = (el) => {
+            if (!el) return;
+            const s = cleanups.get(el);
+            if (s) {
+                s.forEach((fn) => { try { fn(); } catch {} });
+                cleanups.delete(el);
+            }
+            if (el.querySelectorAll) {
+                el.querySelectorAll('[data-block-id],[data-edge-comp]').forEach((n) => {
+                    const cs = cleanups.get(n);
+                    if (cs) {
+                        cs.forEach((fn) => { try { fn(); } catch {} });
+                        cleanups.delete(n);
+                    }
+                });
+            }
+        };
+        document.addEventListener('htmx:beforeCleanupElement', (e) => cleanTree(e && e.detail ? e.detail.elt : null));
+        window.__edgeMount = function(scriptEl, fn) {
+            if (typeof fn !== 'function') return;
+            const el = scriptEl || document.currentScript;
+            const root = el && el.closest ? (el.closest('[data-block-id],[data-edge-comp]') || el.parentElement) : null;
+            if (!root) return;
+            const $ = (q) => root.querySelector(q);
+            const $$ = (q) => Array.from(root.querySelectorAll(q));
+            const onCleanup = (cb) => {
+                if (typeof cb !== 'function') return;
+                let s = cleanups.get(root);
+                if (!s) { s = new Set(); cleanups.set(root, s); }
+                s.add(cb);
+            };
+            try { fn(root, $, $$, onCleanup); } catch (err) { console.error('[edgeMount]', err); }
+        };
+    }
+
     function getDeclaredSchemes() {
         const raw = window.__EDGE__ && Array.isArray(window.__EDGE__.color_schemes)
             ? window.__EDGE__.color_schemes
@@ -15,19 +52,49 @@
         if (supportsLight && !supportsDark) {
             document.documentElement.classList.remove('dark');
             document.documentElement.setAttribute('data-theme-mode', 'light');
+            dispatchVisitorEvent('edge:theme-change', { mode: 'light', resolved: 'light' });
             return;
         }
         if (supportsDark && !supportsLight) {
             document.documentElement.classList.add('dark');
             document.documentElement.setAttribute('data-theme-mode', 'dark');
+            dispatchVisitorEvent('edge:theme-change', { mode: 'dark', resolved: 'dark' });
             return;
         }
         const isDark = document.documentElement.classList.toggle('dark');
-        document.documentElement.setAttribute('data-theme-mode', isDark ? 'dark' : 'light');
+        const nextMode = isDark ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme-mode', nextMode);
         try {
-            localStorage.setItem('edge_theme_mode', isDark ? 'dark' : 'light');
+            localStorage.setItem('edge_theme_mode', nextMode);
         } catch(e) {}
+        dispatchVisitorEvent('edge:theme-change', { mode: nextMode, resolved: nextMode });
     };
+
+    function dispatchVisitorEvent(name, detail) {
+        try {
+            window.dispatchEvent(new CustomEvent(name, { detail }));
+        } catch(e) {}
+    }
+
+    function syncRouteStateFromDom() {
+        try {
+            const el = document.getElementById('edge-route-state');
+            if (!el || !el.textContent) return;
+            const parsed = JSON.parse(el.textContent);
+            const edge = (window.__EDGE__ = window.__EDGE__ || {});
+            if (parsed && typeof parsed === 'object') {
+                if (parsed.route) {
+                    edge.route = parsed.route;
+                    const nextLoc = parsed.route.locale || parsed.route.resolved_locale;
+                    if (nextLoc && document.documentElement) {
+                        document.documentElement.lang = nextLoc;
+                        document.documentElement.setAttribute('data-page-locale', nextLoc);
+                    }
+                }
+                if (Array.isArray(parsed.blocks)) edge.blocks = parsed.blocks;
+            }
+        } catch(e) {}
+    }
 
     let activeProgressHandler = null;
 
@@ -118,13 +185,20 @@
     function sanitizeExtFragment(rawHtml) {
         const tpl = document.createElement('template');
         tpl.innerHTML = String(rawHtml || '');
-        tpl.content.querySelectorAll('script,iframe,object,embed,style[onload]').forEach((n) => n.remove());
+        tpl.content.querySelectorAll('script,iframe,object,embed,style,base,meta,form,input,button,textarea,select').forEach((n) => n.remove());
+        const urlAttrs = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'poster', 'data']);
         tpl.content.querySelectorAll('*').forEach((n) => {
             for (const attr of Array.from(n.attributes)) {
                 const k = attr.name.toLowerCase();
-                const v = attr.value.trim().toLowerCase();
-                if (k.startsWith('on') || ((k === 'href' || k === 'src' || k === 'action' || k === 'formaction') && v.startsWith('javascript:'))) {
+                if (k.startsWith('on') || k === 'srcdoc') {
                     n.removeAttribute(attr.name);
+                    continue;
+                }
+                if (urlAttrs.has(k)) {
+                    const cleaned = String(attr.value || '').replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+                    if (/^(?:javascript|vbscript|data):/i.test(cleaned)) {
+                        n.removeAttribute(attr.name);
+                    }
                 }
             }
         });
@@ -151,10 +225,22 @@
                 signal: ctrl ? ctrl.signal : undefined
             })
                 .then(async (res) => {
+                    if (res.status === 503 && res.headers.get('x-edge-degraded') === '1') {
+                        el.setAttribute('data-edge-ext-mounted', 'degraded');
+                        el.hidden = true;
+                        dispatchVisitorEvent('edge:ext-degraded', { src });
+                        return;
+                    }
                     if (!res.ok) throw new Error('HTTP ' + res.status);
                     const ct = (res.headers.get('content-type') || '').toLowerCase();
                     if (ct.includes('application/json')) {
-                        const data = await res.json();
+                        const raw = await res.text();
+                        let data = null;
+                        try {
+                            data = raw ? JSON.parse(raw) : null;
+                        } catch {
+                            throw new Error('Invalid JSON');
+                        }
                         if (data && typeof data.html === 'string') {
                             el.replaceChildren(sanitizeExtFragment(data.html));
                         } else if (data && (typeof data.text === 'string' || typeof data.message === 'string')) {
@@ -180,12 +266,23 @@
     }
 
     function runVisitorBoot() {
+        syncRouteStateFromDom();
         initReadingProgress();
         ensurePoweredByVisible();
         mountExtIslands();
+        const edge = window.__EDGE__ || {};
+        dispatchVisitorEvent('edge:page-enter', {
+            route: edge.route || null,
+            themeMode: document.documentElement.getAttribute('data-theme-mode') || 'light'
+        });
     }
 
     initBoostGuard();
+    document.addEventListener('htmx:beforeSwap', function() {
+        const edge = window.__EDGE__ || {};
+        dispatchVisitorEvent('edge:page-leave', { route: edge.route || null });
+    });
+    document.addEventListener('htmx:afterSwap', syncRouteStateFromDom);
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', runVisitorBoot);
     } else {

@@ -47,6 +47,11 @@
         return appendEl && appendEl.checked ? 'append' : 'overwrite';
     };
 
+    window.getContentTransferStatusMode = function() {
+        const preserveEl = document.getElementById('transfer-import-status-preserve');
+        return preserveEl && preserveEl.checked ? 'preserve' : 'draft';
+    };
+
     window.getSelectedContentRowIds = function(moduleName) {
         const mod = moduleName || resolveModuleAndContext().mod;
         const selector = mod === 'dataset'
@@ -87,7 +92,9 @@
             meta.title = firstH1 ? firstH1.replace(/^#\s+/, '').trim() : baseName;
         }
         if (!meta.slug) {
-            meta.slug = baseName.toLowerCase().replace(/[^\w\u4e00-\u9fa5-]+/g, '-').replace(/^-+|-+$/g, '') || ('item-' + Date.now().toString(36));
+            meta.slug = (window.WalnutContentRules && window.WalnutContentRules.normalizeContentSlug
+                ? window.WalnutContentRules.normalizeContentSlug(baseName, 'article')
+                : baseName.toLowerCase().replace(/[^\w\u4e00-\u9fa5-]+/g, '-').replace(/^-+|-+$/g, '')) || ('item-' + Date.now().toString(36));
         }
         return { meta: meta, body: body };
     }
@@ -369,6 +376,7 @@
         modal.setAttribute('data-context', activeContext);
 
         const listHint = document.getElementById('transfer-list-import-hint');
+        const listStatusBox = document.getElementById('transfer-list-status-mode-box');
         const writeModeBox = document.getElementById('transfer-editor-write-mode-box');
         const datasetTargetWrap = document.getElementById('transfer-dataset-target-wrap');
         const pageOptsBox = document.getElementById('transfer-page-options-box');
@@ -380,8 +388,10 @@
         const summaryEl = document.getElementById('transfer-import-files-summary');
         const feedback = document.getElementById('transfer-import-feedback');
         const overwriteRadio = document.getElementById('transfer-write-mode-overwrite');
+        const draftStatusRadio = document.getElementById('transfer-import-status-draft');
 
         if (listHint) listHint.classList.toggle('hidden', activeContext !== 'list');
+        if (listStatusBox) listStatusBox.classList.toggle('hidden', activeContext !== 'list');
         if (writeModeBox) writeModeBox.classList.toggle('hidden', activeContext !== 'editor');
         if (datasetTargetWrap) datasetTargetWrap.classList.toggle('hidden', !(activeModule === 'dataset' && activeContext === 'list'));
         if (pageOptsBox) pageOptsBox.classList.toggle('hidden', activeModule !== 'page');
@@ -389,6 +399,7 @@
         if (singleMetaRow) singleMetaRow.classList.toggle('hidden', !(activeContext === 'list' && (activeModule === 'article' || activeModule === 'page')));
         if (aiPageCtrls) aiPageCtrls.classList.toggle('hidden', activeModule !== 'page');
         if (overwriteRadio) overwriteRadio.checked = true;
+        if (draftStatusRadio) draftStatusRadio.checked = true;
 
         if (includeEl) {
             includeEl.checked = activeContext === 'editor';
@@ -524,23 +535,28 @@
             const isEditor = ctxMode === 'editor';
             const includeEl = document.getElementById('transfer-ai-include-payload');
             const includePayload = isEditor && (!includeEl || includeEl.checked);
+            const supportedLocales = Array.isArray(contractData.supportedLocales) && contractData.supportedLocales.length > 0
+                ? contractData.supportedLocales
+                : ['zh-CN', 'en-US'];
             const payload = {
                 module: 'micro',
                 context_mode: isEditor ? 'editor' : 'list',
-                supported_locales: Array.isArray(contractData.supportedLocales) && contractData.supportedLocales.length > 0
-                    ? contractData.supportedLocales
-                    : ['zh-CN', 'en-US'],
+                supported_locales: supportedLocales,
                 existing_folders: Array.isArray(contractData.folders) ? contractData.folders.slice(0, 30) : [],
-                existing_tags: Array.isArray(contractData.tags) ? contractData.tags.slice(0, 30) : []
+                existing_tags: Array.isArray(contractData.tags) ? contractData.tags.slice(0, 30) : [],
+                theme_md_components: Array.isArray(contractData.mdComponents) ? contractData.mdComponents : [],
+                existing_routes: Array.isArray(contractData.existingRoutes) ? contractData.existingRoutes.slice(0, 60) : []
             };
             if (includePayload) {
                 payload.current_micro = readCurrentMicroEditorState();
             }
             const rules = [
-                'Output either a single JSON object `{ "title": "...", "folder": "...", "tags": ["..."], "content_markdown": "..." }`, an array `[{...}]`, or clean Markdown text.',
+                'Output a single JSON object `{ "title": "...", "locale": "' + supportedLocales[0] + '", "folder": "...", "progress": "...", "tags": ["..."], "status": "published|draft", "content_markdown": "..." }`, an array `[{...}]` (list batch mode), or clean Markdown text (editor mode).',
+                'Micro boundaries: Micro-content entries are consumed via `@api:micro:` / `@api:feed:` aggregations and have NO standalone public route or `seo` object (`slug` is auto-generated when omitted). Pick `locale` from `supported_locales`, and prefer reusing `existing_folders` / `existing_tags`.',
                 isEditor
-                    ? 'Editor mode supports overwriting or appending to the current micro note (`content_markdown`).'
-                    : 'List mode creates brand-new micro entries (`POST /admin/micros/api/batch-import`).'
+                    ? 'Editor mode (`writeMode` = `overwrite` or `append`) updates the current micro editor buffer (`content_markdown`, `title`, `locale`, `folder`, `progress`, `tags`) and stays unsaved until you click Save.'
+                    : 'List mode creates brand-new micro entries (`POST /admin/micros/api/batch-import`).',
+                'Markdown formatting: Supported in `content_markdown`: `#`–`######` headings (auto `#anchor` IDs), single line breaks -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__` for emphasis; underscores stay literal), `~~strike~~`, nested lists, `- [ ]`/`- [x]` task lists, GFM tables, fenced code blocks (```lang), ASCII backslash escapes (`\\*`, `\\#`), `[[slug]]` / `[[slug|label]]` wiki-links referencing `existing_routes`, and `:::<name> [optional title] ... :::` containers ONLY when `<name>` appears in `theme_md_components`. Unsupported (avoid): Setext `===` headings, 4-space indented code blocks, `[a][1]` reference links, footnotes (`[^1]`), `==highlight==`, and `> [!NOTE]`.'
             ];
             return {
                 filename: (isEditor ? 'micro-editor' : 'micro-list') + '-ai-context.md',
@@ -580,6 +596,17 @@
                 if (folderIn && firstMeta.folder && (writeMode === 'overwrite' || !folderIn.value.trim())) {
                     folderIn.value = String(firstMeta.folder).trim();
                 }
+                const progVal = firstMeta.progress !== undefined ? firstMeta.progress : first.progress;
+                const progIn = document.getElementById('progress-input-field');
+                if (progIn && progVal !== undefined && (writeMode === 'overwrite' || !progIn.value.trim())) {
+                    progIn.value = String(progVal || '').trim();
+                    progIn.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                const locVal = String(firstMeta.locale || first.locale || '').trim();
+                const locIn = document.getElementById('form-locale-input');
+                if (locVal && writeMode === 'overwrite' && locIn) {
+                    locIn.value = locVal;
+                }
                 const tagList = Array.isArray(firstMeta.tags)
                     ? firstMeta.tags
                     : (typeof firstMeta.tags === 'string' ? firstMeta.tags.split(',').map(function(s) { return s.trim(); }).filter(Boolean) : []);
@@ -598,18 +625,28 @@
                 return;
             }
 
+            const contractData = readJsonScript('content-transfer-data', {});
+            const defaultLocale = (Array.isArray(contractData.supportedLocales) && contractData.supportedLocales[0]) || 'zh-CN';
+            const statusMode = typeof window.getContentTransferStatusMode === 'function' ? window.getContentTransferStatusMode() : 'draft';
             const batchItems = items.map(function(it, idx) {
                 const m = (it.meta && typeof it.meta === 'object') ? it.meta : (it.metadata && typeof it.metadata === 'object' ? it.metadata : {});
                 const md = String(it.content_markdown ?? it.content_raw ?? it.content ?? it.markdown ?? '');
                 const folder = it.folder || m.folder || '';
                 const tags = Array.isArray(it.tags || m.tags) ? (it.tags || m.tags) : [];
+                const progress = it.progress !== undefined ? it.progress : m.progress;
+                const itemStatus = statusMode === 'draft'
+                    ? 'draft'
+                    : ((it.status === 'draft' || it.status === 'scheduled' || it.status === 'published') ? it.status : 'draft');
                 return {
                     type: 'micro',
                     title: String(it.title || m.title || ('Micro #' + (idx + 1))).trim(),
                     slug: String(it.slug || m.slug || ('memo-' + Date.now().toString(36) + '-' + idx)).trim(),
-                    locale: it.locale || m.locale || 'zh-CN',
+                    locale: it.locale || m.locale || defaultLocale,
                     content_raw: md,
-                    status: it.status === 'draft' ? 'draft' : 'published',
+                    status: itemStatus,
+                    ...(it.visibility || m.visibility ? { visibility: it.visibility || m.visibility } : {}),
+                    ...(it.published_at !== undefined ? { published_at: it.published_at } : {}),
+                    ...(progress !== undefined ? { progress: String(progress || '').trim() } : {}),
                     metadata: Object.assign({}, m, {
                         ...(folder ? { folder: folder } : {}),
                         ...(tags.length > 0 ? { tags: tags } : {})
@@ -619,18 +656,39 @@
 
             try {
                 let totalCount = 0;
-                for (let i = 0; i < batchItems.length; i += 15) {
-                    const res = await fetch('/admin/micros/api/batch-import', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ items: batchItems.slice(i, i + 15), conflict_strategy: 'skip' })
+                const runFn = window.runChunkedBatchRequest;
+                if (typeof runFn === 'function') {
+                    const runRes = await runFn({
+                        items: batchItems,
+                        chunkSize: 15,
+                        fallbackError: t('common.error'),
+                        sendChunk: async function(chunk) {
+                            const r = await window.walnutFetchJson('/admin/micros/api/batch-import', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ items: chunk, conflict_strategy: 'skip', status_mode: statusMode })
+                            }, t('common.error'));
+                            return { ok: r.ok, error: r.error, data: r.data };
+                        }
                     });
-                    const data = await res.json();
-                    if (!res.ok || !data.success) {
-                        if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(data.error || t('common.error')) + '</span>';
+                    if (!runRes.ok) {
+                        window.closeContentTransferModal();
                         return;
                     }
-                    totalCount += Number(data.count || 0);
+                    (runRes.results || []).forEach(function(d) { totalCount += Number(d.count || 0); });
+                } else {
+                    for (let i = 0; i < batchItems.length; i += 15) {
+                        const r = await window.walnutFetchJson('/admin/micros/api/batch-import', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ items: batchItems.slice(i, i + 15), conflict_strategy: 'skip', status_mode: statusMode })
+                        }, t('common.error'));
+                        if (!r.ok) {
+                            if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(r.error || t('common.error')) + '</span>';
+                            return;
+                        }
+                        totalCount += Number(r.data.count || 0);
+                    }
                 }
                 window.closeContentTransferModal();
                 if (window.showToast) {

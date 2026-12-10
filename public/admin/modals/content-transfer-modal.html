@@ -37,6 +37,26 @@
                     <span>{{content_transfer.import_mode_create_hint}}</span>
                 </div>
 
+                <div id="transfer-list-status-mode-box" class="{{transfer_list_only_class}} space-y-1.5">
+                    <span class="block text-[11px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">{{content_transfer.import_status_mode_label}}</span>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label class="flex items-start space-x-2 p-2.5 rounded-xl border border-[var(--admin-border)] bg-[var(--admin-canvas)] hover:border-[var(--admin-accent)] cursor-pointer transition select-none">
+                            <input type="radio" id="transfer-import-status-draft" name="transfer_import_status_mode" value="draft" checked class="mt-0.5 accent-[var(--admin-accent)] cursor-pointer" />
+                            <div class="min-w-0">
+                                <div class="text-xs font-semibold text-[var(--admin-text)]">{{content_transfer.import_status_draft}}</div>
+                                <div class="text-[11px] text-[var(--admin-text-muted)] leading-snug">{{content_transfer.import_status_draft_desc}}</div>
+                            </div>
+                        </label>
+                        <label class="flex items-start space-x-2 p-2.5 rounded-xl border border-[var(--admin-border)] bg-[var(--admin-canvas)] hover:border-[var(--admin-accent)] cursor-pointer transition select-none">
+                            <input type="radio" id="transfer-import-status-preserve" name="transfer_import_status_mode" value="preserve" class="mt-0.5 accent-[var(--admin-accent)] cursor-pointer" />
+                            <div class="min-w-0">
+                                <div class="text-xs font-semibold text-[var(--admin-text)]">{{content_transfer.import_status_preserve}}</div>
+                                <div class="text-[11px] text-[var(--admin-text-muted)] leading-snug">{{content_transfer.import_status_preserve_desc}}</div>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+
                 <div id="transfer-editor-write-mode-box" class="{{transfer_editor_only_class}} space-y-1.5">
                     <span class="block text-[11px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">{{content_transfer.editor_write_mode_label}}</span>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">

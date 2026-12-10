@@ -47,10 +47,10 @@ export const UserProfilePage = async (props: {
             return `<div class="h-11 px-3 flex items-center justify-between gap-3 border-b border-stone-100 dark:border-stone-700/60 last:border-b-0 text-xs">
                 <div class="flex items-center space-x-2.5 min-w-0">
                     <span class="w-2 h-2 rounded-full ${dotCls} shrink-0"></span>
-                    <span class="font-semibold text-stone-800 dark:text-stone-200 truncate">${label}</span>
-                    <span class="text-[11px] font-mono text-stone-400 shrink-0 hidden sm:inline">${l.ip_address || '-'}</span>
+                    <span class="font-semibold text-stone-800 dark:text-stone-200 truncate">${escapeHtmlAttr(label)}</span>
+                    <span class="text-[11px] font-mono text-stone-400 shrink-0 hidden sm:inline">${escapeHtmlAttr(l.ip_address || '-')}</span>
                 </div>
-                <span class="text-[11px] font-mono text-stone-400 shrink-0">${formatSiteDateTime(l.created_at, locale, displayTz)}</span>
+                <span class="text-[11px] font-mono text-stone-400 shrink-0">${escapeHtmlAttr(formatSiteDateTime(l.created_at, locale, displayTz))}</span>
             </div>`;
         }).join('');
 
@@ -64,19 +64,19 @@ export const UserProfilePage = async (props: {
     const pageHtml = renderTemplate(userProfileTemplate, {
         page_title: i18n.user_settings,
         page_subtitle: i18n.user_settings_desc,
-        user_id: user.id || '',
-        avatar_initial: (user.username || user.email || 'A').slice(0, 1).toUpperCase(),
-        username: user.username || user.email || 'Admin',
+        user_id: escapeHtmlAttr(user.id || ''),
+        avatar_initial: escapeHtmlAttr((user.username || user.email || 'A').slice(0, 1).toUpperCase()),
+        username: escapeHtmlAttr(user.username || user.email || 'Admin'),
         role_badge_class: roleBadgeClass,
-        role_badge_text: roleBadgeText,
-        email: user.email || '',
+        role_badge_text: escapeHtmlAttr(roleBadgeText),
+        email: escapeHtmlAttr(user.email || ''),
         account_profile_title: i18n.profile.account_title,
         field_global_role: i18n.field_user_role,
-        global_role: user.global_role || 'user',
+        global_role: escapeHtmlAttr(user.global_role || 'user'),
         field_site_role: i18n.field_user_site_role,
-        site_role: user.site_role || 'admin',
-        cf_access_email: cfAccessEmail || user.cf_access_sub || i18n.cf_not_detected,
-        cf_access_display: cfAccessEmail || (user.cf_access_sub ? (i18n.users?.cfa_bound_badge || 'CFA Bound') : i18n.cf_not_linked),
+        site_role: escapeHtmlAttr(user.site_role || 'admin'),
+        cf_access_email: escapeHtmlAttr(cfAccessEmail || user.cf_access_sub || i18n.cf_not_detected),
+        cf_access_display: escapeHtmlAttr(cfAccessEmail || (user.cf_access_sub ? (i18n.users?.cfa_bound_badge || 'CFA Bound') : i18n.cf_not_linked)),
         unbind_cfa_btn_class: user.cf_access_sub ? '' : 'hidden',
         btn_unbind_cfa: i18n.users?.btn_unbind_cfa || 'Unbind CFA',
         confirm_unbind_cfa: escapeHtmlAttr(i18n.format(i18n.users?.confirm_unbind_cfa || '', { username: user.username || user.email || '' })),
@@ -98,9 +98,21 @@ export const UserProfilePage = async (props: {
             ['monochrome', i18n.profile.palette_monochrome],
             ['cosmic', i18n.profile.palette_cosmic]
         ].map(([v, l]) => `<option value="${v}">${l}</option>`).join(''),
-        quick_action_shortcut: quickActionShortcut,
-        recent_activity_card_class: isCommercial ? '' : 'hidden',
-        recent_logs_html: recentLogsHtml
+        quick_action_shortcut: escapeHtmlAttr(quickActionShortcut),
+        slot_recent_activity_section: isCommercial
+            ? `<section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-4">
+            <div class="space-y-1">
+                <div class="flex items-center space-x-2">
+                    <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">history</span>
+                    <h2 class="text-sm font-bold text-[var(--admin-text)]">${escapeHtmlAttr(i18n.profile.recent_activity_title)}</h2>
+                </div>
+                <span class="inline-block text-[11px] font-mono text-[var(--admin-text-muted)]">${escapeHtmlAttr(i18n.profile.recent_activity_limit)}</span>
+            </div>
+            <div class="lg:col-span-2 rounded-xl border border-[var(--admin-border)] overflow-hidden bg-[var(--admin-surface)]">
+                ${recentLogsHtml}
+            </div>
+        </section>`
+            : ''
     }, i18n);
 
     return (

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
  * Walnut CMS - Interactive Cloudflare Deployment & Upgrade Wizard
- * Supports two strict modes:
+ * Supports three modes:
  *   - fresh   (Clean Install): only allows a new Worker and blank D1/R2 resources; blocks if existing data is found.
  *   - upgrade (Upgrade Deploy): explicitly targets existing Worker/D1/R2, runs pending D1 incremental migrations,
  *     clears & re-pushes Workers Static Assets, and leaves R2 dynamic data (media & theme assets) untouched.
+ *   - rebind  (New Worker -> Existing Storage): creates a new Worker bound to existing Walnut D1 & R2 without touching R2.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -12,7 +13,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { syncThemesToR2 } from './sync-theme-assets.mjs';
+import { syncThemesToR2, parseWranglerJsonc } from './sync-theme-assets.mjs';
 
 const BASELINE_MIGRATIONS = new Set([
     '0001_initial_schema.sql',
@@ -44,13 +45,15 @@ const I18N = {
         auth_missing: '⚠️ 当前尚未登录 Cloudflare，请先完成授权登录。',
         ask_login: '是否立即启动 `npx wrangler login` 进行登录？(Y/n): ',
         login_aborted: '❌ 已取消部署，请先手动执行 `npx wrangler login` 后重试。',
-        mode_prompt: '\n🧭 请选择部署模式:\n  [1] 纯净安装 (仅允许新建 Worker 与全新空白 D1 / R2，存在数据直接阻断)\n  [2] 升级部署 (显式指定既有 Worker / D1 / R2，按需执行 D1 增量并重推 Assets，不动 R2 动态数据)\n请输入编号 (默认 1): ',
+        mode_prompt: '\n🧭 请选择部署模式:\n  [1] 纯净安装 (仅允许新建 Worker 与全新空白 D1 / R2，存在数据直接阻断)\n  [2] 升级部署 (显式指定既有 Worker / D1 / R2，按需执行 D1 增量并重推 Assets，不动 R2 动态数据)\n  [3] 新建 Worker 关联已有存储 (创建新 Worker 并绑定既有 D1 / R2，不动既有数据)\n{extras}请输入编号 (默认 1): ',
         mode_fresh_selected: '🆕 当前模式：纯净安装 (Fresh Install)',
         mode_upgrade_selected: '♻️ 当前模式：升级部署 (Upgrade)',
+        mode_rebind_selected: '🔗 当前模式：新建 Worker 关联已有存储 (Rebind)',
         ask_new_worker_name: '请输入新建 Worker 服务名称 (默认 {name}): ',
         ask_upgrade_worker_name: '请输入要升级的既有 Worker 服务名称 (默认 {name}): ',
         checking_worker: '🔍 正在检查 Worker "{name}" 状态...',
         worker_fresh_exists_blocked: '❌ 纯净安装阻断：Worker "{name}" 已存在于当前 Cloudflare 账号中。为避免覆盖既有服务或配置冲突，请更换新名称，或改用「升级部署」模式。',
+        worker_fresh_unverified_blocked: '❌ 纯净安装阻断：无法验证 Worker "{name}" 在当前 Cloudflare 账号中的存在状态，为防止覆盖既有线上服务已拒绝继续。',
         worker_upgrade_missing_blocked: '❌ 升级部署阻断：当前账号中未找到既有 Worker "{name}"，请核对名称或改用「纯净安装」模式。',
         worker_upgrade_verified: '✅ 已确认既有 Worker: {name}',
         d1_scanning: '\n📦 正在查询账号下已有的 D1 数据库...',
@@ -71,6 +74,10 @@ const I18N = {
         d1_upgrade_skip_no_incremental: 'ℹ️ 远端 schema_version={remoteVer} 与目标 {targetVer} 不一致，但 migrations/ 中无未执行的增量脚本，跳过迁移。',
         d1_upgrade_warn_baseline_conflict: '⚠️ 检测到既有库已安装 Walnut CMS，但 d1_migrations 缺少基线 0001~0003 记账；为避免 0003_seed_univers_theme.sql 重复写入报错，已跳过全量基线迁移（如需大版本重构请走导出 -> 纯净重建 -> 导入）。',
         d1_upgrade_applying_incremental: '🚀 检测到待执行的 D1 增量迁移脚本: {files}\n正在应用增量迁移 (`wrangler d1 migrations apply --remote`)...',
+        d1_replication_checking: '🌐 正在检测并尝试为 D1 ({id}) 启用区域只读副本 (read_replication: auto)...',
+        d1_replication_enabled: '✅ 已为 D1 开启区域只读副本 (read_replication: auto)，读请求将通过 Sessions API 自动路由至就近只读节点。',
+        d1_replication_already_enabled: '✅ 当前 D1 已启用区域只读副本 (read_replication: auto)。',
+        d1_replication_warn_unsupported: '⚠️ 未能在部署期启用 D1 区域只读副本（当前账号权限、套餐或 API 暂不支持，不影响部署；代码内 Sessions API 在单主库模式下完全兼容）：{reason}',
         r2_checking: '\n🪣 正在查询账号下已有的 R2 存储桶...',
         r2_ask_new_name: '请输入新建空白 {binding} R2 存储桶名称 (默认 {name}): ',
         r2_fresh_blocked_non_empty: '❌ 纯净安装阻断：R2 存储桶 "{name}" 已存在且非空（对象数: {count}）。纯净安装只允许空白 R2 桶。',
@@ -91,6 +98,7 @@ const I18N = {
         cf_access_aud_prompt: '🛡️ [必填] Cloudflare Access Application AUD Tag (当前: {cur}): ',
         cf_access_aud_missing: '⚠️ 未填写 CF_ACCESS_AUD，出于安全原因暂不启用 CF Access JWT 校验（可稍后补充后重部署）。',
         cf_access_enabled: '✅ 已启用生产环境 Cloudflare Access JWT 强验签 (Team: {team}, AUD: {aud})\n📌 请在 Cloudflare Zero Trust 中仅保护以下 3 个精确路径（严禁封锁 /admin/*，否则将导致密码登录与 AJAX 失效）：\n   1) /admin/setup\n   2) /admin/auth/cf-access\n   3) /admin/root/*',
+        cf_access_pro_required: '❌ 商业版部署强制要求绑定 Cloudflare Zero Trust Access（必须配置 CF_ACCESS_TEAM_NAME 与 CF_ACCESS_AUD）。请前往 Cloudflare Zero Trust 创建 Self-hosted 应用并保护 /admin/setup、/admin/auth/cf-access、/admin/root/* 后重试。',
         cf_access_missing_warn: '⚠️ 未启用 CF Access：仅当需要零信任网关时才需配置 CF_ACCESS_TEAM_NAME 与 CF_ACCESS_AUD。',
         analytics_prompt: '\n📊 是否启用 Cloudflare Analytics Engine (PAGE_METRICS)？需先在 Cloudflare 控制台手动开通 Analytics Engine (y/N): ',
         analytics_skipped: '⏭️ 已跳过 Analytics Engine 绑定（已从本次部署配置中移除 analytics_engine_datasets）。',
@@ -114,6 +122,7 @@ const I18N = {
         deploying: '\n🚀 正在部署 Walnut CMS 到 Cloudflare Workers...',
         deploy_ok: '\n🎉 部署完成！请访问上方输出的 *.workers.dev 地址完成或进入站点管理。',
         upgrade_ok: '\n🎉 升级部署完成！新版本 Worker 与 Static Assets 已全量替换上线，D1 与 R2 动态数据已按策略处理。',
+        rebind_ok: '\n🎉 关联部署完成！新 Worker 已绑定既有 D1 与 R2 存储上线，原静态与媒体资产保持完好。',
         nocfa_setup_banner: '\n============================================================\n🔐 一次性初始化密码（仅首次 /admin/setup 有效，请立即保存）：\n   {password}\n👉 请访问部署站点路径 /admin/setup 输入该凭证完成建站。\n============================================================',
         aborted: '\n❌ 部署过程已中断。'
     },
@@ -125,13 +134,15 @@ const I18N = {
         auth_missing: '⚠️ Not logged in to Cloudflare yet.',
         ask_login: 'Run `npx wrangler login` now? (Y/n): ',
         login_aborted: '❌ Deployment cancelled. Run `npx wrangler login` manually and try again.',
-        mode_prompt: '\n🧭 Select deployment mode:\n  [1] Clean Install (only allows a new Worker and blank D1/R2; blocks if existing data is found)\n  [2] Upgrade Deploy (explicitly choose existing Worker/D1/R2, run incremental D1 migrations & replace Assets, leave R2 untouched)\nEnter choice (default 1): ',
+        mode_prompt: '\n🧭 Select deployment mode:\n  [1] Clean Install (only allows a new Worker and blank D1/R2; blocks if existing data is found)\n  [2] Upgrade Deploy (explicitly choose existing Worker/D1/R2, run incremental D1 migrations & replace Assets, leave R2 untouched)\n  [3] New Worker -> Existing Storage (create new Worker bound to existing D1/R2 without modifying R2 data)\n{extras}Enter choice (default 1): ',
         mode_fresh_selected: '🆕 Mode: Clean Install (Fresh)',
         mode_upgrade_selected: '♻️ Mode: Upgrade Deploy',
+        mode_rebind_selected: '🔗 Mode: New Worker -> Existing Storage (Rebind)',
         ask_new_worker_name: 'Enter new Worker name (default {name}): ',
         ask_upgrade_worker_name: 'Enter existing Worker name to upgrade (default {name}): ',
         checking_worker: '🔍 Checking Worker "{name}"...',
         worker_fresh_exists_blocked: '❌ Clean install blocked: Worker "{name}" already exists on this Cloudflare account. Use a new name or switch to Upgrade mode.',
+        worker_fresh_unverified_blocked: '❌ Clean install blocked: Could not verify whether Worker "{name}" already exists on this Cloudflare account; aborting to avoid overwriting an existing service.',
         worker_upgrade_missing_blocked: '❌ Upgrade blocked: Worker "{name}" was not found on this Cloudflare account. Verify the name or switch to Clean Install mode.',
         worker_upgrade_verified: '✅ Verified existing Worker: {name}',
         d1_scanning: '\n📦 Listing existing D1 databases...',
@@ -152,6 +163,10 @@ const I18N = {
         d1_upgrade_skip_no_incremental: 'ℹ️ Remote schema_version={remoteVer} differs from target {targetVer}, but no unapplied incremental scripts exist in migrations/; skipping.',
         d1_upgrade_warn_baseline_conflict: '⚠️ Existing Walnut DB has no baseline 0001~0003 records in d1_migrations; skipping baseline migrations to avoid 0003 seed collisions (use export -> clean rebuild -> import for major schema changes).',
         d1_upgrade_applying_incremental: '🚀 Pending incremental D1 migration(s): {files}\nApplying (`wrangler d1 migrations apply --remote`)...',
+        d1_replication_checking: '🌐 Checking and enabling regional D1 Read Replication (read_replication: auto) for {id}...',
+        d1_replication_enabled: '✅ Enabled D1 Read Replication (read_replication: auto); read queries via Sessions API will route to nearest replicas.',
+        d1_replication_already_enabled: '✅ D1 Read Replication is already enabled (read_replication: auto).',
+        d1_replication_warn_unsupported: '⚠️ Could not enable D1 Read Replication during deploy (account plan/permissions or API unsupported; safe to ignore, Sessions API stays compatible): {reason}',
         r2_checking: '\n🪣 Listing existing R2 buckets...',
         r2_ask_new_name: 'Enter new blank {binding} R2 bucket name (default {name}): ',
         r2_fresh_blocked_non_empty: '❌ Clean install blocked: R2 bucket "{name}" already exists and is non-empty (objects: {count}). Clean install requires a blank bucket.',
@@ -172,6 +187,7 @@ const I18N = {
         cf_access_aud_prompt: '🛡️ [Required] Cloudflare Access Application AUD Tag (current: {cur}): ',
         cf_access_aud_missing: '⚠️ CF_ACCESS_AUD is missing; skipping CF Access JWT verification for safety.',
         cf_access_enabled: '✅ Enabled production Cloudflare Access JWT verification (Team: {team}, AUD: {aud})\n📌 Protect ONLY these 3 exact paths in Cloudflare Zero Trust Access (never block /admin/* or password login/AJAX will fail):\n   1) /admin/setup\n   2) /admin/auth/cf-access\n   3) /admin/root/*',
+        cf_access_pro_required: '❌ Pro edition deployment requires Cloudflare Zero Trust Access (both CF_ACCESS_TEAM_NAME and CF_ACCESS_AUD are required). Create a Self-hosted Access app protecting /admin/setup, /admin/auth/cf-access, and /admin/root/*, then retry.',
         cf_access_missing_warn: '⚠️ CF Access not configured (optional unless using Zero Trust Access).',
         analytics_prompt: '\n📊 Enable Cloudflare Analytics Engine (PAGE_METRICS)? Requires Analytics Engine enabled in Cloudflare Dashboard (y/N): ',
         analytics_skipped: '⏭️ Skipped Analytics Engine binding (removed analytics_engine_datasets from deployment config).',
@@ -195,12 +211,15 @@ const I18N = {
         deploying: '\n🚀 Deploying Walnut CMS to Cloudflare Workers...',
         deploy_ok: '\n🎉 Clean install complete! Visit the *.workers.dev URL printed above.',
         upgrade_ok: '\n🎉 Upgrade deploy complete! Worker code and Static Assets replaced; D1 and R2 handled safely.',
+        rebind_ok: '\n🎉 Rebind deploy complete! New Worker attached to existing D1 & R2 storage; existing assets untouched.',
         nocfa_setup_banner: '\n============================================================\n🔐 One-Time Setup Password (valid only for initial /admin/setup):\n   {password}\n👉 Open /admin/setup on your deployed URL and enter this credential.\n============================================================',
         aborted: '\n❌ Deployment aborted.'
     }
 };
 
-function msg(key, vars = {}) {
+export { LOCALE };
+
+export function msg(key, vars = {}) {
     let text = I18N[LOCALE][key] || I18N.en[key] || key;
     for (const [k, v] of Object.entries(vars)) {
         text = text.replaceAll(`{${k}}`, String(v));
@@ -208,10 +227,41 @@ function msg(key, vars = {}) {
     return text;
 }
 
-function stripJsonComments(raw) {
-    return raw
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/^\s*\/\/.*$/gm, '');
+export function normalizeDeployMode(rawInput, extraModes = []) {
+    const clean = String(rawInput || '').trim().toLowerCase();
+    if (!clean || clean === '1' || clean === 'fresh') return 'fresh';
+    if (clean === '2' || clean === 'upgrade') return 'upgrade';
+    if (clean === '3' || clean === 'rebind') return 'rebind';
+    for (const extra of extraModes) {
+        if (!extra || !extra.key) continue;
+        if (clean === extra.key || (Array.isArray(extra.aliases) && extra.aliases.includes(clean))) {
+            return extra.key;
+        }
+    }
+    return 'fresh';
+}
+
+export function buildDeployModeBehavior(mode) {
+    if (mode === 'upgrade') {
+        return { isUpgrade: true, isRebind: false, workerMustExist: true, storageMustExist: true, preserveRemoteConfig: true };
+    }
+    if (mode === 'rebind') {
+        return { isUpgrade: false, isRebind: true, workerMustExist: false, storageMustExist: true, preserveRemoteConfig: false };
+    }
+    return { isUpgrade: false, isRebind: false, workerMustExist: false, storageMustExist: false, preserveRemoteConfig: false };
+}
+
+export function filterWranglerR2Buckets(wranglerConfig, { includeBackupBucket = false } = {}) {
+    if (!wranglerConfig || !Array.isArray(wranglerConfig.r2_buckets)) return [];
+    if (includeBackupBucket) return wranglerConfig.r2_buckets;
+    wranglerConfig.r2_buckets = wranglerConfig.r2_buckets.filter((b) => b?.binding !== 'BUCKET_BACKUP');
+    return wranglerConfig.r2_buckets;
+}
+
+export function shouldShowNoCfaSetupBanner({ deployMode, wranglerConfig, pendingRandomSecret, secretUploaded, existingInstalled }) {
+    if (deployMode === 'upgrade') return false;
+    if (existingInstalled) return false;
+    return Boolean(wranglerConfig?.vars?.CF_ACCESS_MODE === 'disabled' && pendingRandomSecret && secretUploaded);
 }
 
 export function parseWranglerJsonOutput(raw) {
@@ -270,7 +320,15 @@ export function resolveIncrementalPlan({
     }
 
     const touchesBaselineSeed = pendingMigrations.some((f) => BASELINE_MIGRATIONS.has(f));
+    const pendingIncremental = pendingMigrations.filter((f) => !BASELINE_MIGRATIONS.has(f));
     if (installed && touchesBaselineSeed) {
+        if (pendingIncremental.length > 0) {
+            return {
+                action: 'apply_incremental_without_baseline',
+                pendingMigrations: pendingIncremental,
+                skippedBaseline: pendingMigrations.filter((f) => BASELINE_MIGRATIONS.has(f))
+            };
+        }
         return { action: 'warn_baseline_conflict', pendingMigrations };
     }
 
@@ -388,6 +446,9 @@ export function assertFreshWorkerAvailable(workerStatus, workerName) {
     if (workerStatus?.exists === true) {
         throw new Error(msg('worker_fresh_exists_blocked', { name: workerName }));
     }
+    if (workerStatus?.exists !== false) {
+        throw new Error(msg('worker_fresh_unverified_blocked', { name: workerName }));
+    }
 }
 
 export function assertUpgradeWorkerExists(workerStatus, workerName) {
@@ -426,22 +487,25 @@ export function assertFreshR2Blank(r2Info, bucketName) {
     }
 }
 
-function captureWrangler(args) {
+export function captureWrangler(args, opts = {}) {
     return spawnSync('npx', ['wrangler', ...args], {
+        cwd: opts.cwd || process.cwd(),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe']
     });
 }
 
-function runWranglerCapture(args) {
+export function runWranglerCapture(args, opts = {}) {
     return execFileSync('npx', ['wrangler', ...args], {
+        cwd: opts.cwd || process.cwd(),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe']
     });
 }
 
-function runWranglerInteractive(args, inputStr) {
+export function runWranglerInteractive(args, inputStr, opts = {}) {
     const res = spawnSync('npx', ['wrangler', ...args], {
+        cwd: opts.cwd || process.cwd(),
         stdio: inputStr !== undefined ? ['pipe', 'inherit', 'inherit'] : 'inherit',
         input: inputStr,
         encoding: 'utf8'
@@ -451,7 +515,7 @@ function runWranglerInteractive(args, inputStr) {
     }
 }
 
-function inspectWorkerExists(workerName) {
+export function inspectWorkerExists(workerName) {
     const res = captureWrangler(['deployments', 'list', '--name', workerName, '--json']);
     if (res.status === 0) {
         return { exists: true };
@@ -469,7 +533,7 @@ function inspectWorkerExists(workerName) {
     return { exists: null, error: combined.trim() };
 }
 
-async function fetchRemoteWorkerSubdomain(workerName, configAccountId) {
+export function resolveCloudflareApiContext(configAccountId = '') {
     let authHeaders = null;
     if (process.env.CLOUDFLARE_API_TOKEN) {
         authHeaders = buildCloudflareAuthHeaders({ type: 'api_token', token: process.env.CLOUDFLARE_API_TOKEN });
@@ -485,16 +549,84 @@ async function fetchRemoteWorkerSubdomain(workerName, configAccountId) {
             authHeaders = buildCloudflareAuthHeaders(parseWranglerJsonOutput(tokRes.stdout));
         }
     }
-    if (!authHeaders) return { ok: false };
+    if (!authHeaders) return null;
 
     const preferredAccountId = process.env.CLOUDFLARE_ACCOUNT_ID || process.env.CF_ACCOUNT_ID || configAccountId || '';
     const whoamiRes = captureWrangler(['whoami', '--json']);
     const accountIds = parseAccountIdsFromWhoami(whoamiRes.status === 0 ? whoamiRes.stdout : '', preferredAccountId);
-    for (const accountId of accountIds) {
+    return { authHeaders, accountIds };
+}
+
+export async function enableD1ReadReplicationIfSupported(databaseId, options = {}) {
+    const dbId = String(databaseId || '').trim();
+    if (!dbId) {
+        return { ok: false, status: 'skipped', reason: 'missing database_id' };
+    }
+
+    const fetchImpl = options.fetchImpl || fetch;
+    const ctx = (options.authHeaders && Array.isArray(options.accountIds))
+        ? { authHeaders: options.authHeaders, accountIds: options.accountIds }
+        : resolveCloudflareApiContext(options.configAccountId || '');
+    if (!ctx || !ctx.authHeaders || ctx.accountIds.length === 0) {
+        return { ok: false, status: 'unavailable', reason: 'missing Cloudflare API credentials or account ID' };
+    }
+
+    let lastReason = 'unknown error';
+    for (const accountId of ctx.accountIds) {
+        const dbUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/d1/database/${encodeURIComponent(dbId)}`;
+        try {
+            const getResp = await fetchImpl(dbUrl, {
+                method: 'GET',
+                headers: ctx.authHeaders,
+                signal: AbortSignal.timeout(8000)
+            });
+            if (!getResp.ok) {
+                lastReason = `GET HTTP ${getResp.status}`;
+                continue;
+            }
+            const getBody = await getResp.json().catch(() => null);
+            const currentMode = getBody?.result?.read_replication?.mode;
+            if (currentMode === 'auto') {
+                return { ok: true, status: 'already_enabled', mode: 'auto', accountId };
+            }
+
+            const putResp = await fetchImpl(dbUrl, {
+                method: 'PUT',
+                headers: {
+                    ...ctx.authHeaders,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ read_replication: { mode: 'auto' } }),
+                signal: AbortSignal.timeout(8000)
+            });
+            const putBody = await putResp.json().catch(() => null);
+            if (putResp.ok && putBody?.success) {
+                return {
+                    ok: true,
+                    status: 'enabled',
+                    mode: putBody?.result?.read_replication?.mode || 'auto',
+                    accountId
+                };
+            }
+            const errMsg = putBody?.errors?.[0]?.message || `PUT HTTP ${putResp.status}`;
+            lastReason = errMsg;
+        } catch (err) {
+            lastReason = err?.message || String(err);
+        }
+    }
+
+    return { ok: false, status: 'unsupported', reason: lastReason };
+}
+
+export async function fetchRemoteWorkerSubdomain(workerName, configAccountId) {
+    const ctx = resolveCloudflareApiContext(configAccountId);
+    if (!ctx) return { ok: false };
+
+    for (const accountId of ctx.accountIds) {
         try {
             const resp = await fetch(
                 `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/subdomain`,
-                { headers: authHeaders, signal: AbortSignal.timeout(8000) }
+                { headers: ctx.authHeaders, signal: AbortSignal.timeout(8000) }
             );
             if (!resp.ok) continue;
             const body = await resp.json();
@@ -522,7 +654,7 @@ function runRemoteD1Sql(dbName, sql) {
     return null;
 }
 
-function inspectD1State(dbName) {
+export function inspectD1State(dbName) {
     const tableRows = runRemoteD1Sql(
         dbName,
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '_cf_KV' ORDER BY name"
@@ -586,7 +718,7 @@ function inspectR2BucketObjects(bucketName) {
     };
 }
 
-async function promptExplicitChoice(rl, promptText, max) {
+export async function promptExplicitChoice(rl, promptText, max) {
     while (true) {
         const raw = (await rl.question(promptText)).trim();
         const idx = Number.parseInt(raw, 10);
@@ -597,8 +729,153 @@ async function promptExplicitChoice(rl, promptText, max) {
     }
 }
 
-async function main() {
-    console.log(msg('banner'));
+export async function ensureWranglerLogin(rl) {
+    console.log(msg('checking_auth'));
+    let authed = false;
+    try {
+        const whoami = runWranglerCapture(['whoami']);
+        if (whoami && !/not authenticated|please run.*login/i.test(whoami)) {
+            authed = true;
+        }
+    } catch {
+        authed = false;
+    }
+
+    if (authed) {
+        console.log(msg('auth_ok'));
+        return;
+    }
+    console.log(msg('auth_missing'));
+    const ans = (await rl.question(msg('ask_login'))).trim().toLowerCase();
+    if (ans === 'n' || ans === 'no') {
+        console.error(msg('login_aborted'));
+        process.exit(1);
+    }
+    runWranglerInteractive(['login']);
+}
+
+export function listRemoteD1s() {
+    try {
+        const parsed = parseWranglerJsonOutput(runWranglerCapture(['d1', 'list', '--json']));
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+export function listRemoteR2Buckets() {
+    const existingBuckets = new Set();
+    try {
+        const parsedR2 = parseWranglerJsonOutput(runWranglerCapture(['r2', 'bucket', 'list', '--json']));
+        if (Array.isArray(parsedR2)) {
+            for (const b of parsedR2) {
+                if (b?.name) existingBuckets.add(b.name);
+            }
+        }
+    } catch {
+        try {
+            const txtR2 = runWranglerCapture(['r2', 'bucket', 'list']);
+            for (const m of txtR2.matchAll(/name:\s*([^\s\n]+)/gi)) {
+                existingBuckets.add(m[1]);
+            }
+        } catch {}
+    }
+    return existingBuckets;
+}
+
+export async function selectExistingD1(rl, existingD1s) {
+    if (existingD1s.length === 0) {
+        throw new Error(msg('d1_upgrade_none'));
+    }
+    const listText = existingD1s
+        .map((db, idx) => `  [${idx + 1}] ${db.name} (${db.uuid || db.id || ''})`)
+        .join('\n');
+    const pickedIdx = await promptExplicitChoice(
+        rl,
+        msg('d1_upgrade_select_prompt', { list: listText, max: existingD1s.length }),
+        existingD1s.length
+    );
+    const picked = existingD1s[pickedIdx];
+    const targetDbName = picked.name;
+    const targetDbId = picked.uuid || picked.id || '';
+    const d1State = inspectD1State(targetDbName);
+    assertUpgradeD1Valid(d1State, targetDbName);
+    console.log(msg('d1_upgrade_linked', {
+        name: targetDbName,
+        id: targetDbId,
+        ver: d1State.schemaVersion || 'unknown',
+        inst: String(d1State.installed)
+    }));
+    return { targetDbName, targetDbId, d1State };
+}
+
+export async function selectExistingR2Buckets(rl, wranglerConfig, existingBucketList) {
+    for (const r2Entry of wranglerConfig.r2_buckets || []) {
+        const binding = r2Entry?.binding || 'BUCKET';
+        if (existingBucketList.length === 0) {
+            throw new Error(msg('r2_upgrade_none'));
+        }
+        const r2ListText = existingBucketList
+            .map((bName, idx) => `  [${idx + 1}] ${bName}`)
+            .join('\n');
+        const pickedIdx = await promptExplicitChoice(
+            rl,
+            msg('r2_upgrade_select_prompt', { binding, list: r2ListText, max: existingBucketList.length }),
+            existingBucketList.length
+        );
+        r2Entry.bucket_name = existingBucketList[pickedIdx];
+        console.log(msg('r2_reused', { binding, name: r2Entry.bucket_name }));
+    }
+}
+
+export async function syncRemoteSubdomainToggle(rl, chosenWorkerName, wranglerConfig, wranglerPath) {
+    if (typeof wranglerConfig.workers_dev === 'boolean') {
+        console.log(msg('subdomain_explicit_kept', { workersDev: wranglerConfig.workers_dev }));
+        return;
+    }
+    console.log(msg('subdomain_checking'));
+    const remoteSubdomain = await fetchRemoteWorkerSubdomain(chosenWorkerName, wranglerConfig.account_id);
+    if (remoteSubdomain.ok) {
+        const applied = applyUpgradeSubdomainConfig(wranglerConfig, remoteSubdomain);
+        if (applied.changed) {
+            fs.writeFileSync(wranglerPath, JSON.stringify(wranglerConfig, null, 2) + '\n', 'utf8');
+        }
+        console.log(msg('subdomain_preserved', {
+            workersDev: String(applied.workersDev),
+            previewUrls: String(applied.previewUrls ?? 'default')
+        }));
+    } else {
+        const disableAns = (await rl.question(msg('subdomain_probe_failed_prompt'))).trim().toLowerCase();
+        if (disableAns === 'y' || disableAns === 'yes') {
+            applyUpgradeSubdomainConfig(wranglerConfig, { enabled: false, previewsEnabled: false });
+            fs.writeFileSync(wranglerPath, JSON.stringify(wranglerConfig, null, 2) + '\n', 'utf8');
+        }
+    }
+}
+
+export function deployWorkerWithAnalyticsFallback(wranglerConfig, wranglerPath, deployArgs) {
+    console.log(msg('deploying'));
+    const deployRes = spawnSync('npx', ['wrangler', ...deployArgs], { encoding: 'utf8' });
+    if (deployRes.stdout) process.stdout.write(deployRes.stdout);
+    if (deployRes.stderr) process.stderr.write(deployRes.stderr);
+    if (deployRes.status !== 0) {
+        const combinedOut = `${deployRes.stdout || ''}\n${deployRes.stderr || ''}`;
+        if (
+            Array.isArray(wranglerConfig.analytics_engine_datasets) &&
+            /analytics.*engine|workers_analytics_engine|10089|not enabled/i.test(combinedOut)
+        ) {
+            console.warn(msg('analytics_auto_fallback'));
+            delete wranglerConfig.analytics_engine_datasets;
+            fs.writeFileSync(wranglerPath, JSON.stringify(wranglerConfig, null, 2) + '\n', 'utf8');
+            runWranglerInteractive(deployArgs);
+        } else {
+            throw new Error(`wrangler ${deployArgs.join(' ')} exited with code ${deployRes.status}`);
+        }
+    }
+}
+
+export async function runDeployWizard(hooks = {}) {
+    console.log(hooks.bannerText || msg('banner'));
 
     const wranglerPath = path.resolve(process.cwd(), 'wrangler.jsonc');
     if (!fs.existsSync(wranglerPath)) {
@@ -609,50 +886,39 @@ async function main() {
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 
     try {
-        // 1. Auto-detect Wrangler login
-        console.log(msg('checking_auth'));
-        let authed = false;
-        try {
-            const whoami = runWranglerCapture(['whoami']);
-            if (whoami && !/not authenticated|please run.*login/i.test(whoami)) {
-                authed = true;
-            }
-        } catch {
-            authed = false;
-        }
+        await ensureWranglerLogin(rl);
 
-        if (authed) {
-            console.log(msg('auth_ok'));
-        } else {
-            console.log(msg('auth_missing'));
-            const ans = (await rl.question(msg('ask_login'))).trim().toLowerCase();
-            if (ans === 'n' || ans === 'no') {
-                console.error(msg('login_aborted'));
-                process.exit(1);
-            }
-            runWranglerInteractive(['login']);
-        }
-
-        // 1.5 Deployment mode branch: fresh (clean install) vs upgrade
+        const extraModes = Array.isArray(hooks.extraModes) ? hooks.extraModes : [];
         const modeArg = process.argv.find((a) => a.startsWith('--mode='));
-        let deployMode = modeArg ? modeArg.slice('--mode='.length).trim().toLowerCase() : '';
-        if (deployMode !== 'fresh' && deployMode !== 'upgrade') {
-            const modeChoice = (await rl.question(msg('mode_prompt'))).trim();
-            deployMode = modeChoice === '2' ? 'upgrade' : 'fresh';
+        let deployMode = modeArg ? normalizeDeployMode(modeArg.slice('--mode='.length), extraModes) : '';
+        if (!modeArg) {
+            const extrasText = hooks.modePromptExtras ? `${String(hooks.modePromptExtras).trimEnd()}\n` : '';
+            const modeChoice = await rl.question(msg('mode_prompt', { extras: extrasText }));
+            deployMode = normalizeDeployMode(modeChoice, extraModes);
         }
-        const isUpgrade = deployMode === 'upgrade';
-        console.log(msg(isUpgrade ? 'mode_upgrade_selected' : 'mode_fresh_selected'));
 
-        const wranglerConfig = JSON.parse(stripJsonComments(fs.readFileSync(wranglerPath, 'utf8')));
+        if (extraModes.some((m) => m?.key === deployMode) && typeof hooks.onCustomMode === 'function') {
+            await hooks.onCustomMode(deployMode, { rl, wranglerPath });
+            return;
+        }
 
-        // 2. Worker name & existence gate
+        const behavior = buildDeployModeBehavior(deployMode);
+        console.log(msg(
+            deployMode === 'upgrade' ? 'mode_upgrade_selected'
+                : deployMode === 'rebind' ? 'mode_rebind_selected'
+                    : 'mode_fresh_selected'
+        ));
+
+        const wranglerConfig = parseWranglerJsonc(fs.readFileSync(wranglerPath, 'utf8'));
+        filterWranglerR2Buckets(wranglerConfig, { includeBackupBucket: hooks.includeBackupBucket === true });
+
         const defaultWorkerName = wranglerConfig.name || 'walnut';
         const chosenWorkerName = (await rl.question(
-            msg(isUpgrade ? 'ask_upgrade_worker_name' : 'ask_new_worker_name', { name: defaultWorkerName })
+            msg(behavior.workerMustExist ? 'ask_upgrade_worker_name' : 'ask_new_worker_name', { name: defaultWorkerName })
         )).trim() || defaultWorkerName;
         console.log(msg('checking_worker', { name: chosenWorkerName }));
         const workerStatus = inspectWorkerExists(chosenWorkerName);
-        if (isUpgrade) {
+        if (behavior.workerMustExist) {
             assertUpgradeWorkerExists(workerStatus, chosenWorkerName);
             console.log(msg('worker_upgrade_verified', { name: chosenWorkerName }));
         } else {
@@ -660,43 +926,18 @@ async function main() {
         }
         wranglerConfig.name = chosenWorkerName;
 
-        // 3. D1 Database selection & validation
         console.log(msg('d1_scanning'));
-        let existingD1s = [];
-        try {
-            const parsed = parseWranglerJsonOutput(runWranglerCapture(['d1', 'list', '--json']));
-            if (Array.isArray(parsed)) existingD1s = parsed;
-        } catch {
-            existingD1s = [];
-        }
+        const existingD1s = listRemoteD1s();
 
         let targetDbName = '';
         let targetDbId = '';
-        let upgradeD1State = null;
+        let existingD1State = null;
 
-        if (isUpgrade) {
-            if (existingD1s.length === 0) {
-                throw new Error(msg('d1_upgrade_none'));
-            }
-            const listText = existingD1s
-                .map((db, idx) => `  [${idx + 1}] ${db.name} (${db.uuid || db.id || ''})`)
-                .join('\n');
-            const pickedIdx = await promptExplicitChoice(
-                rl,
-                msg('d1_upgrade_select_prompt', { list: listText, max: existingD1s.length }),
-                existingD1s.length
-            );
-            const picked = existingD1s[pickedIdx];
-            targetDbName = picked.name;
-            targetDbId = picked.uuid || picked.id || '';
-            upgradeD1State = inspectD1State(targetDbName);
-            assertUpgradeD1Valid(upgradeD1State, targetDbName);
-            console.log(msg('d1_upgrade_linked', {
-                name: targetDbName,
-                id: targetDbId,
-                ver: upgradeD1State.schemaVersion || 'unknown',
-                inst: String(upgradeD1State.installed)
-            }));
+        if (behavior.storageMustExist) {
+            const selected = await selectExistingD1(rl, existingD1s);
+            targetDbName = selected.targetDbName;
+            targetDbId = selected.targetDbId;
+            existingD1State = selected.d1State;
         } else {
             const defDbName = `${chosenWorkerName}-db`;
             targetDbName = (await rl.question(msg('d1_ask_new_name', { name: defDbName }))).trim() || defDbName;
@@ -713,8 +954,8 @@ async function main() {
                     const uuidMatch = createOut.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
                     targetDbId = uuidMatch ? uuidMatch[0] : '';
                     if (!targetDbId) {
-                        const refreshed = parseWranglerJsonOutput(runWranglerCapture(['d1', 'list', '--json']));
-                        const found = Array.isArray(refreshed) ? refreshed.find((d) => d.name === targetDbName) : null;
+                        const refreshed = listRemoteD1s();
+                        const found = refreshed.find((d) => d.name === targetDbName);
                         targetDbId = found?.uuid || found?.id || '';
                     }
                     if (!targetDbId) throw new Error('missing database_id');
@@ -737,43 +978,28 @@ async function main() {
         }
         fs.writeFileSync(wranglerPath, JSON.stringify(wranglerConfig, null, 2) + '\n', 'utf8');
 
-        // 4. R2 Buckets: explicit existing selection in upgrade mode vs new/blank enforcement in fresh mode
-        console.log(msg('r2_checking'));
-        const existingBuckets = new Set();
-        try {
-            const parsedR2 = parseWranglerJsonOutput(runWranglerCapture(['r2', 'bucket', 'list', '--json']));
-            if (Array.isArray(parsedR2)) {
-                for (const b of parsedR2) {
-                    if (b?.name) existingBuckets.add(b.name);
-                }
+        if (targetDbId) {
+            console.log(msg('d1_replication_checking', { id: targetDbId }));
+            const repRes = await enableD1ReadReplicationIfSupported(targetDbId, {
+                configAccountId: wranglerConfig.account_id || ''
+            });
+            if (repRes.status === 'already_enabled') {
+                console.log(msg('d1_replication_already_enabled'));
+            } else if (repRes.status === 'enabled') {
+                console.log(msg('d1_replication_enabled'));
+            } else {
+                console.warn(msg('d1_replication_warn_unsupported', { reason: repRes.reason || 'unsupported' }));
             }
-        } catch {
-            try {
-                const txtR2 = runWranglerCapture(['r2', 'bucket', 'list']);
-                for (const m of txtR2.matchAll(/name:\s*([^\s\n]+)/gi)) {
-                    existingBuckets.add(m[1]);
-                }
-            } catch {}
         }
 
+        console.log(msg('r2_checking'));
+        const existingBuckets = listRemoteR2Buckets();
         const existingBucketList = Array.from(existingBuckets);
-        for (const r2Entry of wranglerConfig.r2_buckets || []) {
-            const binding = r2Entry?.binding || 'BUCKET';
-            if (isUpgrade) {
-                if (existingBucketList.length === 0) {
-                    throw new Error(msg('r2_upgrade_none'));
-                }
-                const r2ListText = existingBucketList
-                    .map((bName, idx) => `  [${idx + 1}] ${bName}`)
-                    .join('\n');
-                const pickedIdx = await promptExplicitChoice(
-                    rl,
-                    msg('r2_upgrade_select_prompt', { binding, list: r2ListText, max: existingBucketList.length }),
-                    existingBucketList.length
-                );
-                r2Entry.bucket_name = existingBucketList[pickedIdx];
-                console.log(msg('r2_reused', { binding, name: r2Entry.bucket_name }));
-            } else {
+        if (behavior.storageMustExist) {
+            await selectExistingR2Buckets(rl, wranglerConfig, existingBucketList);
+        } else {
+            for (const r2Entry of wranglerConfig.r2_buckets || []) {
+                const binding = r2Entry?.binding || 'BUCKET';
                 const defaultNewName = binding === 'BUCKET_BACKUP'
                     ? `${chosenWorkerName}-assets-backup`
                     : `${chosenWorkerName}-assets`;
@@ -800,11 +1026,11 @@ async function main() {
         }
         fs.writeFileSync(wranglerPath, JSON.stringify(wranglerConfig, null, 2) + '\n', 'utf8');
 
-        // 4.5 R2 content boundary: upgrade mode never touches R2 (media & theme assets are dynamic site data).
-        if (isUpgrade) {
+        if (behavior.storageMustExist) {
             console.log(msg('r2_upgrade_untouched'));
         } else {
-            const primaryBucketName = wranglerConfig?.r2_buckets?.[0]?.bucket_name;
+            const primaryBucketName = (wranglerConfig?.r2_buckets || []).find((b) => b?.binding === 'BUCKET')?.bucket_name
+                || wranglerConfig?.r2_buckets?.[0]?.bucket_name;
             const themesDir = path.resolve(process.cwd(), 'themes');
             if (primaryBucketName && fs.existsSync(themesDir)) {
                 console.log(msg('r2_syncing_themes', { name: primaryBucketName }));
@@ -817,7 +1043,6 @@ async function main() {
             }
         }
 
-        // 5. Secrets & env vars: upgrade mode is strictly conservative (never mutates remote secrets or vars)
         const secretKeyName = 'SESSION_SECRET';
         console.log(msg('secret_checking', { key: secretKeyName }));
         let secretListOk = false;
@@ -834,7 +1059,7 @@ async function main() {
             hasSecret = false;
         }
 
-        const secretAction = resolveSecretAction({ isUpgrade, secretListOk, hasSecret });
+        const secretAction = resolveSecretAction({ isUpgrade: behavior.preserveRemoteConfig, secretListOk, hasSecret });
         let pendingRandomSecret = '';
         if (secretAction === 'preserve') {
             console.log(msg('secret_preserved', { key: secretKeyName }));
@@ -845,12 +1070,25 @@ async function main() {
             pendingRandomSecret = crypto.randomBytes(32).toString('base64url');
         }
 
-        if (isUpgrade) {
+        if (typeof hooks.beforeCfaConfig === 'function') {
+            await hooks.beforeCfaConfig({
+                deployMode,
+                chosenWorkerName,
+                wranglerPath,
+                wranglerConfig,
+                behavior,
+                rl
+            });
+        }
+
+        if (behavior.preserveRemoteConfig) {
             console.log(msg('vars_upgrade_preserved'));
         } else {
-            // 5b. Fresh install production ENVIRONMENT lock & optional Cloudflare Zero Trust Access vars
             wranglerConfig.vars = wranglerConfig.vars || {};
             wranglerConfig.vars.ENVIRONMENT = 'production';
+            if (hooks.requireCFA && wranglerConfig.vars.CF_ACCESS_MODE === 'disabled') {
+                delete wranglerConfig.vars.CF_ACCESS_MODE;
+            }
             if (wranglerConfig.vars.CF_ACCESS_MODE === 'disabled') {
                 delete wranglerConfig.vars.CF_ACCESS_TEAM_NAME;
                 delete wranglerConfig.vars.CF_ACCESS_AUD;
@@ -860,6 +1098,9 @@ async function main() {
                 const teamAns = (await rl.question(msg('cf_access_team_prompt', { cur: curTeam }))).trim();
                 if (teamAns) {
                     wranglerConfig.vars.CF_ACCESS_TEAM_NAME = teamAns;
+                }
+                const resolvedTeam = String(wranglerConfig.vars.CF_ACCESS_TEAM_NAME || '').trim();
+                if (resolvedTeam) {
                     const curAud = wranglerConfig.vars.CF_ACCESS_AUD || '(none)';
                     const audAns = (await rl.question(msg('cf_access_aud_prompt', { cur: curAud }))).trim();
                     if (audAns) {
@@ -874,12 +1115,13 @@ async function main() {
                         team: wranglerConfig.vars.CF_ACCESS_TEAM_NAME,
                         aud: wranglerConfig.vars.CF_ACCESS_AUD
                     }));
+                } else if (hooks.requireCFA) {
+                    throw new Error(msg('cf_access_pro_required'));
                 } else {
                     console.warn(msg('cf_access_missing_warn'));
                 }
             }
 
-            // 5c. Cloudflare Analytics Engine (optional; skip cleanly if not enabled on account)
             if (Array.isArray(wranglerConfig.analytics_engine_datasets) && wranglerConfig.analytics_engine_datasets.length > 0) {
                 const aeAns = (await rl.question(msg('analytics_prompt'))).trim().toLowerCase();
                 if (aeAns !== 'y' && aeAns !== 'yes') {
@@ -890,33 +1132,43 @@ async function main() {
             fs.writeFileSync(wranglerPath, JSON.stringify(wranglerConfig, null, 2) + '\n', 'utf8');
         }
 
-        // 6. D1 migrations: full baseline on fresh install; incremental-only check on upgrade
-        if (isUpgrade) {
+        if (behavior.storageMustExist) {
             const targetSchemaVersion = detectTargetSchemaVersion(process.cwd());
             const migrationsDir = path.resolve(process.cwd(), wranglerConfig?.d1_databases?.[0]?.migrations_dir || 'migrations');
             const localMigrations = fs.existsSync(migrationsDir)
                 ? fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort()
                 : [];
             console.log(msg('d1_upgrade_check', {
-                remoteVer: upgradeD1State?.schemaVersion || 'unknown',
+                remoteVer: existingD1State?.schemaVersion || 'unknown',
                 targetVer: targetSchemaVersion || 'unknown'
             }));
             const plan = resolveIncrementalPlan({
                 localMigrations,
-                appliedMigrations: upgradeD1State?.appliedMigrations || [],
-                remoteSchemaVersion: upgradeD1State?.schemaVersion || '',
+                appliedMigrations: existingD1State?.appliedMigrations || [],
+                remoteSchemaVersion: existingD1State?.schemaVersion || '',
                 targetSchemaVersion,
-                installed: Boolean(upgradeD1State?.installed)
+                installed: Boolean(existingD1State?.installed)
             });
             if (plan.action === 'skip_uptodate') {
                 console.log(msg('d1_upgrade_skip_uptodate'));
             } else if (plan.action === 'skip_no_incremental') {
                 console.log(msg('d1_upgrade_skip_no_incremental', {
-                    remoteVer: upgradeD1State?.schemaVersion || 'unknown',
+                    remoteVer: existingD1State?.schemaVersion || 'unknown',
                     targetVer: targetSchemaVersion || 'unknown'
                 }));
             } else if (plan.action === 'warn_baseline_conflict') {
                 console.warn(msg('d1_upgrade_warn_baseline_conflict'));
+            } else if (plan.action === 'apply_incremental_without_baseline') {
+                console.warn(msg('d1_upgrade_warn_baseline_conflict'));
+                console.log(msg('d1_upgrade_applying_incremental', { files: plan.pendingMigrations.join(', ') }));
+                for (const fileName of plan.pendingMigrations) {
+                    runWranglerInteractive(['d1', 'execute', targetDbName, '--remote', '--file', path.join(migrationsDir, fileName)]);
+                    const safeName = fileName.replace(/'/g, "''");
+                    try {
+                        runWranglerInteractive(['d1', 'execute', targetDbName, '--remote', '--command', `INSERT OR IGNORE INTO d1_migrations (name) VALUES ('${safeName}');`]);
+                    } catch {}
+                }
+                console.log(msg('migrate_ok'));
             } else if (plan.action === 'apply') {
                 console.log(msg('d1_upgrade_applying_incremental', { files: plan.pendingMigrations.join(', ') }));
                 runWranglerInteractive(['d1', 'migrations', 'apply', targetDbName, '--remote']);
@@ -928,10 +1180,8 @@ async function main() {
             console.log(msg('migrate_ok'));
         }
 
-        // 7. Static Assets cleanup, remote *.workers.dev preservation (upgrade), & Worker deploy
         let deployArgs = ['deploy'];
-        if (isUpgrade) {
-            console.log(msg('assets_purging_stale'));
+        if (behavior.preserveRemoteConfig || behavior.isRebind) {
             const { prunedCount } = pruneStalePublicAssets(process.cwd());
             if (prunedCount > 0) {
                 console.log(msg('assets_pruned_local', { count: prunedCount }));
@@ -940,50 +1190,26 @@ async function main() {
             if (fs.existsSync(wranglerTmp)) {
                 fs.rmSync(wranglerTmp, { recursive: true, force: true });
             }
-
-            if (typeof wranglerConfig.workers_dev === 'boolean') {
-                console.log(msg('subdomain_explicit_kept', { workersDev: wranglerConfig.workers_dev }));
-            } else {
-                console.log(msg('subdomain_checking'));
-                const remoteSubdomain = await fetchRemoteWorkerSubdomain(chosenWorkerName, wranglerConfig.account_id);
-                if (remoteSubdomain.ok) {
-                    const applied = applyUpgradeSubdomainConfig(wranglerConfig, remoteSubdomain);
-                    if (applied.changed) {
-                        fs.writeFileSync(wranglerPath, JSON.stringify(wranglerConfig, null, 2) + '\n', 'utf8');
-                    }
-                    console.log(msg('subdomain_preserved', {
-                        workersDev: String(applied.workersDev),
-                        previewUrls: String(applied.previewUrls ?? 'default')
-                    }));
-                } else {
-                    const disableAns = (await rl.question(msg('subdomain_probe_failed_prompt'))).trim().toLowerCase();
-                    if (disableAns === 'y' || disableAns === 'yes') {
-                        applyUpgradeSubdomainConfig(wranglerConfig, { enabled: false, previewsEnabled: false });
-                        fs.writeFileSync(wranglerPath, JSON.stringify(wranglerConfig, null, 2) + '\n', 'utf8');
-                    }
-                }
-            }
+        }
+        if (behavior.preserveRemoteConfig) {
+            console.log(msg('assets_purging_stale'));
+            await syncRemoteSubdomainToggle(rl, chosenWorkerName, wranglerConfig, wranglerPath);
             deployArgs = buildUpgradeDeployArgs();
         }
 
-        console.log(msg('deploying'));
-        const deployRes = spawnSync('npx', ['wrangler', ...deployArgs], { encoding: 'utf8' });
-        if (deployRes.stdout) process.stdout.write(deployRes.stdout);
-        if (deployRes.stderr) process.stderr.write(deployRes.stderr);
-        if (deployRes.status !== 0) {
-            const combinedOut = `${deployRes.stdout || ''}\n${deployRes.stderr || ''}`;
-            if (
-                Array.isArray(wranglerConfig.analytics_engine_datasets) &&
-                /analytics.*engine|workers_analytics_engine|10089|not enabled/i.test(combinedOut)
-            ) {
-                console.warn(msg('analytics_auto_fallback'));
-                delete wranglerConfig.analytics_engine_datasets;
-                fs.writeFileSync(wranglerPath, JSON.stringify(wranglerConfig, null, 2) + '\n', 'utf8');
-                runWranglerInteractive(deployArgs);
-            } else {
-                throw new Error(`wrangler ${deployArgs.join(' ')} exited with code ${deployRes.status}`);
-            }
+        let hookState = null;
+        if (typeof hooks.beforeWorkerDeploy === 'function') {
+            hookState = await hooks.beforeWorkerDeploy({
+                deployMode,
+                chosenWorkerName,
+                wranglerPath,
+                wranglerConfig,
+                rl,
+                deployArgs
+            });
         }
+
+        deployWorkerWithAnalyticsFallback(wranglerConfig, wranglerPath, deployArgs);
 
         let secretUploaded = false;
         if (pendingRandomSecret) {
@@ -997,8 +1223,31 @@ async function main() {
             }
         }
 
-        console.log(msg(isUpgrade ? 'upgrade_ok' : 'deploy_ok'));
-        if (!isUpgrade && wranglerConfig?.vars?.CF_ACCESS_MODE === 'disabled' && pendingRandomSecret && secretUploaded) {
+        if (typeof hooks.afterWorkerDeploy === 'function') {
+            await hooks.afterWorkerDeploy({
+                deployMode,
+                chosenWorkerName,
+                wranglerPath,
+                wranglerConfig,
+                rl,
+                secretUploaded,
+                pendingRandomSecret,
+                hookState
+            });
+        }
+
+        console.log(msg(
+            deployMode === 'upgrade' ? 'upgrade_ok'
+                : deployMode === 'rebind' ? 'rebind_ok'
+                    : 'deploy_ok'
+        ));
+        if (shouldShowNoCfaSetupBanner({
+            deployMode,
+            wranglerConfig,
+            pendingRandomSecret,
+            secretUploaded,
+            existingInstalled: Boolean(existingD1State?.installed)
+        })) {
             const setupPassword = crypto
                 .createHmac('sha256', pendingRandomSecret)
                 .update('walnut:nocfa:setup')
@@ -1015,7 +1264,7 @@ const isEntrypoint = process.argv[1]
     && path.basename(process.argv[1]) === 'deploy.mjs'
     && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isEntrypoint) {
-    main().catch((err) => {
+    runDeployWizard().catch((err) => {
         console.error(msg('aborted'), err?.message || err);
         process.exit(1);
     });

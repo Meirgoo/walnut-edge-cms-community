@@ -3,9 +3,11 @@ import { getCookie, getSignedCookie, setSignedCookie, deleteCookie } from 'hono/
 import type { AuthenticatedUser, SiteRole } from '../../types';
 import type { AppHonoEnv } from '../../types';
 import { findSessionUserWithRole, findAndBindCFAccessUser, findUserMetadataById, type SessionUserRow } from '../dal';
-import { isCFAccessBuildEnabled } from './cf-access';
+import { getRequestDb } from '../dal/d1-session';
+import { isCFAccessBuildEnabled, extractCFAccessIdentity } from './cf-access';
 import { isSecureContext } from '../url';
-import { parseJson } from '../utils';
+import { parseJson, isStrictLocalDevEnv } from '../utils';
+import { bytesToHex } from './crypto';
 
 const SESSION_COOKIE_NAME = 'edge_session';
 
@@ -30,10 +32,7 @@ export async function deriveNoCfaSetupPassword(secret: string): Promise<string> 
         ['sign']
     );
     const sig = await crypto.subtle.sign('HMAC', key, enc.encode(NOCFA_SETUP_CONTEXT));
-    const hex = Array.from(new Uint8Array(sig))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
-    return hex.slice(0, 16);
+    return bytesToHex(new Uint8Array(sig)).slice(0, 16);
 }
 
 async function timingSafeSha256Equal(a: string, b: string): Promise<boolean> {
@@ -69,13 +68,10 @@ export function getSessionSecret(c: Context<AppHonoEnv>): string {
     const configured = resolveSetupMasterSecret(c);
     if (configured) return configured;
 
-    // Never fall back to public keys or static salts outside local development.
-    const isDevEnv = !env?.ENVIRONMENT || env.ENVIRONMENT === 'development';
-    if (isDevEnv) {
-        const host = (c.get?.('host') || c.req?.header?.('host') || '').toLowerCase();
-        if (host.startsWith('localhost') || host.startsWith('127.0.0.1')) {
-            return 'walnut-dev-local-session-secret-only';
-        }
+    // Never fall back to public keys or static salts outside explicit local development/test.
+    const host = c.get?.('host') || c.req?.header?.('host') || '';
+    if (isStrictLocalDevEnv(env, host)) {
+        return 'walnut-dev-local-session-secret-only';
     }
     throw new Error('SESSION_SECRET_NOT_CONFIGURED');
 }
@@ -83,16 +79,20 @@ export function getSessionSecret(c: Context<AppHonoEnv>): string {
 function parseSessionCookiePayload(raw: string): { userId: string; tokenVersion: number; isCfAccess: boolean } | null {
     const trimmed = raw.trim();
     if (!trimmed) return null;
-    const match = trimmed.match(/^(.+):tv(\d+)(?::(cfa))?$/);
+    const match = trimmed.match(/^(.+):tv(\d+):exp(\d+)(?::(cfa))?$/);
     if (!match) return null;
     const userId = match[1].trim();
     const tokenVersion = Number(match[2]);
-    const isCfAccess = match[3] === 'cfa';
+    const expSec = Number(match[3]);
+    const isCfAccess = match[4] === 'cfa';
     if (!userId || !Number.isFinite(tokenVersion) || tokenVersion < 1) return null;
+    if (!Number.isFinite(expSec) || expSec <= Math.floor(Date.now() / 1000)) {
+        return null;
+    }
     return { userId, tokenVersion, isCfAccess };
 }
 
-async function getSessionCookiePayload(c: Context<AppHonoEnv>): Promise<{ userId: string; tokenVersion: number; isCfAccess: boolean } | null> {
+export async function getSessionCookiePayload(c: Context<AppHonoEnv>): Promise<{ userId: string; tokenVersion: number; isCfAccess: boolean } | null> {
     try {
         const secret = getSessionSecret(c);
         const signedVal = await getSignedCookie(c, secret, SESSION_COOKIE_NAME);
@@ -118,32 +118,40 @@ export async function setSessionCookie(
     provider: 'session' | 'cf_access' = 'session'
 ): Promise<void> {
     const secret = getSessionSecret(c);
+    const db = getRequestDb(c);
     let tv = tokenVersion;
-    if (tv === undefined && c.env?.DB) {
+    if (tv === undefined && db) {
         try {
-            const meta = await findUserMetadataById(c.env.DB, userId);
+            const meta = await findUserMetadataById(db, userId);
             tv = Number(meta?.token_version) || 1;
         } catch {
             tv = 1;
         }
     }
     const suffix = provider === 'cf_access' ? ':cfa' : '';
+    const maxAgeSec = Math.max(60, Math.round(60 * 60 * 24 * maxAgeDays));
+    const expSec = Math.floor(Date.now() / 1000) + maxAgeSec;
     const isHttps = isSecureContext(c);
-    await setSignedCookie(c, SESSION_COOKIE_NAME, `${userId}:tv${tv || 1}${suffix}`, secret, {
+    await setSignedCookie(c, SESSION_COOKIE_NAME, `${userId}:tv${tv || 1}:exp${expSec}${suffix}`, secret, {
         path: '/',
         secure: isHttps,
         httpOnly: true,
         sameSite: 'Lax',
-        maxAge: 60 * 60 * 24 * maxAgeDays,
+        maxAge: maxAgeSec,
     });
 }
 
 export function clearSessionCookie(c: Context<AppHonoEnv>): void {
-    deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+    deleteCookie(c, SESSION_COOKIE_NAME, {
+        path: '/',
+        secure: isSecureContext(c),
+        httpOnly: true,
+        sameSite: 'Lax',
+    });
 }
 
 export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<AuthenticatedUser | null> {
-    const db = c.env.DB;
+    const db = getRequestDb(c);
     if (!db) return null;
 
     const siteId = c.get('siteId');
@@ -164,8 +172,9 @@ export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<Authen
                 const currentTv = Number((candidate as any).token_version ?? pref.token_version) || 1;
                 if (sessionPayload.tokenVersion === currentTv) {
                     userRecord = candidate;
+                    const hasBoundCfa = Boolean(candidate.cf_access_sub);
                     const subMatchesLiveCfa = Boolean(cfAccessSub && candidate.cf_access_sub && candidate.cf_access_sub === cfAccessSub);
-                    authProvider = (cfaBuildEnabled && (sessionPayload.isCfAccess || subMatchesLiveCfa))
+                    authProvider = (cfaBuildEnabled && hasBoundCfa && (sessionPayload.isCfAccess || subMatchesLiveCfa))
                         ? 'cf_access'
                         : 'session';
                 }
@@ -173,20 +182,35 @@ export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<Authen
         } catch {}
     }
 
-    if (!userRecord && cfaBuildEnabled && cfAccessSub) {
-        try {
-            userRecord = await findAndBindCFAccessUser(db, { sub: cfAccessSub, email: cfAccessEmail }, siteId);
-            if (userRecord) authProvider = 'cf_access';
-        } catch {}
+    if (!userRecord && cfaBuildEnabled) {
+        let resolvedSub = cfAccessSub;
+        let resolvedEmail = cfAccessEmail;
+        if (!resolvedSub && allowCfa) {
+            try {
+                const cfIdentity = await extractCFAccessIdentity(c);
+                if (cfIdentity?.sub) {
+                    resolvedSub = cfIdentity.sub;
+                    resolvedEmail = cfIdentity.email;
+                    if (typeof (c as any)?.set === 'function') {
+                        c.set('cfAccessSub', resolvedSub);
+                        if (resolvedEmail) c.set('cfAccessEmail', resolvedEmail);
+                    }
+                }
+            } catch {}
+        }
+        if (resolvedSub) {
+            try {
+                userRecord = await findAndBindCFAccessUser(db, { sub: resolvedSub, email: resolvedEmail }, siteId);
+                if (userRecord) authProvider = 'cf_access';
+            } catch {}
+        }
     }
 
-    // Local-only dev probe auth bypass; disabled when ENVIRONMENT is production or host is non-local.
+    // Local-only dev probe auth bypass; disabled when ENVIRONMENT is missing/production or host is non-local.
     if (!userRecord) {
         const host = c.get('host') || c.req.header('host') || '';
-        const isLocalHost = host.startsWith('localhost') || host.startsWith('127.0.0.1');
-        const isDevEnv = !c.env?.ENVIRONMENT || c.env.ENVIRONMENT === 'development';
         const devAuthToken = c.req.header('X-Edge-Dev-Auth') || c.req.query('__edge_dev_auth');
-        if (isLocalHost && isDevEnv && devAuthToken === 'admin') {
+        if (isStrictLocalDevEnv(c.env, host) && devAuthToken === 'admin') {
             try {
                 userRecord = await findSessionUserWithRole(db, { identifier: 'admin' }, siteId);
                 if (userRecord) authProvider = 'session';

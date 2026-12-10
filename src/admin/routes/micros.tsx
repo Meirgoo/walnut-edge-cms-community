@@ -18,6 +18,7 @@ import {
     parseNodeMetadata,
     extractNodeFolder,
     handleSaveNode,
+    resolveAdminListPagination,
     createDeleteRouteHandler,
     createBatchSoftDeleteHandler,
     createExportSelectedHandler,
@@ -29,8 +30,14 @@ export const microsRouter = new Hono<AppHonoEnv>();
 microsRouter.get('/', async (c) => {
     const ctx = await getAdminRouteContext(c);
     const activeType = c.req.query('type') || 'all';
+    const paging = resolveAdminListPagination(c, ctx.currentUser, 200);
 
-    const { nodes, trashCount } = await getMicrosListData(ctx.db, ctx.activeSiteId);
+    const [{ nodes, trashCount, totalCount }, theme, deps] = await Promise.all([
+        getMicrosListData(ctx.db, ctx.activeSiteId, paging),
+        findPublishedTheme(ctx.db, ctx.activeSiteId),
+        findNewArticleEditorDependencies(ctx.db, ctx.activeSiteId)
+    ]);
+    const themeMeta = parseJson<Record<string, any>>(theme?.metadata, {});
 
     const microRows: MicroRow[] = nodes.map(n => {
         const metaObj = parseNodeMetadata(n.metadata);
@@ -46,6 +53,9 @@ microsRouter.get('/', async (c) => {
             micros={microRows}
             activeType={activeType}
             trashCount={trashCount}
+            pagination={{ page: paging.page, limit: paging.limit, total: totalCount }}
+            mdComponents={themeMeta.md_components || {}}
+            siteNodes={deps.siteNodes || []}
             {...ctx}
         />
     );
@@ -106,7 +116,7 @@ microsRouter.post('/api/convert-to-article/:id', async (c) => {
     try {
         const node = await findNodeById(ctx.db, id, 'micro', ctx.activeSiteId);
         if (!node) {
-            return c.json({ success: false, error: t(ctx.locale, 'editor.node_not_found') }, 404);
+            return c.json({ success: false, error: t(ctx.locale, 'articles.node_not_found') }, 404);
         }
 
         const latestVersion = await findLatestActiveVersion(ctx.db, node.id);
@@ -124,7 +134,7 @@ microsRouter.post('/api/convert-to-article/:id', async (c) => {
                 slug: newSlug,
                 type: 'article',
                 locale: node.locale || siteDefaultLocale,
-                title: node.title || t(ctx.locale, 'articles.untitled'),
+                title: node.title || t(ctx.locale, 'common.untitled'),
                 summary: '',
                 contentRaw: contentRaw,
                 progress: node.progress || node.maturity || '',

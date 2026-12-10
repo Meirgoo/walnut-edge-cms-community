@@ -4,7 +4,9 @@ import {
     mapContentEntityRow,
     findEntityForVcs,
     findLatestEntityVersion,
-    updStmt,
+    buildUpdateContentEntityStatement,
+    buildTrashCountStatement,
+    normalizePagination,
     bindInsertVersion,
     insStmt
 } from './content-common';
@@ -15,31 +17,14 @@ export const findMicroForVcs = (db: D1Database, microId: string, siteId?: string
 export const findLatestMicroVersion = (db: D1Database, microId: string) =>
     findLatestEntityVersion(db, 'micro', microId);
 
-export function buildUpdateMicroMetadataOnlyStatement(db: D1Database, params: any): D1PreparedStatement {
-    return updStmt(
-        db,
-        'micros',
-        'title = ?, slug = ?, locale = ?, progress = ?, status = ?, visibility = ?, metadata = ?, published_at = COALESCE(?, CASE WHEN ? = \'published\' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END)',
-        [params.title, params.slug, params.locale || 'zh-CN', params.progress || '', params.status || 'published', params.visibility || 'public', params.metadataStr, params.publishedAt ?? null, params.status || 'published'],
-        params.microId,
-        params.siteId
-    );
-}
+export const buildUpdateMicroMetadataOnlyStatement = (db: D1Database, params: any): D1PreparedStatement =>
+    buildUpdateContentEntityStatement(db, 'micros', params, false);
 
-export function buildInsertMicroVersionStatement(db: D1Database, params: any): D1PreparedStatement {
-    return bindInsertVersion(db, 'micro', params);
-}
+export const buildInsertMicroVersionStatement = (db: D1Database, params: any): D1PreparedStatement =>
+    bindInsertVersion(db, 'micro', params);
 
-export function buildUpdateMicroWithVersionStatement(db: D1Database, params: any): D1PreparedStatement {
-    return updStmt(
-        db,
-        'micros',
-        'title = ?, slug = ?, locale = ?, progress = ?, status = ?, visibility = ?, content_raw = ?, content_html = ?, metadata = ?, current_version_id = ?, published_at = COALESCE(?, CASE WHEN ? = \'published\' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END)',
-        [params.title, params.slug, params.locale || 'zh-CN', params.progress || '', params.status || 'published', params.visibility || 'public', params.contentRaw, params.contentHtml || '', params.metadataStr, params.versionId, params.publishedAt ?? null, params.status || 'published'],
-        params.microId,
-        params.siteId
-    );
-}
+export const buildUpdateMicroWithVersionStatement = (db: D1Database, params: any): D1PreparedStatement =>
+    buildUpdateContentEntityStatement(db, 'micros', params, true);
 
 export function buildInsertMicroStatement(db: D1Database, params: any): D1PreparedStatement {
     return insStmt(
@@ -52,29 +37,51 @@ export function buildInsertMicroStatement(db: D1Database, params: any): D1Prepar
 
 export async function findMicrosAndTrashCount(
     db: D1Database,
-    siteId: string
-): Promise<{ nodes: Node[]; trashCount: number }> {
-    const [nodesRes, trashRes] = await db.batch([
-        db.prepare(`
-            SELECT m.id, m.slug, 'micro' as type, m.title, m.locale, m.progress, m.status, m.metadata, m.updated_at, mv.content_raw as content_raw
+    siteId: string,
+    pagination?: { page?: number | string; limit?: number | string }
+): Promise<{ nodes: Node[]; trashCount: number; totalCount: number }> {
+    const usePagination = Boolean(pagination && (pagination.page !== undefined || pagination.limit !== undefined));
+    const norm = usePagination ? normalizePagination({ page: pagination?.page, limit: pagination?.limit, maxLimit: 200 }) : null;
+    const nodesStmt = norm
+        ? db.prepare(`
+            SELECT m.id, m.slug, 'micro' as type, m.title, m.locale, m.progress, m.status, m.metadata, m.updated_at, COALESCE(mv.content_raw, m.content_raw) as content_raw
             FROM micros m
             LEFT JOIN entity_versions mv ON mv.id = m.current_version_id AND mv.entity_type = 'micro' AND mv.deleted_at IS NULL
             WHERE m.site_id = ? AND m.deleted_at IS NULL
             ORDER BY m.updated_at DESC
-        `).bind(siteId),
-        db.prepare(`
-            SELECT COUNT(DISTINCT m.id) as count
+            LIMIT ? OFFSET ?
+        `).bind(siteId, norm.limit, norm.offset)
+        : db.prepare(`
+            SELECT m.id, m.slug, 'micro' as type, m.title, m.locale, m.progress, m.status, m.metadata, m.updated_at, COALESCE(mv.content_raw, m.content_raw) as content_raw
             FROM micros m
-            LEFT JOIN entity_versions v ON v.entity_type = 'micro' AND v.entity_id = m.id
-            WHERE m.site_id = ? AND (m.deleted_at IS NOT NULL OR v.deleted_at IS NOT NULL)
-        `).bind(siteId)
-    ]);
+            LEFT JOIN entity_versions mv ON mv.id = m.current_version_id AND mv.entity_type = 'micro' AND mv.deleted_at IS NULL
+            WHERE m.site_id = ? AND m.deleted_at IS NULL
+            ORDER BY m.updated_at DESC
+        `).bind(siteId);
+    const batchStmts: D1PreparedStatement[] = [
+        nodesStmt,
+        buildTrashCountStatement(db, 'micros', 'micro', siteId)
+    ];
+    if (norm) {
+        batchStmts.push(
+            db.prepare(`SELECT COUNT(*) as total FROM micros WHERE site_id = ? AND deleted_at IS NULL`).bind(siteId)
+        );
+    }
+    const batchRes = await db.batch(batchStmts);
+    const nodesRes = batchRes[0];
+    const trashRes = batchRes[1];
+    const totalRes = norm ? batchRes[2] : undefined;
+    const nodes = (nodesRes.results || []).map(r => mapContentEntityRow(r, 'micro'));
 
     return {
-        nodes: (nodesRes.results || []).map(r => mapContentEntityRow(r, 'micro')),
-        trashCount: Number((trashRes.results?.[0] as any)?.count || 0)
+        nodes,
+        trashCount: Number((trashRes.results?.[0] as any)?.total || 0),
+        totalCount: totalRes ? Number((totalRes.results?.[0] as any)?.total || 0) : nodes.length
     };
 }
 
-export const getMicrosListData = (db: D1Database, siteId: string) =>
-    findMicrosAndTrashCount(db, siteId);
+export const getMicrosListData = (
+    db: D1Database,
+    siteId: string,
+    pagination?: { page?: number | string; limit?: number | string }
+) => findMicrosAndTrashCount(db, siteId, pagination);

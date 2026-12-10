@@ -1,7 +1,10 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { buildLocalizedRoutePath, normalizeLocaleCode } from '../core/i18n';
-import { queryNodesWithFilters, queryDatasetsWithJson1Filter, queryPublicMediaAssets, findSchemasBySite, findSiteById, getNodeBacklinks } from '../core/dal';
-import { escapeHtmlAttr, sanitizeUrlAttr } from './markdown-parser';
+import { buildContentVariantUrl } from '../core/url';
+import { extractPlainSummary } from '../core/utils';
+import { queryNodesWithFilters, queryDatasetsWithJson1Filter, queryPublicMediaAssets, findSchemasBySite, findSiteById, findPublishedTheme, resolveWikiLinkTargetsMap, getNodeBacklinks, getArticleNavigationAndRelated } from '../core/dal';
+import { extractWikiSlugs } from './md-core';
+import { processThemeMarkdownComponents, escapeHtmlAttr, sanitizeUrlAttr } from './markdown-parser';
 
 export interface FeedItem {
     kind: 'article' | 'micro' | 'dataset';
@@ -83,7 +86,7 @@ function parseFeedSources(params: URLSearchParams): {
 
     const datasetSchemas: Array<string | undefined> = includeAllDatasets
         ? [undefined]
-        : Array.from(schemaSet);
+        : Array.from(schemaSet).slice(0, 5);
 
     return { includeArticles, includeMicros, datasetSchemas };
 }
@@ -97,11 +100,11 @@ export async function queryAggregatedFeed(
     siteDefaultLocaleParam?: string
 ): Promise<FeedItem[]> {
     const limit = Math.max(1, Math.min(100, Number(params.get('limit')) || 20));
-    const page = Math.max(1, Number(params.get('page')) || 1);
+    const page = Math.max(1, Math.min(1000, Number(params.get('page')) || 1));
     const offset = params.get('offset') !== null
-        ? Math.max(0, Number(params.get('offset')) || 0)
+        ? Math.max(0, Math.min(10000, Number(params.get('offset')) || 0))
         : (page - 1) * limit;
-    const perSourceLimit = Math.min(100, offset + limit);
+    const perSourceLimit = Math.min(500, offset + limit);
 
     const folder = params.get('folder') || undefined;
     const tag = params.get('tag') || undefined;
@@ -112,6 +115,9 @@ export async function queryAggregatedFeed(
     const siteDefaultLocale = siteDefaultLocaleParam || (await findSiteById(db, siteId).catch(() => null))?.default_locale || 'zh-CN';
 
     const { includeArticles, includeMicros, datasetSchemas } = parseFeedSources(params);
+    const activeTheme = (includeArticles || includeMicros)
+        ? await findPublishedTheme(db, siteId).catch(() => null)
+        : null;
     const tasks: Array<Promise<FeedItem[]>> = [];
 
     if (includeArticles) {
@@ -125,39 +131,60 @@ export async function queryAggregatedFeed(
                 status: 'published',
                 excludeApiOnly,
                 limit: perSourceLimit,
-                offset: 0
-            }, false).then((res) => (res.nodes || []).map((r: any) => {
-                const meta = (r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
-                const sortTime = String(r.published_at || r.created_at || r.updated_at || '');
-                const createdAt = String(r.created_at || sortTime);
-                const cleanSlug = String(r.slug || '').replace(/^\/+/, '');
-                const isApiOnly = r.visibility === 'api_only';
-                return {
-                    kind: 'article' as const,
-                    type_label: 'Article',
-                    date: sortTime.slice(0, 10),
-                    title: String(r.title || ''),
-                    summary: String(r.summary || ''),
-                    url: isApiOnly ? '' : buildLocalizedRoutePath(cleanSlug ? `/${cleanSlug}` : '/', r.locale || pageLocale || siteDefaultLocale, siteDefaultLocale),
-                    badge: String(r.folder || meta.folder || r.maturity || ''),
-                    created_at: createdAt,
-                    id: r.id,
-                    folder: r.folder || meta.folder || '',
-                    locale: r.locale || '',
-                    tags: meta.tags || [],
-                    visibility: r.visibility || 'public',
-                    cover_image_url: r.cover_image_url || meta.og_image || '',
-                    author: meta.author || '',
-                    published_at: r.published_at || sortTime,
-                    updated_at: r.updated_at || sortTime,
-                    seo: {
-                        title: meta.seo_title || r.title || '',
-                        description: meta.seo_description || r.summary || '',
-                        og_image: meta.og_image || r.cover_image_url || '',
-                        keywords: meta.keywords || meta.tags || []
-                    }
-                };
-            }))
+                offset: 0,
+                maxLimit: 500
+            }, false).then(async (res) => {
+                const rows = res.nodes || [];
+                const wikiSlugs = Array.from(new Set(rows.flatMap((r: any) => extractWikiSlugs(String(r.content_raw || '')))));
+                const wikiTargetMap = wikiSlugs.length > 0
+                    ? await resolveWikiLinkTargetsMap(db, siteId, wikiSlugs, resolvedLocale || siteDefaultLocale, siteDefaultLocale)
+                    : {};
+                return rows.map((r: any) => {
+                    const meta = (r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
+                    const sortTime = String(r.published_at || r.created_at || r.updated_at || '');
+                    const createdAt = String(r.created_at || sortTime);
+                    const cleanSlug = String(r.slug || '').replace(/^\/+/, '');
+                    const isApiOnly = r.visibility === 'api_only';
+                    const contentRawStr = String(r.content_raw || '');
+                    const compiledHtml = contentRawStr
+                        ? processThemeMarkdownComponents(contentRawStr, activeTheme?.metadata, {
+                            currentLocale: r.locale || pageLocale || siteDefaultLocale,
+                            defaultLocale: siteDefaultLocale,
+                            targetPathMap: wikiTargetMap
+                        })
+                        : '';
+                    const coverUrl = String(r.cover_image_url || meta.cover_image_url || meta.cover_image || meta.og_image || '');
+                    const summaryText = String(r.summary || meta.seo_description || extractPlainSummary(contentRawStr) || '');
+                    return {
+                        kind: 'article' as const,
+                        type_label: 'Article',
+                        date: sortTime.slice(0, 10),
+                        title: String(r.title || ''),
+                        summary: summaryText,
+                        content_raw: contentRawStr,
+                        content_html: compiledHtml,
+                        url: isApiOnly ? '' : buildLocalizedRoutePath(cleanSlug ? `/${cleanSlug}` : '/', r.locale || pageLocale || siteDefaultLocale, siteDefaultLocale),
+                        badge: String(r.folder || meta.folder || r.maturity || ''),
+                        created_at: createdAt,
+                        id: r.id,
+                        folder: r.folder || meta.folder || '',
+                        locale: r.locale || '',
+                        tags: meta.tags || [],
+                        visibility: r.visibility || 'public',
+                        cover_image_url: coverUrl,
+                        thumbnail_url: coverUrl ? buildContentVariantUrl(coverUrl, 'sm') : '',
+                        author: meta.author || '',
+                        published_at: r.published_at || sortTime,
+                        updated_at: r.updated_at || sortTime,
+                        seo: {
+                            title: meta.seo_title || r.title || '',
+                            description: meta.seo_description || summaryText,
+                            og_image: meta.og_image || coverUrl,
+                            keywords: meta.keywords || meta.tags || []
+                        }
+                    };
+                });
+            })
         );
     }
 
@@ -172,39 +199,57 @@ export async function queryAggregatedFeed(
                 status: 'published',
                 excludeApiOnly,
                 limit: perSourceLimit,
-                offset: 0
-            }, false).then((res) => (res.nodes || []).map((r: any) => {
-                const meta = (r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
-                const sortTime = String(r.published_at || r.created_at || r.updated_at || '');
-                const createdAt = String(r.created_at || sortTime);
-                return {
-                    kind: 'micro' as const,
-                    type_label: 'Micro',
-                    date: sortTime.slice(0, 10),
-                    title: String(r.title || ''),
-                    summary: String(r.content_raw || r.summary || ''),
-                    content_raw: String(r.content_raw || ''),
-                    content_html: String(r.content_html || ''),
-                    url: '',
-                    badge: String(r.progress || meta.folder || ''),
-                    created_at: createdAt,
-                    id: r.id,
-                    folder: r.folder || meta.folder || '',
-                    progress: r.progress || '',
-                    locale: r.locale || '',
-                    tags: meta.tags || [],
-                    visibility: r.visibility || 'public',
-                    author: meta.author || '',
-                    published_at: r.published_at || sortTime,
-                    updated_at: r.updated_at || sortTime
-                };
-            }))
+                offset: 0,
+                maxLimit: 500
+            }, false).then(async (res) => {
+                const rows = res.nodes || [];
+                const wikiSlugs = Array.from(new Set(rows.flatMap((r: any) => extractWikiSlugs(String(r.content_raw || '')))));
+                const wikiTargetMap = wikiSlugs.length > 0
+                    ? await resolveWikiLinkTargetsMap(db, siteId, wikiSlugs, resolvedLocale || siteDefaultLocale, siteDefaultLocale)
+                    : {};
+                return rows.map((r: any) => {
+                    const meta = (r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
+                    const sortTime = String(r.published_at || r.created_at || r.updated_at || '');
+                    const createdAt = String(r.created_at || sortTime);
+                    const contentRawStr = String(r.content_raw || '');
+                    const compiledHtml = r.content_html || (contentRawStr
+                        ? processThemeMarkdownComponents(contentRawStr, activeTheme?.metadata, {
+                            currentLocale: r.locale || pageLocale || siteDefaultLocale,
+                            defaultLocale: siteDefaultLocale,
+                            targetPathMap: wikiTargetMap
+                        })
+                        : '');
+                    return {
+                        kind: 'micro' as const,
+                        type_label: 'Micro',
+                        date: sortTime.slice(0, 10),
+                        title: String(r.title || ''),
+                        summary: String(r.summary || extractPlainSummary(contentRawStr) || ''),
+                        content_raw: contentRawStr,
+                        content_html: compiledHtml,
+                        url: '',
+                        badge: String(r.progress || meta.folder || ''),
+                        created_at: createdAt,
+                        id: r.id,
+                        folder: r.folder || meta.folder || '',
+                        progress: r.progress || '',
+                        locale: r.locale || '',
+                        tags: meta.tags || [],
+                        visibility: r.visibility || 'public',
+                        author: meta.author || '',
+                        published_at: r.published_at || sortTime,
+                        updated_at: r.updated_at || sortTime
+                    };
+                });
+            })
         );
     }
 
     if (datasetSchemas.length > 0) {
         const siteSchemas = await findSchemasBySite(db, siteId).catch(() => []);
-        const apiOnlySchemaSet = new Set(siteSchemas.filter((s: any) => s.api_only).map((s: any) => s.slug));
+        const apiOnlySchemaSet = excludeApiOnly
+            ? new Set(siteSchemas.filter((s: any) => s.api_only).map((s: any) => s.slug))
+            : new Set<string>();
         for (const schemaSlug of datasetSchemas) {
             if (schemaSlug && apiOnlySchemaSet.has(schemaSlug)) continue;
             tasks.push(
@@ -216,7 +261,9 @@ export async function queryAggregatedFeed(
                     perSourceLimit,
                     0,
                     true,
-                    true
+                    Boolean(excludeApiOnly),
+                    'order',
+                    500
                 ).then((res) => (res.items || []).filter((r: any) => !apiOnlySchemaSet.has(r.schema_slug)).map((r: any) => {
                     let metaObj: Record<string, any> = {};
                     try { metaObj = typeof r.metadata === 'string' ? JSON.parse(r.metadata) : (r.metadata || {}); } catch {}
@@ -259,10 +306,19 @@ export interface ApiResolveContext {
     currentEntityTitle?: string;
     currentEntityType?: string;
     precomputedBacklinks?: any[];
+    precomputedPrevArticle?: any;
+    precomputedNextArticle?: any;
+    precomputedRelatedArticles?: any[];
+    archiveContext?: {
+        type: 'tag' | 'category' | 'paginated';
+        term?: string;
+        page: number;
+        perPage: number;
+    };
 }
 
 export interface ParsedApiQuery {
-    kind: 'dataset' | 'micro' | 'article' | 'media' | 'feed' | 'backlinks';
+    kind: 'dataset' | 'micro' | 'article' | 'media' | 'feed' | 'backlinks' | 'related' | 'prev' | 'next' | 'prev_next';
     rawRest: string;
     params: URLSearchParams;
     pick: string;
@@ -282,7 +338,12 @@ const CANONICAL_API_KINDS: Record<string, ParsedApiQuery['kind']> = {
     feed: 'feed',
     feeds: 'feed',
     backlink: 'backlinks',
-    backlinks: 'backlinks'
+    backlinks: 'backlinks',
+    related: 'related',
+    prev: 'prev',
+    next: 'next',
+    prev_next: 'prev_next',
+    article_nav: 'prev_next'
 };
 
 export function parseApiProtocolQuery(
@@ -291,7 +352,7 @@ export function parseApiProtocolQuery(
     context?: ApiResolveContext
 ): ParsedApiQuery | null {
     const trimmed = String(rawVal || '').trim();
-    const match = trimmed.match(/^@api:(dataset|datasets|micro|micros|article|articles|media|medias|feed|feeds|backlink|backlinks)(?:[:?&](.*))?$/i);
+    const match = trimmed.match(/^@api:(dataset|datasets|micro|micros|article|articles|media|medias|feed|feeds|backlink|backlinks|related|prev|next|prev_next|article_nav)(?:[:?&](.*))?$/i);
     if (!match) return null;
 
     const kind = CANONICAL_API_KINDS[match[1].toLowerCase()];
@@ -312,13 +373,16 @@ export function parseApiProtocolQuery(
     const normParams = new URLSearchParams(params.toString());
     normParams.sort();
     const rawLoc = normParams.get('locale');
-    const effLoc = (kind === 'article' || kind === 'micro' || kind === 'feed' || kind === 'backlinks')
+    const isCtxKind = kind === 'backlinks' || kind === 'related' || kind === 'prev' || kind === 'next' || kind === 'prev_next';
+    const effLoc = (kind === 'article' || kind === 'micro' || kind === 'feed' || isCtxKind)
         ? (rawLoc === 'all' ? 'all' : (rawLoc && rawLoc !== 'auto' ? rawLoc : (pageLocale || '')))
         : '';
     const hasExplicitTarget = Boolean(normParams.get('id') || normParams.get('slug'));
-    const ctxSuffix = (kind === 'backlinks' && !hasExplicitTarget)
+    const ctxSuffix = (isCtxKind && !hasExplicitTarget)
         ? `|ctx=${context?.currentEntityId || ''}:${context?.currentEntityType || ''}`
-        : '';
+        : (context?.archiveContext && (kind === 'article' || kind === 'feed')
+            ? `|arc=${context.archiveContext.type}:${context.archiveContext.term || ''}:${context.archiveContext.page}:${context.archiveContext.perPage}`
+            : '');
     const cacheKey = `@api:${kind}:${normParams.toString()}|loc=${effLoc}|bare=${hasBareValue ? rawRest : ''}${ctxSuffix}`;
 
     return {
@@ -333,10 +397,13 @@ export function parseApiProtocolQuery(
 
 export function extractPickedScalar(items: any[] | null | undefined, pick: string): string {
     if (!pick || !Array.isArray(items) || items.length === 0) return '';
+    if (pick === '__proto__' || pick === 'constructor' || pick === 'prototype') return '';
     const row = items[0];
     if (!row || typeof row !== 'object') return '';
-    const raw = row[pick] ?? row.fields?.[pick] ?? row.metadata?.[pick];
-    if (raw === null || raw === undefined || typeof raw === 'object') return '';
+    const raw = (Object.hasOwn(row, pick) ? row[pick] : undefined)
+        ?? (row.fields && typeof row.fields === 'object' && Object.hasOwn(row.fields, pick) ? row.fields[pick] : undefined)
+        ?? (row.metadata && typeof row.metadata === 'object' && Object.hasOwn(row.metadata, pick) ? row.metadata[pick] : undefined);
+    if (raw === null || raw === undefined || typeof raw === 'object' || typeof raw === 'function') return '';
     return String(raw);
 }
 
@@ -352,11 +419,24 @@ export async function resolveApiProtocolList(
     const { kind, rawRest, params, hasBareValue } = parsed;
 
     if (kind === 'feed') {
-        return await queryAggregatedFeed(db, siteId, params, pageLocale, true, siteDefaultLocaleParam);
+        const effParams = new URLSearchParams(params.toString());
+        if (context?.archiveContext && !effParams.get('id') && !effParams.get('slug')) {
+            if (!effParams.has('page')) effParams.set('page', String(context.archiveContext.page));
+            if (!effParams.has('limit')) effParams.set('limit', String(context.archiveContext.perPage));
+            if (context.archiveContext.type === 'tag' && context.archiveContext.term && !effParams.has('tag')) {
+                effParams.set('tag', context.archiveContext.term);
+            } else if (context.archiveContext.type === 'category' && context.archiveContext.term && !effParams.has('folder')) {
+                effParams.set('folder', context.archiveContext.term);
+            }
+        }
+        return await queryAggregatedFeed(db, siteId, effParams, pageLocale, true, siteDefaultLocaleParam);
     }
 
-    const limit = Math.max(1, Math.min(100, Number(params.get('limit')) || 20));
-    const page = Math.max(1, Number(params.get('page')) || 1);
+    const arcCtx = (kind === 'article' && context?.archiveContext && !params.get('id') && !params.get('slug'))
+        ? context.archiveContext
+        : undefined;
+    const limit = Math.max(1, Math.min(100, Number(params.get('limit')) || arcCtx?.perPage || 20));
+    const page = Math.max(1, Number(params.get('page')) || arcCtx?.page || 1);
     const offset = params.get('offset') !== null
         ? Math.max(0, Number(params.get('offset')) || 0)
         : (page - 1) * limit;
@@ -409,9 +489,9 @@ export async function resolveApiProtocolList(
                 );
                 return {
                     id: b.id,
-                    title: escapeHtmlAttr(b.title || b.slug || ''),
+                    title: b.title || b.slug || '',
                     slug: cleanBSlug,
-                    url: sanitizeUrlAttr(localizedUrl),
+                    url: localizedUrl,
                     type: b.type,
                     maturity: b.maturity,
                     locale: b.locale || ''
@@ -419,6 +499,30 @@ export async function resolveApiProtocolList(
             });
 
         return normalized.slice(offset, offset + limit);
+    }
+
+    if (kind === 'related' || kind === 'prev' || kind === 'next' || kind === 'prev_next') {
+        let prevObj = context?.precomputedPrevArticle ?? null;
+        let nextObj = context?.precomputedNextArticle ?? null;
+        let relatedList = Array.isArray(context?.precomputedRelatedArticles) ? context!.precomputedRelatedArticles : [];
+        if (prevObj === undefined || (!prevObj && !nextObj && relatedList.length === 0 && context?.currentEntityId && context?.currentEntityType === 'article')) {
+            const siteDefaultLocale = siteDefaultLocaleParam || (await findSiteById(db, siteId).catch(() => null))?.default_locale || 'zh-CN';
+            const navRes = context?.currentEntityId
+                ? await getArticleNavigationAndRelated(db, siteId, { id: context.currentEntityId, slug: context.currentEntitySlug, locale: pageLocale }, pageLocale, siteDefaultLocale, limit)
+                : { prevArticle: null, nextArticle: null, relatedArticles: [] };
+            prevObj = navRes.prevArticle;
+            nextObj = navRes.nextArticle;
+            relatedList = navRes.relatedArticles;
+        }
+        if (kind === 'prev') return prevObj ? [prevObj] : [];
+        if (kind === 'next') return nextObj ? [nextObj] : [];
+        if (kind === 'prev_next') {
+            return [
+                ...(prevObj ? [{ direction: 'prev', ...prevObj }] : []),
+                ...(nextObj ? [{ direction: 'next', ...nextObj }] : [])
+            ];
+        }
+        return relatedList.slice(offset, offset + limit);
     }
 
     if (kind === 'media') {
@@ -486,12 +590,12 @@ export async function resolveApiProtocolList(
         slug: params.get('slug') || undefined,
         progress: progVal,
         maturity: progVal,
-        folder: params.get('folder') || undefined,
+        folder: params.get('folder') || (arcCtx?.type === 'category' ? arcCtx.term : undefined) || undefined,
         locale: resolvedLocale,
         type: targetType,
         status: 'published',
         excludeApiOnly: true,
-        tag: params.get('tag') || undefined,
+        tag: params.get('tag') || (arcCtx?.type === 'tag' ? arcCtx.term : undefined) || undefined,
         page,
         limit,
         offset
@@ -502,8 +606,10 @@ export async function resolveApiProtocolList(
     const siteDefaultLocale = siteDefaultLocaleParam || (await findSiteById(db, siteId).catch(() => null))?.default_locale || 'zh-CN';
     return (res.nodes || []).map((r: any) => {
         const cleanSlug = String(r.slug || '').replace(/^\/+/, '');
+        const coverUrl = String(r.cover_image_url || r.metadata?.og_image || '');
         return {
             ...r,
+            ...(coverUrl ? { thumbnail_url: buildContentVariantUrl(coverUrl, 'sm') } : {}),
             url: r.url !== undefined ? r.url : buildLocalizedRoutePath(cleanSlug ? `/${cleanSlug}` : '/', r.locale || pageLocale || siteDefaultLocale, siteDefaultLocale)
         };
     });

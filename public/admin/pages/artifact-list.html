@@ -1,4 +1,4 @@
-<div id="articles-list-view" data-list-refresh-root class="p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
+<div id="articles-list-view" data-list-refresh-root class="p-4 sm:p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
         <div class="flex items-center space-x-3">
             <h1 class="text-xl font-black text-[var(--admin-text)] tracking-tight">{{articles_title}}</h1>
@@ -48,16 +48,12 @@
                             <span>{{col_folder}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('articles-table', 'trans-group', this.checked, 'articles')" class="col-toggle-trans-group rounded accent-[var(--admin-accent)] focus:ring-0" />
+                            <input type="checkbox" onchange="window.toggleTableColumn && window.toggleTableColumn('articles-table', 'trans-group', this.checked, 'articles')" class="col-toggle-trans-group rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_trans_group}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
                             <input type="checkbox" onchange="window.toggleTableColumn && window.toggleTableColumn('articles-table', 'slug', this.checked, 'articles')" class="col-toggle-slug rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_slug}}</span>
-                        </label>
-                        <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('articles-table', 'type', this.checked, 'articles')" class="col-toggle-type rounded accent-[var(--admin-accent)] focus:ring-0" />
-                            <span>{{col_type}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
                             <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('articles-table', 'locale', this.checked, 'articles')" class="col-toggle-locale rounded accent-[var(--admin-accent)] focus:ring-0" />
@@ -134,7 +130,7 @@
                 <button type="button" onclick="deselectAllArticles()" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] underline cursor-pointer">{{btn_deselect_all}}</button>
             </div>
 
-            <div class="flex items-center space-x-2">
+            <div class="flex items-center flex-wrap gap-1.5 sm:gap-2">
                 <button type="button" onclick="window.openContentTransferModal && window.openContentTransferModal('article', 'list', 'export')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
                     <span class="material-symbols-outlined text-[14px]">file_download</span>
                     <span>{{export_selected_json}}</span>
@@ -195,20 +191,20 @@
                         </div>
                     </th>
                     <th class="px-6 py-3.5 text-center col-tags hidden" data-col="tags">{{col_tags}}</th>
-                    <th class="px-6 py-3.5 text-center col-maturity hidden cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="maturity" onclick="window.sortTableByColumn && window.sortTableByColumn('articles-table', 8, 'string')">
+                    <th class="px-6 py-3.5 text-center col-maturity hidden cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="maturity" onclick="window.sortTableByColumn && window.sortTableByColumn('articles-table', 7, 'string')">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_maturity}}</span>
                             <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-status cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="status" onclick="window.sortTableByColumn && window.sortTableByColumn('articles-table', 9, 'string')">
+                    <th class="px-6 py-3.5 text-center col-status cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="status" onclick="window.sortTableByColumn && window.sortTableByColumn('articles-table', 8, 'string')">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_status}}</span>
                             <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'articles-table', 'status')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                             <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-updated cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="updated" onclick="window.sortTableByColumn && window.sortTableByColumn('articles-table', 10, 'date')">
+                    <th class="px-6 py-3.5 text-center col-updated cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="updated" onclick="window.sortTableByColumn && window.sortTableByColumn('articles-table', 9, 'date')">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_updated}}</span>
                             <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'articles-table', 'updated')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
@@ -227,6 +223,7 @@
         <div id="articles-empty-state" class="hidden p-12 text-center text-stone-400 text-xs">
             {{no_matching_records}}
         </div>
+        {{pagination_html}}
     </div>
 </div>
 {{content_transfer_modal}}

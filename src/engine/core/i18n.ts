@@ -1,7 +1,8 @@
 import type { Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
-import { fetchAsset, setGlobalLocaleResolver } from '../render';
+import { fetchAsset } from './assets';
 import { isSecureContext } from './url';
+import { replaceBrandInValue } from './utils';
 
 export type AdminTranslationDict = Record<string, any>;
 
@@ -16,6 +17,8 @@ export const SUPPORTED_LOCALES: Record<string, string> = {
     'en-US': 'English'
 };
 
+import { SITE_LOCALE_RULES } from '../../shared/content-rules';
+
 export interface SiteLocaleMeta {
     code: string;
     nativeLabel: string;
@@ -24,19 +27,25 @@ export interface SiteLocaleMeta {
     prefix: string;
 }
 
-export const SITE_LOCALE_CATALOG: readonly SiteLocaleMeta[] = [
-    { code: 'zh-CN', nativeLabel: '简体中文', zhLabel: '简体中文', enLabel: 'Simplified Chinese', prefix: 'zh' },
-    { code: 'en-US', nativeLabel: 'English', zhLabel: '英语', enLabel: 'English', prefix: 'en' },
-    { code: 'zh-TW', nativeLabel: '繁體中文', zhLabel: '繁体中文', enLabel: 'Traditional Chinese', prefix: 'zh-tw' },
-    { code: 'ja-JP', nativeLabel: '日本語', zhLabel: '日语', enLabel: 'Japanese', prefix: 'ja' },
-    { code: 'ko-KR', nativeLabel: '한국어', zhLabel: '韩语', enLabel: 'Korean', prefix: 'ko' },
-    { code: 'de-DE', nativeLabel: 'Deutsch', zhLabel: '德语', enLabel: 'German', prefix: 'de' },
-    { code: 'fr-FR', nativeLabel: 'Français', zhLabel: '法语', enLabel: 'French', prefix: 'fr' },
-    { code: 'es-ES', nativeLabel: 'Español', zhLabel: '西班牙语', enLabel: 'Spanish', prefix: 'es' },
-    { code: 'pt-BR', nativeLabel: 'Português', zhLabel: '葡萄牙语', enLabel: 'Portuguese', prefix: 'pt' },
-    { code: 'ru-RU', nativeLabel: 'Русский', zhLabel: '俄语', enLabel: 'Russian', prefix: 'ru' },
-    { code: 'ar-SA', nativeLabel: 'العربية', zhLabel: '阿拉伯语', enLabel: 'Arabic', prefix: 'ar' }
-];
+const LOCALE_DISPLAY_METADATA: Record<string, { nativeLabel: string; zhLabel: string; enLabel: string }> = {
+    'zh-CN': { nativeLabel: '简体中文', zhLabel: '简体中文', enLabel: 'Simplified Chinese' },
+    'en-US': { nativeLabel: 'English', zhLabel: '英语', enLabel: 'English' },
+    'zh-TW': { nativeLabel: '繁體中文', zhLabel: '繁体中文', enLabel: 'Traditional Chinese' },
+    'ja-JP': { nativeLabel: '日本語', zhLabel: '日语', enLabel: 'Japanese' },
+    'ko-KR': { nativeLabel: '한국어', zhLabel: '韩语', enLabel: 'Korean' },
+    'de-DE': { nativeLabel: 'Deutsch', zhLabel: '德语', enLabel: 'German' },
+    'fr-FR': { nativeLabel: 'Français', zhLabel: '法语', enLabel: 'French' },
+    'es-ES': { nativeLabel: 'Español', zhLabel: '西班牙语', enLabel: 'Spanish' },
+    'pt-BR': { nativeLabel: 'Português', zhLabel: '葡萄牙语', enLabel: 'Portuguese' },
+    'ru-RU': { nativeLabel: 'Русский', zhLabel: '俄语', enLabel: 'Russian' },
+    'ar-SA': { nativeLabel: 'العربية', zhLabel: '阿拉伯语', enLabel: 'Arabic' }
+};
+
+export const SITE_LOCALE_CATALOG: readonly SiteLocaleMeta[] = SITE_LOCALE_RULES.map((r) => ({
+    code: r.code,
+    prefix: r.prefix,
+    ...(LOCALE_DISPLAY_METADATA[r.code] || { nativeLabel: r.code, zhLabel: r.code, enLabel: r.code })
+}));
 
 const SITE_LOCALE_BY_CODE = new Map<string, SiteLocaleMeta>(
     SITE_LOCALE_CATALOG.map(m => [m.code, m])
@@ -62,6 +71,29 @@ export function resolveLocaleFromPathSegment(segment?: string | null): string {
     const clean = String(segment || '').trim().toLowerCase();
     if (!clean) return '';
     return SITE_LOCALE_BY_LOWER.get(clean)?.code || '';
+}
+
+export function resolveThemeLocaleDict(
+    localesObj: Record<string, any> | undefined | null,
+    ...preferredLocales: Array<string | undefined | null>
+): Record<string, any> {
+    if (!localesObj || typeof localesObj !== 'object') return {};
+    for (const candidate of preferredLocales) {
+        if (!candidate) continue;
+        if (localesObj[candidate] && typeof localesObj[candidate] === 'object') return localesObj[candidate];
+        const norm = normalizeLocaleCode(candidate);
+        if (norm && localesObj[norm] && typeof localesObj[norm] === 'object') return localesObj[norm];
+        const lowerNorm = norm.toLowerCase();
+        const short = getLocaleShortPrefix(norm).toLowerCase();
+        for (const [k, v] of Object.entries(localesObj)) {
+            if (!v || typeof v !== 'object') continue;
+            const kNorm = normalizeLocaleCode(k).toLowerCase();
+            if (kNorm === lowerNorm || (short && k.toLowerCase() === short)) {
+                return v;
+            }
+        }
+    }
+    return {};
 }
 
 export function isCatalogLocaleCode(loc?: string | null): boolean {
@@ -227,7 +259,7 @@ export async function loadAdminLocales(env?: any): Promise<void> {
 
 export function getAdminLocale(c: Context): string {
     const cookieLocale = getCookie(c, ADMIN_LOCALE_COOKIE);
-    if (cookieLocale && (cookieLocale === 'zh-CN' || cookieLocale === 'en-US' || ADMIN_LOCALES[cookieLocale])) {
+    if (cookieLocale && (cookieLocale === 'zh-CN' || cookieLocale === 'en-US' || Object.hasOwn(ADMIN_LOCALES, cookieLocale))) {
         return cookieLocale;
     }
     return 'zh-CN';
@@ -295,10 +327,14 @@ export function t(locale: string, path: string, params?: Record<string, any>): s
         return path;
     }
 
-    if (params) {
-        return current.replace(/\{(\w+)\}/g, (_, key) => {
-            return params[key] !== undefined ? String(params[key]) : `{${key}}`;
-        });
+    if (params !== undefined && params !== null) {
+        if (typeof params !== 'object' || Array.isArray(params)) {
+            console.warn('[i18n] t() params must be a plain object, ignoring non-object value for key:', path);
+        } else {
+            return current.replace(/\{(\w+)\}/g, (_, key) => {
+                return params[key] !== undefined ? String(params[key]) : `{${key}}`;
+            });
+        }
     }
 
     return current;
@@ -452,19 +488,24 @@ export function getInlineI18nScript(
             }
         }
     }
-    let json = JSON.stringify(base).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/\//g, '\\u002f');
-    if (brandReplacement) json = json.replace(/Walnut Edge CMS|Walnut CMS|Walnut/g, brandReplacement);
+    const payload = brandReplacement ? replaceBrandInValue(base, brandReplacement) : base;
+    const json = JSON.stringify(payload)
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/\//g, '\\u002f')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
     return `<script id="edge-i18n-dict" type="application/json">${json}</script>`;
 }
 
-setGlobalLocaleResolver((loc: string, key: string) => {
+export function resolveGlobalLocaleValue(loc: string, key: string): any {
     if (key.includes('.')) {
         const val = t(loc, key);
         return val !== key ? val : undefined;
     }
     const dict = ADMIN_LOCALES[loc] || ADMIN_LOCALES['zh-CN'] || {};
     return dict[key] ?? dict.common?.[key] ?? dict.nav?.[key];
-});
+}
 
 export interface TimezoneOption {
     value: string;
@@ -622,6 +663,113 @@ export function formatRelativeOrShortTime(
         return { short: fmt.replace(',', ''), full };
     } catch {
         return { short: full, full };
+    }
+}
+
+function getZoneParts(d: Date, timeZone = '+08:00'): { year: string; month: string; day: string; hour: string; minute: string; second: string } {
+    const tz = (timeZone || '+08:00').trim() || '+08:00';
+    try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: tz,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hourCycle: 'h23'
+        }).formatToParts(d);
+        const pick = (type: string) => parts.find((p) => p.type === type)?.value || '';
+        const hourRaw = pick('hour');
+        return {
+            year: pick('year'),
+            month: pick('month'),
+            day: pick('day'),
+            hour: hourRaw === '24' ? '00' : hourRaw,
+            minute: pick('minute'),
+            second: pick('second')
+        };
+    } catch {
+        const iso = d.toISOString();
+        return {
+            year: iso.slice(0, 4),
+            month: iso.slice(5, 7),
+            day: iso.slice(8, 10),
+            hour: iso.slice(11, 13),
+            minute: iso.slice(14, 16),
+            second: iso.slice(17, 19)
+        };
+    }
+}
+
+/** Format a stored timestamp as YYYY-MM-DDTHH:mm in the user/site timezone for <input type="datetime-local">. */
+export function formatDateTimeLocalInZone(raw: unknown, timeZone = '+08:00'): string {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)) return s;
+    const parsed = parseUtcDate(s);
+    if (!parsed) return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) ? s.slice(0, 16) : '';
+    const p = getZoneParts(parsed, timeZone);
+    return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
+/** Format a stored timestamp into a YYYY-MM-DD HH hour bucket in the user/site timezone. */
+export function formatHourBucketInZone(raw: unknown, timeZone = '+08:00'): string {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const parsed = parseUtcDate(s);
+    if (!parsed) return s.slice(0, 13).replace('T', ' ');
+    const p = getZoneParts(parsed, timeZone);
+    return `${p.year}-${p.month}-${p.day} ${p.hour}`;
+}
+
+function parseOffsetMinutes(timeZone: string): number | null {
+    const tz = timeZone.trim();
+    if (tz === 'UTC' || tz === 'GMT' || tz === 'Z') return 0;
+    const m = tz.match(/^([+-])(\d{2}):(\d{2})$/);
+    if (!m) return null;
+    const sign = m[1] === '-' ? -1 : 1;
+    return sign * (Number(m[2]) * 60 + Number(m[3]));
+}
+
+/** Convert naive datetime-local wall clock strings (interpreted in timeZone) or ISO timestamps into UTC ISO strings. */
+export function parseDateTimeLocalInZoneToUtcIso(raw: unknown, timeZone = '+08:00'): string | undefined {
+    const s = String(raw || '').trim();
+    if (!s) return undefined;
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+        const ts = Date.parse(s);
+        return Number.isNaN(ts) ? undefined : new Date(ts).toISOString();
+    }
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/);
+    if (!m) {
+        const ts = Date.parse(s);
+        return Number.isNaN(ts) ? undefined : new Date(ts).toISOString();
+    }
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = Number(m[3]);
+    const hour = Number(m[4]);
+    const minute = Number(m[5]);
+    const second = Number(m[6] || 0);
+    const ms = Number((m[7] || '0').padEnd(3, '0'));
+    const wallUtcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+
+    const tz = (timeZone || '+08:00').trim() || '+08:00';
+    const fixedOffsetMin = parseOffsetMinutes(tz);
+    if (fixedOffsetMin !== null) {
+        return new Date(wallUtcMs - fixedOffsetMin * 60_000).toISOString();
+    }
+
+    try {
+        const readWallAsUtc = (utcMs: number): number => {
+            const p = getZoneParts(new Date(utcMs), tz);
+            return Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second), ms);
+        };
+        const guess1 = wallUtcMs - (readWallAsUtc(wallUtcMs) - wallUtcMs);
+        const guess2 = guess1 - (readWallAsUtc(guess1) - wallUtcMs);
+        return new Date(guess2).toISOString();
+    } catch {
+        return new Date(wallUtcMs).toISOString();
     }
 }
 

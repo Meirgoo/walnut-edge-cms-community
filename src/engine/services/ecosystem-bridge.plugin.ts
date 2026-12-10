@@ -3,7 +3,11 @@ import { createHookContext, nanoId } from '../kernel';
 import {
     buildRotateEcosystemTokenStatements,
     computeTokenSha256,
-    findRecentEcosystemContentBySourceId
+    findRecentEcosystemContentBySourceId,
+    getSystemRuntimeValue,
+    setSystemRuntimeValue,
+    deleteSystemRuntimeValue,
+    consumeSystemRuntimeValue
 } from '../core/dal';
 import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
 
@@ -29,30 +33,46 @@ function pruneExpiredCodes(): void {
     }
 }
 
-export function issueEcosystemOneTimeCode(siteId: string, app: string, userId: string): { code: string; expiresInSeconds: number } {
+export async function issueEcosystemOneTimeCode(siteId: string, app: string, userId: string, db?: any): Promise<{ code: string; expiresInSeconds: number }> {
     pruneExpiredCodes();
     const code = nanoId('wn_code_', 24);
-    oneTimeCodeStore.set(code, {
+    const entry: OneTimeCodeEntry = {
         siteId,
         app,
         userId,
         expiresAt: Date.now() + ONE_TIME_CODE_TTL_MS
-    });
+    };
+    oneTimeCodeStore.set(code, entry);
+    if (db) {
+        const codeHash = await computeTokenSha256(code);
+        await setSystemRuntimeValue(db, `eco_code:${codeHash}`, JSON.stringify(entry)).catch(() => {});
+    }
     return { code, expiresInSeconds: 60 };
 }
 
-export function consumeEcosystemOneTimeCode(code: string, app?: string): OneTimeCodeEntry | null {
+export async function consumeEcosystemOneTimeCode(code: string, app?: string, db?: any): Promise<OneTimeCodeEntry | null> {
     pruneExpiredCodes();
-    const entry = oneTimeCodeStore.get(code);
+    let entry = oneTimeCodeStore.get(code) || null;
+    if (entry) {
+        oneTimeCodeStore.delete(code);
+    }
+    const codeHash = db ? await computeTokenSha256(code) : '';
+    const runtimeKey = codeHash ? `eco_code:${codeHash}` : '';
+    if (!entry && db && runtimeKey) {
+        const raw = await consumeSystemRuntimeValue(db, runtimeKey).catch(() => null);
+        if (raw) {
+            try { entry = JSON.parse(raw) as OneTimeCodeEntry; } catch {}
+        }
+    } else if (db && runtimeKey) {
+        await deleteSystemRuntimeValue(db, runtimeKey).catch(() => {});
+    }
     if (!entry) return null;
     if (Date.now() > entry.expiresAt) {
-        oneTimeCodeStore.delete(code);
         return null;
     }
     if (app && entry.app !== app) {
         return null;
     }
-    oneTimeCodeStore.delete(code);
     return entry;
 }
 
@@ -121,7 +141,7 @@ export const ecosystemBridgePlugin: WalnutPlugin = {
                 }
                 const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 await assertSiteAdmin(ctx.dal, siteId, ctx.user);
-                const issued = issueEcosystemOneTimeCode(siteId, app, ctx.user.id);
+                const issued = await issueEcosystemOneTimeCode(siteId, app, ctx.user.id, ctx.dal.db);
                 return { success: true, app, ...issued };
             }
         );
@@ -130,7 +150,7 @@ export const ecosystemBridgePlugin: WalnutPlugin = {
             'ECOSYSTEM_EXCHANGE_TOKEN',
             async (ctx) => {
                 const code = String(ctx.data?.code || '').trim();
-                const entry = consumeEcosystemOneTimeCode(code, ctx.data?.app);
+                const entry = await consumeEcosystemOneTimeCode(code, ctx.data?.app, ctx.dal.db);
                 if (!entry) {
                     throw new Error('INVALID_OR_EXPIRED_CODE');
                 }
@@ -181,14 +201,15 @@ export const ecosystemBridgePlugin: WalnutPlugin = {
                     tags: parsed.tags
                 };
 
-                const actorUser = ctx.user || {
-                    id: 'ecosystem:bridge',
-                    username: `eco-${app}`,
-                    email: `${app}@ecosystem.local`,
-                    global_role: 'superadmin' as const,
-                    site_role: 'admin' as const,
-                    auth_provider: 'session' as const
-                };
+                if (!ctx.user) {
+                    throw new Error('SECURITY_UNAUTHORIZED: Ecosystem actor authentication required.');
+                }
+                await assertSiteAdmin(ctx.dal, siteId, ctx.user);
+                const actorUser = ctx.user;
+
+                const loopMeta = (ctx.meta?.eventOrigin || typeof ctx.meta?.eventDepth === 'number')
+                    ? { eventOrigin: ctx.meta?.eventOrigin, eventDepth: ctx.meta?.eventDepth }
+                    : undefined;
 
                 if (parsed.target === 'micro') {
                     const microCtx = createHookContext({
@@ -198,6 +219,7 @@ export const ecosystemBridgePlugin: WalnutPlugin = {
                         executionCtx: ctx.executionCtx,
                         dal: ctx.dal,
                         user: actorUser,
+                        meta: loopMeta,
                         data: {
                             id: existing?.id,
                             isEdit: !!existing,
@@ -228,6 +250,7 @@ export const ecosystemBridgePlugin: WalnutPlugin = {
                     executionCtx: ctx.executionCtx,
                     dal: ctx.dal,
                     user: actorUser,
+                    meta: loopMeta,
                     data: {
                         id: existing?.id,
                         isEdit: !!existing,

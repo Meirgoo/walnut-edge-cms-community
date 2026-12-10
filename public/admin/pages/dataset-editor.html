@@ -1,5 +1,5 @@
 <div class="w-full h-full overflow-y-auto no-scrollbar [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-    <div class="p-8 space-y-6 max-w-4xl mx-auto w-full">
+    <div class="p-4 sm:p-6 md:p-8 space-y-6 max-w-4xl mx-auto w-full">
     <div class="border-b border-stone-200/80 dark:border-stone-800 pb-4 flex justify-between items-center">
         <div class="flex items-center space-x-3">
             <a href="/admin/datasets" class="p-2 rounded-xl text-stone-400 hover:text-stone-700 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-stone-800 transition">
@@ -11,12 +11,27 @@
             </div>
         </div>
 
-        {{version_badge_html}}
+        <div class="flex items-center space-x-2">
+            <span id="editor-local-draft-status" class="hidden sm:inline-flex items-center text-[11px] font-mono text-[var(--admin-text-muted)] px-2 py-1 rounded-md bg-[var(--admin-surface)] border border-[var(--admin-border)]"></span>
+            {{version_badge_html}}
+        </div>
+    </div>
+
+    <div id="editor-local-draft-banner" class="hidden w-full px-3 py-2 rounded-lg border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex items-center space-x-2 min-w-0 text-amber-800 dark:text-amber-300">
+            <span class="material-symbols-outlined text-[16px] shrink-0">restore</span>
+            <span id="editor-local-draft-banner-text" class="truncate font-medium"></span>
+        </div>
+        <div class="flex items-center space-x-2 shrink-0">
+            <button type="button" id="btn-restore-local-draft" onclick="window.restoreEditorLocalDraft && window.restoreEditorLocalDraft()" class="px-2.5 py-1 rounded-md bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] font-semibold transition cursor-pointer">{{editor.btn_restore_local_draft}}</button>
+            <button type="button" id="btn-discard-local-draft" onclick="window.discardEditorLocalDraft && window.discardEditorLocalDraft()" class="px-2 py-1 rounded-md border border-[var(--admin-border)] bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] font-medium transition cursor-pointer">{{editor.btn_discard_local_draft}}</button>
+        </div>
     </div>
 
     <form id="dataset-editor-form" onsubmit="window.handleDatasetFormSubmit && window.handleDatasetFormSubmit(event)" class="space-y-6">
-        <input type="hidden" name="dataset_id" value="{{dataset_id}}" />
-        <input type="hidden" name="is_edit" value="{{is_edit}}" />
+        <input type="hidden" name="dataset_id" id="dataset-id-input" value="{{dataset_id}}" />
+        <input type="hidden" name="expected_version_id" id="form-expected-version-id" value="{{expected_version_id}}" />
+        <input type="hidden" name="is_edit" id="dataset-is-edit-input" value="{{is_edit}}" />
 
         <div class="bg-[var(--admin-surface)] p-6 rounded-2xl border border-[var(--admin-border)] shadow-sm space-y-4">
             <div class="flex items-center space-x-2 border-b border-stone-100 dark:border-stone-700 pb-3">
@@ -58,14 +73,26 @@
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
-                <div class="md:col-span-3">
-                    <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">{{field_summary}}</label>
-                    <input type="text" name="summary" value="{{dataset_summary}}" placeholder="{{placeholder_summary}}" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs text-stone-800 dark:text-stone-100 focus:border-stone-900 dark:focus:border-amber-500 outline-none" />
+                <div class="md:col-span-2">
+                    <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">{{editor.field_slug}}</label>
+                    <input type="text" name="slug" id="dataset-slug-input" value="{{dataset_slug}}" placeholder="my-item-slug" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-800 dark:text-stone-100 focus:border-stone-900 dark:focus:border-amber-500 outline-none" />
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">{{editor.field_status}}</label>
+                    <edge-select name="status" id="dataset-status-select" value="{{dataset_status}}" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800 dark:text-stone-100 outline-none">
+                        <option value="published" {{status_published_selected}}>{{common.status_published}}</option>
+                        <option value="draft" {{status_draft_selected}}>{{common.status_draft}}</option>
+                    </edge-select>
                 </div>
                 <div>
                     <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">{{field_sort_order}}</label>
                     <input type="number" name="sort_order" value="{{dataset_sort_order}}" step="1" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-800 dark:text-stone-100 focus:border-stone-900 dark:focus:border-amber-500 outline-none" />
                 </div>
+            </div>
+
+            <div>
+                <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">{{field_summary}}</label>
+                <input type="text" name="summary" value="{{dataset_summary}}" placeholder="{{placeholder_summary}}" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs text-stone-800 dark:text-stone-100 focus:border-stone-900 dark:focus:border-amber-500 outline-none" />
             </div>
         </div>
 

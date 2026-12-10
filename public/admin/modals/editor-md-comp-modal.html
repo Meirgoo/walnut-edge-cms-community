@@ -1,0 +1,49 @@
+<div id="editor-md-comp-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) window.closeEditorMdComponentsModal && window.closeEditorMdComponentsModal()">
+    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-3xl w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[88vh]">
+        <div class="px-5 py-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between gap-3 shrink-0">
+            <div class="flex items-center space-x-2 min-w-0">
+                <span class="material-symbols-outlined text-[18px] text-[var(--admin-accent-text)]">widgets</span>
+                <h3 class="text-sm font-bold text-[var(--admin-text)] truncate">{{editor.md_comp_modal_title}}</h3>
+            </div>
+            <div class="flex items-center space-x-2 shrink-0">
+                <div class="inline-flex items-center p-0.5 rounded-lg bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[11px] font-mono">
+                    <button type="button" id="editor-md-comp-syntax-fence" onclick="window.setEditorMdCompSyntaxMode && window.setEditorMdCompSyntaxMode('fence')" class="px-2 py-1 rounded-md font-semibold cursor-pointer transition bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]">:::tag</button>
+                    <button type="button" id="editor-md-comp-syntax-tag" onclick="window.setEditorMdCompSyntaxMode && window.setEditorMdCompSyntaxMode('tag')" class="px-2 py-1 rounded-md font-semibold cursor-pointer transition text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]">&lt;tag&gt;</button>
+                    <button type="button" id="editor-md-comp-syntax-wiki" onclick="window.setEditorMdCompSyntaxMode && window.setEditorMdCompSyntaxMode('wiki')" class="px-2 py-1 rounded-md font-semibold cursor-pointer transition text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]">[[tag:]]</button>
+                </div>
+                <button type="button" onclick="window.closeEditorMdComponentsModal && window.closeEditorMdComponentsModal()" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] p-1 rounded-lg hover:bg-[var(--admin-surface-hover)] transition cursor-pointer">
+                    <span class="material-symbols-outlined text-[18px]">close</span>
+                </button>
+            </div>
+        </div>
+
+        <div class="p-4 border-b border-[var(--admin-border)] bg-[var(--admin-canvas)]/70 grid grid-cols-1 sm:grid-cols-12 gap-2.5 shrink-0">
+            <div class="sm:col-span-5 relative">
+                <span class="material-symbols-outlined text-[14px] text-[var(--admin-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none">search</span>
+                <input
+                    type="text"
+                    id="editor-md-comp-search"
+                    oninput="window.filterEditorMdComponents && window.filterEditorMdComponents(this.value)"
+                    placeholder="{{editor.md_comp_search_ph}}"
+                    class="h-8 w-full pl-8 pr-2.5 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                />
+            </div>
+            <div class="sm:col-span-7">
+                <input
+                    type="text"
+                    id="editor-md-comp-body-input"
+                    oninput="window.filterEditorMdComponents && window.filterEditorMdComponents()"
+                    placeholder="{{editor.md_comp_body_ph}}"
+                    class="h-8 w-full px-3 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                />
+            </div>
+        </div>
+
+        <div id="editor-md-comp-grid" class="flex-1 min-h-[14rem] overflow-y-auto thin-scrollbar p-4 space-y-3 bg-[var(--admin-canvas)]"></div>
+
+        <div class="px-5 py-3 border-t border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between gap-2 text-[11px] text-[var(--admin-text-muted)] shrink-0">
+            <span>{{editor.md_comp_modal_hint}}</span>
+            <button type="button" onclick="window.closeEditorMdComponentsModal && window.closeEditorMdComponentsModal()" class="h-8 px-3 rounded-lg text-xs font-medium text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{common.cancel}}</button>
+        </div>
+    </div>
+</div>

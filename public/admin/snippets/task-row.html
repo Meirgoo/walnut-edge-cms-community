@@ -29,7 +29,7 @@
             type="button"
             hx-post="/admin/tasks/{{id}}/run"
             hx-swap="none"
-            onclick="window.showToast('{{trigger_success}}', 'success')"
+            hx-on::after-request="if(event.detail.successful){window.showToast('{{trigger_success}}','success')}else{window.showToast('{{common.error}}','error')}"
             class="text-amber-700 dark:text-amber-400 hover:underline text-xs font-bold cursor-pointer"
         >
             {{btn_trigger_now}}

@@ -1,5 +1,15 @@
 import type { WalnutPlugin, IPluginEngine, HookContext } from '../types';
-import { findNodesByIdsForExport, findActiveNodeIdBySlugInTable } from '../core/dal';
+import {
+    findNodesByIdsForExport,
+    findActiveNodeIdBySlugInTable,
+    rebuildSiteSitemapRoute,
+    purgeEdgeAndZoneCache,
+    buildSiteFeedAndSystemPaths,
+    markRoutesDirtyByDependency,
+    normalizeContentVisibility
+} from '../core/dal';
+import { normalizeContentSlug } from '../../shared/content-rules';
+import { parseUtcDate } from '../core/i18n';
 import { resolveActiveSiteId, assertAdminUser, assertSiteAdmin } from './common.helper';
 
 export interface ContentBatchExportInput {
@@ -31,6 +41,7 @@ export interface ContentBatchImportInput {
     items: any[];
     defaultType?: 'article' | 'page' | 'micro';
     conflictStrategy?: 'skip' | 'upsert';
+    statusMode?: 'preserve' | 'draft';
 }
 
 export interface ContentBatchImportResult {
@@ -41,10 +52,22 @@ export interface ContentBatchImportResult {
     errors: string[];
 }
 
-function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defaultType: 'article' | 'page' | 'micro') {
+function normalizeNaiveUtcIso(val: unknown): string | null | undefined {
+    if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(val.trim())) {
+        return parseUtcDate(val)?.toISOString() || val;
+    }
+    return val as string | null | undefined;
+}
+
+function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defaultType: 'article' | 'page' | 'micro', siteDefaultLocale = 'zh-CN') {
     const itemType = (raw.type || defaultType) as 'article' | 'page' | 'micro' | string;
     const title = String(raw.title || raw.name || '').trim();
-    const baseSlug = String(raw.slug || '').trim() || (itemType === 'micro' ? `memo-${Date.now().toString(36)}-${index}` : '');
+    const rawSlugStr = String(raw.slug || '').trim();
+    const slugKind = itemType === 'page' ? 'page' : (itemType === 'micro' ? 'micro' : 'article');
+    const normSlug = rawSlugStr ? normalizeContentSlug(rawSlugStr, slugKind) : '';
+    const baseSlug = normSlug
+        ? (itemType === 'page' && normSlug === '/' ? '/' : normSlug.replace(/^\/+/, '') || (itemType === 'page' ? '/' : ''))
+        : (itemType === 'micro' ? `memo-${Date.now().toString(36)}-${index}` : '');
     const contentRaw = String(raw.content ?? raw.contentRaw ?? raw.body ?? raw.markdown ?? raw.content_raw ?? '');
     const rawMeta = typeof raw.metadata === 'string'
         ? (() => { try { return JSON.parse(raw.metadata); } catch { return {}; } })()
@@ -58,9 +81,24 @@ function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defa
     if (raw.folder && !rawMeta.folder) rawMeta.folder = raw.folder;
     if (Array.isArray(raw.tags) && !rawMeta.tags) rawMeta.tags = raw.tags;
 
-    const status = raw.status === 'draft'
-        ? ('draft' as const)
-        : (raw.status === 'scheduled' ? ('scheduled' as const) : ('published' as const));
+    const status = raw.status === 'published' || raw.status === 'scheduled' || raw.status === 'draft'
+        ? (raw.status as 'published' | 'scheduled' | 'draft')
+        : ('draft' as const);
+    const hasExplicitVis = raw.visibility !== undefined && raw.visibility !== null && String(raw.visibility).trim() !== '';
+    const visibility = normalizeContentVisibility(
+        hasExplicitVis ? raw.visibility : rawMeta.visibility,
+        hasExplicitVis ? undefined : rawMeta.access_permission
+    );
+    if (hasExplicitVis && rawMeta.access_permission !== undefined && normalizeContentVisibility(rawMeta.access_permission) !== visibility) {
+        delete rawMeta.access_permission;
+    }
+    const translationGroupId = raw.translation_group_id ?? raw.translationGroupId ?? rawMeta.translation_group_id ?? rawMeta.translation_group;
+    const rawProg = raw.progress ?? raw.maturity ?? rawMeta.progress ?? rawMeta.maturity;
+    const progress = itemType === 'micro'
+        ? (rawProg !== undefined && rawProg !== null && String(rawProg).trim() !== 'none' ? String(rawProg).trim() : '')
+        : (String(rawProg ?? 'none').trim() || 'none');
+    const rawPub = raw.published_at !== undefined ? raw.published_at : raw.publishedAt;
+    const publishedAt = normalizeNaiveUtcIso(rawPub);
 
     return {
         itemType,
@@ -68,10 +106,13 @@ function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defa
         baseSlug,
         contentRaw,
         summary: String(raw.summary || ''),
-        locale: String(raw.locale || 'zh-CN'),
+        locale: String(raw.locale || siteDefaultLocale || 'zh-CN'),
         status,
-        publishedAt: raw.published_at ?? raw.publishedAt,
-        maturity: raw.maturity || 'none',
+        visibility,
+        publishedAt,
+        maturity: progress || 'none',
+        progress,
+        translationGroupId: translationGroupId ? String(translationGroupId).trim() : undefined,
         pageType: rawMeta.page_type || 'single',
         meta: rawMeta
     };
@@ -100,7 +141,11 @@ export const ContentPorterPlugin: WalnutPlugin = {
                 const isSuperAdmin = ctx.user?.global_role === 'superadmin';
 
                 // Enforce tenant isolation in both the query and result filter to prevent cross-site data leakage.
-                const rows = await findNodesByIdsForExport(ctx.dal.db, ids, isSuperAdmin ? undefined : siteId);
+                const [site, rows] = await Promise.all([
+                    ctx.dal.findSiteById(siteId),
+                    findNodesByIdsForExport(ctx.dal.db, ids, isSuperAdmin ? undefined : siteId)
+                ]);
+                const siteDefLocale = site?.default_locale || 'zh-CN';
                 const validRows = (rows || []).filter((r: any) => isSuperAdmin || !r.site_id || r.site_id === siteId);
 
                 const items = validRows.map((r) => {
@@ -115,16 +160,30 @@ export const ContentPorterPlugin: WalnutPlugin = {
                         meta = r.metadata;
                     }
 
+                    const hasDbVis = Boolean(r.visibility && String(r.visibility).trim());
+                    const expVis = normalizeContentVisibility(
+                        hasDbVis ? r.visibility : meta.visibility,
+                        hasDbVis ? undefined : meta.access_permission
+                    );
                     return {
                         id: r.id,
                         slug: r.slug,
                         title: r.title,
                         type: r.type,
-                        locale: r.locale || 'zh-CN',
+                        locale: r.locale || siteDefLocale,
+                        status: r.status || 'draft',
+                        visibility: expVis,
+                        progress: r.type === 'micro'
+                            ? ((r as any).progress || '')
+                            : ((r as any).progress || (r as any).maturity || 'none'),
+                        maturity: r.type === 'micro'
+                            ? ((r as any).progress || 'none')
+                            : ((r as any).maturity || (r as any).progress || 'none'),
+                        translation_group_id: (r as any).translation_group_id || meta.translation_group_id || null,
                         summary: r.summary || '',
                         content: r.content_raw || '',
                         metadata: meta,
-                        published_at: r.published_at,
+                        published_at: normalizeNaiveUtcIso(r.published_at) ?? null,
                         created_at: r.created_at,
                         updated_at: r.updated_at
                     };
@@ -155,8 +214,11 @@ export const ContentPorterPlugin: WalnutPlugin = {
             ctx: HookContext<ContentBatchImportInput>
         ): Promise<ContentBatchImportResult> => {
             const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
+            const site = await ctx.dal.findSiteById(siteId);
+            const siteDefaultLocale = site?.default_locale || 'zh-CN';
             const defaultType = ctx.data.defaultType || 'article';
             const conflictStrategy = ctx.data.conflictStrategy === 'upsert' ? 'upsert' : 'skip';
+            const forceDraftStatus = ctx.data.statusMode === 'draft' || (ctx.data as any).status_mode === 'draft';
             let importedCount = 0;
             let skippedCount = 0;
             let failedCount = 0;
@@ -166,8 +228,10 @@ export const ContentPorterPlugin: WalnutPlugin = {
                 const item = ctx.data.items[i];
                 if (!item || typeof item !== 'object') continue;
 
-                const norm = normalizeLegacyPorterItem(item, i, defaultType);
-                const { itemType, title, baseSlug, contentRaw, summary, locale, status, publishedAt, maturity, pageType, meta } = norm;
+                const norm = normalizeLegacyPorterItem(item, i, defaultType, siteDefaultLocale);
+                const effectiveStatus = forceDraftStatus ? 'draft' : norm.status;
+                const { itemType, title, baseSlug, contentRaw, summary, locale, visibility, publishedAt, maturity, progress, translationGroupId, pageType, meta } = norm;
+                const status = effectiveStatus;
                 if (!title || !baseSlug) {
                     failedCount++;
                     errors.push(`Item #${i + 1} missing required slug or title`);
@@ -175,7 +239,7 @@ export const ContentPorterPlugin: WalnutPlugin = {
                 }
 
                 const table = itemType === 'page' ? 'pages' : (itemType === 'micro' ? 'micros' : 'articles');
-                const existing = await findActiveNodeIdBySlugInTable(ctx.dal.db, table, siteId, baseSlug);
+                const existing = await findActiveNodeIdBySlugInTable(ctx.dal.db, table, siteId, baseSlug, locale);
                 if (existing && conflictStrategy === 'skip') {
                     skippedCount++;
                     continue;
@@ -197,7 +261,9 @@ export const ContentPorterPlugin: WalnutPlugin = {
                                 summary,
                                 locale,
                                 status,
+                                visibility,
                                 publishedAt,
+                                ...(translationGroupId ? { translationGroupId } : {}),
                                 pageType,
                                 metadata: meta,
                                 commitMessage: 'Bulk imported page'
@@ -217,8 +283,10 @@ export const ContentPorterPlugin: WalnutPlugin = {
                                 summary,
                                 locale,
                                 status,
+                                visibility,
                                 publishedAt,
-                                maturity: item.maturity || 'draft',
+                                progress,
+                                maturity,
                                 metadata: meta,
                                 commitMessage: 'Bulk imported micro content'
                             }
@@ -239,7 +307,9 @@ export const ContentPorterPlugin: WalnutPlugin = {
                                 locale,
                                 maturity,
                                 status,
+                                visibility,
                                 publishedAt,
+                                ...(translationGroupId ? { translationGroupId } : {}),
                                 metadata: meta,
                                 commitMessage: 'Bulk imported article'
                             }
@@ -250,6 +320,16 @@ export const ContentPorterPlugin: WalnutPlugin = {
                     failedCount++;
                     errors.push(`Item #${i + 1} [${title}] import failed: ${err.message || 'Unknown error'}`);
                 }
+            }
+
+            if (importedCount > 0) {
+                const site = await ctx.dal.findSiteById(siteId);
+                const sysPaths = buildSiteFeedAndSystemPaths(site);
+                await markRoutesDirtyByDependency(ctx.dal.db, siteId, ['article:*', 'page:*', 'micro:*'], sysPaths);
+                if (site) {
+                    await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
+                }
+                await purgeEdgeAndZoneCache(ctx.dal.db, siteId, sysPaths);
             }
 
             return {

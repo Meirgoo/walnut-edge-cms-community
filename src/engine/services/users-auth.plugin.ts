@@ -1,5 +1,5 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
-import { hashPassword, verifyPassword } from '../core/auth';
+import { hashPassword, verifyPassword, needsPasswordRehash } from '../core/auth';
 import { nanoId } from '../kernel';
 import {
     type IPluginEngine,
@@ -27,7 +27,7 @@ import {
     findUsersByEmailOrUsername,
     findSiteMemberRole
 } from '../core/dal';
-import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
+import { assertSiteAdmin, resolveActiveSiteId, assertPresent } from './common.helper';
 
 export interface CreateUserActionParams {
     siteId: string;
@@ -121,6 +121,9 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
             if (!params.passwordPlain || !params.passwordPlain.trim()) {
                 throw new Error('PASSWORD_REQUIRED');
             }
+            if (params.passwordPlain.trim().length < 6) {
+                throw new Error('PASSWORD_TOO_SHORT');
+            }
 
             const userId = nanoId('u');
             const memberId = nanoId('sm');
@@ -159,32 +162,56 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
             if (targetUser?.global_role === 'superadmin') {
                 throw new Error('FORBIDDEN_PRIVILEGE_ESCALATION');
             }
-            const memberRole = await findSiteMemberRole(ctx.dal.db, targetSiteId, ctx.data?.userId);
-            if (!memberRole) {
-                throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+            assertPresent(await findSiteMemberRole(ctx.dal.db, targetSiteId, ctx.data?.userId));
+            if (targetUser && ctx.data?.globalRole && ctx.data.globalRole !== targetUser.global_role) {
+                throw new Error('FORBIDDEN_PRIVILEGE_ESCALATION');
+            }
+            const sharesOtherSites = await hasOtherSiteMemberships(ctx.dal.db, ctx.data?.userId, targetSiteId);
+            if (sharesOtherSites && targetUser) {
+                const mutatesGlobalIdentity = (
+                    (ctx.data?.username !== undefined && ctx.data.username !== targetUser.username)
+                    || (ctx.data?.email !== undefined && ctx.data.email !== targetUser.email)
+                    || Boolean(ctx.data?.newPassword && ctx.data.newPassword.length >= 6)
+                );
+                if (mutatesGlobalIdentity) {
+                    throw new Error('FORBIDDEN_CROSS_SITE_USER_MUTATION');
+                }
             }
         }
     });
 
     engine.registerService<EditUserActionParams, { success: boolean }>('USER_UPDATE', async (ctx) => {
         const params = ctx.data;
+        const targetSiteId = await resolveActiveSiteId(ctx.dal, params.siteId || ctx.siteId);
+        const trimmedNewPassword = typeof params.newPassword === 'string' ? params.newPassword.trim() : '';
+        if (trimmedNewPassword.length > 0 && trimmedNewPassword.length < 6) {
+            throw new Error('PASSWORD_TOO_SHORT');
+        }
         const nowIso = new Date().toISOString();
         const batchList: D1PreparedStatement[] = [];
         const [prevUser, prevMemberRole] = await Promise.all([
             findUserById(ctx.dal.db, params.userId),
-            findSiteMemberRole(ctx.dal.db, params.siteId, params.userId)
+            findSiteMemberRole(ctx.dal.db, targetSiteId, params.userId)
         ]);
 
-        const passwordHash = params.newPassword && params.newPassword.length >= 6
-            ? await hashPassword(params.newPassword)
+        const effectiveUsername = (typeof params.username === 'string' && params.username.trim())
+            ? params.username.trim()
+            : (prevUser?.username || '');
+        const effectiveEmail = (typeof params.email === 'string' && params.email.trim())
+            ? params.email.trim()
+            : (prevUser?.email || '');
+        const effectiveGlobalRole = params.globalRole || prevUser?.global_role || 'user';
+
+        const passwordHash = trimmedNewPassword.length >= 6
+            ? await hashPassword(trimmedNewPassword)
             : null;
         batchList.push(
             buildUpdateUserStatement(
                 ctx.dal.db,
                 params.userId,
-                params.username,
-                params.email,
-                params.globalRole,
+                effectiveUsername,
+                effectiveEmail,
+                effectiveGlobalRole,
                 passwordHash,
                 nowIso
             )
@@ -193,19 +220,19 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
             buildUpsertSiteMemberRoleStatement(
                 ctx.dal.db,
                 nanoId('sm'),
-                params.siteId,
+                targetSiteId,
                 params.userId,
                 params.role
             )
         );
 
-        const globalDowngraded = prevUser?.global_role === 'superadmin' && params.globalRole !== 'superadmin';
+        const globalDowngraded = prevUser?.global_role === 'superadmin' && effectiveGlobalRole !== 'superadmin';
         const siteDowngraded = prevMemberRole === 'admin' && params.role !== 'admin';
         if (passwordHash || globalDowngraded || siteDowngraded) {
             batchList.push(buildIncrementUserTokenVersionStatement(ctx.dal.db, params.userId));
         }
         if (globalDowngraded || siteDowngraded) {
-            batchList.push(buildRevokeApiTokensByCreatorStatement(ctx.dal.db, params.userId, globalDowngraded ? undefined : params.siteId));
+            batchList.push(buildRevokeApiTokensByCreatorStatement(ctx.dal.db, params.userId, globalDowngraded ? undefined : targetSiteId));
         }
 
         await ctx.dal.batch(batchList);
@@ -216,10 +243,16 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
         const siteId = await resolveActiveSiteId(ctx.dal, ctx.siteId);
         await assertSiteAdmin(ctx.dal, siteId, ctx.user);
         const userId = ctx.data.id;
+        if (ctx.user?.id && userId === ctx.user.id) {
+            throw new Error('FORBIDDEN_SELF_DELETE');
+        }
         const isSuper = ctx.user?.global_role === 'superadmin';
         if (!isSuper) {
-            const role = await findSiteMemberRole(ctx.dal.db, siteId, userId);
-            if (!role) throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+            const targetUser = await findUserById(ctx.dal.db, userId);
+            if (targetUser?.global_role === 'superadmin') {
+                throw new Error('FORBIDDEN_PRIVILEGE_ESCALATION');
+            }
+            assertPresent(await findSiteMemberRole(ctx.dal.db, siteId, userId));
         }
         await ctx.dal.batch(await buildUserRemovalStatements(ctx.dal.db, userId, siteId, isSuper));
         return { success: true };
@@ -235,9 +268,15 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
             const isSuper = ctx.user?.global_role === 'superadmin';
             const statements: D1PreparedStatement[] = [];
             for (const uid of userIds) {
+                if (ctx.user?.id && uid === ctx.user.id) {
+                    throw new Error('FORBIDDEN_SELF_DELETE');
+                }
                 if (!isSuper) {
-                    const role = await findSiteMemberRole(ctx.dal.db, siteId, uid);
-                    if (!role) throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+                    const targetUser = await findUserById(ctx.dal.db, uid);
+                    if (targetUser?.global_role === 'superadmin') {
+                        throw new Error('FORBIDDEN_PRIVILEGE_ESCALATION');
+                    }
+                    assertPresent(await findSiteMemberRole(ctx.dal.db, siteId, uid));
                 }
                 statements.push(...await buildUserRemovalStatements(ctx.dal.db, uid, siteId, isSuper));
             }
@@ -250,12 +289,19 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
 
     const assertSelfOrSuperAdmin = (ctx: HookContext<{ userId?: string }>) => {
         if (!ctx.user) throw new Error('UNAUTHENTICATED');
-        if (ctx.user.id !== ctx.data?.userId && ctx.user.global_role !== 'superadmin') {
+        const targetUid = ctx.data?.userId || ctx.user.id;
+        if (ctx.user.id !== targetUid && ctx.user.global_role !== 'superadmin') {
             throw new Error('FORBIDDEN_USER_ACCESS');
         }
     };
 
-    engine.tapBefore('USER_PASSWORD_CHANGE', assertSelfOrSuperAdmin);
+    engine.tapBefore<{ userId: string; newPasswordHash: string }>('USER_PASSWORD_CHANGE', (ctx) => {
+        assertSelfOrSuperAdmin(ctx);
+        const h = typeof ctx.data?.newPasswordHash === 'string' ? ctx.data.newPasswordHash.trim() : '';
+        if (!h || h.length < 8 || /\s/.test(h)) {
+            throw new Error('INVALID_PASSWORD_HASH_FORMAT');
+        }
+    });
 
     engine.registerService<{ userId: string; newPasswordHash: string }, { success: boolean }>(
         'USER_PASSWORD_CHANGE',
@@ -275,6 +321,7 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
         async (ctx) => {
             const existing = await findUserMetadataById(ctx.dal.db, ctx.data.userId);
             const merged = {
+                ...existing,
                 timezone: ctx.data.timezone ?? existing.timezone ?? 'auto',
                 editor_split_mode: ctx.data.editor_split_mode ?? existing.editor_split_mode ?? 'split',
                 list_page_size: ctx.data.list_page_size ?? existing.list_page_size ?? 20,
@@ -303,6 +350,18 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
                     return { success: false, error: 'INVALID_CREDENTIALS' };
                 }
 
+                if (needsPasswordRehash(user.password_hash) && ctx.dal?.db) {
+                    const upgradedHash = await hashPassword(ctx.data.passwordPlain);
+                    const rehashPromise = ctx.dal.batch([
+                        buildUpdateUserPasswordStatement(ctx.dal.db, user.id, upgradedHash)
+                    ]).catch(() => {});
+                    if (ctx.executionCtx?.waitUntil) {
+                        ctx.executionCtx.waitUntil(rehashPromise);
+                    } else {
+                        await rehashPromise;
+                    }
+                }
+
                 return {
                     success: true,
                     user: {
@@ -318,6 +377,8 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
             }
         }
     );
+
+    engine.tapBefore<{ userId?: string }>('AUTH_LOGOUT', assertSelfOrSuperAdmin);
 
     engine.registerService<{ userId?: string }, { success: boolean }>('AUTH_LOGOUT', async (ctx) => {
         const targetUid = ctx.data?.userId || ctx.user?.id;
@@ -362,7 +423,10 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
                 }
             }
 
-            await ctx.dal.batch([buildClearUserCfAccessSubStatement(ctx.dal.db, targetUserId)]);
+            await ctx.dal.batch([
+                buildClearUserCfAccessSubStatement(ctx.dal.db, targetUserId),
+                buildIncrementUserTokenVersionStatement(ctx.dal.db, targetUserId)
+            ]);
             return { success: true };
         }
     );

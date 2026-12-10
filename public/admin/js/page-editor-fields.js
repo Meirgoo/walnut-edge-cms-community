@@ -273,7 +273,14 @@
             getApiProtocolSuggestions().forEach(function(sug) {
                 const row = document.createElement('div');
                 row.className = 'px-3 py-1.5 hover:bg-amber-50 dark:hover:bg-amber-950/60 cursor-pointer flex items-center justify-between text-xs';
-                row.innerHTML = `<span class="font-mono font-bold text-amber-700 dark:text-amber-300">${sug.value}</span><span class="text-[10px] text-stone-400 ml-2">${sug.label}</span>`;
+                const valSpan = document.createElement('span');
+                valSpan.className = 'font-mono font-bold text-amber-700 dark:text-amber-300';
+                valSpan.textContent = sug.value;
+                const lblSpan = document.createElement('span');
+                lblSpan.className = 'text-[10px] text-stone-400 ml-2';
+                lblSpan.textContent = sug.label;
+                row.appendChild(valSpan);
+                row.appendChild(lblSpan);
                 row.onmousedown = function(ev) {
                     ev.preventDefault();
                     inputEl.value = sug.value;
@@ -432,12 +439,17 @@
                 const arrayHead = document.createElement('div');
                 arrayHead.className = 'flex items-center justify-between pb-1 flex-wrap gap-2';
                 const currentCount = Array.isArray(blockProps[fieldKey]) ? blockProps[fieldKey].length : 0;
-                arrayHead.innerHTML = `
-                    <div class="flex items-center space-x-2">
-                        <label class="block text-xs font-bold text-stone-800 dark:text-stone-200">${fieldLabel}</label>
-                        <span class="text-[10px] font-mono text-stone-400 bg-stone-100 dark:bg-stone-900 px-1.5 py-0.5 rounded items-count-badge">${isApiString ? t('pages.api_dynamic_source') : (currentCount + ' ' + t('pages.items_unit'))}</span>
-                    </div>
-                `;
+                const leftMeta = document.createElement('div');
+                leftMeta.className = 'flex items-center space-x-2';
+                const lblEl = document.createElement('label');
+                lblEl.className = 'block text-xs font-bold text-stone-800 dark:text-stone-200';
+                lblEl.textContent = fieldLabel;
+                const badgeEl = document.createElement('span');
+                badgeEl.className = 'text-[10px] font-mono text-stone-400 bg-stone-100 dark:bg-stone-900 px-1.5 py-0.5 rounded items-count-badge';
+                badgeEl.textContent = isApiString ? t('pages.api_dynamic_source') : (currentCount + ' ' + t('pages.items_unit'));
+                leftMeta.appendChild(lblEl);
+                leftMeta.appendChild(badgeEl);
+                arrayHead.appendChild(leftMeta);
 
                 const rightControls = document.createElement('div');
                 rightControls.className = 'flex items-center space-x-1.5';
@@ -535,7 +547,7 @@
                     if (itemsList.length === 0) {
                         const emptyTip = document.createElement('div');
                         emptyTip.className = 'text-center py-3 px-3 rounded-xl border border-dashed border-stone-300 dark:border-stone-700 text-[11px] text-stone-400';
-                        emptyTip.textContent = t('pages.empty_items_tip', 'No items yet. Click "+ Add Item" to extend, or bind dynamic data with @api:');
+                        emptyTip.textContent = t('pages.empty_items_tip');
                         itemsContainer.appendChild(emptyTip);
                         return;
                     }

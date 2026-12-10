@@ -8,7 +8,7 @@
             <span class="text-[11px] font-mono font-normal text-[var(--admin-text-muted)] bg-[var(--admin-chrome)] px-1.5 py-0.5 rounded shrink-0">{{collection_slug}}</span>
         </div>
     </td>
-    <td class="px-6 py-2 text-center hidden font-mono text-xs text-[var(--admin-text-muted)] whitespace-nowrap" data-col="schema_slug">{{collection_slug}}</td>
+    <td class="px-6 py-2 text-center hidden font-mono text-xs text-[var(--admin-text-muted)] whitespace-nowrap" data-col="schema_slug">{{schema_slug}}</td>
     <td class="px-6 py-2 text-center whitespace-nowrap">
         <span class="list-pill list-pill-locale list-pill-truncate" title="{{schema_title}}">
             {{schema_title}}
@@ -27,7 +27,9 @@
         <a href="/admin/datasets/api/export-collection/{{id}}" download="{{collection_slug}}.json" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition">{{btn_export_json}}</a>
         <button
             type="button"
-            onclick="window.deleteDatasetCollection && window.deleteDatasetCollection('{{id}}', '{{collection_name_js}}', {{item_count}})"
+            data-id="{{id}}"
+            data-name="{{collection_name}}"
+            onclick="window.deleteDatasetCollection && window.deleteDatasetCollection(this.getAttribute('data-id'), this.getAttribute('data-name'), {{item_count}})"
             title="{{common.delete}}"
             class="p-1 rounded-md list-action-trash cursor-pointer inline-flex items-center justify-center align-middle"
         >

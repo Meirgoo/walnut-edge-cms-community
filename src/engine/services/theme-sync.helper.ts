@@ -3,16 +3,46 @@ import {
     buildUpsertThemeStatement,
     buildInsertThemeVersionStatement
 } from '../core/dal';
-import { resolveActiveSiteId } from './common.helper';
+import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite } from './common.helper';
+import { bytesToHex } from '../core/auth/crypto';
+
+export function sanitizeSafeThemeSlug(raw?: string | null): string {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (!clean || clean.length > 64 || !/^[a-z0-9][a-z0-9_-]*$/.test(clean) || clean.includes('..')) {
+        throw new Error('INVALID_THEME_SLUG');
+    }
+    return clean;
+}
+
+export function sanitizeSafeThemeAssetRelPath(raw?: string | null, requireAssetsPrefix = false): string {
+    const normalized = String(raw || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    if (!normalized || /[\x00-\x1f\x7f%]/.test(normalized)) {
+        throw new Error('INVALID_THEME_ASSET_PATH');
+    }
+    const parts = normalized.split('/').filter(Boolean);
+    if (parts.length === 0 || parts.some((p) => p === '.' || p === '..' || p.startsWith('.'))) {
+        throw new Error('INVALID_THEME_ASSET_PATH');
+    }
+    const cleanPath = parts.join('/');
+    if (requireAssetsPrefix && !cleanPath.startsWith('assets/')) {
+        throw new Error('INVALID_THEME_ASSET_PATH');
+    }
+    return cleanPath;
+}
+
+export async function assertThemeOwnershipForMutation(ctx: any, theme: any, siteId: string): Promise<void> {
+    if (!theme) return;
+    if (ctx.user?.global_role === 'superadmin') return;
+    if (!theme.site_id || theme.site_id !== siteId) {
+        denyCrossSite();
+    }
+}
 
 export async function computeCodeHash(code: string): Promise<string> {
     const encoder = new TextEncoder();
     const data = encoder.encode(code || '');
     const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    return Array.from(new Uint8Array(hashBuffer))
-        .map(b => b.toString(16).padStart(2, '0'))
-        .join('')
-        .slice(0, 16);
+    return bytesToHex(new Uint8Array(hashBuffer)).slice(0, 16);
 }
 
 export const clearConflict = (c: any) => {
@@ -30,8 +60,11 @@ export const resetComp = (comp: any, code: string, hash: string, modified: boole
     clearConflict(comp);
 };
 
-export const resolveThemeSiteId = (ctx: any): Promise<string> =>
-    resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
+export const resolveThemeSiteId = async (ctx: any): Promise<string> => {
+    const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
+    await assertSiteAdmin(ctx.dal, siteId, ctx.user);
+    return siteId;
+};
 
 export const getSiteId = (ctx: any) => ctx.data?.siteId || ctx.siteId || 'site_default';
 
@@ -59,7 +92,7 @@ export const makeThemeUpsertBatch = (
     th: { id: string; siteId: string; slug: string; name: string; author?: string; version: string; description?: string; previewImage?: string; metadataJson: string; versionId: string },
     ver: { id: string; versionNumber?: number; versionTag: string; metadataSnapshot: string; commitMessage?: string; authorId?: string }
 ): D1PreparedStatement[] => [
-    buildInsertThemeVersionStatement(db, { id: ver.id, themeId: th.id, versionNumber: ver.versionNumber, versionTag: ver.versionTag, metadataSnapshot: ver.metadataSnapshot, commitMessage: ver.commitMessage, authorId: ver.authorId }),
+    buildInsertThemeVersionStatement(db, { id: ver.id, siteId: th.siteId, themeId: th.id, versionNumber: ver.versionNumber, versionTag: ver.versionTag, metadataSnapshot: ver.metadataSnapshot, commitMessage: ver.commitMessage, authorId: ver.authorId }),
     buildUpsertThemeStatement(db, { id: th.id, siteId: th.siteId, slug: th.slug, name: th.name, author: th.author || 'Unknown', version: th.version, description: th.description || '', previewImage: th.previewImage || '', metadataJson: th.metadataJson, currentVersionId: th.versionId })
 ];
 
@@ -134,12 +167,13 @@ export async function mergeThemeComponentsThreeWay(
 }
 
 export async function syncRepoAssetsToR2(dal: any, themeSlug: string, assets: any[], executionCtx: any) {
+    const safeSlug = sanitizeSafeThemeSlug(themeSlug);
     const bucket = dal.bucket;
     const backupBucket = dal.backupBucket;
     if (!bucket || typeof bucket.put !== 'function') return;
     for (const asset of assets) {
-        const cleanPath = asset.file_path.replace(/^\/+/, '');
-        const r2Key = `theme/${themeSlug}/${cleanPath}`;
+        const cleanPath = sanitizeSafeThemeAssetRelPath(asset.file_path, true);
+        const r2Key = `theme/${safeSlug}/${cleanPath}`;
         const mime = asset.content_type || (cleanPath.endsWith('.css') ? 'text/css' : (cleanPath.endsWith('.js') ? 'application/javascript' : 'text/plain'));
         await bucket.put(r2Key, asset.content, { httpMetadata: { contentType: mime } });
         if (backupBucket && typeof backupBucket.put === 'function') {

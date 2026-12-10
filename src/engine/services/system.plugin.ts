@@ -14,6 +14,10 @@ import {
     findSiteRoutePathsBySite,
     getSiteRouteCompileStats,
     rebuildFullSiteCacheIndex,
+    recompileDirtySiteRoutes,
+    purgeAuditLogsBySite,
+    reencryptSiteVaultSecrets,
+    type VaultReencryptSummary,
     rebuildSiteSitemapRoute,
     purgeEdgeAndZoneCache,
     invalidateSiteMemoryCache,
@@ -25,11 +29,15 @@ import {
     buildCascadeDeleteSiteStatements,
     deleteOptionalSiteScopedRows,
     buildSetMasterSiteIdStatement,
+    buildUpsertSystemMetaStatement,
+    INSTANCE_LICENSE_META_KEY,
+    INSTANCE_WHITELABEL_META_KEY,
+    findSiteDomainConflict,
     resolveMasterSiteId,
     resolveSiteThemeConfig
 } from '../core/dal';
 import { registerMediaServices, type UploadMediaActionParams, type BatchRenameItem } from './media.plugin';
-import { requireScopedSiteAdmin } from './common.helper';
+import { requireScopedSiteAdmin, assertSiteAdmin } from './common.helper';
 import {
     registerUsersAuthServices,
     type CreateUserActionParams,
@@ -93,9 +101,11 @@ export interface UpdateSiteSettingsParams {
     maintenanceMode?: number;
     themeName?: string;
     licenseKey?: string;
+    clearLicense?: boolean;
     whitelabel?: Record<string, any>;
     quickActionShortcut?: string;
     defaultTemplatePageId?: string;
+    formInboxMode?: 'fallback' | 'always' | 'off';
     formWebhookUrl?: string;
     cfZoneId?: string;
     cfApiToken?: string;
@@ -220,15 +230,15 @@ export const SystemServicePlugin: WalnutPlugin = {
                 throw new Error('CANNOT_DELETE_MASTER_SITE');
             }
 
+            await ctx.dal.batch(buildCascadeDeleteSiteStatements(ctx.dal.db, targetSiteId));
+            await deleteOptionalSiteScopedRows(ctx.dal.db, targetSiteId);
+
             const siteContentPrefix = `content/sites/${targetSiteId}/`;
-            await Promise.all([
+            await Promise.allSettled([
                 purgeR2Prefix(ctx.dal.bucket, siteContentPrefix),
                 purgeR2Prefix(ctx.dal.backupBucket, siteContentPrefix),
                 purgeR2Prefix(ctx.dal.backupBucket, `backups/sites/${targetSiteId}/`)
             ]);
-
-            await ctx.dal.batch(buildCascadeDeleteSiteStatements(ctx.dal.db, targetSiteId));
-            await deleteOptionalSiteScopedRows(ctx.dal.db, targetSiteId);
 
             return { success: true, siteId: targetSiteId, siteSnapshot: site };
         });
@@ -276,23 +286,44 @@ export const SystemServicePlugin: WalnutPlugin = {
             }
         );
 
-        engine.tapBefore<UpdateSiteSettingsParams>('SITE_UPDATE', (ctx) => {
+        engine.tapBefore<UpdateSiteSettingsParams>('SITE_UPDATE', async (ctx) => {
             if (!ctx.user) {
                 throw new Error('UNAUTHENTICATED');
             }
-            const isSuperAdmin = ctx.user.global_role === 'superadmin';
-            const isSiteAdmin = ctx.user.site_role === 'admin' && ctx.siteId === ctx.data.siteId;
-            if (!isSuperAdmin && !isSiteAdmin) {
+            const targetSiteId = String(ctx.data?.siteId || ctx.siteId || '').trim();
+            if (!targetSiteId) {
                 throw new Error('FORBIDDEN_SETTINGS_WRITE');
             }
+            const isSuperAdmin = ctx.user.global_role === 'superadmin';
+            const isSameSiteAdmin =
+                ctx.siteId === targetSiteId &&
+                ctx.user.site_role === 'admin' &&
+                ctx.user.auth_provider !== 'api_token';
+            if (!isSuperAdmin && !isSameSiteAdmin) {
+                try {
+                    await assertSiteAdmin(ctx.dal, targetSiteId, ctx.user);
+                } catch {
+                    throw new Error('FORBIDDEN_SETTINGS_WRITE');
+                }
+            }
 
-            // Restrict global credentials (license key, Cloudflare API token) to superadmins.
+            // Restrict global credentials (license key, Cloudflare API token) and wildcard domain assignment to superadmins.
             if (!isSuperAdmin) {
-                if (ctx.data.licenseKey !== undefined && ctx.data.licenseKey !== '') {
+                if (ctx.data.licenseKey !== undefined || ctx.data.clearLicense === true) {
                     throw new Error('FORBIDDEN_GLOBAL_CREDENTIAL');
                 }
                 if (ctx.data.cfApiToken !== undefined && ctx.data.cfApiToken !== '' && ctx.data.cfApiToken !== '******' && ctx.data.cfApiToken !== '••••••••') {
                     throw new Error('FORBIDDEN_GLOBAL_CREDENTIAL');
+                }
+                if (ctx.data.primaryDomain !== undefined && String(ctx.data.primaryDomain).trim() === '*') {
+                    throw new Error('FORBIDDEN_WILDCARD_DOMAIN');
+                }
+            }
+            if (ctx.data.primaryDomain !== undefined) {
+                const candidateDomain = String(ctx.data.primaryDomain).trim();
+                const conflict = await findSiteDomainConflict(ctx.dal.db, targetSiteId, candidateDomain);
+                if (conflict) {
+                    throw new Error('DOMAIN_ALREADY_CLAIMED');
                 }
             }
         });
@@ -301,11 +332,13 @@ export const SystemServicePlugin: WalnutPlugin = {
             'SITE_UPDATE',
             async (ctx) => {
                 const params = ctx.data;
+                const siteId = String(params.siteId || ctx.siteId || '').trim();
+                if (!siteId) throw new Error('FORBIDDEN_SETTINGS_WRITE');
                 const resolvedMode: 'standard' | 'internal' = (params.siteMode === 'internal' || params.siteMode === 'maintenance' || params.maintenanceMode === 1)
                     ? 'internal'
                     : 'standard';
 
-                const existingSite = await ctx.dal.findSiteById(params.siteId);
+                const existingSite = await ctx.dal.findSiteById(siteId);
                 let existingSettings: Record<string, any> = {};
                 if (existingSite && existingSite.settings) {
                     try {
@@ -339,22 +372,25 @@ export const SystemServicePlugin: WalnutPlugin = {
                 const hasWhitelabelValues = (wl?: Record<string, any> | null) =>
                     Boolean(wl && typeof wl === 'object' && Object.values(wl).some(v => (typeof v === 'string' && v.trim().length > 0) || typeof v === 'boolean'));
 
-                const effectiveWhitelabel = hasWhitelabelValues(params.whitelabel)
-                    ? params.whitelabel
+                // Only persist incoming whitelabel fields globally when WhitelabelPlugin explicitly approved them (never in Community edition or unauthorized tiers).
+                const wlSaveApproved = Boolean(ctx.meta?._whitelabelSaveApproved);
+                const instanceWhitelabelToSave = wlSaveApproved && ctx.meta?._instanceWhitelabelSave !== undefined
+                    ? ctx.meta._instanceWhitelabelSave
                     : undefined;
+                const effectiveWhitelabel = undefined;
 
                 // Preserve existing encrypted secrets when masked placeholders are submitted; encrypt new plaintext via vaultEncrypt.
                 let finalCfApiToken = existingSettings.cf_api_token || '';
                 if (params.cfApiToken !== undefined && params.cfApiToken !== '******' && params.cfApiToken !== '••••••••') {
                     finalCfApiToken = params.cfApiToken
-                        ? await vaultEncrypt(params.cfApiToken, params.siteId, 'cf_api_token', ctx.env, ctx.dal.db)
+                        ? await vaultEncrypt(params.cfApiToken, siteId, 'cf_api_token', ctx.env, ctx.dal.db)
                         : '';
                 }
 
                 let finalWebhookUrl = existingSettings.form_webhook_url || '';
                 if (params.formWebhookUrl !== undefined && params.formWebhookUrl !== '******' && params.formWebhookUrl !== '••••••••') {
                     finalWebhookUrl = params.formWebhookUrl
-                        ? await vaultEncrypt(params.formWebhookUrl, params.siteId, 'form_webhook_url', ctx.env, ctx.dal.db)
+                        ? await vaultEncrypt(params.formWebhookUrl, siteId, 'form_webhook_url', ctx.env, ctx.dal.db)
                         : '';
                 }
 
@@ -503,6 +539,10 @@ export const SystemServicePlugin: WalnutPlugin = {
                         ? params.quickActionShortcut
                         : (existingSettings.quick_action_shortcut || 'alt+k,cmd+k'),
                     form_webhook_url: finalWebhookUrl,
+                    form_inbox_mode: ((): 'fallback' | 'always' | 'off' => {
+                        const rawInbox = String(params.formInboxMode ?? existingSettings.form_inbox_mode ?? 'fallback').trim().toLowerCase();
+                        return rawInbox === 'off' ? 'off' : (rawInbox === 'always' ? 'always' : 'fallback');
+                    })(),
                     cf_zone_id: params.cfZoneId !== undefined
                         ? params.cfZoneId
                         : (existingSettings.cf_zone_id || ''),
@@ -512,24 +552,38 @@ export const SystemServicePlugin: WalnutPlugin = {
                 const settingsJson = JSON.stringify(settingsObj);
                 const robotsTxtValue = params.robotsTxt !== undefined ? params.robotsTxt : existingSite?.robots_txt || null;
 
+                const rawIncomingLicense = params.licenseKey !== undefined ? String(params.licenseKey).trim() : undefined;
+                const nextLicenseKey = (params as any).clearLicense === true
+                    ? ''
+                    : rawIncomingLicense;
+                const hasGlobalInstanceMutation = nextLicenseKey !== undefined || instanceWhitelabelToSave !== undefined;
+
                 const updateStmt = buildUpdateSiteSettingsStatement(ctx.dal.db, {
-                    siteId: params.siteId,
+                    siteId,
                     name: params.name || existingSite?.name || 'Default Site',
                     primaryDomain: params.primaryDomain || existingSite?.primary_domain || 'localhost',
                     defaultLocale: nextDefaultLocale,
-                    licenseKey: params.licenseKey ? params.licenseKey : undefined,
+                    // Clear legacy per-site license_key when instance license is written or cleared globally.
+                    licenseKey: nextLicenseKey !== undefined ? '' : undefined,
                     themeConfigJson,
                     settingsJson,
                     robotsTxt: robotsTxtValue
                 });
-                await ctx.dal.batch([updateStmt]);
+                const stmts = [updateStmt];
+                if (nextLicenseKey !== undefined) {
+                    stmts.push(buildUpsertSystemMetaStatement(ctx.dal.db, INSTANCE_LICENSE_META_KEY, nextLicenseKey));
+                }
+                if (instanceWhitelabelToSave !== undefined) {
+                    stmts.push(buildUpsertSystemMetaStatement(ctx.dal.db, INSTANCE_WHITELABEL_META_KEY, JSON.stringify(instanceWhitelabelToSave)));
+                }
+                await ctx.dal.batch(stmts);
 
                 if (isDefaultLocaleChanged || (!prevRouteSourceOfTruth && routeSourceOfTruth)) {
                     // Recompute localized routes and invalidate precompiled HTML when default locale shifts or Route SSoT is re-enabled.
-                    const prevRoutePaths = await findSiteRoutePathsBySite(ctx.dal.db, params.siteId);
-                    const rebuiltIndex = await rebuildFullSiteCacheIndex(ctx.dal.db, undefined, params.siteId);
-                    await markSiteRoutesDirty(ctx.dal.db, params.siteId);
-                    const updatedSite = await ctx.dal.findSiteById(params.siteId);
+                    const prevRoutePaths = await findSiteRoutePathsBySite(ctx.dal.db, siteId);
+                    const rebuiltIndex = await rebuildFullSiteCacheIndex(ctx.dal.db, undefined, siteId);
+                    await markSiteRoutesDirty(ctx.dal.db, siteId);
+                    const updatedSite = await ctx.dal.findSiteById(siteId);
                     if (updatedSite) {
                         await rebuildSiteSitemapRoute(ctx.dal.db, updatedSite, ctx.host);
                     }
@@ -538,30 +592,33 @@ export const SystemServicePlugin: WalnutPlugin = {
                         ...Object.keys(rebuiltIndex),
                         '/',
                         '/sitemap.xml',
+                        '/search-index.json',
+                        '/robots.txt',
                         '/feed.xml',
                         '/rss.xml',
                         '/feed.json'
                     ]));
                     const reqHostClean = ctx.host && ctx.host !== '*' ? ctx.host : '';
                     const requestOrigin = reqHostClean ? `${isLocalHost(reqHostClean) ? 'http' : 'https'}://${reqHostClean}` : undefined;
-                    await purgeEdgeAndZoneCache(ctx.dal.db, params.siteId, purgePaths, { purgeEverything: true, requestOrigin });
+                    await purgeEdgeAndZoneCache(ctx.dal.db, siteId, purgePaths, { purgeEverything: true, requestOrigin });
                 } else {
                     const reqHostClean = ctx.host && ctx.host !== '*' ? ctx.host : '';
                     const requestOrigin = reqHostClean ? `${isLocalHost(reqHostClean) ? 'http' : 'https'}://${reqHostClean}` : undefined;
-                    await markSiteRoutesDirty(ctx.dal.db, params.siteId, undefined, { purgeEverything: true, requestOrigin });
+                    await markSiteRoutesDirty(ctx.dal.db, siteId, undefined, { purgeEverything: true, requestOrigin });
+                    await purgeEdgeAndZoneCache(ctx.dal.db, siteId, ['/robots.txt'], { purgeEverything: false, requestOrigin });
                     if (isSeoChangefreqChanged) {
-                        const updatedSite = await ctx.dal.findSiteById(params.siteId);
+                        const updatedSite = await ctx.dal.findSiteById(siteId);
                         if (updatedSite) {
                             await rebuildSiteSitemapRoute(ctx.dal.db, updatedSite, ctx.host);
-                            await purgeEdgeAndZoneCache(ctx.dal.db, params.siteId, ['/sitemap.xml'], { purgeEverything: false, requestOrigin });
+                            await purgeEdgeAndZoneCache(ctx.dal.db, siteId, ['/sitemap.xml'], { purgeEverything: false, requestOrigin });
                         }
                     }
                 }
-                invalidateSiteMemoryCache(params.siteId);
+                invalidateSiteMemoryCache(hasGlobalInstanceMutation ? undefined : siteId);
 
                 return {
                     success: true,
-                    siteId: params.siteId,
+                    siteId,
                     settings: settingsObj,
                     themeConfig: existingThemeConfigMap[activeThemeKey]
                 };
@@ -596,6 +653,49 @@ export const SystemServicePlugin: WalnutPlugin = {
                     total: stats.total,
                     dirty: stats.dirty
                 };
+            }
+        );
+
+        engine.registerService<{ siteId?: string; limit?: number }, { success: boolean; compiledCount: number; syncedCount: number }>(
+            'SITE_ROUTES_RECOMPILE',
+            async (ctx) => {
+                const targetSiteId = await requireScopedSiteAdmin(ctx, ctx.data?.siteId);
+                const limit = Math.min(200, Math.max(1, Number(ctx.data?.limit ?? 50)));
+                const res = await recompileDirtySiteRoutes(ctx.dal.db, targetSiteId, limit);
+                return {
+                    success: true,
+                    compiledCount: res.compiledCount || 0,
+                    syncedCount: res.syncedCount || 0
+                };
+            }
+        );
+
+        engine.registerService<{ siteId?: string; retentionDays?: number }, { success: boolean; deleted: number; cutoffIso: string }>(
+            'AUDIT_LOG_PURGE',
+            async (ctx) => {
+                if (!ctx.user || ctx.user.global_role !== 'superadmin') {
+                    throw new Error('FORBIDDEN_SUPERADMIN_REQUIRED');
+                }
+                const targetSiteId = await requireScopedSiteAdmin(ctx, ctx.data?.siteId);
+                const retentionDays = Math.max(1, Math.min(3650, Number(ctx.data?.retentionDays ?? 90)));
+                const cutoffIso = new Date(Date.now() - retentionDays * 86400_000).toISOString().replace('T', ' ').slice(0, 19);
+                const deleted = await purgeAuditLogsBySite(ctx.dal.db, targetSiteId, cutoffIso);
+                return { success: true, deleted, cutoffIso };
+            }
+        );
+
+        engine.registerService<{ siteId?: string; oldSessionSecret?: string }, { success: boolean } & VaultReencryptSummary>(
+            'VAULT_REENCRYPT_SECRETS',
+            async (ctx) => {
+                const rawSiteId = String(ctx.data?.siteId || ctx.siteId || '').trim();
+                const targetSiteId = rawSiteId === 'all'
+                    ? (ctx.user?.global_role === 'superadmin' ? 'all' : await requireScopedSiteAdmin(ctx, ctx.siteId))
+                    : await requireScopedSiteAdmin(ctx, rawSiteId || undefined);
+                const summary = await reencryptSiteVaultSecrets(ctx.dal.db, ctx.env, {
+                    siteId: targetSiteId,
+                    oldSessionSecret: typeof ctx.data?.oldSessionSecret === 'string' ? ctx.data.oldSessionSecret : undefined
+                });
+                return { success: true, ...summary };
             }
         );
 

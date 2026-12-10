@@ -1,13 +1,95 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import type { Site, SiteThemeConfigEntry } from '../../types';
 import { invalidateQueryCache } from './index';
+import { getRawD1Database } from './d1-session';
 import { isLocalHost, sanitizeHostHeader, normalizeHostKey } from '../url';
 import { parseJson } from '../utils';
+import { decodeBase64UrlText } from '../crypto/vault';
+
+const MAX_SITE_MEMORY_CACHE = 200;
+let dbCacheSeq = 0;
+const dbCacheIdMap = new WeakMap<object, number>();
+function getDbCachePrefix(db: D1Database): string {
+    const raw = (getRawD1Database(db) || db) as object;
+    let id = dbCacheIdMap.get(raw);
+    if (!id) {
+        id = ++dbCacheSeq;
+        dbCacheIdMap.set(raw, id);
+    }
+    return String(id);
+}
+
+export const INSTANCE_LICENSE_META_KEY = 'instance_license_key';
+export const INSTANCE_WHITELABEL_META_KEY = 'instance_whitelabel';
+export const INSTANCE_OEM_SEAL_KEY = 'oem_seal';
+
+export interface InstanceCommercialMeta {
+    hasLicenseRow: boolean;
+    licenseKey: string;
+    whitelabel: Record<string, any> | null;
+    oemSeal: Record<string, any> | null;
+}
 
 const siteMemoryCache = new Map<string, { site: Site; expiresAt: number }>();
 let masterSiteIdCache = new WeakMap<object, { id: string; expiresAt: number }>();
-let cachedOemSeal: Record<string, any> | null = null;
-let cachedOemSealExpiresAt = 0;
+let oemSealCacheByDb = new WeakMap<object, Map<string, { seal: Record<string, any> | null; expiresAt: number }>>();
+let instanceCommercialMetaCacheByDb = new WeakMap<object, { data: InstanceCommercialMeta; expiresAt: number }>();
+
+export async function loadInstanceCommercialMeta(db: D1Database): Promise<InstanceCommercialMeta> {
+    const now = Date.now();
+    const rawKey = (getRawD1Database(db) || db) as object;
+    const cached = instanceCommercialMetaCacheByDb.get(rawKey);
+    if (cached && cached.expiresAt > now) {
+        return cached.data;
+    }
+    const empty: InstanceCommercialMeta = { hasLicenseRow: false, licenseKey: '', whitelabel: null, oemSeal: null };
+    try {
+        const { results } = await db.prepare(
+            `SELECT key, value FROM system_meta WHERE key IN (?, ?, ?)`
+        ).bind(INSTANCE_LICENSE_META_KEY, INSTANCE_WHITELABEL_META_KEY, INSTANCE_OEM_SEAL_KEY).all<{ key: string; value: string }>();
+
+        const data: InstanceCommercialMeta = { ...empty };
+        for (const row of results || []) {
+            if (row.key === INSTANCE_LICENSE_META_KEY) {
+                data.hasLicenseRow = true;
+                data.licenseKey = String(row.value || '').trim();
+            } else if (row.key === INSTANCE_WHITELABEL_META_KEY) {
+                const parsed = parseJson<Record<string, any> | null>(row.value, null);
+                if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+                    data.whitelabel = parsed;
+                }
+            } else if (row.key === INSTANCE_OEM_SEAL_KEY) {
+                const parsed = parseJson<Record<string, any> | null>(row.value, null);
+                if (parsed && typeof parsed === 'object' && parsed.isCommercial !== false && parsed.tier !== 'community') {
+                    data.oemSeal = parsed;
+                }
+            }
+        }
+        instanceCommercialMetaCacheByDb.set(rawKey, { data, expiresAt: now + 60000 });
+        return data;
+    } catch {
+        return empty;
+    }
+}
+
+export async function resolveOemSealKey(db: D1Database, _siteId?: string | null): Promise<string> {
+    return INSTANCE_OEM_SEAL_KEY;
+}
+
+function setBoundedSiteCacheEntry(key: string, value: { site: Site; expiresAt: number }): void {
+    const now = Date.now();
+    if (siteMemoryCache.size >= MAX_SITE_MEMORY_CACHE) {
+        for (const [k, v] of siteMemoryCache.entries()) {
+            if (v.expiresAt <= now) siteMemoryCache.delete(k);
+        }
+        while (siteMemoryCache.size >= MAX_SITE_MEMORY_CACHE) {
+            const firstKey = siteMemoryCache.keys().next().value;
+            if (!firstKey) break;
+            siteMemoryCache.delete(firstKey);
+        }
+    }
+    siteMemoryCache.set(key, value);
+}
 
 export function peekLicenseOemFromKey(licenseKey?: string | null): {
     mode?: 'customizable' | 'enforced';
@@ -17,24 +99,33 @@ export function peekLicenseOemFromKey(licenseKey?: string | null): {
 } | null {
     if (!licenseKey || typeof licenseKey !== 'string') return null;
     const parts = licenseKey.trim().split('.');
-    const rawB64 = (parts.length === 4 && parts[0] === 'WLT')
-        ? parts[2]
-        : (parts.length === 2 ? parts[0] : null);
+    const rawB64 = (parts.length === 5 && parts[0] === 'lic')
+        ? parts[3]
+        : ((parts.length === 4 && parts[0] === 'WLT')
+            ? parts[2]
+            : (parts.length === 2 ? parts[0] : null));
     if (!rawB64) return null;
     try {
-        const b64 = rawB64.replace(/-/g, '+').replace(/_/g, '/');
-        const pad = b64.length % 4;
-        const padded = pad ? b64 + '='.repeat(4 - pad) : b64;
-        const binaryStr = atob(padded);
-        const bytes = new Uint8Array(binaryStr.length);
-        for (let i = 0; i < binaryStr.length; i++) bytes[i] = binaryStr.charCodeAt(i);
-        const jsonStr = new TextDecoder().decode(bytes);
-        const parsed = JSON.parse(jsonStr);
+        const parsed = JSON.parse(decodeBase64UrlText(rawB64));
         if (parsed && parsed.oem && typeof parsed.oem === 'object') {
             return parsed.oem;
         }
     } catch {}
     return null;
+}
+
+export function resolveEffectiveSiteLicenseKey(
+    site?: Partial<Site> | null,
+    settingsInput?: Record<string, any> | null
+): string {
+    const instanceLicenseKey = String((site as any)?.__instance_license_key || '').trim();
+    if ((site as any)?.__has_instance_license_row) {
+        return instanceLicenseKey;
+    }
+    const settings = settingsInput !== undefined
+        ? (settingsInput || {})
+        : (site?.settings ? (typeof site.settings === 'string' ? parseJson(site.settings, {}) : site.settings) : {});
+    return String(instanceLicenseKey || (site as any)?.license_key || (settings as any)?.license_key || '').trim();
 }
 
 export interface ResolvedSiteBrandInfo {
@@ -58,22 +149,39 @@ export interface ResolvedSiteBrandInfo {
 
 export function resolveSiteBrandInfo(
     site?: Partial<Site> | null,
-    oemSealInput?: string | Record<string, any> | null
+    oemSealInput?: string | Record<string, any> | null,
+    instanceWhitelabelInput?: Record<string, any> | null,
+    verifiedLicense?: { valid?: boolean; whiteLabelAllowed?: boolean; oem?: any } | null
 ): ResolvedSiteBrandInfo {
     const settings: Record<string, any> = site?.settings
         ? (typeof site.settings === 'string' ? parseJson(site.settings, {}) : site.settings)
         : {};
-    const licenseKey = (site as any)?.license_key || settings.license_key || '';
-    const peekOem = peekLicenseOemFromKey(licenseKey);
-    const peekWl = (peekOem?.whitelabel && typeof peekOem.whitelabel === 'object') ? peekOem.whitelabel : null;
+    const licenseKey = resolveEffectiveSiteLicenseKey(site, settings);
 
     let sealWl: Record<string, any> | null = null;
-    const rawSeal = oemSealInput ?? (site as any)?.__oem_seal ?? cachedOemSeal;
+    const rawSeal = oemSealInput ?? (site as any)?.__oem_seal ?? null;
     if (rawSeal) {
         sealWl = typeof rawSeal === 'string' ? parseJson(rawSeal, null) : rawSeal;
     }
 
-    const dbWl = (settings.whitelabel && typeof settings.whitelabel === 'object') ? settings.whitelabel : null;
+    const rawPeekOem = peekLicenseOemFromKey(licenseKey);
+    const hasVerifiedOem = Boolean(verifiedLicense?.valid && verifiedLicense?.oem);
+    const canTrustPeekOem = Boolean(hasVerifiedOem || (sealWl && verifiedLicense?.valid !== false));
+    const peekOem = hasVerifiedOem ? verifiedLicense!.oem : (canTrustPeekOem ? rawPeekOem : null);
+    const peekWl = (peekOem?.whitelabel && typeof peekOem.whitelabel === 'object') ? peekOem.whitelabel : null;
+
+    const isCommunityBuild = typeof (globalThis as any).__BUILD_EDITION__ === 'string' && (globalThis as any).__BUILD_EDITION__ === 'community';
+    const allowCustomInstanceWl = !isCommunityBuild && (
+        verifiedLicense
+            ? Boolean(verifiedLicense.valid && verifiedLicense.whiteLabelAllowed)
+            : Boolean(licenseKey)
+    );
+    const globalWl = allowCustomInstanceWl
+        ? (instanceWhitelabelInput !== undefined ? instanceWhitelabelInput : ((site as any)?.__instance_whitelabel || null))
+        : null;
+    const dbWl = (globalWl && typeof globalWl === 'object')
+        ? globalWl
+        : (allowCustomInstanceWl && settings.whitelabel && typeof settings.whitelabel === 'object' ? settings.whitelabel : null);
 
     const effectiveWhitelabel: Record<string, any> = {};
     const layers = peekOem?.mode === 'enforced'
@@ -154,14 +262,22 @@ export function resolveSitePublicName(site?: Partial<Site> | null): string {
     return brandInfo.brandName || 'Content Management System';
 }
 
-async function loadOemSeal(db: D1Database): Promise<Record<string, any> | null> {
+async function loadOemSeal(db: D1Database, siteId?: string | null): Promise<Record<string, any> | null> {
     const now = Date.now();
-    if (cachedOemSealExpiresAt > now) return cachedOemSeal;
+    const rawKey = (getRawD1Database(db) || db) as object;
+    const sealKey = await resolveOemSealKey(db, siteId);
+    let siteMap = oemSealCacheByDb.get(rawKey);
+    const cached = siteMap?.get(sealKey);
+    if (cached && cached.expiresAt > now) return cached.seal;
     try {
-        const raw = await getSystemMetaValue(db, 'oem_seal');
-        cachedOemSeal = raw ? parseJson(raw, null) : null;
-        cachedOemSealExpiresAt = now + 60000;
-        return cachedOemSeal;
+        const raw = await getSystemMetaValue(db, sealKey);
+        const parsed = raw ? parseJson(raw, null) : null;
+        if (!siteMap) {
+            siteMap = new Map();
+            oemSealCacheByDb.set(rawKey, siteMap);
+        }
+        siteMap.set(sealKey, { seal: parsed, expiresAt: now + 60000 });
+        return parsed;
     } catch {
         return null;
     }
@@ -169,15 +285,24 @@ async function loadOemSeal(db: D1Database): Promise<Record<string, any> | null> 
 
 export function invalidateSiteMemoryCache(siteIdOrDomain?: string): void {
     invalidateQueryCache(siteIdOrDomain);
-    cachedOemSeal = null;
-    cachedOemSealExpiresAt = 0;
     masterSiteIdCache = new WeakMap<object, { id: string; expiresAt: number }>();
+    oemSealCacheByDb = new WeakMap<object, Map<string, { seal: Record<string, any> | null; expiresAt: number }>>();
+    instanceCommercialMetaCacheByDb = new WeakMap<object, { data: InstanceCommercialMeta; expiresAt: number }>();
     if (!siteIdOrDomain) {
         siteMemoryCache.clear();
         return;
     }
+    const normTarget = normalizeHostKey(siteIdOrDomain);
     for (const [key, entry] of siteMemoryCache.entries()) {
-        if (key === siteIdOrDomain || entry.site.id === siteIdOrDomain || entry.site.primary_domain === siteIdOrDomain) {
+        const keyHost = key.includes(':') ? key.slice(key.indexOf(':') + 1) : key;
+        const entryDomainNorm = normalizeHostKey(entry.site.primary_domain);
+        if (
+            key === siteIdOrDomain ||
+            keyHost === siteIdOrDomain ||
+            (normTarget && (keyHost === normTarget || entryDomainNorm === normTarget)) ||
+            entry.site.id === siteIdOrDomain ||
+            entry.site.primary_domain === siteIdOrDomain
+        ) {
             siteMemoryCache.delete(key);
         }
     }
@@ -186,28 +311,50 @@ export function invalidateSiteMemoryCache(siteIdOrDomain?: string): void {
 export async function resolveSiteWithMemoryCache(db: D1Database, host: string): Promise<Site | null> {
     try {
         const now = Date.now();
-        const cacheKey = normalizeHostKey(host) || host;
-        const cached = siteMemoryCache.get(cacheKey);
-        if (cached && cached.expiresAt > now) {
-            return cached.site;
+        const dbPrefix = getDbCachePrefix(db);
+        const hostKey = normalizeHostKey(host) || host;
+        const exactKey = `${dbPrefix}:${hostKey}`;
+        const cachedExact = siteMemoryCache.get(exactKey);
+        if (cachedExact && cachedExact.expiresAt > now) {
+            return cachedExact.site;
         }
 
-        let site = await findSiteByPrimaryDomain(db, cacheKey);
+        let site = await findSiteByPrimaryDomain(db, hostKey);
 
-        // Fall back to wildcard '*' or default site so zero-config single-site deployments resolve.
+        // Do not fall back to master/wildcard site if this host explicitly matches a suspended tenant.
         if (!site) {
+            const norm = normalizeHostKey(hostKey) || hostKey.trim().toLowerCase();
+            const bare = norm.includes(':') ? norm.split(':')[0] : norm;
+            const suspendedMatch = await db.prepare(
+                `SELECT status FROM sites WHERE LOWER(primary_domain) IN (?, ?) LIMIT 1`
+            ).bind(norm, bare).first<{ status?: string }>().catch(() => null);
+            if (suspendedMatch && suspendedMatch.status !== 'active') {
+                return null;
+            }
             site = await findWildcardOrDefaultSite(db);
         }
 
         if (site) {
             site.settings = parseJson(site.settings, {});
-            const seal = await loadOemSeal(db);
-            if (seal) (site as any).__oem_seal = seal;
-            // Short per-isolate TTL (5s) ensures settings/503 mode toggles propagate promptly across isolates.
-            siteMemoryCache.set(cacheKey, { site, expiresAt: now + 5000 });
+            const [instMeta, legacySeal] = await Promise.all([
+                loadInstanceCommercialMeta(db),
+                loadOemSeal(db, site.id)
+            ]);
+            const effectiveSeal = instMeta.oemSeal || legacySeal;
+            if (effectiveSeal) (site as any).__oem_seal = effectiveSeal;
+            if (instMeta.whitelabel) (site as any).__instance_whitelabel = instMeta.whitelabel;
+            if (instMeta.hasLicenseRow) {
+                (site as any).__has_instance_license_row = true;
+                (site as any).__instance_license_key = instMeta.licenseKey;
+            }
+            const entry = { site, expiresAt: now + 5000 };
+            // Short per-isolate TTL (5s) + bounded 200-entry cache balances zero repeat queries against Host floods.
+            setBoundedSiteCacheEntry(exactKey, entry);
             if (site.primary_domain) {
                 const normDomain = normalizeHostKey(site.primary_domain) || site.primary_domain;
-                siteMemoryCache.set(normDomain, { site, expiresAt: now + 5000 });
+                if (normDomain !== '*') {
+                    setBoundedSiteCacheEntry(`${dbPrefix}:${normDomain}`, entry);
+                }
             }
         }
         return site;
@@ -216,17 +363,27 @@ export async function resolveSiteWithMemoryCache(db: D1Database, host: string): 
     }
 }
 
+export async function attachInstanceMetaToSites<T extends Site>(db: D1Database, sites: T[]): Promise<T[]> {
+    if (!sites || sites.length === 0) return sites;
+    const instMeta = await loadInstanceCommercialMeta(db);
+    await Promise.all(sites.map(async (s) => {
+        const seal = instMeta.oemSeal || await loadOemSeal(db, s.id);
+        if (seal) (s as any).__oem_seal = seal;
+        if (instMeta.whitelabel) (s as any).__instance_whitelabel = instMeta.whitelabel;
+        if (instMeta.hasLicenseRow) {
+            (s as any).__has_instance_license_row = true;
+            (s as any).__instance_license_key = instMeta.licenseKey;
+        }
+    }));
+    return sites;
+}
+
 export async function findActiveSites(db: D1Database): Promise<Site[]> {
     try {
         const { results } = await db.prepare(
             `SELECT * FROM sites WHERE status = 'active' ORDER BY created_at ASC`
         ).all<Site>();
-        const seal = await loadOemSeal(db);
-        const list = results || [];
-        if (seal) {
-            for (const s of list) (s as any).__oem_seal = seal;
-        }
-        return list;
+        return await attachInstanceMetaToSites(db, results || []);
     } catch {
         return [];
     }
@@ -238,8 +395,7 @@ export async function findSiteById(db: D1Database, siteId: string): Promise<Site
             `SELECT * FROM sites WHERE id = ? LIMIT 1`
         ).bind(siteId).first<Site>();
         if (site) {
-            const seal = await loadOemSeal(db);
-            if (seal) (site as any).__oem_seal = seal;
+            await attachInstanceMetaToSites(db, [site]);
         }
         return site;
     } catch {
@@ -264,9 +420,27 @@ export async function findSiteByPrimaryDomain(db: D1Database, domain: string): P
     }
 }
 
+export async function findSiteDomainConflict(
+    db: D1Database,
+    excludeSiteId: string,
+    domain: string
+): Promise<{ id: string; primary_domain: string } | null> {
+    const clean = normalizeHostKey(domain) || domain.trim().toLowerCase();
+    if (!clean || clean === '*') return null;
+    const bare = clean.includes(':') ? clean.split(':')[0] : clean;
+    try {
+        return await db.prepare(
+            `SELECT id, primary_domain FROM sites WHERE id != ? AND LOWER(primary_domain) IN (?, ?) LIMIT 1`
+        ).bind(excludeSiteId, clean, bare).first<{ id: string; primary_domain: string }>();
+    } catch {
+        return null;
+    }
+}
+
 export async function resolveMasterSiteId(db: D1Database): Promise<string> {
+    const cacheKey = (getRawD1Database(db) || db) as object;
     const now = Date.now();
-    const cached = masterSiteIdCache.get(db as object);
+    const cached = masterSiteIdCache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
         return cached.id;
     }
@@ -274,7 +448,7 @@ export async function resolveMasterSiteId(db: D1Database): Promise<string> {
         const row = await db.prepare('SELECT value FROM system_meta WHERE key = ? LIMIT 1').bind('master_site_id').first<{ value?: string | null }>();
         const val = typeof row?.value === 'string' ? row.value.trim() : '';
         const resolved = val || 'site_default';
-        masterSiteIdCache.set(db as object, { id: resolved, expiresAt: now + 60000 });
+        masterSiteIdCache.set(cacheKey, { id: resolved, expiresAt: now + 60000 });
         return resolved;
     } catch {
         return 'site_default';
@@ -291,11 +465,10 @@ export function buildSetMasterSiteIdStatement(db: D1Database, siteId: string): D
 
 export async function findWildcardOrDefaultSite(db: D1Database): Promise<Site | null> {
     try {
-        const masterId = await resolveMasterSiteId(db);
-        const found = await db.prepare(
-            `SELECT * FROM sites WHERE status = 'active' AND (primary_domain IN ('*', 'localhost', 'localhost:8787') OR id = ?) ORDER BY CASE WHEN primary_domain = '*' THEN 0 WHEN primary_domain = 'localhost' THEN 1 ELSE 2 END LIMIT 1`
-        ).bind(masterId).first<Site>();
-        if (found) return found;
+        const wildcardSite = await db.prepare(
+            `SELECT * FROM sites WHERE status = 'active' AND primary_domain IN ('*', 'localhost', 'localhost:8787') ORDER BY CASE WHEN primary_domain = '*' THEN 0 WHEN primary_domain = 'localhost' THEN 1 ELSE 2 END LIMIT 1`
+        ).first<Site>();
+        if (wildcardSite) return wildcardSite;
 
         const activeList = await findActiveSites(db);
         if (activeList.length === 1) {
@@ -413,6 +586,13 @@ export function buildCreateSiteStatement(
     );
 }
 
+export function buildUpsertSystemMetaStatement(db: D1Database, key: string, value: string): D1PreparedStatement {
+    return db.prepare(`
+        INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+    `).bind(key, value);
+}
+
 export function buildUpdateSiteSettingsStatement(
     db: D1Database,
     params: {
@@ -498,7 +678,7 @@ export async function deleteOptionalSiteScopedRows(
     siteId: string
 ): Promise<void> {
     // Commercial tables may not be provisioned in community databases.
-    const optionalTables = ['audit_logs', 'traffic_metrics', 'webhook_logs', 'ip_blocklist'] as const;
+    const optionalTables = ['audit_logs', 'traffic_metrics', 'webhook_logs', 'ip_blocklist', 'form_submissions'] as const;
     for (const table of optionalTables) {
         try {
             await db.prepare(`DELETE FROM ${table} WHERE site_id = ?`).bind(siteId).run();
@@ -521,6 +701,11 @@ export async function getSystemMetaValue(db: D1Database, key: string): Promise<s
 
 export async function setSystemMetaValue(db: D1Database, key: string, value: string): Promise<void> {
     await db.prepare('INSERT OR REPLACE INTO system_meta (key, value) VALUES (?, ?)').bind(key, value).run();
+}
+
+export async function ensureSystemMetaValue(db: D1Database, key: string, fallbackValue: string): Promise<string> {
+    await db.prepare('INSERT OR IGNORE INTO system_meta (key, value) VALUES (?, ?)').bind(key, fallbackValue).run();
+    return (await getSystemMetaValue(db, key)) || fallbackValue;
 }
 
 export interface CoreWebhookRow {
@@ -558,6 +743,11 @@ export async function findWebhooksBySite(db: D1Database, siteId: string): Promis
     }
 }
 
+export async function findWebhookSiteId(db: D1Database, id: string): Promise<string | null> {
+    const row = await db.prepare(`SELECT site_id FROM webhooks WHERE id = ? LIMIT 1`).bind(id).first<{ site_id: string }>();
+    return row?.site_id || null;
+}
+
 export function buildUpsertWebhookStatement(
     db: D1Database,
     row: { id: string; siteId: string; formId?: string; name: string; url: string; eventsJson: string; secret?: string | null; isActive: number }
@@ -573,9 +763,228 @@ export function buildUpsertWebhookStatement(
             events = excluded.events,
             secret = excluded.secret,
             is_active = excluded.is_active
+        WHERE webhooks.site_id = excluded.site_id
     `).bind(row.id, row.siteId, formId, row.name, row.url, row.eventsJson, row.secret || null, row.isActive);
 }
 
 export function buildDeleteWebhookStatement(db: D1Database, siteId: string, id: string): D1PreparedStatement {
     return db.prepare(`DELETE FROM webhooks WHERE id = ? AND site_id = ?`).bind(id, siteId);
+}
+
+export interface SiteVaultSecuritySummary {
+    mode: 'env_session_secret' | 'db_system_salt' | 'dev_fallback' | 'unavailable';
+    hasEnvSessionSecret: boolean;
+    hasDbSystemSalt: boolean;
+    totalEncrypted: number;
+    legacySaltCount: number;
+    failedCount: number;
+}
+
+export interface VaultReencryptSummary {
+    migratedCount: number;
+    skippedAlreadyCurrent: number;
+    failedCount: number;
+    touchedSites: string[];
+}
+
+async function processVaultSecretsPass(
+    db: D1Database,
+    env: Record<string, any> | undefined,
+    opts: { siteId?: string; reencrypt?: boolean; oldSessionSecret?: string }
+): Promise<{
+    totalEncrypted: number;
+    legacySaltCount: number;
+    skippedAlreadyCurrent: number;
+    migratedCount: number;
+    failedCount: number;
+    touchedSites: string[];
+}> {
+    const { vaultDecryptDetailed, vaultEncrypt } = await import('../crypto/vault');
+    const cleanSiteId = opts.siteId && opts.siteId !== 'all' ? opts.siteId.trim() : '';
+
+    const siteQuery = cleanSiteId
+        ? db.prepare(`SELECT id, settings FROM sites WHERE id = ?`).bind(cleanSiteId)
+        : db.prepare(`SELECT id, settings FROM sites WHERE status != 'deleted'`);
+    const webhookQuery = cleanSiteId
+        ? db.prepare(`SELECT id, site_id, form_id, url, secret FROM webhooks WHERE site_id = ?`).bind(cleanSiteId)
+        : db.prepare(`SELECT id, site_id, form_id, url, secret FROM webhooks`);
+
+    const [siteRes, webhookRes] = await db.batch([siteQuery, webhookQuery]);
+    const siteRows = (siteRes?.results || []) as Array<{ id: string; settings?: string | null }>;
+    const webhookRows = (webhookRes?.results || []) as Array<{ id: string; site_id: string; form_id?: string | null; url: string; secret?: string | null }>;
+
+    let totalEncrypted = 0;
+    let legacySaltCount = 0;
+    let skippedAlreadyCurrent = 0;
+    let migratedCount = 0;
+    let failedCount = 0;
+    const touchedSet = new Set<string>();
+    const updateStmts: D1PreparedStatement[] = [];
+
+    const handleField = async (
+        cipher: string,
+        siteId: string,
+        fieldName: string,
+        fallbackFieldName?: string
+    ): Promise<{ nextVal: string; changed: boolean }> => {
+        if (!cipher || !cipher.startsWith('enc:v1:')) {
+            return { nextVal: cipher, changed: false };
+        }
+        totalEncrypted++;
+        let res = await vaultDecryptDetailed(cipher, siteId, fieldName, env, db, opts.oldSessionSecret);
+        if (!res.ok && fallbackFieldName) {
+            res = await vaultDecryptDetailed(cipher, siteId, fallbackFieldName, env, db, opts.oldSessionSecret);
+        }
+        if (!res.ok) {
+            failedCount++;
+            return { nextVal: cipher, changed: false };
+        }
+        if (res.source === 'primary') {
+            skippedAlreadyCurrent++;
+            return { nextVal: cipher, changed: false };
+        }
+        if (res.source === 'legacy_system_salt') {
+            legacySaltCount++;
+        }
+        if (opts.reencrypt && (res.source === 'legacy_system_salt' || res.source === 'legacy_extra_secret')) {
+            const sealed = await vaultEncrypt(res.plaintext, siteId, fieldName, env, db);
+            migratedCount++;
+            return { nextVal: sealed, changed: sealed !== cipher };
+        }
+        return { nextVal: cipher, changed: false };
+    };
+
+    for (const sRow of siteRows) {
+        if (!sRow.settings || !sRow.settings.includes('enc:v1:')) continue;
+        const parsed = parseJson<Record<string, any>>(sRow.settings, {});
+        let siteModified = false;
+
+        for (const [jsonKey, aadField] of [
+            ['cf_api_token', 'cf_api_token'],
+            ['form_webhook_url', 'form_webhook_url']
+        ] as const) {
+            if (typeof parsed[jsonKey] === 'string' && parsed[jsonKey].startsWith('enc:v1:')) {
+                const res = await handleField(parsed[jsonKey], sRow.id, aadField);
+                if (res.changed) {
+                    parsed[jsonKey] = res.nextVal;
+                    siteModified = true;
+                }
+            }
+        }
+
+        if (Array.isArray(parsed.external_workers)) {
+            for (const worker of parsed.external_workers) {
+                if (!worker || typeof worker !== 'object') continue;
+                if (worker.transport === 'http' && typeof worker.endpoint === 'string' && worker.endpoint.startsWith('enc:v1:')) {
+                    const epRes = await handleField(worker.endpoint, sRow.id, 'worker_bridge_endpoint');
+                    if (epRes.changed) {
+                        worker.endpoint = epRes.nextVal;
+                        siteModified = true;
+                    }
+                }
+                if (typeof worker.secret === 'string' && worker.secret.startsWith('enc:v1:')) {
+                    const secRes = await handleField(worker.secret, sRow.id, 'worker_bridge_secret');
+                    if (secRes.changed) {
+                        worker.secret = secRes.nextVal;
+                        siteModified = true;
+                    }
+                }
+            }
+        }
+
+        if (siteModified) {
+            touchedSet.add(sRow.id);
+            updateStmts.push(buildUpdateSiteSettingsOnlyStatement(db, sRow.id, JSON.stringify(parsed)));
+        }
+    }
+
+    for (const wh of webhookRows) {
+        const hasEncUrl = typeof wh.url === 'string' && wh.url.startsWith('enc:v1:');
+        const hasEncSecret = typeof wh.secret === 'string' && wh.secret.startsWith('enc:v1:');
+        if (!hasEncUrl && !hasEncSecret) continue;
+
+        const formId = (wh.form_id || 'default').trim() || 'default';
+        let nextUrl = wh.url;
+        let nextSecret = wh.secret || null;
+        let whChanged = false;
+
+        if (hasEncUrl) {
+            const urlRes = await handleField(wh.url, wh.site_id, `webhook_url_${formId}`, 'form_webhook_url');
+            if (urlRes.changed) {
+                nextUrl = urlRes.nextVal;
+                whChanged = true;
+            }
+        }
+        if (hasEncSecret && wh.secret) {
+            const secRes = await handleField(wh.secret, wh.site_id, `webhook_secret_${formId}`);
+            if (secRes.changed) {
+                nextSecret = secRes.nextVal;
+                whChanged = true;
+            }
+        }
+
+        if (whChanged) {
+            touchedSet.add(wh.site_id);
+            updateStmts.push(
+                db.prepare(`UPDATE webhooks SET url = ?, secret = ? WHERE id = ? AND site_id = ?`)
+                    .bind(nextUrl, nextSecret, wh.id, wh.site_id)
+            );
+        }
+    }
+
+    if (opts.reencrypt && updateStmts.length > 0) {
+        const BATCH_SIZE = 45;
+        for (let i = 0; i < updateStmts.length; i += BATCH_SIZE) {
+            await db.batch(updateStmts.slice(i, i + BATCH_SIZE));
+        }
+        for (const sid of touchedSet) {
+            invalidateSiteMemoryCache(sid);
+        }
+    }
+
+    return {
+        totalEncrypted,
+        legacySaltCount,
+        skippedAlreadyCurrent,
+        migratedCount,
+        failedCount,
+        touchedSites: Array.from(touchedSet)
+    };
+}
+
+export async function inspectSiteVaultSecurity(
+    db: D1Database,
+    env: Record<string, any> | undefined,
+    siteId?: string
+): Promise<SiteVaultSecuritySummary> {
+    const { resolveVaultKeyStatus } = await import('../crypto/vault');
+    const status = await resolveVaultKeyStatus(env, db);
+    const stats = await processVaultSecretsPass(db, env, { siteId, reencrypt: false });
+    return {
+        ...status,
+        totalEncrypted: stats.totalEncrypted,
+        legacySaltCount: stats.legacySaltCount,
+        failedCount: stats.failedCount
+    };
+}
+
+export async function reencryptSiteVaultSecrets(
+    db: D1Database,
+    env: Record<string, any> | undefined,
+    opts: { siteId?: string; oldSessionSecret?: string } = {}
+): Promise<VaultReencryptSummary> {
+    if (typeof env?.SESSION_SECRET !== 'string' || !env.SESSION_SECRET.trim()) {
+        throw new Error('SESSION_SECRET_REQUIRED_FOR_REENCRYPT');
+    }
+    const res = await processVaultSecretsPass(db, env, {
+        siteId: opts.siteId,
+        reencrypt: true,
+        oldSessionSecret: opts.oldSessionSecret
+    });
+    return {
+        migratedCount: res.migratedCount,
+        skippedAlreadyCurrent: res.skippedAlreadyCurrent,
+        failedCount: res.failedCount,
+        touchedSites: res.touchedSites
+    };
 }

@@ -42,19 +42,25 @@
                 <div class="space-y-4">
                     <h2 class="text-xs font-bold text-[var(--admin-text)] uppercase tracking-wider border-b border-[var(--admin-border)] pb-2">{{sec_admin}}</h2>
 
-                    <div>
-                        <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_email}} *</label>
-                        <input type="email" name="email" value="{{email}}" required class="w-full h-9 bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text)] rounded-lg px-3 text-xs font-medium focus:border-[var(--admin-accent)] focus:outline-none" />
-                    </div>
-
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_email}} *</label>
+                            <input type="email" name="email" value="{{email}}" required class="w-full h-9 bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text)] rounded-lg px-3 text-xs font-medium focus:border-[var(--admin-accent)] focus:outline-none" />
+                        </div>
                         <div>
                             <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_username}} *</label>
                             <input type="text" name="username" value="{{username}}" required class="w-full h-9 bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text)] rounded-lg px-3 text-xs font-medium focus:border-[var(--admin-accent)] focus:outline-none" />
                         </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                             <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_password}} {{password_required_mark}}</label>
-                            <input type="password" name="password" {{password_required}} placeholder="••••••••" class="w-full h-9 bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text)] rounded-lg px-3 text-xs font-medium focus:border-[var(--admin-accent)] focus:outline-none" />
+                            <input type="password" name="password" {{password_required}} minlength="6" autocomplete="new-password" placeholder="{{password_placeholder}}" class="w-full h-9 bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text)] rounded-lg px-3 text-xs font-medium focus:border-[var(--admin-accent)] focus:outline-none" />
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_confirm_password}} {{password_required_mark}}</label>
+                            <input type="password" name="confirm_password" {{password_required}} minlength="6" autocomplete="new-password" placeholder="{{password_placeholder}}" class="w-full h-9 bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text)] rounded-lg px-3 text-xs font-medium focus:border-[var(--admin-accent)] focus:outline-none" />
                         </div>
                     </div>
                 </div>

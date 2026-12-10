@@ -2,10 +2,13 @@ import type { Site, AuthenticatedUser, ScheduledTask } from '../../engine';
 import {
     renderTemplate,
     formatSiteDateTime,
+    formatHourBucketInZone,
     t,
-    escapeHtml
+    escapeHtml,
+    escapeHtmlAttr,
+    escapeJsAttr
 } from '../../engine';
-import { renderEmptyTableRow } from '../routes/common';
+import { renderEmptyTableRow, mi } from '../routes/common';
 
 export interface UserRow {
     id: string;
@@ -72,6 +75,7 @@ export interface AuditListPageProps {
     currentUser?: AuthenticatedUser;
     isSuperAdmin?: boolean;
     canUseFeature?: (feature?: string) => boolean;
+    commercialVfs?: any;
     tasks?: ScheduledTask[];
     logs?: AuditLogRow[];
     webhookConfigs?: WebhookConfigItem[];
@@ -80,21 +84,21 @@ export interface AuditListPageProps {
     blocklist?: Array<{ id: string; ip_address: string; reason: string; created_at: string }>;
     traffic?: any;
     isCfAccess?: boolean;
-    activeTab?: 'tab-logs' | 'tab-tasks' | 'tab-webhooks' | 'tab-backups' | 'tab-blocklist' | 'tab-traffic' | 'tab-users';
+    activeTab?: 'tab-logs' | 'tab-tasks' | 'tab-webhooks' | 'tab-backups' | 'tab-blocklist' | 'tab-traffic' | 'tab-workers' | 'tab-users';
     locale?: string;
 }
 
-export const BADGE_OK = 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800';
-export const BADGE_ERR = 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-800';
-export const BADGE_WARN = 'bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800';
-export const BADGE_MUTED = 'bg-stone-100 dark:bg-stone-800 text-stone-500 border border-stone-200 dark:border-stone-700';
+export const BADGE_OK = 'w-badge-ok';
+export const BADGE_ERR = 'w-badge-err';
+export const BADGE_WARN = BADGE_OK;
+export const BADGE_MUTED = 'w-badge-muted';
 export const pillBadge = (cls: string, text: string, title = '') =>
-    `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${cls}"${title ? ` title="${title}"` : ''}>${text}</span>`;
+    `<span class="w-pill ${cls}"${title ? ` title="${title}"` : ''}>${text}</span>`;
 
-export function buildHourlyAggregatedLogsHtml(logs: AuditLogRow[], locale: string): string {
+export function buildHourlyAggregatedLogsHtml(logs: AuditLogRow[], locale: string, timeZone = '+08:00'): string {
     const hourlyMap = new Map<string, { total: number; success: number; failed: number; actions: Record<string, number> }>();
     for (const l of logs) {
-        const hourKey = (l.created_at || '').slice(0, 13).replace('T', ' ');
+        const hourKey = formatHourBucketInZone(l.created_at, timeZone);
         if (!hourKey) continue;
         if (!hourlyMap.has(hourKey)) {
             hourlyMap.set(hourKey, { total: 0, success: 0, failed: 0, actions: {} });
@@ -115,6 +119,7 @@ export function buildHourlyAggregatedLogsHtml(logs: AuditLogRow[], locale: strin
 
     return Array.from(hourlyMap.entries()).map(([hourStr, grp]) => {
         const safeHour = escapeHtml(hourStr);
+        const safeJsHour = escapeJsAttr(hourStr);
         const actionBadges = Object.entries(grp.actions).map(([act, cnt]) => {
             const isWebhook = act.includes('WEBHOOK');
             const badgeClass = isWebhook
@@ -123,7 +128,7 @@ export function buildHourlyAggregatedLogsHtml(logs: AuditLogRow[], locale: strin
             return `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold ${badgeClass}">${escapeHtml(act)} × ${cnt}</span>`;
         }).join(' ');
 
-        return `<div class="p-4 bg-stone-50 dark:bg-stone-900/60 rounded-xl border border-stone-200/80 dark:border-stone-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-amber-500/50 transition"><div class="space-y-1"><div class="flex items-center space-x-2"><span class="font-mono font-bold text-xs text-stone-800 dark:text-stone-100">${safeHour}:00 ~ ${safeHour}:59</span><span class="text-xs font-bold text-amber-600 dark:text-amber-400 font-mono">${totalOpsPrefix}: ${grp.total}</span></div><div class="flex flex-wrap gap-1.5 pt-1">${actionBadges}</div></div><div class="flex items-center space-x-3 shrink-0"><div class="text-[11px] font-mono space-x-1.5"><span class="text-amber-600 dark:text-amber-400 font-bold">${successLabel}: ${grp.success}</span>${grp.failed > 0 ? `<span class="text-red-500 font-bold">${failedLabel}: ${grp.failed}</span>` : ''}</div><button type="button" onclick="window.viewHourLogsDetail ? window.viewHourLogsDetail('${safeHour}') : viewHourLogsDetail('${safeHour}')" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-700 transition cursor-pointer">${expandLabel}</button></div></div>`;
+        return `<div class="p-4 bg-stone-50 dark:bg-stone-900/60 rounded-xl border border-stone-200/80 dark:border-stone-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-amber-500/50 transition"><div class="space-y-1"><div class="flex items-center space-x-2"><span class="font-mono font-bold text-xs text-stone-800 dark:text-stone-100">${safeHour}:00 ~ ${safeHour}:59</span><span class="text-xs font-bold text-amber-600 dark:text-amber-400 font-mono">${totalOpsPrefix}: ${grp.total}</span></div><div class="flex flex-wrap gap-1.5 pt-1">${actionBadges}</div></div><div class="flex items-center space-x-3 shrink-0"><div class="text-[11px] font-mono space-x-1.5"><span class="text-amber-600 dark:text-amber-400 font-bold">${successLabel}: ${grp.success}</span>${grp.failed > 0 ? `<span class="text-red-500 font-bold">${failedLabel}: ${grp.failed}</span>` : ''}</div><button type="button" onclick="window.viewHourLogsDetail ? window.viewHourLogsDetail('${safeJsHour}') : viewHourLogsDetail('${safeJsHour}')" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-700 transition cursor-pointer">${expandLabel}</button></div></div>`;
     }).join('') || `<div class="p-8 text-center text-xs text-stone-400">${emptyAggregated}</div>`;
 }
 
@@ -138,36 +143,38 @@ export function buildUserRowsHtml(
     if (users.length === 0) return renderEmptyTableRow('8', i18n.users?.empty || i18n.empty);
     return users.map(u => {
         const isSelf = currentUser && currentUser.id === u.id;
-        const userJson = JSON.stringify(u);
+        const userJsonAttr = escapeHtmlAttr(JSON.stringify(u));
         const folder = u.folder || u.global_role || 'member';
+        const safeId = escapeHtmlAttr(u.id);
+        const safeUsername = escapeHtmlAttr(u.username || '');
 
-        const editBtn = `<button type="button" onclick='openEditUserModal(${userJson})' class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition">${i18n.edit}</button>`;
+        const editBtn = `<button type="button" data-user="${userJsonAttr}" onclick="openEditUserModal(JSON.parse(this.getAttribute('data-user')))" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition">${i18n.edit}</button>`;
         const unbindCfaBtn = u.cf_access_sub
-            ? `<button type="button" onclick="window.unbindUserCfAccess && window.unbindUserCfAccess('${escapeHtml(u.id)}', '${escapeHtml(u.username)}')" class="text-xs font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer ml-2">${i18n.btn_unbind_cfa || 'Unbind CFA'}</button>`
+            ? `<button type="button" data-user-id="${safeId}" data-username="${safeUsername}" onclick="window.unbindUserCfAccess && window.unbindUserCfAccess(this.getAttribute('data-user-id'), this.getAttribute('data-username'))" class="text-xs font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer ml-2">${escapeHtml(i18n.btn_unbind_cfa || 'Unbind CFA')}</button>`
             : '';
-        const deleteBtn = !isSelf ? `<button type="button" hx-delete="/admin/users/api/delete/${u.id}" hx-target="#user-row-${u.id}" hx-swap="outerHTML" hx-confirm="${i18n.format(i18n.confirm_delete, { username: u.username })}" class="p-1 rounded-md list-action-trash cursor-pointer ml-1.5 inline-flex items-center justify-center align-middle" title="${i18n.delete}"><span class="material-symbols-outlined text-[16px]">delete</span></button>` : '';
+        const deleteBtn = !isSelf ? `<button type="button" hx-delete="/admin/users/api/delete/${encodeURIComponent(u.id)}" hx-target="#user-row-${safeId}" hx-swap="outerHTML" hx-confirm="${escapeHtmlAttr(i18n.format(i18n.confirm_delete, { username: u.username }))}" class="p-1 rounded-md list-action-trash cursor-pointer ml-1.5 inline-flex items-center justify-center align-middle" title="${escapeHtmlAttr(i18n.delete)}">${mi('delete')}</button>` : '';
         const cfaBadgeHtml = u.cf_access_sub
-            ? `<span class="list-pill list-pill-locale" title="${escapeHtml(u.cf_access_sub)}">${i18n.cfa_bound_badge || 'CFA'}</span>`
+            ? `<span class="list-pill list-pill-locale" title="${escapeHtmlAttr(u.cf_access_sub)}">${escapeHtml(i18n.cfa_bound_badge || 'CFA')}</span>`
             : '';
         const currentUserBadgeHtml = `${isSelf ? `<span class="list-pill list-pill-locale-active">${i18n.current_user_badge}</span>` : ''}${cfaBadgeHtml}`;
         const globalRoleBadgeClass = u.global_role === 'superadmin' ? 'list-pill list-pill-locale-active' : 'list-pill list-pill-draft';
         const siteRoleBadgeClass = u.site_role === 'admin' ? 'list-pill list-pill-locale' : 'list-pill list-pill-draft';
 
         return renderTemplate(userRowTemplate, {
-            id: u.id,
-            folder,
-            username: u.username,
-            avatar_initial: u.username.slice(0, 2).toUpperCase(),
+            id: safeId,
+            folder: escapeHtmlAttr(folder),
+            username: safeUsername,
+            avatar_initial: escapeHtml(String(u.username || '').slice(0, 2).toUpperCase()),
             current_user_badge_html: currentUserBadgeHtml,
-            email: u.email,
-            global_role: u.global_role,
+            email: escapeHtml(u.email || ''),
+            global_role: escapeHtmlAttr(u.global_role || ''),
             global_role_badge_class: globalRoleBadgeClass,
             global_role_text: u.global_role === 'superadmin' ? i18n.role_superadmin : i18n.role_user,
-            site_role: u.site_role || 'admin',
+            site_role: escapeHtmlAttr(u.site_role || 'admin'),
             site_role_badge_class: siteRoleBadgeClass,
             site_role_text: u.site_role === 'admin' ? i18n.role_admin : i18n.role_visitor,
-            created_at: u.created_at,
-            created_at_formatted: formatSiteDateTime(u.created_at, locale, timezone),
+            created_at: escapeHtmlAttr(u.created_at || ''),
+            created_at_formatted: escapeHtml(formatSiteDateTime(u.created_at, locale, timezone)),
             actions_html: `${editBtn}${unbindCfaBtn}${deleteBtn}`
         });
     }).join('');
@@ -182,27 +189,27 @@ export function buildTaskRowsHtml(
 ): string {
     if (tasks.length === 0) return renderEmptyTableRow('7', i18n.tasks?.empty || i18n.empty);
     return tasks.map(task => {
-        const taskJson = JSON.stringify(task).replace(/"/g, '&quot;');
-        const folder = task.task_type || 'default';
+        const taskJson = escapeHtmlAttr(JSON.stringify(task));
+        const folder = escapeHtmlAttr(task.task_type || 'default');
         const statusClass = task.status === 'running' ? 'list-pill list-pill-scheduled' :
             ((task.status === 'pending' || task.status === 'completed') ? 'list-pill list-pill-published' : 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-800');
-        const safeLastResult = (task.last_result || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const safeLastResult = escapeHtmlAttr(task.last_result || '');
         const lastResultHtml = safeLastResult
-            ? `<div class="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5 truncate max-w-xs" title="${safeLastResult.replace(/"/g, '&quot;')}">${safeLastResult}</div>`
+            ? `<div class="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5 truncate max-w-xs" title="${safeLastResult}">${safeLastResult}</div>`
             : '';
 
         return renderTemplate(taskRowTemplate, {
-            id: task.id,
-            task_type: task.task_type,
+            id: escapeHtmlAttr(task.id),
+            task_type: escapeHtmlAttr(task.task_type),
             folder,
             last_result_html: lastResultHtml,
             cron_interval_minutes: task.cron_interval_minutes,
             minutes: i18n.minutes,
-            next_run_at: task.next_run_at,
-            next_run_at_formatted: formatSiteDateTime(task.next_run_at, locale, timezone),
-            last_run_at: task.last_run_at || '',
-            last_run_at_formatted: task.last_run_at ? formatSiteDateTime(task.last_run_at, locale, timezone) : i18n.not_run_yet,
-            status: task.status,
+            next_run_at: escapeHtmlAttr(task.next_run_at),
+            next_run_at_formatted: escapeHtmlAttr(formatSiteDateTime(task.next_run_at, locale, timezone)),
+            last_run_at: escapeHtmlAttr(task.last_run_at || ''),
+            last_run_at_formatted: escapeHtmlAttr(task.last_run_at ? formatSiteDateTime(task.last_run_at, locale, timezone) : i18n.not_run_yet),
+            status: escapeHtmlAttr(task.status),
             status_class: statusClass,
             trigger_success: i18n.trigger_success,
             btn_trigger_now: i18n.btn_trigger_now,
@@ -212,6 +219,29 @@ export function buildTaskRowsHtml(
             delete: i18n.delete
         });
     }).join('');
+}
+
+function resolveWebhookPlatformBadge(urlOrPlatform: string, i18n?: any): { label: string; badgeClass: string } {
+    const val = String(urlOrPlatform || '').toLowerCase();
+    if (val.includes('feishu') || val.includes('lark')) {
+        return {
+            label: i18n?.webhooks?.platform_feishu || 'Feishu / Lark',
+            badgeClass: 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-800'
+        };
+    }
+    if (val.includes('dingtalk')) {
+        return {
+            label: i18n?.webhooks?.platform_dingtalk || 'DingTalk',
+            badgeClass: 'bg-sky-50 dark:bg-sky-950 text-sky-700 dark:text-sky-400 border border-sky-200 dark:border-sky-800'
+        };
+    }
+    if (val.includes('weixin') || val.includes('wechat')) {
+        return {
+            label: i18n?.webhooks?.platform_wechat || 'WeCom',
+            badgeClass: 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
+        };
+    }
+    return { label: val && val !== 'custom' && !val.startsWith('http') ? escapeHtml(urlOrPlatform) : 'HTTP', badgeClass: BADGE_MUTED };
 }
 
 export function buildLogRowsHtml(
@@ -228,7 +258,7 @@ export function buildLogRowsHtml(
         const localizedAction = locAct !== actionKey ? locAct : l.action;
         const actionCodeHtml = localizedAction === l.action
             ? ''
-            : `<span class="text-[9px] font-mono font-semibold bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] px-1.5 py-0.5 rounded border border-[var(--admin-border)] whitespace-nowrap">${l.action}</span>`;
+            : `<span class="text-[9px] font-mono font-semibold bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] px-1.5 py-0.5 rounded border border-[var(--admin-border)] whitespace-nowrap">${escapeHtml(l.action)}</span>`;
         const logJsonEscaped = escapeHtml(JSON.stringify(l));
         const statusBadgeClass = l.status === 'success' ? BADGE_OK : BADGE_ERR;
 
@@ -252,6 +282,7 @@ export function buildLogRowsHtml(
             details_display: escapeHtml(detailsDisplay),
             status: escapeHtml(l.status),
             status_class: statusBadgeClass,
+            status_badge_class: statusBadgeClass,
             status_text: l.status === 'success' ? i18n.status_success : i18n.status_failed,
             ip_address: escapeHtml(l.ip_address || '-'),
             created_at: escapeHtml(l.created_at),
@@ -265,19 +296,26 @@ export function buildWebhookConfigRowsHtml(
     i18n: any,
     webhookRowTemplate: string
 ): string {
-    if (configs.length === 0) return `<tr><td colspan="7" class="px-5 py-8 text-center text-xs text-[var(--admin-text-muted)]">${i18n.webhooks?.empty || i18n.empty}</td></tr>`;
+    if (configs.length === 0) return renderEmptyTableRow('7', i18n.webhooks?.empty || i18n.empty);
     return configs.map(c => {
-        const configJson = JSON.stringify(c).replace(/"/g, '&quot;');
+        const configJson = escapeHtmlAttr(JSON.stringify(c));
         const statusBadge = c.is_active
             ? pillBadge(BADGE_OK, i18n.status_active)
             : pillBadge(BADGE_MUTED, i18n.status_disabled);
+        const platformInfo = resolveWebhookPlatformBadge(c.form_webhook_url, i18n);
+        const secretBadgeHtml = c.form_webhook_secret
+            ? pillBadge(BADGE_OK, escapeHtml(i18n.webhooks?.secret_label || 'HMAC'))
+            : '<span class="text-xs text-[var(--admin-text-muted)]">-</span>';
 
         return renderTemplate(webhookRowTemplate, {
-            id: c.id,
-            form_id: c.form_id,
-            name: c.name,
-            form_webhook_url: c.form_webhook_url,
-            form_webhook_secret: c.form_webhook_secret || '',
+            id: escapeHtmlAttr(c.id),
+            form_id: escapeHtmlAttr(c.form_id),
+            name: escapeHtmlAttr(c.name),
+            platform_label: escapeHtml(platformInfo.label),
+            platform_badge_class: platformInfo.badgeClass,
+            form_webhook_url: escapeHtmlAttr(c.form_webhook_url),
+            form_webhook_secret: escapeHtmlAttr(c.form_webhook_secret || ''),
+            secret_badge_html: secretBadgeHtml,
             status_badge_html: statusBadge,
             config_json: configJson
         });
@@ -288,18 +326,24 @@ export function buildWebhookLogRowsHtml(
     logs: WebhookLogItem[],
     locale: string,
     timezone: string,
-    webhookLogRowTemplate: string
+    webhookLogRowTemplate: string,
+    i18n?: any
 ): string {
     if (logs.length === 0) return `<tr><td colspan="7" class="px-5 py-8 text-center text-xs text-stone-400"></td></tr>`;
     return logs.map(l => {
-        const logJson = escapeHtml(JSON.stringify(l));
+        const logJson = escapeHtmlAttr(JSON.stringify(l));
         const statusBadgeClass = l.status_code >= 200 && l.status_code < 300 ? BADGE_OK : BADGE_ERR;
+        const platformInfo = resolveWebhookPlatformBadge(l.platform || l.target_url, i18n);
+        const statusCodeDisplay = l.status_code > 0 ? String(l.status_code) : 'ERR';
 
         return renderTemplate(webhookLogRowTemplate, {
             id: escapeHtml(l.id),
             form_id: escapeHtml(l.form_id),
             platform: escapeHtml(l.platform),
+            platform_label: escapeHtml(platformInfo.label),
+            platform_badge_class: platformInfo.badgeClass,
             status_code: l.status_code,
+            status_code_display: escapeHtml(statusCodeDisplay),
             status_badge_class: statusBadgeClass,
             client_ip: escapeHtml(l.client_ip || '-'),
             target_url: escapeHtml(l.target_url),
@@ -320,19 +364,21 @@ export function buildBackupRowsHtml(
     return snapshots.map(s => {
         const sizeKb = (s.sizeBytes / 1024).toFixed(1) + ' KB';
         const formattedDate = s.uploadedAt ? formatSiteDateTime(s.uploadedAt, locale, timezone) : '-';
-        const filename = s.key.split('/').pop() || s.key;
+        const filename = escapeHtml(s.key.split('/').pop() || s.key);
+        const safeKeyHtml = escapeHtml(s.key);
+        const safeKeyAttr = escapeHtmlAttr(s.key);
         const rowsCount = s.totalRows !== undefined ? String(s.totalRows) : '-';
-        const siteLabel = s.siteId || 'all';
+        const siteLabel = escapeHtml(s.siteId || 'all');
 
         const actionHtml = isCfAccess
-            ? `<div class="inline-flex items-center justify-end gap-3"><button type="button" data-backup-key="${escapeHtml(s.key)}" onclick="window.restoreBackupSnapshot && window.restoreBackupSnapshot(this.getAttribute('data-backup-key'))" class="inline-flex items-center space-x-1 text-xs font-bold text-stone-600 dark:text-stone-300 hover:text-amber-600 dark:hover:text-amber-400 transition cursor-pointer"><span class="material-symbols-outlined text-[15px]">settings_backup_restore</span><span>${i18n.audit.restore_backup}</span></button><a href="/admin/root/backups/download?key=${encodeURIComponent(s.key)}" class="inline-flex items-center space-x-1 text-xs font-bold text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 transition cursor-pointer"><span class="material-symbols-outlined text-[15px]">download</span><span>${i18n.audit.download_backup}</span></a></div>`
-            : `<span class="inline-flex items-center space-x-1 text-xs font-medium text-stone-400 dark:text-stone-500 cursor-not-allowed" title="${i18n.audit.cf_access_required}"><span class="material-symbols-outlined text-[15px]">lock</span><span>${i18n.audit.read_only_locked}</span></span>`;
+            ? `<div class="inline-flex items-center justify-end gap-3"><button type="button" data-backup-key="${safeKeyAttr}" onclick="window.restoreBackupSnapshot && window.restoreBackupSnapshot(this.getAttribute('data-backup-key'))" class="inline-flex items-center space-x-1 text-xs font-bold text-stone-600 dark:text-stone-300 hover:text-amber-600 dark:hover:text-amber-400 transition cursor-pointer">${mi('settings_backup_restore', 'text-[15px]')}<span>${i18n.audit.restore_backup}</span></button><a href="/admin/root/backups/download?key=${encodeURIComponent(s.key)}" class="inline-flex items-center space-x-1 text-xs font-bold text-amber-600 dark:text-amber-400 hover:text-amber-700 dark:hover:text-amber-300 transition cursor-pointer">${mi('download', 'text-[15px]')}<span>${i18n.audit.download_backup}</span></a></div>`
+            : `<span class="inline-flex items-center space-x-1 text-xs font-medium text-stone-400 dark:text-stone-500 cursor-not-allowed" title="${i18n.audit.cf_access_required}">${mi('lock', 'text-[15px]')}<span>${i18n.audit.read_only_locked}</span></span>`;
 
         const td = (cls: string, content: string, title = '') =>
-            `<td class="px-5 py-3.5 text-xs ${cls}"${title ? ` title="${title}"` : ''}>${content}</td>`;
+            `<td class="px-5 py-3.5 text-xs ${cls}"${title ? ` title="${escapeHtmlAttr(title)}"` : ''}>${content}</td>`;
         const monoCell = 'text-stone-600 dark:text-stone-300 font-mono';
         const mutedCell = 'text-stone-500 dark:text-stone-400';
 
-        return `<tr>${td('font-mono text-stone-700 dark:text-stone-200', `<div class="flex items-center space-x-1.5"><span class="material-symbols-outlined text-[16px] text-stone-400">database</span><span class="truncate max-w-xs font-bold">${filename}</span></div><div class="text-[10px] text-stone-400 font-mono mt-0.5 truncate">${s.key}</div>`, s.key)}${td(monoCell, siteLabel)}${td(monoCell, rowsCount)}${td(`${mutedCell} font-mono`, sizeKb)}${td(mutedCell, formattedDate)}${td('text-right font-mono', actionHtml)}</tr>`;
+        return `<tr>${td('font-mono text-stone-700 dark:text-stone-200', `<div class="flex items-center space-x-1.5">${mi('database', 'text-[16px] text-stone-400')}<span class="truncate max-w-xs font-bold">${filename}</span></div><div class="text-[10px] text-stone-400 font-mono mt-0.5 truncate">${safeKeyHtml}</div>`, s.key)}${td(monoCell, siteLabel)}${td(monoCell, rowsCount)}${td(`${mutedCell} font-mono`, sizeKb)}${td(mutedCell, formattedDate)}${td('text-right font-mono', actionHtml)}</tr>`;
     }).join('');
 }

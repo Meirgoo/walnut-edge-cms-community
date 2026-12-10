@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
+import { setCookie } from 'hono/cookie';
 import type { AppHonoEnv } from '../../engine';
-import { getAdminLocale, getAdminI18nSlice, t, isFeatureEnabled, resolveMasterSiteId, findArticleCapableTemplatePages, getSiteRouteCompileStats } from '../../engine';
+import { getAdminLocale, getAdminI18nSlice, t, isFeatureEnabled, resolveMasterSiteId, findArticleCapableTemplatePages, getSiteRouteCompileStats, inspectSiteVaultSecurity, getRequestDb, isSecureContext } from '../../engine';
 import { SettingsPage } from '../pages/Settings';
 import { SiteWizardPage } from '../pages/SiteWizard';
 import { getAdminRouteContext, runAdminPipeline, renderStatusBadge, escapeHtml, parseJson } from './common';
@@ -22,30 +23,33 @@ sitesRouter.get('/new', async (c) => {
     let backupSnapshots: Array<{ key: string; label?: string }> = [];
     if (ctx.canUseFeature?.('cms:site_cloner')) {
         try {
-            const bucket = c.env.BACKUP_BUCKET || c.env.BUCKET;
-            if (bucket) {
-                const [snapListed, legacyListed] = await Promise.all([
+            const candidateBuckets = [c.env.BUCKET_BACKUP, c.env.BUCKET].filter(
+                (b, idx, arr): b is NonNullable<typeof b> => Boolean(b) && arr.indexOf(b) === idx
+            );
+            const listResults = await Promise.all(
+                candidateBuckets.flatMap((bucket) => [
                     bucket.list({ prefix: 'database-snapshots/', limit: 30 }),
                     bucket.list({ prefix: 'backups/', limit: 30 })
-                ]);
-                const seen = new Set<string>();
-                const combined = [...(snapListed?.objects || []), ...(legacyListed?.objects || [])]
-                    .filter((o: any) => {
-                        if (!o?.key || seen.has(o.key)) return false;
-                        seen.add(o.key);
-                        return true;
-                    })
-                    .sort((a: any, b: any) => {
-                        const ta = a.uploaded ? new Date(a.uploaded).getTime() : 0;
-                        const tb = b.uploaded ? new Date(b.uploaded).getTime() : 0;
-                        return tb - ta;
-                    })
-                    .slice(0, 30);
-                backupSnapshots = combined.map((o: any) => ({
-                    key: o.key,
-                    label: o.key.split('/').pop() || o.key
-                }));
-            }
+                ])
+            );
+            const seen = new Set<string>();
+            const combined = listResults
+                .flatMap((res) => res?.objects || [])
+                .filter((o: any) => {
+                    if (!o?.key || seen.has(o.key)) return false;
+                    seen.add(o.key);
+                    return true;
+                })
+                .sort((a: any, b: any) => {
+                    const ta = a.uploaded ? new Date(a.uploaded).getTime() : 0;
+                    const tb = b.uploaded ? new Date(b.uploaded).getTime() : 0;
+                    return tb - ta;
+                })
+                .slice(0, 30);
+            backupSnapshots = combined.map((o: any) => ({
+                key: o.key,
+                label: o.key.split('/').pop() || o.key
+            }));
         } catch {}
     }
 
@@ -54,7 +58,12 @@ sitesRouter.get('/new', async (c) => {
 
 const handleCreateSite = async (c: Context<AppHonoEnv>) => {
     const { user, isSuperAdmin } = await getAdminRouteContext(c);
-    if (!isSuperAdmin && user?.global_role !== 'superadmin') return c.redirect('/admin');
+    if (!isSuperAdmin && user?.global_role !== 'superadmin') {
+        if (c.req.path.endsWith('/api/create') || c.req.header('Accept')?.includes('application/json')) {
+            return c.json({ success: false, error: 'Forbidden: Superadmin access required' }, 403);
+        }
+        return c.redirect('/admin');
+    }
 
     const form = await c.req.parseBody();
     const name = String(form['name'] || '').trim();
@@ -94,14 +103,17 @@ const handleCreateSite = async (c: Context<AppHonoEnv>) => {
             newSiteId = created.siteId;
         }
 
-        c.header('Set-Cookie', `edge_active_site=${newSiteId}; Path=/; SameSite=Lax; Max-Age=2592000`);
+        setCookie(c, 'edge_active_site', newSiteId, { path: '/', httpOnly: true, sameSite: 'Lax', maxAge: 2592000, secure: isSecureContext(c) });
         if (c.req.path.endsWith('/api/create') || c.req.header('HX-Request')) {
             c.header('HX-Redirect', '/admin');
             return c.json({ success: true, siteId: newSiteId }, 200);
         }
         return c.redirect('/admin');
     } catch (e: any) {
-        return c.html(e?.message || 'Site creation failed', 400);
+        if (c.req.path.endsWith('/api/create') || c.req.header('HX-Request')) {
+            return c.json({ success: false, error: e?.message || 'Site creation failed' }, 400);
+        }
+        return c.html(escapeHtml(e?.message || 'Site creation failed'), 400);
     }
 };
 
@@ -121,13 +133,15 @@ settingsRouter.get('/', async (c) => {
         activeSite.settings = parsed;
     }
 
-    const [masterSiteId, articleTemplatePages, routeStats, hasRootAccess] = await Promise.all([
-        c.env.DB ? resolveMasterSiteId(c.env.DB) : Promise.resolve(''),
-        (c.env.DB && activeSite?.id) ? findArticleCapableTemplatePages(c.env.DB, activeSite.id) : Promise.resolve([]),
-        (c.env.DB && activeSite?.id) ? getSiteRouteCompileStats(c.env.DB, activeSite.id) : Promise.resolve({ total: 0, dirty: 0 }),
-        hasAdminRootSession(c)
+    const reqDb = getRequestDb(c, 'first-primary') ?? c.env.DB;
+    const [masterSiteId, articleTemplatePages, routeStats, hasRootAccess, vaultSecurity] = await Promise.all([
+        reqDb ? resolveMasterSiteId(reqDb) : Promise.resolve(''),
+        (reqDb && activeSite?.id) ? findArticleCapableTemplatePages(reqDb, activeSite.id) : Promise.resolve([]),
+        (reqDb && activeSite?.id) ? getSiteRouteCompileStats(reqDb, activeSite.id) : Promise.resolve({ total: 0, dirty: 0 }),
+        hasAdminRootSession(c),
+        (reqDb && activeSite?.id) ? inspectSiteVaultSecurity(reqDb, c.env, activeSite.id) : Promise.resolve(undefined)
     ]);
-    return c.html(<SettingsPage site={activeSite} masterSiteId={masterSiteId} articleTemplatePages={articleTemplatePages} routeStats={routeStats} hasRootAccess={hasRootAccess} {...ctx} />);
+    return c.html(<SettingsPage site={activeSite} masterSiteId={masterSiteId} articleTemplatePages={articleTemplatePages} routeStats={routeStats} hasRootAccess={hasRootAccess} vaultSecurity={vaultSecurity} {...ctx} />);
 });
 
 settingsRouter.post('/api/save', async (c) => {
@@ -135,10 +149,30 @@ settingsRouter.post('/api/save', async (c) => {
     const locale = getAdminLocale(c);
     const str = (key: string, def = '') => String(f[key] || def).trim();
 
-    const p: Record<string, any> = { siteId: f.site_id as string };
+    const sessionSiteId = String(c.get('siteId') || '').trim();
+    const submittedSiteId = String(f.site_id || '').trim();
+    if (submittedSiteId && sessionSiteId && submittedSiteId !== sessionSiteId && !c.get('isSuperAdmin')) {
+        return c.html(await renderStatusBadge('FORBIDDEN_CROSS_SITE_ACCESS', 'text-red-600'), 403);
+    }
+    const targetSiteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (sessionSiteId || submittedSiteId);
+    const p: Record<string, any> = { siteId: targetSiteId };
     const textKeys = ['name', 'brandName', 'subtitle', 'primaryDomain', 'logoUrl', 'faviconUrl', 'copyright', 'sitemapDomain', 'titleTemplate', 'description', 'seoKeywords', 'ogImage', 'robotsTxt', 'footerLinks', 'googleAnalyticsId', 'googleSiteVerification', 'footerScripts', 'licenseKey', 'formWebhookUrl', 'cfZoneId', 'cfApiToken'];
     for (const k of textKeys) {
         p[k] = str(k.replace(/[A-Z]/g, l => `_${l.toLowerCase()}`));
+    }
+    if (!c.get('isSuperAdmin')) {
+        if (f.clear_license === '1' || (typeof f.license_key === 'string' && f.license_key.trim())) {
+            p.licenseKey = String(f.license_key || '').trim();
+            if (f.clear_license === '1') p.clearLicense = true;
+        } else {
+            delete p.licenseKey;
+        }
+    } else if (!p.licenseKey && f.clear_license !== '1') {
+        if (!('license_key' in f)) {
+            delete p.licenseKey;
+        }
+    } else if (f.clear_license === '1') {
+        p.clearLicense = true;
     }
     p.defaultLocale = str('default_locale', 'zh-CN');
     if ('supported_locales' in f) {
@@ -161,21 +195,25 @@ settingsRouter.post('/api/save', async (c) => {
     p.internalPageTitle = str('internal_page_title');
     p.internalPageMessage = str('internal_page_message');
     p.canonicalRedirectStatus = Number(f.canonical_redirect_status) === 301 ? 301 : 302;
+    if ('form_inbox_mode' in f) p.formInboxMode = str('form_inbox_mode', 'fallback');
     if (f.route_source_of_truth_present === '1' || 'route_source_of_truth' in f) {
         p.routeSourceOfTruth = f.route_source_of_truth === '1' || f.route_source_of_truth === 'true';
     }
-    p.whitelabel = {
-        brand_name: str('wl_brand_name') || str('wl_system_title'),
-        system_title: str('wl_system_title') || str('wl_brand_name'),
-        provider_name: str('wl_provider_name'),
-        logo_url: str('wl_logo_url'),
-        favicon_url: str('wl_favicon_url'),
-        login_banner_url: str('wl_login_banner_url'),
-        support_url: str('wl_support_url'),
-        copyright: str('wl_copyright'),
-        copyright_text: str('wl_copyright'),
-        ...(f.wl_hide_powered_by === '1' || f.wl_hide_powered_by === 'true' ? { hide_powered_by: true, remove_powered_by: true } : {})
-    };
+    const hasAnyWlField = ['wl_brand_name', 'wl_system_title', 'wl_provider_name', 'wl_logo_url', 'wl_favicon_url', 'wl_login_banner_url', 'wl_support_url', 'wl_copyright'].some(k => Boolean(str(k)));
+    if (hasAnyWlField || f.wl_hide_powered_by === '1' || f.wl_hide_powered_by === 'true') {
+        p.whitelabel = {
+            brand_name: str('wl_brand_name') || str('wl_system_title'),
+            system_title: str('wl_system_title') || str('wl_brand_name'),
+            provider_name: str('wl_provider_name'),
+            logo_url: str('wl_logo_url'),
+            favicon_url: str('wl_favicon_url'),
+            login_banner_url: str('wl_login_banner_url'),
+            support_url: str('wl_support_url'),
+            copyright: str('wl_copyright'),
+            copyright_text: str('wl_copyright'),
+            ...(f.wl_hide_powered_by === '1' || f.wl_hide_powered_by === 'true' ? { hide_powered_by: true, remove_powered_by: true } : {})
+        };
+    }
     if (f.verify_license_key) {
         p.verify_license_key = str('verify_license_key');
     }
@@ -185,7 +223,9 @@ settingsRouter.post('/api/save', async (c) => {
         const i18n = getAdminI18nSlice(locale, 'settings');
         return c.html(await renderStatusBadge(i18n.save_success || i18n.settings?.save_success || 'Saved', 'text-green-600'));
     } catch (e: any) {
-        return c.html(await renderStatusBadge(e.message || 'Error', 'text-red-600'));
+        const errMsg = String(e?.message || 'Error');
+        const status = errMsg.includes('LICENSE_') || errMsg.includes('UNAUTHORIZED') || errMsg.includes('FORBIDDEN') || errMsg.includes('CFA_') ? 403 : 400;
+        return c.html(await renderStatusBadge(errMsg, 'text-red-600'), status as any);
     }
 });
 
@@ -195,9 +235,16 @@ settingsRouter.post('/api/mark-dirty', async (c) => {
     const body = isJsonReq
         ? await c.req.json().catch(() => ({}))
         : await c.req.parseBody().catch(() => ({}));
-    const siteId = String((body as any).site_id || (body as any).siteId || c.get('siteId') || '').trim();
-    const rawPaths = (body as any).paths ?? (body as any).dirty_paths;
     const acceptsJson = !c.req.header('HX-Request') || Boolean(c.req.header('accept')?.includes('application/json'));
+    const sessionSiteId = String(c.get('siteId') || '').trim();
+    const submittedSiteId = String((body as any).site_id || (body as any).siteId || '').trim();
+    if (submittedSiteId && sessionSiteId && submittedSiteId !== sessionSiteId && !c.get('isSuperAdmin')) {
+        return acceptsJson
+            ? c.json({ success: false, error: 'FORBIDDEN_CROSS_SITE_ACCESS' }, 403)
+            : c.html(renderStatusBadge('FORBIDDEN_CROSS_SITE_ACCESS', 'text-red-600'), 403);
+    }
+    const siteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (sessionSiteId || submittedSiteId);
+    const rawPaths = (body as any).paths ?? (body as any).dirty_paths;
 
     try {
         const res = await runAdminPipeline<any, { success: boolean; siteId: string; scope: 'all' | 'selected'; paths: string[]; total: number; dirty: number }>(
@@ -236,6 +283,18 @@ const apiCall = (action: string, getParams: (c: Context<AppHonoEnv>, siteId: str
     }
 };
 
+settingsRouter.post('/api/vault-reencrypt', apiCall('VAULT_REENCRYPT_SECRETS', async (c, siteId) => {
+    const body = await c.req.json().catch(() => ({}));
+    const reqSiteId = String(body.siteId || body.site_id || '').trim();
+    if (reqSiteId && reqSiteId !== siteId && !c.get('isSuperAdmin')) {
+        throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+    }
+    return {
+        siteId: (c.get('isSuperAdmin') && reqSiteId) ? reqSiteId : siteId,
+        oldSessionSecret: typeof body.oldSessionSecret === 'string' ? body.oldSessionSecret : undefined
+    };
+}, 'Failed to re-encrypt vault secrets'));
+
 settingsRouter.post('/api/traffic-sync', async (c, next) => {
     if (!isFeatureEnabled('trafficAnalytics', c.env)) return c.notFound();
     await next();
@@ -251,8 +310,12 @@ settingsRouter.get('/api/traffic-metrics', async (c, next) => {
 
 settingsRouter.post('/api/client-delivery-export', apiCall('CLIENT_DELIVERY_EXPORT', async (c, siteId) => {
     const body = await c.req.json().catch(() => ({}));
+    const reqSiteId = String(body.siteId || '').trim();
+    if (reqSiteId && siteId && reqSiteId !== siteId && !c.get('isSuperAdmin')) {
+        throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+    }
     return {
-        siteId: body.siteId || siteId,
+        siteId: (c.get('isSuperAdmin') && reqSiteId) ? reqSiteId : siteId,
         clientLicenseKey: body.clientLicenseKey || body.client_license_key || '',
         brandName: body.brandName || body.brand_name || '',
         supportUrl: body.supportUrl || body.support_url || ''

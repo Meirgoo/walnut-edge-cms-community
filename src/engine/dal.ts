@@ -14,7 +14,9 @@ import {
     findSiteByPrimaryDomain,
     findFirstActiveSite,
     captureD1MetaSizeAfter,
-    recordR2BackupSize
+    recordR2BackupSize,
+    createD1Session,
+    isD1SessionDatabase
 } from './core/dal';
 
 export * from './core/dal';
@@ -29,13 +31,15 @@ export interface DALBindings {
 }
 
 export class DAL {
-    public readonly db: D1Database;
+    public db: D1Database;
     public readonly bucket?: R2Bucket;
     public readonly backupBucket?: R2Bucket;
     public readonly kv?: KVNamespace;
 
     constructor(bindings: DALBindings) {
-        this.db = bindings.DB;
+        this.db = isD1SessionDatabase(bindings.DB)
+            ? bindings.DB
+            : createD1Session(bindings.DB, 'first-primary').sessionDb;
         this.bucket = bindings.BUCKET;
         this.backupBucket = bindings.BUCKET_BACKUP;
         this.kv = bindings.KV;

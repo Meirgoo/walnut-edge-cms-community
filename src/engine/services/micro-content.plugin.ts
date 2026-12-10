@@ -6,24 +6,36 @@ import {
     findNodeSiteAndSlug,
     buildSoftDeleteNodeStatements,
     findMicroForVcs,
+    findEntityVersionById,
     findLatestMicroVersion,
     findMaxEntityVersionNumber,
     buildUpdateMicroMetadataOnlyStatement,
     buildInsertMicroVersionStatement,
     buildUpdateMicroWithVersionStatement,
     buildInsertMicroStatement,
+    buildPurgeTrashedBySlugStatements,
     findPublishedTheme,
-    invalidateSiteMemoryCache
+    invalidateSiteMemoryCache,
+    invalidateQueryCache,
+    purgeEdgeAndZoneCache,
+    CORE_SYSTEM_FEED_PATHS,
+    normalizeContentVisibility
 } from '../core/dal';
 import { processThemeMarkdownComponents } from '../render/markdown-parser';
-import { assertLocaleSupportedForSite } from '../core/i18n';
+import { assertLocaleSupportedForSite, getUserTimezone } from '../core/i18n';
 import { parseJson } from '../core/utils';
 import {
     resolveActiveSiteId,
     assertSiteAdmin,
     normalizePublishedAtInput,
+    resolveNormalizedPublishState,
+    isExplicitPublishedAtNull,
+    assertExpectedVersionMatch,
+    compileMicroMarkdownHtml,
     syncWikiRelationsBatch,
     syncSavedEntityCacheAfterHook,
+    pruneEmptyOptionalMetaFields,
+    denyCrossSite,
     SaveEntityPayload,
     SaveEntityResult,
     SaveNodePayload,
@@ -45,24 +57,23 @@ export async function persistMicroWithVcs(
     ]);
     const siteDefaultLocale = siteRow?.default_locale || 'zh-CN';
     const locale = assertLocaleSupportedForSite(siteRow, data.locale);
+    const timeZone = String(data.timezone || '').trim() || getUserTimezone(user, siteRow);
     const rawProg = data.progress !== undefined ? data.progress : data.maturity;
     const progress = typeof rawProg === 'string' ? (rawProg.trim() === 'none' ? '' : rawProg.trim()) : '';
-    const visibility = data.visibility || 'public';
-    const status: ArticleStatus = data.status || 'published';
+    const nowIso = new Date().toISOString();
+    const visibility = normalizeContentVisibility(data.visibility, data.metadata?.access_permission);
+    const explicitStatus = typeof data.status === 'string' && data.status.trim() ? (data.status.trim() as ArticleStatus) : undefined;
+    let status: ArticleStatus = explicitStatus || 'draft';
     const contentRaw = data.contentRaw || '';
     const commitMessage = (data.commitMessage || '').trim();
     const rawMetaObj: Record<string, any> = { ...(data.metadata || {}) };
-    if (rawMetaObj.folder !== undefined) {
-        const cleanFolder = String(rawMetaObj.folder || '').trim();
-        if (!cleanFolder || cleanFolder === '/') delete rawMetaObj.folder;
-        else rawMetaObj.folder = cleanFolder;
+    if ((data as any).folder !== undefined && rawMetaObj.folder === undefined) {
+        rawMetaObj.folder = (data as any).folder;
     }
+    pruneEmptyOptionalMetaFields(rawMetaObj);
     let metadataStr = JSON.stringify(rawMetaObj);
 
-    const contentHtml = processThemeMarkdownComponents(contentRaw, theme?.metadata, {
-        currentLocale: locale,
-        defaultLocale: siteDefaultLocale
-    });
+    const contentHtml = await compileMicroMarkdownHtml(dal, siteId, contentRaw, locale, siteDefaultLocale, theme?.metadata);
 
     let title = (data.title || '').trim();
     if (!title) {
@@ -92,18 +103,41 @@ export async function persistMicroWithVcs(
     if (isEdit) {
         const existing = await findMicroForVcs(dal.db, microId);
         if (existing && existing.site_id !== siteId) {
-            throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+            denyCrossSite();
         }
-        const latestVer = existing ? await findLatestMicroVersion(dal.db, microId) : null;
+        if (existing?.deleted_at) {
+            throw new Error('CANNOT_EDIT_TRASHED_ENTITY');
+        }
+        const latestVer = existing
+            ? ((existing.current_version_id ? await findEntityVersionById(dal.db, existing.current_version_id, siteId) : null) || await findLatestMicroVersion(dal.db, microId))
+            : null;
+        if (existing && !latestVer) {
+            throw new Error('ENTITY_VERSION_NOT_FOUND');
+        }
 
         if (existing && latestVer) {
-            const explicitPublishedAt = normalizePublishedAtInput(data.publishedAt ?? data.published_at, existing.published_at);
+            assertExpectedVersionMatch(existing, data.expectedVersionId ?? data.expected_version_id);
+            const clearPub = isExplicitPublishedAtNull(data);
+            const explicitPublishedAt = clearPub ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, existing.published_at, timeZone);
+            const pubState = resolveNormalizedPublishState({
+                requestedStatus: explicitStatus || existing.status || 'draft',
+                explicitPublishedAt,
+                clearPublishedAt: clearPub,
+                existingPublishedAt: existing.published_at,
+                nowIso
+            });
+            status = pubState.status;
+            const resolvedPublishedAt = pubState.publishedAt;
+            const resolvedClearPub = resolvedPublishedAt === null;
+            if (status === 'scheduled' && resolvedPublishedAt) {
+                rawMetaObj.scheduled_at = resolvedPublishedAt;
+            }
             const existingMetaStr = typeof existing.metadata === 'string' ? existing.metadata : JSON.stringify(existing.metadata || {});
             const existingMetaObj = parseJson<Record<string, any>>(existingMetaStr, {});
-            if (data.metadata?.folder === undefined && typeof existingMetaObj.folder === 'string' && existingMetaObj.folder.trim() && existingMetaObj.folder.trim() !== '/') {
+            if (data.metadata?.folder === undefined && (data as any).folder === undefined && typeof existingMetaObj.folder === 'string' && existingMetaObj.folder.trim() && existingMetaObj.folder.trim() !== '/') {
                 rawMetaObj.folder = existingMetaObj.folder.trim();
-                metadataStr = JSON.stringify(rawMetaObj);
             }
+            metadataStr = JSON.stringify(rawMetaObj);
             const isContentUnchanged = (latestVer.content_raw || '') === contentRaw;
             const isTitleUnchanged = existing.title === title;
             const isSlugUnchanged = existing.slug === slug;
@@ -114,14 +148,19 @@ export async function persistMicroWithVcs(
             const isVisibilityUnchanged = (existing.visibility || 'public') === visibility;
             const isLocaleUnchanged = (existing.locale || 'zh-CN') === locale;
             const isMetaUnchanged = existingMetaStr === metadataStr;
-            const isPublishedAtUnchanged = explicitPublishedAt === undefined || (existing.published_at || null) === explicitPublishedAt;
+            const isPublishedAtUnchanged = (existing.published_at || null) === resolvedPublishedAt;
 
             if (isContentUnchanged && isTitleUnchanged && isSlugUnchanged && isProgressUnchanged && isStatusUnchanged && isVisibilityUnchanged && isLocaleUnchanged && isMetaUnchanged && isPublishedAtUnchanged) {
                 return makeResult(latestVer.id, latestVer.version_number, true, true);
             }
 
+            const slugDupPurge = (!isSlugUnchanged || !isLocaleUnchanged)
+                ? buildPurgeTrashedBySlugStatements(dal.db, 'micros', 'micro', siteId, slug, locale)
+                : [];
+
             if (isContentUnchanged) {
                 await dal.batch([
+                    ...slugDupPurge,
                     buildUpdateMicroMetadataOnlyStatement(dal.db, {
                         title,
                         slug,
@@ -130,21 +169,23 @@ export async function persistMicroWithVcs(
                         status,
                         visibility,
                         metadataStr,
-                        publishedAt: explicitPublishedAt,
+                        publishedAt: resolvedPublishedAt,
+                        clearPublishedAt: resolvedClearPub,
                         microId,
                         siteId
                     })
                 ]);
                 invalidateSiteMemoryCache(siteId);
+                invalidateQueryCache(siteId);
                 return makeResult(latestVer.id, latestVer.version_number, false, true);
             }
 
             const maxVer = await findMaxEntityVersionNumber(dal.db, 'micro', microId);
             const nextVersionNumber = Math.max(latestVer.version_number, maxVer) + 1;
             const newVersionId = nanoId('ver');
-            const nowIso = new Date().toISOString();
 
             await dal.batch([
+                ...slugDupPurge,
                 buildInsertMicroVersionStatement(dal.db, {
                     id: newVersionId,
                     siteId,
@@ -168,12 +209,15 @@ export async function persistMicroWithVcs(
                     contentRaw,
                     contentHtml,
                     metadataStr,
-                    publishedAt: explicitPublishedAt,
+                    publishedAt: resolvedPublishedAt,
+                    clearPublishedAt: resolvedClearPub,
                     versionId: newVersionId,
                     microId,
                     siteId
                 })
             ]);
+            invalidateSiteMemoryCache(siteId);
+            invalidateQueryCache(siteId);
 
             await syncWikiRelationsBatch(dal, siteId, microId, 'micro', contentRaw, locale);
 
@@ -182,11 +226,24 @@ export async function persistMicroWithVcs(
     }
 
     const newVersionId = nanoId('ver');
-    const nowIso = new Date().toISOString();
-    const explicitPublishedAt = normalizePublishedAtInput(data.publishedAt ?? data.published_at);
-    const publishedAt = explicitPublishedAt ?? (status === 'published' ? nowIso : null);
+    const clearPubNew = isExplicitPublishedAtNull(data);
+    const explicitPublishedAtNew = clearPubNew ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, undefined, timeZone);
+    const pubStateNew = resolveNormalizedPublishState({
+        requestedStatus: explicitStatus || 'draft',
+        explicitPublishedAt: explicitPublishedAtNew,
+        clearPublishedAt: clearPubNew,
+        existingPublishedAt: null,
+        nowIso
+    });
+    status = pubStateNew.status;
+    const publishedAt = pubStateNew.publishedAt;
+    if (status === 'scheduled' && publishedAt) {
+        rawMetaObj.scheduled_at = publishedAt;
+        metadataStr = JSON.stringify(rawMetaObj);
+    }
 
     await dal.batch([
+        ...buildPurgeTrashedBySlugStatements(dal.db, 'micros', 'micro', siteId, slug, locale),
         buildInsertMicroStatement(dal.db, {
             id: microId,
             siteId,
@@ -219,6 +276,8 @@ export async function persistMicroWithVcs(
             createdAt: nowIso
         })
     ]);
+    invalidateSiteMemoryCache(siteId);
+    invalidateQueryCache(siteId);
 
     await syncWikiRelationsBatch(dal, siteId, microId, 'micro', contentRaw);
 
@@ -255,7 +314,7 @@ export const microPlugin: WalnutPlugin = {
                 await assertSiteAdmin(ctx.dal, siteId, ctx.user);
                 const isSuper = ctx.user?.global_role === 'superadmin';
                 const node = await findNodeSiteAndSlug(ctx.dal.db, microId, isSuper ? undefined : siteId);
-                if (!node) throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+                if (!node || node.type !== 'micro') denyCrossSite();
 
                 await ctx.dal.batch(buildSoftDeleteNodeStatements(ctx.dal.db, microId, 'micro', node.site_id));
 
@@ -271,7 +330,11 @@ export const microPlugin: WalnutPlugin = {
             'MICRO_DELETE',
             async (ctx) => {
                 if (ctx.result?.siteId) {
-                    await markRoutesDirtyByDependency(ctx.dal.db, ctx.result.siteId, ['micro:*'], ['/']);
+                    const sId = ctx.result.siteId;
+                    invalidateQueryCache(sId);
+                    const aggPaths = [...CORE_SYSTEM_FEED_PATHS];
+                    await markRoutesDirtyByDependency(ctx.dal.db, sId, ['micro:*'], aggPaths);
+                    await purgeEdgeAndZoneCache(ctx.dal.db, sId, aggPaths);
                 }
             }
         );

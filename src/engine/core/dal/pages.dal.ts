@@ -12,7 +12,10 @@ import {
     findEntityForVcs,
     findLatestEntityVersion,
     isRestrictedAccess,
-    updStmt,
+    normalizePagination,
+    buildUpdateContentEntityStatement,
+    resolveEntityTranslationGroup,
+    buildTrashCountStatement,
     bindInsertVersion,
     insEntity
 } from './content-common';
@@ -25,20 +28,6 @@ export async function findPageSlugById(db: D1Database, pageId: string): Promise<
     ).bind(pageId).first<{ slug: string }>();
     const cleanSlug = String(row?.slug || '').replace(/^\/+|\/+$/g, '');
     return cleanSlug && cleanSlug !== 'index' ? cleanSlug : null;
-}
-
-export function createPageParentPathResolver(
-    _pages?: Array<{ id: string; slug: string }>
-): (pageId?: string | null) => string | null {
-    return () => null;
-}
-
-export async function loadPublishedPageParentResolver(
-    _db: D1Database,
-    _siteId: string,
-    _needed = true
-): Promise<(pageId?: string | null) => string | null> {
-    return () => null;
 }
 
 export interface PageHierarchyRow {
@@ -65,43 +54,17 @@ export const findPageForVcs = (db: D1Database, pageId: string, siteId?: string) 
 export const findLatestPageVersion = (db: D1Database, pageId: string) =>
     findLatestEntityVersion(db, 'page', pageId);
 
-function resolvePageTranslationGroup(params: any): string | null {
-    if (params.translationGroupId !== undefined) {
-        return params.translationGroupId ? String(params.translationGroupId).trim() : null;
-    }
-    const meta = parseJson<Record<string, any>>(params.metadataStr, {});
-    return meta?.translation_group_id ? String(meta.translation_group_id).trim() : null;
-}
+export const buildUpdatePageMetadataOnlyStatement = (db: D1Database, params: any): D1PreparedStatement =>
+    buildUpdateContentEntityStatement(db, 'pages', params, false);
 
-export function buildUpdatePageMetadataOnlyStatement(db: D1Database, params: any): D1PreparedStatement {
-    return updStmt(
-        db,
-        'pages',
-        'title = ?, slug = ?, locale = ?, translation_group_id = ?, status = ?, visibility = ?, summary = ?, metadata = ?, published_at = COALESCE(?, CASE WHEN ? = \'published\' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END)',
-        [params.title, params.slug, params.locale, resolvePageTranslationGroup(params), params.status, params.visibility || 'public', params.summary, params.metadataStr, params.publishedAt ?? null, params.status],
-        params.pageId,
-        params.siteId
-    );
-}
+export const buildUpdatePageVersionSnapshotStatement = (db: D1Database, params: any): D1PreparedStatement =>
+    buildUpdateEntityVersionSnapshotStatement(db, params);
 
-export function buildUpdatePageVersionSnapshotStatement(db: D1Database, params: any): D1PreparedStatement {
-    return buildUpdateEntityVersionSnapshotStatement(db, params);
-}
+export const buildInsertPageVersionStatement = (db: D1Database, params: any): D1PreparedStatement =>
+    bindInsertVersion(db, 'page', params);
 
-export function buildInsertPageVersionStatement(db: D1Database, params: any): D1PreparedStatement {
-    return bindInsertVersion(db, 'page', params);
-}
-
-export function buildUpdatePageWithVersionStatement(db: D1Database, params: any): D1PreparedStatement {
-    return updStmt(
-        db,
-        'pages',
-        'title = ?, slug = ?, locale = ?, translation_group_id = ?, status = ?, visibility = ?, summary = ?, metadata = ?, current_version_id = ?, published_at = COALESCE(?, CASE WHEN ? = \'published\' AND published_at IS NULL THEN CURRENT_TIMESTAMP ELSE published_at END)',
-        [params.title, params.slug, params.locale, resolvePageTranslationGroup(params), params.status, params.visibility || 'public', params.summary, params.metadataStr, params.versionId, params.publishedAt ?? null, params.status],
-        params.pageId,
-        params.siteId
-    );
-}
+export const buildUpdatePageWithVersionStatement = (db: D1Database, params: any): D1PreparedStatement =>
+    buildUpdateContentEntityStatement(db, 'pages', params, true);
 
 export async function findActiveTemplateDependents(
     db: D1Database,
@@ -128,18 +91,8 @@ export async function findActiveTemplateDependents(
     return { isDefaultTemplate, referencingPageCount };
 }
 
-export function buildDeleteSoftDeletedPageDuplicatesStatement(
-    db: D1Database,
-    siteId: string,
-    slug: string,
-    locale: string,
-    _parentId?: string | null
-): D1PreparedStatement {
-    return db.prepare(`DELETE FROM pages WHERE site_id = ? AND slug = ? AND locale = ? AND deleted_at IS NOT NULL`).bind(siteId, slug, locale);
-}
-
 export const buildInsertPageStatement = (db: D1Database, p: any) =>
-    insEntity(db, 'pages', 'locale, translation_group_id, ', [p.locale, resolvePageTranslationGroup(p)], p);
+    insEntity(db, 'pages', 'locale, translation_group_id, ', [p.locale, resolveEntityTranslationGroup(p)], p);
 
 export interface PageAiSiteTaxonomy {
     articles: { total: number; folders: string[]; tags: string[] };
@@ -331,10 +284,13 @@ export function buildRecentImagesQuery(db: D1Database, siteId: string) {
     `).bind(siteId);
 }
 
+const queryActiveCollections = (db: D1Database, siteId: string) =>
+    db.prepare(`SELECT id, slug, name, schema_key FROM dataset_collections WHERE site_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC`).bind(siteId);
+
 function buildAiTaxonomyQueries(db: D1Database, siteId: string) {
     return [
-        db.prepare(`SELECT metadata FROM articles WHERE site_id = ? AND status = 'published' AND deleted_at IS NULL`).bind(siteId),
-        db.prepare(`SELECT progress, metadata FROM micros WHERE site_id = ? AND status = 'published' AND deleted_at IS NULL`).bind(siteId),
+        db.prepare(`SELECT metadata FROM articles WHERE site_id = ? AND status = 'published' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 200`).bind(siteId),
+        db.prepare(`SELECT progress, metadata FROM micros WHERE site_id = ? AND status = 'published' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 200`).bind(siteId),
         db.prepare(`SELECT collection_id, COUNT(*) as item_count FROM datasets WHERE site_id = ? AND deleted_at IS NULL AND collection_id != '' GROUP BY collection_id`).bind(siteId),
         db.prepare(`
             SELECT collection_id, slug, title, summary, metadata
@@ -389,7 +345,7 @@ export async function findPagesDataForEditor(
         findSiteById(db, siteId),
         db.batch([
             db.prepare(pageSql).bind(...pageBind),
-            db.prepare(`SELECT id, slug, name, schema_key FROM dataset_collections WHERE site_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC`).bind(siteId),
+            queryActiveCollections(db, siteId),
             ...buildAiTaxonomyQueries(db, siteId)
         ])
     ]);
@@ -478,20 +434,29 @@ export async function getPagesListData(
     db: D1Database,
     siteId: string
 ): Promise<{ pages: Array<Node & { templateTitle?: string }>; templates: Node[] }> {
-    const { existingPages, templates } = await findPagesDataForEditor(db, siteId);
-    return {
-        pages: existingPages as Array<Node & { templateTitle?: string }>,
-        templates
-    };
+    const { results } = await db.prepare(`
+        SELECT p.*, 'page' as type, v.content_raw
+        FROM pages p
+        LEFT JOIN entity_versions v ON v.id = p.current_version_id AND v.entity_type = 'page'
+        WHERE p.site_id = ? AND p.deleted_at IS NULL
+        ORDER BY p.updated_at DESC
+    `).bind(siteId).all<any>();
+    const pages = (results || []).map((p: any) => mapContentEntityRow(p, 'page')) as Array<Node & { templateTitle?: string }>;
+    const templates = pages.filter((p: any) => p.metadata?.page_type === 'template');
+    return { pages, templates };
 }
 
 export async function findPagesListBundle(
     db: D1Database,
-    siteId: string
+    siteId: string,
+    pagination?: { page?: number | string; limit?: number | string }
 ): Promise<{
     pages: Array<Node & { templateTitle?: string }>;
     templates: Node[];
+    publishedRoutePages: Node[];
     trashCount: number;
+    totalCount: number;
+    totalRows: number;
     sites: any[];
     themeComponents: any[];
     datasetCollections: Array<{ id: string; slug: string; name: string; schema_key: string; item_count?: number; sample_item?: Record<string, any>; fields: Array<{ key: string; label: string; type?: string }> }>;
@@ -501,26 +466,59 @@ export async function findPagesListBundle(
     externalExtensions: Array<{ slug: string; name: string }>;
     slotQuotas: Record<string, number | null>;
 }> {
+    const usePagination = Boolean(pagination && (pagination.page !== undefined || pagination.limit !== undefined));
+    const norm = usePagination ? normalizePagination({ page: pagination?.page, limit: pagination?.limit, maxLimit: 200 }) : null;
+    const pagesStmt = norm
+        ? db.prepare(`
+            SELECT p.id, p.site_id, p.slug, p.locale, p.translation_group_id, p.status, p.visibility, p.title, p.summary, p.cover_image_url, p.metadata, p.current_version_id, p.curator_id, p.published_at, p.created_at, p.updated_at, p.deleted_at, 'page' as type
+            FROM pages p
+            WHERE p.site_id = ? AND p.deleted_at IS NULL
+              AND COALESCE(NULLIF(TRIM(p.translation_group_id), ''), p.id) IN (
+                  SELECT COALESCE(NULLIF(TRIM(translation_group_id), ''), id) as grp_key
+                  FROM pages
+                  WHERE site_id = ? AND deleted_at IS NULL
+                  GROUP BY grp_key
+                  ORDER BY MAX(updated_at) DESC
+                  LIMIT ? OFFSET ?
+              )
+            ORDER BY p.updated_at DESC
+        `).bind(siteId, siteId, norm.limit, norm.offset)
+        : db.prepare(`
+            SELECT p.id, p.site_id, p.slug, p.locale, p.translation_group_id, p.status, p.visibility, p.title, p.summary, p.cover_image_url, p.metadata, p.current_version_id, p.curator_id, p.published_at, p.created_at, p.updated_at, p.deleted_at, 'page' as type
+            FROM pages p
+            WHERE p.site_id = ? AND p.deleted_at IS NULL
+            ORDER BY p.updated_at DESC
+        `).bind(siteId);
+
+    const batchQueries: D1PreparedStatement[] = [
+        pagesStmt,
+        buildTrashCountStatement(db, 'pages', 'page', siteId),
+        db.prepare(`SELECT * FROM sites WHERE status = 'active' ORDER BY created_at ASC`),
+        queryActiveCollections(db, siteId),
+        ...buildAiTaxonomyQueries(db, siteId)
+    ];
+    if (norm) {
+        batchQueries.push(
+            db.prepare(`
+                SELECT COUNT(DISTINCT COALESCE(NULLIF(TRIM(translation_group_id), ''), id)) as total_groups,
+                       COUNT(*) as total_rows
+                FROM pages
+                WHERE site_id = ? AND deleted_at IS NULL
+            `).bind(siteId),
+            db.prepare(`
+                SELECT p.id, p.site_id, p.slug, p.locale, p.translation_group_id, p.status, p.title, p.metadata, p.updated_at, 'page' as type
+                FROM pages p
+                WHERE p.site_id = ? AND p.deleted_at IS NULL
+                  AND (json_extract(p.metadata, '$.page_type') = 'template' OR p.status = 'published')
+                ORDER BY p.updated_at DESC
+                LIMIT 200
+            `).bind(siteId)
+        );
+    }
+
     const [theme, batchRes] = await Promise.all([
         findPublishedTheme(db, siteId),
-        db.batch([
-            db.prepare(`
-                SELECT p.*, 'page' as type, v.content_raw
-                FROM pages p
-                LEFT JOIN entity_versions v ON v.id = p.current_version_id AND v.entity_type = 'page'
-                WHERE p.site_id = ? AND p.deleted_at IS NULL
-                ORDER BY p.updated_at DESC
-            `).bind(siteId),
-            db.prepare(`
-                SELECT COUNT(DISTINCT p.id) as total
-                FROM pages p
-                LEFT JOIN entity_versions v ON v.entity_type = 'page' AND v.entity_id = p.id
-                WHERE p.site_id = ? AND (p.deleted_at IS NOT NULL OR v.deleted_at IS NOT NULL)
-            `).bind(siteId),
-            db.prepare(`SELECT * FROM sites WHERE status = 'active' ORDER BY created_at ASC`),
-            db.prepare(`SELECT id, slug, name, schema_key FROM dataset_collections WHERE site_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC`).bind(siteId),
-            ...buildAiTaxonomyQueries(db, siteId)
-        ])
+        db.batch(batchQueries)
     ]);
     const pagesRes = batchRes[0];
     const trashRes = batchRes[1];
@@ -528,7 +526,9 @@ export async function findPagesListBundle(
     const collectionsRes = batchRes[3];
 
     const allPages = (pagesRes.results || []).map((r: any) => mapContentEntityRow(r, 'page')) as Array<Node & { templateTitle?: string }>;
-    const templates = allPages.filter((p: any) => {
+    const countRow = norm ? (batchRes[9]?.results?.[0] as { total_groups?: number; total_rows?: number } | undefined) : undefined;
+    const auxPages = norm ? (batchRes[10]?.results || []).map((r: any) => mapContentEntityRow(r, 'page')) : allPages;
+    const templates = auxPages.filter((p: any) => {
         const meta = parseJson<Record<string, any>>(p.metadata, {});
         return meta?.page_type === 'template';
     });
@@ -552,10 +552,14 @@ export async function findPagesListBundle(
     const recentMedia = mapRecentMediaRows(batchRes[8]?.results || []);
     const resources = extractPageContractResources(theme, activeSite, rawCollections, siteId, stats);
     const trashCount = Number((trashRes.results?.[0] as { total?: number } | undefined)?.total || 0);
+    const fallbackGroupCount = new Set(allPages.map(p => String(p.translation_group_id || p.id))).size;
     return {
         pages: allPages,
         templates,
+        publishedRoutePages: auxPages,
         trashCount,
+        totalCount: countRow ? Number(countRow.total_groups || 0) : fallbackGroupCount,
+        totalRows: countRow ? Number(countRow.total_rows || 0) : allPages.length,
         sites,
         themeComponents: resources.componentNodes,
         datasetCollections: resources.datasetCollections,
@@ -580,11 +584,11 @@ export async function findTranslatedTemplatePage(
         `SELECT *, 'page' as type FROM pages
          WHERE site_id = ?
            AND json_valid(metadata) = 1
-           AND (translation_group_id = ? OR json_extract(metadata, '$.translation_group_id') = ?)
+           AND translation_group_id = ?
            AND json_extract(metadata, '$.page_type') = 'template'
            AND ${statusFilter}
            AND deleted_at IS NULL`
-    ).bind(siteId, translationGroupId, translationGroupId).all<any>();
+    ).bind(siteId, translationGroupId).all<any>();
     const targetNorm = normalizeLocaleCode(targetLocale).toLowerCase();
     const match = (rows.results || []).find((r: any) =>
         normalizeLocaleCode(r.locale || '').toLowerCase() === targetNorm
@@ -644,7 +648,9 @@ export async function findPreferredArticleTemplatePage(
          WHERE site_id = ?
            AND ${statusFilter}
            AND deleted_at IS NULL
-         ORDER BY updated_at DESC`
+           AND (LOWER(slug) LIKE '%article%' OR metadata LIKE '%article-view%')
+         ORDER BY updated_at DESC
+         LIMIT 50`
     ).bind(siteId).all<any>();
 
     const reqNorm = requestLocale ? normalizeLocaleCode(requestLocale).toLowerCase() : '';

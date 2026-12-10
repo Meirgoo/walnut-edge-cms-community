@@ -7,6 +7,9 @@ import {
     compileAndSaveSiteRoute,
     rebuildSiteSitemapRoute,
     buildAllCatalogFeedPaths,
+    buildSiteFeedAndSystemPaths,
+    CORE_SYSTEM_FEED_PATHS,
+    RESERVED_SYSTEM_EXACT_SET,
     markSiteRoutesDirty,
     markRoutesDirtyByDependency,
     markDescendantRoutesDirty,
@@ -14,9 +17,11 @@ import {
     removeEntityFromSiteRoutes,
     purgeEdgeAndZoneCache,
     buildClearWikiRelationsStatement,
-    findWikiTargetArticleId,
-    findWikiTargetMicroId,
+    findWikiTargetsBatch,
     buildInsertContentRelationStatement,
+    buildUpsertSiteRouteStatement,
+    buildDeleteEntitySiteRoutesStatement,
+    buildDeleteOtherSiteRoutesStatement,
     findSiteMemberRole,
     invalidateSiteMemoryCache,
     isRestrictedAccess,
@@ -24,10 +29,20 @@ import {
     resolveMasterSiteId,
     normalizeTranslationGroupKey,
     assertTranslationGroupConstraints,
-    shouldDetachIntoFreshTranslationGroup
+    shouldDetachIntoFreshTranslationGroup,
+    findPageForVcs,
+    findPageLookupTargetBySlug,
+    findActiveNodeIdBySlugInTable,
+    assertSiteRouteUnique,
+    assertAliasRoutesAvailable
 } from '../core/dal';
 import { parseJson, isSiteAdminUser } from '../core/utils';
-import { buildLocalizedRoutePath } from '../core/i18n';
+import { resolveNormalizedPublishState } from '../core/dal';
+import { buildLocalizedRoutePath, formatDateTimeLocalInZone, getUserTimezone, parseDateTimeLocalInZoneToUtcIso } from '../core/i18n';
+import { normalizeContentSlug, type SlugEntityKind } from '../../shared/content-rules';
+import { extractWikiSlugs } from '../render/md-core';
+import { processThemeMarkdownComponents } from '../render/markdown-parser';
+import { findPublishedTheme, resolveWikiLinkTargetsMap } from '../core/dal';
 
 export interface SaveEntityPayload {
     id?: string;
@@ -46,37 +61,45 @@ export interface SaveEntityPayload {
     contentRaw?: string;
     publishedAt?: string | null;
     published_at?: string | null;
+    timezone?: string;
+    expectedVersionId?: string | null;
+    expected_version_id?: string | null;
     metadata?: Record<string, any>;
     commitMessage?: string;
     isEdit?: boolean;
 }
 
+export function isExplicitPublishedAtNull(data: any): boolean {
+    return data?.publishedAt === null || data?.published_at === null;
+}
+
+export function assertExpectedVersionMatch(existing: { current_version_id?: string | null } | null | undefined, expectedVersionId?: unknown): void {
+    const exp = typeof expectedVersionId === 'string' ? expectedVersionId.trim() : '';
+    if (exp && existing?.current_version_id && existing.current_version_id !== exp) {
+        throw new Error('VERSION_CONFLICT: Content has been modified in another session, please reload before saving');
+    }
+}
+
 const ALIAS_FORBIDDEN_PREFIXES = new Set([
     'admin', 'api', 'shared', 'assets', 'content', 'theme', 'commercial', 'cdn-cgi', '.well-known'
 ]);
-const ALIAS_FORBIDDEN_PATHS = new Set([
-    '/', '/404', '/500', '/503', '/maintenance', '/sitemap.xml', '/robots.txt',
-    '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt'
-]);
 
-export function normalizePublishedAtInput(raw: unknown, existingVal?: string | null): string | undefined {
+export function normalizePublishedAtInput(raw: unknown, existingVal?: string | null, timeZone = '+08:00'): string | undefined {
     if (raw === undefined || raw === null) return undefined;
     const s = String(raw).trim();
     if (!s) return undefined;
-    // Preserve full second-level precision when a datetime-local input matches the existing UTC prefix.
-    if (existingVal && existingVal.startsWith(s)) {
-        return existingVal;
+    if (existingVal) {
+        if (existingVal.startsWith(s) && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+            return existingVal;
+        }
+        if (s.length === 16 && formatDateTimeLocalInZone(existingVal, timeZone) === s) {
+            return existingVal;
+        }
     }
-    let isoCandidate = s;
-    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(s)) {
-        const base = s.replace(' ', 'T');
-        isoCandidate = (base.length === 16 ? base + ':00' : base) + 'Z';
-    }
-    const ts = Date.parse(isoCandidate);
-    if (!Number.isNaN(ts)) return new Date(ts).toISOString();
-    const rawTs = Date.parse(s);
-    return Number.isNaN(rawTs) ? undefined : new Date(rawTs).toISOString();
+    return parseDateTimeLocalInZoneToUtcIso(s, timeZone);
 }
+
+export { resolveNormalizedPublishState };
 
 export function normalizeAliasesList(raw: unknown, canonicalPath?: string): string[] {
     const rawItems: string[] = Array.isArray(raw)
@@ -90,7 +113,7 @@ export function normalizeAliasesList(raw: unknown, canonicalPath?: string): stri
         if (!trimmed) continue;
         const norm = normalizeRoutePath(trimmed);
         const firstSeg = norm.slice(1).split('/')[0]?.toLowerCase() || '';
-        if (ALIAS_FORBIDDEN_PATHS.has(norm.toLowerCase()) || ALIAS_FORBIDDEN_PREFIXES.has(firstSeg)) continue;
+        if (RESERVED_SYSTEM_EXACT_SET.has(norm.toLowerCase()) || ALIAS_FORBIDDEN_PREFIXES.has(firstSeg)) continue;
         if (normCanonical && norm === normCanonical) continue;
         if (!seen.has(norm)) {
             seen.add(norm);
@@ -120,6 +143,9 @@ export interface SaveEntityResult {
     oldTranslationGroupId?: string | null;
     translationGroupId?: string | null;
     isTemplate?: boolean;
+    publishedAt?: string | null;
+    visibility?: string;
+    metadata?: Record<string, any>;
 }
 
 export type SaveNodeResult = SaveEntityResult;
@@ -164,11 +190,56 @@ export async function requireScopedSiteAdmin(ctx: HookContext<any>, explicitSite
     return siteId;
 }
 
+const OPTIONAL_EMPTY_META_KEYS = [
+    'source_url', 'og_image', 'cover_image', 'cover_image_url', 'canonical_url',
+    'robots', 'template_id', 'template_slug', 'template_page_id',
+    'seo_title', 'seo_description', 'redirect_url', 'access_permission', 'tags', 'keywords'
+] as const;
+
+export function pruneEmptyOptionalMetaFields(meta: Record<string, any>): void {
+    if (!meta || typeof meta !== 'object') return;
+    if (meta.folder !== undefined) {
+        const cleanFolder = String(meta.folder || '').trim();
+        if (!cleanFolder || cleanFolder === '/') delete meta.folder;
+        else meta.folder = cleanFolder;
+    }
+    for (const optKey of OPTIONAL_EMPTY_META_KEYS) {
+        const val = meta[optKey];
+        if ((typeof val === 'string' && !val.trim()) || (Array.isArray(val) && val.length === 0)) {
+            delete meta[optKey];
+        }
+    }
+}
+
 export function normalizeEntitySlug(rawSlugInput: string | undefined, defaultPrefix: string): string {
-    const raw = (rawSlugInput || '').trim();
-    if (raw === '/' || raw.toLowerCase() === 'index') return '/';
-    const clean = raw.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/').toLowerCase();
+    const kind: SlugEntityKind = defaultPrefix === 'page'
+        ? 'page'
+        : (defaultPrefix === 'micro' ? 'micro' : (defaultPrefix === 'dataset' ? 'dataset' : (defaultPrefix === 'theme' ? 'theme' : 'article')));
+    const clean = normalizeContentSlug(rawSlugInput, kind);
     return clean || nanoId(defaultPrefix, 8);
+}
+
+/** Compile micro markdown consistently with active theme components and resolved wiki targets. */
+export async function compileMicroMarkdownHtml(
+    dal: DAL,
+    siteId: string,
+    contentRaw: string,
+    locale?: string | null,
+    defaultLocale?: string | null,
+    themeMetadata?: any
+): Promise<string> {
+    const resolvedThemeMeta = themeMetadata !== undefined
+        ? themeMetadata
+        : (await findPublishedTheme(dal.db, siteId).catch(() => null))?.metadata;
+    const wikiSlugs = extractWikiSlugs(contentRaw);
+    const targetPathMap = wikiSlugs.length > 0
+        ? await resolveWikiLinkTargetsMap(dal.db, siteId, wikiSlugs, locale || defaultLocale || 'zh-CN', defaultLocale || 'zh-CN')
+        : undefined;
+    return processThemeMarkdownComponents(contentRaw, resolvedThemeMeta, {
+        currentLocale: locale || defaultLocale || 'zh-CN',
+        defaultLocale: defaultLocale || 'zh-CN',
+        targetPathMap
+    });
 }
 
 export async function syncWikiRelationsBatch(
@@ -185,57 +256,28 @@ export async function syncWikiRelationsBatch(
 
     if (!content) return;
 
-    const wikiRegex = /\[\[([^\[\]\n|]+)(?:\|[^\[\]\n]+)?\]\]/g;
-    const matches = Array.from(content.matchAll(wikiRegex));
-    const targetSlugs = Array.from(new Set(matches.map((m) => m[1].trim())))
-        .filter(Boolean)
-        .filter((item) => !item.includes(':') && !item.includes('：'));
-
+    const targetSlugs = extractWikiSlugs(content);
     if (targetSlugs.length === 0) return;
 
     const nowIso = new Date().toISOString();
-    const batchStatements: D1PreparedStatement[] = [];
+    const resolvedTargets = await findWikiTargetsBatch(dal.db, siteId, targetSlugs, preferredLocale);
+    const batchStatements: D1PreparedStatement[] = targetSlugs.map((targetSlug) => {
+        const hit = resolvedTargets.get(targetSlug);
+        return buildInsertContentRelationStatement(dal.db, {
+            id: nanoId('rel'),
+            siteId,
+            sourceId,
+            sourceType,
+            targetId: hit ? hit.id : null,
+            targetType: hit ? hit.type : 'unknown',
+            targetSlug,
+            relationType: 'wiki_link',
+            createdAt: nowIso
+        });
+    });
 
-    for (const targetSlug of targetSlugs) {
-        const cleanSlugCandidate =
-            targetSlug
-                .toLowerCase()
-                .replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]+/g, '-')
-                .replace(/^-+|-+$/g, '') || `item-${Date.now().toString(36)}`;
-
-        let targetId: string | null = null;
-        let targetType: 'article' | 'micro' | 'unknown' = 'unknown';
-
-        const targetArtId = await findWikiTargetArticleId(dal.db, siteId, targetSlug, cleanSlugCandidate, preferredLocale);
-        if (targetArtId) {
-            targetId = targetArtId;
-            targetType = 'article';
-        } else {
-            const targetMicId = await findWikiTargetMicroId(dal.db, siteId, targetSlug, cleanSlugCandidate, preferredLocale);
-            if (targetMicId) {
-                targetId = targetMicId;
-                targetType = 'micro';
-            }
-        }
-
-        const relationId = nanoId('rel');
-        batchStatements.push(
-            buildInsertContentRelationStatement(dal.db, {
-                id: relationId,
-                siteId,
-                sourceId,
-                sourceType,
-                targetId,
-                targetType,
-                targetSlug,
-                relationType: 'wiki_link',
-                createdAt: nowIso
-            })
-        );
-    }
-
-    if (batchStatements.length > 0) {
-        await dal.batch(batchStatements);
+    for (let i = 0; i < batchStatements.length; i += 45) {
+        await dal.batch(batchStatements.slice(i, i + 45));
     }
 }
 
@@ -290,7 +332,7 @@ export async function syncSavedEntityCacheAfterHook(
 
     const db = ctx.dal.db;
     const isMicro = res.type === 'micro';
-    const explicitTgId = ctx.data?.translationGroupId ?? ctx.data?.metadata?.translation_group_id ?? null;
+    const explicitTgId = ctx.data?.translationGroupId ?? ctx.data?.metadata?.translation_group_id ?? res.metadata?.translation_group_id ?? null;
     const tgUnion = Array.from(new Set([
         explicitTgId,
         res.translationGroupId,
@@ -298,7 +340,7 @@ export async function syncSavedEntityCacheAfterHook(
     ].map(v => String(v || '').trim()).filter(Boolean)));
     const extraDirty = Array.isArray(res.extraDirtyPaths) ? res.extraDirtyPaths : [];
     const extraPurge = Array.isArray(res.extraPurgePaths) ? res.extraPurgePaths : [];
-    const pageType = ctx.data.metadata?.page_type;
+    const pageType = ctx.data?.metadata?.page_type ?? res.metadata?.page_type;
     const isTemplate = Boolean(res.isTemplate || pageType === 'template');
     const normPath = normalizeRoutePath(res.slug);
 
@@ -311,7 +353,7 @@ export async function syncSavedEntityCacheAfterHook(
         await markSiteRoutesDirty(
             db,
             res.siteId,
-            [normPath, ...peerPaths, ...extraDirty, '/', '/sitemap.xml', ...buildAllCatalogFeedPaths(), '/llm.txt', '/llms.txt'],
+            [normPath, ...peerPaths, ...extraDirty, ...CORE_SYSTEM_FEED_PATHS, ...buildAllCatalogFeedPaths()],
             { purgeEverything: isTemplate }
         );
         if (extraPurge.length > 0) {
@@ -331,11 +373,14 @@ export async function syncSavedEntityCacheAfterHook(
     if (isMicro) {
         await markRoutesDirtyByDependency(db, res.siteId, ['micro:*'], ['/']);
         await compileAndSaveSiteRoute(db, site, '/', ctx.host);
-        await purgeEdgeAndZoneCache(db, res.siteId, ['/', '/feed.xml', '/feed.json']);
+        await purgeEdgeAndZoneCache(db, res.siteId, buildSiteFeedAndSystemPaths(site));
         return;
     }
 
-    const normalizedVis = normalizeContentVisibility(ctx.data?.visibility, ctx.data?.metadata?.access_permission);
+    const normalizedVis = normalizeContentVisibility(
+        ctx.data?.visibility ?? res.visibility,
+        ctx.data?.metadata?.access_permission ?? res.metadata?.access_permission
+    );
     const isRestricted = normalizedVis !== 'public';
     const isSensitive = normalizedVis === 'password' || normalizedVis === 'private' || normalizedVis === 'api_only';
     const peerPaths = tgUnion.length > 0
@@ -349,12 +394,20 @@ export async function syncSavedEntityCacheAfterHook(
 
     const siteDefaultLocale = site.default_locale || 'zh-CN';
     const localizedSelfPath = buildLocalizedRoutePath(normPath, res.locale || siteDefaultLocale, siteDefaultLocale);
+    const timeZone = String(ctx.data?.timezone || '').trim() || getUserTimezone(ctx.user, site);
 
-    if (res.status === 'published' && !isTemplate && normalizedVis !== 'api_only') {
+    const clearPub = isExplicitPublishedAtNull(ctx.data);
+    const effectivePubAtRaw = res.publishedAt !== undefined
+        ? (res.publishedAt || '')
+        : (clearPub ? '' : String(ctx.data?.publishedAt ?? ctx.data?.published_at ?? ctx.data?.metadata?.scheduled_at ?? res.metadata?.scheduled_at ?? '').trim());
+    const normPubIso = effectivePubAtRaw ? normalizePublishedAtInput(effectivePubAtRaw, undefined, timeZone) : undefined;
+    const isFutureScheduled = Boolean(normPubIso && Date.parse(normPubIso) > Date.now());
+
+    if (res.status === 'published' && !isTemplate && normalizedVis !== 'api_only' && !isFutureScheduled) {
         if (!isSensitive) {
             await compileAndSaveSiteRoute(db, site, localizedSelfPath, ctx.host);
         }
-    } else if (res.status !== 'published' || normalizedVis === 'api_only' || isTemplate) {
+    } else if (res.status !== 'published' || normalizedVis === 'api_only' || isTemplate || isFutureScheduled) {
         await removeEntityFromSiteRoutes(db, res.siteId, res.nodeId);
     }
 
@@ -379,7 +432,175 @@ export async function syncSavedEntityCacheAfterHook(
     await purgeEdgeAndZoneCache(
         db,
         res.siteId,
-        Array.from(new Set([normPath, localizedSelfPath, ...descendantPaths, ...peerPaths, ...extraDirty, ...extraPurge, ...localizedFeedPaths, '/', '/sitemap.xml', '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt'])),
-        { purgeEverything: isTemplate }
+        Array.from(new Set([normPath, localizedSelfPath, ...descendantPaths, ...peerPaths, ...extraDirty, ...extraPurge, ...localizedFeedPaths, ...buildSiteFeedAndSystemPaths(site)])),
+        { purgeEverything: isTemplate, requestHost: ctx.host }
     );
+}
+
+export function buildEntitySiteRouteSyncStatements(
+    db: any,
+    params: {
+        siteId: string;
+        entityId: string;
+        entityType: string;
+        localizedPath: string;
+        locale: string;
+        translationGroupId?: string | null;
+        title?: string;
+        visibility?: string | null;
+        status?: string | null;
+        publishedAt?: string | null;
+        meta?: Record<string, any>;
+        purgeOtherRoutes?: boolean;
+    }
+): { statements: D1PreparedStatement[]; aliasPaths: string[]; isLive: boolean; isRedirect: boolean } {
+    const metaObj = params.meta || {};
+    const vis = normalizeContentVisibility(params.visibility, metaObj.access_permission);
+    const isTemplate = params.entityType === 'page' && metaObj.page_type === 'template';
+    const isRedirect = params.entityType === 'page' && metaObj.page_type === 'redirect';
+    const nowIso = new Date().toISOString();
+    const pubIso = params.publishedAt ? String(params.publishedAt).replace(' ', 'T') : '';
+    const isFuture = Boolean(pubIso && pubIso > nowIso);
+    const isLive = params.status === 'published' && !isTemplate && vis !== 'api_only' && !isFuture;
+
+    if (!isLive) {
+        return {
+            statements: [buildDeleteEntitySiteRoutesStatement(db, params.siteId, params.entityId)],
+            aliasPaths: [],
+            isLive: false,
+            isRedirect
+        };
+    }
+
+    const tgId = params.translationGroupId || metaObj.translation_group_id || null;
+    const statements: D1PreparedStatement[] = [];
+    if (params.purgeOtherRoutes) {
+        statements.push(buildDeleteOtherSiteRoutesStatement(db, params.siteId, params.entityId, params.localizedPath));
+    }
+    statements.push(buildUpsertSiteRouteStatement(db, {
+        siteId: params.siteId,
+        path: params.localizedPath,
+        entityType: isRedirect ? 'redirect' : params.entityType,
+        entityId: params.entityId,
+        locale: params.locale,
+        translationGroupId: tgId,
+        title: params.title || 'Untitled',
+        renderedHtml: null,
+        statusCode: isRedirect ? (parseInt(metaObj.redirect_code) || 302) : 200,
+        visibility: vis,
+        redirectTarget: isRedirect ? (metaObj.redirect_url || '/') : null,
+        isDirty: isRedirect ? 0 : 1
+    }));
+
+    const aliasPaths = !isRedirect ? normalizeAliasesList(metaObj.aliases, params.localizedPath) : [];
+    for (const aliasPath of aliasPaths) {
+        statements.push(buildUpsertSiteRouteStatement(db, {
+            siteId: params.siteId,
+            path: aliasPath,
+            entityType: 'redirect',
+            entityId: params.entityId,
+            locale: params.locale,
+            translationGroupId: tgId,
+            title: params.title || 'Untitled',
+            renderedHtml: null,
+            statusCode: 301,
+            visibility: vis,
+            redirectTarget: params.localizedPath,
+            isDirty: 0
+        }));
+    }
+
+    return { statements, aliasPaths, isLive: true, isRedirect };
+}
+
+export async function resolveNodeLocalizedRoutePath(
+    dal: DAL,
+    siteId: string,
+    _entityType: string,
+    slug: string,
+    locale?: string | null
+): Promise<string> {
+    const site = await dal.findSiteById(siteId);
+    const siteDefaultLocale = site?.default_locale || 'zh-CN';
+    return buildLocalizedRoutePath(normalizeRoutePath(slug), locale || siteDefaultLocale, siteDefaultLocale);
+}
+
+export async function runBatchedStatements(
+    dal: DAL,
+    statements: D1PreparedStatement[],
+    chunkSize = 50
+): Promise<void> {
+    for (let i = 0; i < statements.length; i += chunkSize) {
+        await dal.batch(statements.slice(i, i + chunkSize));
+    }
+}
+
+export async function resolveTemplateRefFromJsonContract(
+    db: any,
+    siteId: string,
+    locale: string,
+    rawMeta: Record<string, any>,
+    raw: Record<string, any>,
+    rawLegacyMeta: Record<string, any>
+): Promise<{ id: string; slug: string }> {
+    const tplSlugRef = String(rawMeta.template_slug ?? rawMeta.templateSlug ?? raw.template_slug ?? rawLegacyMeta.template_slug ?? '').trim();
+    const tplIdRef = String(rawMeta.template_id ?? rawMeta.template_page_id ?? raw.template_id ?? rawLegacyMeta.template_id ?? rawLegacyMeta.template_page_id ?? '').trim();
+    if (tplSlugRef) {
+        const tplMatch = await findPageLookupTargetBySlug(db, siteId, tplSlugRef, 'template', locale);
+        if (tplMatch) return { id: tplMatch.id, slug: tplMatch.slug };
+    } else if (tplIdRef) {
+        const existingTpl = await findPageForVcs(db, tplIdRef, siteId);
+        const existingTplMeta = parseJson<Record<string, any>>(existingTpl?.metadata, {});
+        if (existingTpl && existingTplMeta.page_type === 'template') {
+            return { id: existingTpl.id, slug: existingTpl.slug };
+        }
+        const slugMatch = await findPageLookupTargetBySlug(db, siteId, tplIdRef, 'template', locale);
+        if (slugMatch) return { id: slugMatch.id, slug: slugMatch.slug };
+    }
+    return { id: '', slug: '' };
+}
+
+export async function assertActiveSlugFreeForRestore(
+    db: any,
+    dal: DAL,
+    node: { id: string; site_id: string; type: string; slug: string; locale?: string | null; status?: string | null; visibility?: string | null; metadata?: any },
+    siteLocaleCache?: Map<string, string>
+): Promise<void> {
+    if (!node || !node.slug) return;
+    if (node.type !== 'article' && node.type !== 'page' && node.type !== 'micro') return;
+    const existingMeta = parseJson<Record<string, any>>(node.metadata, {});
+    const table = node.type === 'page' ? 'pages' : (node.type === 'micro' ? 'micros' : 'articles');
+    let defaultLoc = siteLocaleCache?.get(node.site_id);
+    if (!defaultLoc) {
+        const s = await dal.findSiteById(node.site_id);
+        defaultLoc = s?.default_locale || 'zh-CN';
+        siteLocaleCache?.set(node.site_id, defaultLoc);
+    }
+    const nodeLoc = node.locale || defaultLoc;
+    const conflict = await findActiveNodeIdBySlugInTable(db, table, node.site_id, node.slug, node.type === 'micro' ? undefined : nodeLoc);
+    if (conflict && conflict.id !== node.id) {
+        throw new Error(`SLUG_CONFLICT: An active ${node.type} already uses slug [${node.slug}]`);
+    }
+    const existingVis = normalizeContentVisibility(node.visibility, existingMeta.access_permission);
+    if (
+        node.status === 'published'
+        && (node.type === 'article' || node.type === 'page')
+        && existingMeta.page_type !== 'template'
+        && existingVis !== 'api_only'
+    ) {
+        const locPath = await assertSiteRouteUnique(db, node.site_id, normalizeRoutePath(node.slug), node.id, nodeLoc, defaultLoc);
+        const aliases = normalizeAliasesList(existingMeta.aliases, locPath);
+        if (aliases.length > 0) {
+            await assertAliasRoutesAvailable(db, node.site_id, aliases, node.id);
+        }
+    }
+}
+
+export function denyCrossSite(): never {
+    throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+}
+
+export function assertPresent<T>(val: T | null | undefined): T {
+    if (!val) denyCrossSite();
+    return val;
 }

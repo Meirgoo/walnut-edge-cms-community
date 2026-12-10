@@ -1,4 +1,10 @@
-import { DEFAULT_DEV_HOST, normalizeHostKey } from './url';
+import { DEFAULT_DEV_HOST, isLocalHost, normalizeHostKey } from './url';
+
+export function isStrictLocalDevEnv(env?: Record<string, any> | null, host?: string | null): boolean {
+    const mode = env?.ENVIRONMENT;
+    if (mode !== 'development' && mode !== 'test') return false;
+    return isLocalHost(host);
+}
 
 export function parseJson<T>(raw: unknown, fallback: T): T {
     if (raw === undefined || raw === null || raw === '') return fallback;
@@ -11,17 +17,50 @@ export function parseJson<T>(raw: unknown, fallback: T): T {
 }
 
 export function getCookieValue(cookieHeader: string | undefined, name: string): string | null {
-    if (!cookieHeader) return null;
-    const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${name}=([^;\\s]+)`));
+    if (!cookieHeader || !name) return null;
+    const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${escapedName}=([^;\\s]+)`));
     return match && match[1] ? match[1] : null;
 }
 
-export function extractClientIp(c: { req: { header: (k: string) => string | undefined } }): string {
-    const cfIp = c.req.header('cf-connecting-ip')?.trim();
+function isValidIpString(raw: string | undefined | null): string | null {
+    const val = String(raw || '').trim();
+    if (!val || val.length > 45 || /[\s"'<>;\\]/.test(val)) return null;
+    if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(val)) {
+        const octets = val.split('.').map(Number);
+        return octets.every((o) => o >= 0 && o <= 255) ? val : null;
+    }
+    if (val.includes(':') && /^[0-9a-fA-F:]+$/.test(val)) {
+        return val;
+    }
+    return null;
+}
+
+export function extractClientIp(
+    c: { req: { header: (k: string) => string | undefined }; env?: Record<string, any> },
+    envOverride?: Record<string, any>
+): string {
+    const cfIp = isValidIpString(c.req.header('cf-connecting-ip'));
     if (cfIp) return cfIp;
+    const targetEnv = envOverride ?? c.env ?? (globalThis as any).__CF_ENV__;
+    const trustFlag = targetEnv?.TRUST_PROXY_HEADERS;
+    const trustProxy = trustFlag === true || trustFlag === 'true' || trustFlag === '1';
+    if (trustProxy) {
+        const customHeader = typeof targetEnv?.CLIENT_IP_HEADER === 'string' ? targetEnv.CLIENT_IP_HEADER.trim().toLowerCase() : '';
+        if (customHeader) {
+            const customVal = isValidIpString(c.req.header(customHeader)?.split(',')[0]);
+            if (customVal) return customVal;
+        }
+        const xRealIp = isValidIpString(c.req.header('x-real-ip'));
+        if (xRealIp) return xRealIp;
+        const xffParts = (c.req.header('x-forwarded-for') || '').split(',').map(s => isValidIpString(s)).filter(Boolean) as string[];
+        // Multi-proxy chains append on the right, so rightmost valid IP resists client spoofing.
+        if (xffParts.length > 0) return xffParts[xffParts.length - 1];
+    }
+    const isProd = String(targetEnv?.ENVIRONMENT || '').toLowerCase() === 'production';
     const host = (c.req.header('host') || '').toLowerCase();
-    // Ignore untrusted X-Forwarded-For so non-CF callers cannot spoof 127.0.0.1 to bypass rate limits.
-    if (!c.req.header('x-forwarded-for') && (host.startsWith('localhost') || host.startsWith('127.0.0.1'))) {
+    // Only allow localhost synthetic loopback outside production; spoofed Host headers in prod must fail to unverified.
+    if (!isProd && !c.req.header('x-forwarded-for') && isLocalHost(host)) {
         return '127.0.0.1';
     }
     return 'unverified';
@@ -50,6 +89,44 @@ export function escapeHtmlAttr(str: string): string {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/\b(on[a-z]+)\s*=/gi, '$1&#61;');
+}
+
+// Escape JS string metacharacters before HTML-attribute encoding so decoded quotes never break inline handlers.
+export function escapeJsAttr(str: string): string {
+    if (!str) return '';
+    const jsSafe = String(str)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/"/g, '\\"')
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+        .replace(/</g, '\\x3c')
+        .replace(/>/g, '\\x3e');
+    return escapeHtmlAttr(jsSafe);
+}
+
+export function isForbiddenProtoKey(key: string): boolean {
+    return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+export function replaceBrandInValue<T>(val: T, brandReplacement: string): T {
+    if (!brandReplacement) return val;
+    if (typeof val === 'string') {
+        return val.replace(/Walnut Edge CMS|Walnut CMS|Walnut/g, () => brandReplacement) as unknown as T;
+    }
+    if (Array.isArray(val)) {
+        return val.map((item) => replaceBrandInValue(item, brandReplacement)) as unknown as T;
+    }
+    if (val && typeof val === 'object') {
+        const out: Record<string, any> = {};
+        for (const [k, v] of Object.entries(val)) {
+            if (!isForbiddenProtoKey(k)) {
+                out[k] = replaceBrandInValue(v, brandReplacement);
+            }
+        }
+        return out as T;
+    }
+    return val;
 }
 
 export function isValidRedirectTarget(rawUrl: unknown): boolean {
@@ -92,7 +169,6 @@ export function isPreviewRequest(c: { req: { query: (k: string) => string | unde
         q === 'true' ||
         c.req.query('preview') === '1' ||
         c.req.header('x-edge-preview') === '1' ||
-        c.req.header('x-edge-preview') === '1' ||
         c.req.header('sec-fetch-dest') === 'iframe' ||
         (c.req.header('referer') || '').includes('edge_preview=1')
     );
@@ -116,6 +192,18 @@ export function verifySameOriginRequest(
             }
         } catch {
             return { valid: false, error: 'Forbidden: Invalid Origin header' };
+        }
+    } else {
+        const referer = c.req.header('referer');
+        if (referer) {
+            try {
+                const refHost = normalizeHostKey(new URL(referer).host);
+                if (refHost !== targetHost) {
+                    return { valid: false, error: 'Forbidden: Referer origin mismatch' };
+                }
+            } catch {
+                return { valid: false, error: 'Forbidden: Invalid Referer header' };
+            }
         }
     }
     return { valid: true };
@@ -147,7 +235,95 @@ export function normalizeSitemapChangefreq(
         : fallback;
 }
 
-const CJK_CHAR_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/g;
+export const CJK_CHAR_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/g;
+
+export const FORBIDDEN_UPLOAD_EXTENSIONS = new Set([
+    'html', 'htm', 'xhtml', 'shtml', 'js', 'mjs', 'cjs', 'ts', 'tsx',
+    'php', 'phtml', 'sh', 'bash', 'zsh', 'bat', 'cmd', 'ps1',
+    'exe', 'dll', 'so', 'dylib', 'jsp', 'asp', 'aspx', 'py', 'rb', 'pl', 'cgi'
+]);
+
+export const MAX_UPLOAD_SIZE_BYTES = 25 * 1024 * 1024;
+
+export async function validateMediaUploadFile(file: File | null | undefined): Promise<{ ok: true } | { ok: false; code: string; status: 400 | 413; error: string }> {
+    if (!file || typeof file.arrayBuffer !== 'function') {
+        return { ok: false, code: 'FILE_MISSING', status: 400, error: 'File missing' };
+    }
+    if (file.size > MAX_UPLOAD_SIZE_BYTES) {
+        return { ok: false, code: 'FILE_TOO_LARGE', status: 413, error: 'Payload Too Large: File exceeds 25MB limit' };
+    }
+    const originalName = (file.name || '').trim();
+    if (originalName.includes('/') || originalName.includes('\\') || originalName.includes('..') || originalName.includes('\0')) {
+        return {
+            ok: false,
+            code: 'SECURITY_FORBIDDEN_FILE_TYPE',
+            status: 400,
+            error: 'Forbidden File Name: Invalid path characters in upload filename'
+        };
+    }
+    const dotIdx = originalName.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? originalName.slice(dotIdx + 1).toLowerCase() : '';
+    const mime = (file.type || '').toLowerCase();
+    if (
+        (ext && !/^[a-z0-9]{1,16}$/.test(ext)) ||
+        FORBIDDEN_UPLOAD_EXTENSIONS.has(ext) ||
+        mime.includes('text/html') ||
+        mime.includes('application/javascript') ||
+        mime.includes('text/javascript') ||
+        mime.includes('application/x-httpd-php')
+    ) {
+        return {
+            ok: false,
+            code: 'SECURITY_FORBIDDEN_FILE_TYPE',
+            status: 400,
+            error: 'Forbidden File Type: Executable or active HTML/script uploads are prohibited'
+        };
+    }
+    if (ext === 'svg' || mime.includes('svg')) {
+        const textContent = await file.text();
+        if (
+            /<\s*script\b/i.test(textContent) ||
+            /\bon[a-z]+\s*=/i.test(textContent) ||
+            /(?:javascript|vbscript)\s*:/i.test(textContent) ||
+            /data\s*:\s*text\/html/i.test(textContent) ||
+            /<\s*foreignObject\b/i.test(textContent)
+        ) {
+            return {
+                ok: false,
+                code: 'SECURITY_SVG_XSS_BLOCKED',
+                status: 400,
+                error: 'Security Violation: SVG contains active scripts or event handlers'
+            };
+        }
+    }
+    return { ok: true };
+}
+
+/** Count CJK characters plus whitespace-separated non-CJK word tokens. */
+export function countReadableWords(text: string): number {
+    if (!text || typeof text !== 'string') return 0;
+    const cjkMatches = text.match(CJK_CHAR_RE);
+    const cjkCount = cjkMatches ? cjkMatches.length : 0;
+    const nonCjk = text.replace(CJK_CHAR_RE, ' ').trim();
+    const nonCjkWords = nonCjk ? nonCjk.split(/\s+/).filter(Boolean).length : 0;
+    return cjkCount + nonCjkWords;
+}
+
+/** Collapse HTML or Markdown source into a plain summary capped at maxLen characters. */
+export function extractPlainSummary(rawText: string, maxLen = 160): string {
+    if (!rawText || typeof rawText !== 'string') return '';
+    const cleaned = rawText
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/^\s{0,3}(?:#{1,6}|>|-|\*|\+|\d+\.)\s+/gm, '')
+        .replace(/[`*_~]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleaned || cleaned.length <= maxLen) return cleaned;
+    return `${cleaned.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
 
 /** Estimate reading duration using ~300 CJK chars/min and ~200 non-CJK words/min combined. */
 export function estimateReadingMinutes(text: string): number {

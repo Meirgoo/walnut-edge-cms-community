@@ -13,6 +13,7 @@
         <div class="theme-preview-viewport theme-component-viewport w-full rounded-lg border border-[var(--admin-border)] overflow-hidden relative bg-[var(--admin-canvas)] transition-[height] duration-200" style="min-height: 56px; height: 96px;">
             <iframe
                 srcdoc="{{safe_md_srcdoc}}"
+                sandbox="allow-scripts"
                 class="pointer-events-none select-none border-0 origin-top-left absolute top-0 left-0"
                 style="width: 960px; transform: scale(var(--preview-scale, 0.4)); transform-origin: 0 0;"
                 loading="lazy"

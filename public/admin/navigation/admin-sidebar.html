@@ -19,10 +19,20 @@
             type="button"
             id="sidebar-toggle-btn"
             onclick="window.toggleAdminSidebar()"
-            class="w-8 h-8 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out cursor-pointer flex items-center justify-center shrink-0"
+            class="hidden md:flex w-8 h-8 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out cursor-pointer items-center justify-center shrink-0"
             title="{{toggle_collapse}}"
         >
             <span class="material-symbols-outlined text-[18px]">menu_open</span>
+        </button>
+
+        <button
+            type="button"
+            id="mobile-sidebar-close-btn"
+            onclick="window.closeMobileDrawers && window.closeMobileDrawers()"
+            class="md:hidden w-8 h-8 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out cursor-pointer flex items-center justify-center shrink-0"
+            title="{{toggle_collapse}}"
+        >
+            <span class="material-symbols-outlined text-[18px]">close</span>
         </button>
     </div>
 
@@ -265,96 +275,4 @@
             </a>
         </div>
     </div>
-
-    <script>
-    (function() {
-        window.toggleAdminSidebar = function() {
-            const sb = document.getElementById('admin-sidebar');
-            if (!sb) return;
-            if (window.hideSidebarTooltip) window.hideSidebarTooltip();
-            const isCollapsed = sb.classList.toggle('sidebar-collapsed');
-            if (isCollapsed) {
-                document.documentElement.classList.add('is-sidebar-collapsed');
-            } else {
-                document.documentElement.classList.remove('is-sidebar-collapsed');
-            }
-            try {
-                localStorage.setItem('walnut_sidebar_collapsed', isCollapsed ? 'true' : 'false');
-            } catch(e) {}
-            const icon = sb.querySelector('#sidebar-toggle-btn .material-symbols-outlined');
-            if (icon) icon.textContent = isCollapsed ? 'menu' : 'menu_open';
-        };
-
-        window.setAdminPalette = function(nextPalette) {
-            var valid = ['walnut', 'monochrome', 'cosmic'];
-            var p = valid.indexOf(nextPalette) !== -1 ? nextPalette : 'walnut';
-            document.documentElement.dataset.palette = p;
-            try { localStorage.setItem('edge_admin_palette', p); } catch(e) {}
-            document.querySelectorAll('.palette-dot-btn').forEach(function(btn) {
-                btn.classList.toggle('is-selected', btn.getAttribute('data-palette-dot') === p);
-            });
-        };
-
-        window.highlightActiveSidebarItem = function() {
-            var path = window.location.pathname;
-            var links = document.querySelectorAll('#admin-sidebar a.sidebar-item[href^="/admin"]');
-            var bestMatch = null;
-            var bestLen = -1;
-            links.forEach(function(link) {
-                var href = link.getAttribute('href') || '';
-                link.classList.remove('is-active', 'font-semibold');
-                if (href === '/admin') {
-                    if (path === '/admin' || path === '/admin/') {
-                        bestMatch = link;
-                        bestLen = 6;
-                    }
-                } else if (path === href || path.startsWith(href + '/')) {
-                    if (href.length > bestLen) {
-                        bestMatch = link;
-                        bestLen = href.length;
-                    }
-                }
-            });
-            if (bestMatch) {
-                bestMatch.classList.add('is-active', 'font-semibold');
-            }
-        };
-
-        try {
-            var mode = localStorage.getItem('edge_theme_mode') || 'system';
-            document.documentElement.setAttribute('data-theme-mode', mode);
-        } catch(e) {}
-
-        try {
-            var isEditorRoute = /^\/admin\/(articles|pages|micro)\/(new|edit)(\/|$)/.test(window.location.pathname);
-            const cached = localStorage.getItem('walnut_sidebar_collapsed');
-            if (isEditorRoute || cached === 'true') {
-                var sb = document.getElementById('admin-sidebar');
-                if (sb) {
-                    sb.classList.add('sidebar-collapsed');
-                    var icon = sb.querySelector('#sidebar-toggle-btn .material-symbols-outlined');
-                    if (icon) icon.textContent = 'menu';
-                }
-            }
-        } catch(e) {}
-
-        try {
-            window.highlightActiveSidebarItem();
-            window.setAdminPalette(document.documentElement.dataset.palette || 'walnut');
-            var sbEl = document.getElementById('admin-sidebar');
-            var tzOffsetEl = document.getElementById('sidebar-tz-offset');
-            if (sbEl && tzOffsetEl && sbEl.getAttribute('data-user-has-tz') !== 'true') {
-                var browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-                if (browserTz) {
-                    var offsetMins = -new Date().getTimezoneOffset();
-                    var sign = offsetMins >= 0 ? '+' : '-';
-                    var absMins = Math.abs(offsetMins);
-                    var hrs = Math.floor(absMins / 60);
-                    var mins = absMins % 60;
-                    tzOffsetEl.textContent = 'UTC' + sign + hrs + (mins > 0 ? ':' + String(mins).padStart(2, '0') : '');
-                }
-            }
-        } catch(e) {}
-    })();
-    </script>
 </aside>

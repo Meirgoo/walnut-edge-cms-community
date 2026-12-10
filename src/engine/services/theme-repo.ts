@@ -1,4 +1,6 @@
 import { ThemeManifestZod } from '../types';
+import { isSafeCoreWebhookUrl } from './webhook.plugin';
+import { isReservedWikiPrefix } from '../../shared/content-rules';
 
 export interface RepoConfig {
     url: string;
@@ -36,30 +38,101 @@ export interface RepoThemeData {
     repoConfig: RepoConfig;
 }
 
-export function scanThemeSecurityCode(content: string): { safe: boolean; matched?: string } {
+export type ThemeCodeScanMode = 'html' | 'js' | 'css';
+
+function decodeJsObfuscations(input: string): string {
+    return input
+        .replace(/\\u\{([0-9a-f]+)\}/gi, (_, hex) => {
+            const cp = parseInt(hex, 16);
+            return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+        })
+        .replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16) || 0))
+        .replace(/\\x([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16) || 0))
+        .replace(/(['"])\s*\+\s*\1/g, '');
+}
+
+// Defense-in-depth scan: decodes unicode/hex escapes and string concatenation before matching hazardous sinks.
+export function scanThemeSecurityCode(content: string, mode: ThemeCodeScanMode = 'html'): { safe: boolean; matched?: string } {
     if (!content || typeof content !== 'string') return { safe: true };
+    const base = mode === 'js'
+        ? content.trim().replace(/^<script\b[^>]*>/i, '').replace(/<\/script\b[^>]*>\s*$/i, '')
+        : content;
+    const normalized = mode === 'html'
+        ? base
+            .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16) || 0))
+            .replace(/&#([0-9]+);?/g, (_, dec) => String.fromCharCode(parseInt(dec, 10) || 0))
+            .replace(/&colon;/gi, ':')
+            .replace(/&tab;/gi, '\t')
+            .replace(/&newline;/gi, '\n')
+        : (mode === 'js' ? decodeJsObfuscations(base) : base);
     const dangerousPatterns = [
-        { pattern: /\beval\s*\(/i, name: 'eval()' },
-        { pattern: /\bnew\s+Function\s*\(/i, name: 'new Function()' },
-        { pattern: /\bdocument\.cookie\b/i, name: 'document.cookie' },
-        { pattern: /\bnavigator\.sendBeacon\s*\(/i, name: 'navigator.sendBeacon()' },
-        { pattern: /\bwindow\.parent\b/i, name: 'window.parent' },
-        { pattern: /\b__proto__\b/i, name: '__proto__ (prototype pollution)' },
-        { pattern: /javascript\s*:/i, name: 'javascript: pseudo-protocol' }
+        { pattern: /(?:^|[^\w$.])eval\s*\(|\(\s*0\s*,\s*eval\s*\)|(?:window|self|globalThis)\s*\.\s*eval\b/i, name: 'eval()' },
+        { pattern: /(?:^|[^\w$.])Function\s*\(|(?:\.constructor\s*){2,}|Reflect\s*\.\s*construct\s*\(\s*Function/i, name: 'Function()' },
+        { pattern: /\b(?:setTimeout|setInterval|setImmediate)\s*\(\s*['"`]/i, name: 'string-eval timer' },
+        { pattern: /\bdocument\.(?:cookie|domain)\b/i, name: 'document.cookie/domain' },
+        { pattern: /\bdocument\.write(?:ln)?\s*\(/i, name: 'document.write()' },
+        { pattern: /\.(?:innerHTML|outerHTML)\s*=/i, name: 'innerHTML/outerHTML assignment' },
+        { pattern: /\.(?:insertAdjacentHTML|createContextualFragment|setHTMLUnsafe|parseHTMLUnsafe)\s*\(/i, name: 'unsafe DOM HTML sink' },
+        { pattern: /\[\s*['"`](?:eval|Function|constructor|cookie|innerHTML|outerHTML|__proto__|prototype)['"`]\s*\]/i, name: 'computed dangerous property access' },
+        ...(mode === 'js' ? [{ pattern: /\b(?:window|self|globalThis|document)\s*\[/i, name: 'computed global property access' }] : []),
+        { pattern: /\b(?:import|importScripts)\s*\(/i, name: 'dynamic import()/importScripts()' },
+        { pattern: /\bnavigator\.(?:sendBeacon|credentials|clipboard)\b/i, name: 'navigator exfiltration/credential API' },
+        { pattern: /\b(?:window\.parent|window\.top|self\.parent)\b/i, name: 'window.parent/top' },
+        { pattern: /\b__proto__\b|\b(?:Object|Reflect)\.setPrototypeOf\b/i, name: 'prototype pollution' },
+        { pattern: /javascript\s*:/i, name: 'javascript: pseudo-protocol' },
+        { pattern: /data\s*:\s*(?:text\/html|image\/svg\+xml)/i, name: 'hazardous data: URL' },
+        ...(mode !== 'css' ? [
+            { pattern: /<\s*script\b/i, name: '<script> tag' },
+            { pattern: /<\s*foreignObject\b/i, name: '<foreignObject> tag' },
+            { pattern: /<\s*base\b/i, name: '<base> tag' },
+            { pattern: /<\s*meta[^>]*http-equiv\s*=\s*['"]?refresh/i, name: '<meta http-equiv="refresh"> tag' },
+            { pattern: /\bon[a-z]{2,}\s*=/i, name: 'inline on* handler' }
+        ] : [
+            { pattern: /@import\b/i, name: 'CSS @import' },
+            { pattern: /expression\s*\(/i, name: 'CSS expression()' }
+        ])
     ];
 
     for (const item of dangerousPatterns) {
-        if (item.pattern.test(content)) {
+        if (item.pattern.test(normalized)) {
             return { safe: false, matched: item.name };
         }
     }
     return { safe: true };
 }
 
-export function assertThemeSafe(content: string, label: string): void {
-    const sec = scanThemeSecurityCode(content);
+export function assertThemeSafe(content: string, label: string, mode: ThemeCodeScanMode = 'html'): void {
+    const sec = scanThemeSecurityCode(content, mode);
     if (!sec.safe) {
         throw new Error(`SECURITY_THREAT_INTERCEPTED: ${label} contains hazardous code: ${sec.matched}`);
+    }
+}
+
+export function assertThemeManifestSafe(meta: Record<string, any> | null | undefined): void {
+    if (!meta || typeof meta !== 'object') return;
+    if (meta.layout_html) assertThemeSafe(String(meta.layout_html), 'Theme layout_html', 'html');
+    if (meta.layoutHtml) assertThemeSafe(String(meta.layoutHtml), 'Theme layout_html', 'html');
+    if (meta.custom_css) assertThemeSafe(String(meta.custom_css), 'Theme custom_css', 'css');
+    if (meta.custom_js) assertThemeSafe(String(meta.custom_js), 'Theme custom_js', 'js');
+    if (meta.md_components && typeof meta.md_components === 'object') {
+        for (const [k, tpl] of Object.entries(meta.md_components)) {
+            if (isReservedWikiPrefix(k)) {
+                throw new Error(`RESERVED_WIKI_PREFIX: md_components cannot redefine reserved prefix "${k}" (article/page/micro)`);
+            }
+            if (typeof tpl === 'string' && tpl) assertThemeSafe(tpl, `Markdown component [${k}]`, 'html');
+        }
+    }
+    for (const tpl of (Array.isArray(meta.templates) ? meta.templates : [])) {
+        const html = tpl?.template_html || tpl?.templateHtml || '';
+        if (html) assertThemeSafe(String(html), `Template [${tpl?.slug || tpl?.key || 'unknown'}]`, 'html');
+    }
+    for (const comp of (Array.isArray(meta.components) ? meta.components : [])) {
+        const html = comp?.template_html || comp?.template || '';
+        if (html) assertThemeSafe(String(html), `Component [${comp?.slug || comp?.name || 'unknown'}]`, 'html');
+        const defaultJs = comp?.default_props?.custom_js;
+        if (typeof defaultJs === 'string' && defaultJs) {
+            assertThemeSafe(defaultJs, `Component [${comp?.slug || comp?.name || 'unknown'}] custom_js`, 'js');
+        }
     }
 }
 
@@ -69,6 +142,10 @@ export function parseGitRepoUrl(rawUrl: string, defaultBranch = 'main'): ParsedR
     try {
         urlObj = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
     } catch {
+        throw new Error('INVALID_REPO_URL');
+    }
+
+    if (urlObj.protocol !== 'https:' || urlObj.username || urlObj.password || !isSafeCoreWebhookUrl(urlObj.toString())) {
         throw new Error('INVALID_REPO_URL');
     }
 
@@ -88,11 +165,11 @@ export function parseGitRepoUrl(rawUrl: string, defaultBranch = 'main'): ParsedR
     }
 
     let repoType: 'github' | 'gitlab' | 'gitea' | 'custom';
-    if (host.includes('github.com')) {
+    if (host === 'github.com' || host.endsWith('.github.com')) {
         repoType = 'github';
-    } else if (host.includes('gitlab')) {
+    } else if (host === 'gitlab.com' || host.startsWith('gitlab.') || host.endsWith('.gitlab.com')) {
         repoType = 'gitlab';
-    } else if (host.includes('gitea')) {
+    } else if (host === 'gitea.com' || host.startsWith('gitea.') || host.endsWith('.gitea.io')) {
         repoType = 'gitea';
     } else {
         // Default custom hosts to GitHub-compatible REST API.
@@ -129,29 +206,46 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
     }
 
     async function fetchFileFromRepo(filePath: string): Promise<string | null> {
-        const cleanPath = filePath.replace(/^\/+/, '');
+        const cleanPath = String(filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!cleanPath || /[\x00-\x1f\x7f]/.test(cleanPath)) return null;
+        const segments = cleanPath.split('/').filter(Boolean);
+        if (segments.length === 0 || segments.some((s) => s === '.' || s === '..')) return null;
+        const encodedPath = segments.map((s) => encodeURIComponent(s)).join('/');
+        const encOwner = encodeURIComponent(owner);
+        const encRepo = encodeURIComponent(repo);
         try {
             if (repoType === 'gitlab') {
                 const projectId = encodeURIComponent(`${owner}/${repo}`);
-                const url = `https://${host}/api/v4/projects/${projectId}/repository/files/${encodeURIComponent(cleanPath)}/raw?ref=${encodeURIComponent(branch)}`;
-                const res = await fetchImpl(url, { headers });
+                const url = `https://${host}/api/v4/projects/${projectId}/repository/files/${encodeURIComponent(segments.join('/'))}/raw?ref=${encodeURIComponent(branch)}`;
+                const res = await fetchImpl(url, { headers, redirect: 'manual' });
                 return res.ok ? await res.text() : null;
             }
             if (repoType === 'gitea') {
-                const url = `https://${host}/api/v1/repos/${owner}/${repo}/raw/branch/${encodeURIComponent(branch)}/${cleanPath}`;
-                const res = await fetchImpl(url, { headers });
+                const url = `https://${host}/api/v1/repos/${encOwner}/${encRepo}/raw/branch/${encodeURIComponent(branch)}/${encodedPath}`;
+                const res = await fetchImpl(url, { headers, redirect: 'manual' });
                 return res.ok ? await res.text() : null;
             }
-            const url = `https://api.github.com/repos/${owner}/${repo}/contents/${cleanPath}?ref=${encodeURIComponent(branch)}`;
-            const res = await fetchImpl(url, { headers: { ...headers, Accept: 'application/vnd.github.v3+json' } });
+            const url = `https://api.github.com/repos/${encOwner}/${encRepo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
+            const res = await fetchImpl(url, { headers: { ...headers, Accept: 'application/vnd.github.v3+json' }, redirect: 'manual' });
             if (!res.ok) return null;
             const data = await res.json() as any;
             if (data.content && data.encoding === 'base64') {
                 return atob(data.content.replace(/\s+/g, ''));
             }
             if (data.download_url) {
-                const rawRes = await fetchImpl(data.download_url, { headers });
-                return await rawRes.text();
+                let dlUrlObj: URL;
+                try {
+                    dlUrlObj = new URL(data.download_url);
+                } catch {
+                    return null;
+                }
+                if (dlUrlObj.protocol !== 'https:' || !isSafeCoreWebhookUrl(dlUrlObj.toString())) {
+                    return null;
+                }
+                const sameOriginAsApi = dlUrlObj.hostname.toLowerCase() === 'api.github.com';
+                const dlHeaders = sameOriginAsApi ? headers : { 'User-Agent': headers['User-Agent'] };
+                const rawRes = await fetchImpl(dlUrlObj.toString(), { headers: dlHeaders, redirect: 'manual' });
+                return rawRes.ok ? await rawRes.text() : null;
             }
             return null;
         } catch {
@@ -182,89 +276,104 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
         throw new Error(`SECURITY_THREAT_INTERCEPTED: Theme metadata contains hazardous code: ${secName.matched}`);
     }
 
+    try {
+        const encOwner = encodeURIComponent(owner);
+        const encRepo = encodeURIComponent(repo);
+        if (repoType === 'gitlab') {
+            const url = `https://${host}/api/v4/projects/${encodeURIComponent(`${owner}/${repo}`)}/repository/commits/${encodeURIComponent(branch)}`;
+            const res = await fetchImpl(url, { headers, redirect: 'manual' });
+            if (res.ok) {
+                const c = await res.json() as any;
+                if (typeof c?.id === 'string' && c.id) commitHash = c.id;
+            }
+        } else if (repoType === 'gitea') {
+            const url = `https://${host}/api/v1/repos/${encOwner}/${encRepo}/commits?sha=${encodeURIComponent(branch)}&limit=1`;
+            const res = await fetchImpl(url, { headers, redirect: 'manual' });
+            if (res.ok) {
+                const c = await res.json() as any;
+                if (Array.isArray(c) && typeof c[0]?.sha === 'string') commitHash = c[0].sha;
+            }
+        } else {
+            const url = `https://api.github.com/repos/${encOwner}/${encRepo}/commits/${encodeURIComponent(branch)}`;
+            const res = await fetchImpl(url, { headers: { ...headers, Accept: 'application/vnd.github.v3+json' }, redirect: 'manual' });
+            if (res.ok) {
+                const c = await res.json() as any;
+                if (typeof c?.sha === 'string' && c.sha) commitHash = c.sha;
+            }
+        }
+    } catch {}
+
     const fetchRawFile = fetchFileFromRepo;
 
-    let tokens: Record<string, any> = {};
     const tokensContent = await fetchRawFile('tokens.json');
+    let tokens: Record<string, any> = {};
     if (tokensContent) {
         try {
             tokens = JSON.parse(tokensContent);
         } catch {}
     }
 
-    const components: any[] = [];
     const rawComps = Array.isArray(manifest.components) ? manifest.components : (Array.isArray((manifest as any).blocks) ? (manifest as any).blocks : []);
-    for (const comp of rawComps) {
-        let tplHtml = comp.templateHtml || comp.template_html || comp.template || '';
-        if (comp.template_path) {
-            const loaded = await fetchRawFile(comp.template_path);
-            if (loaded) tplHtml = loaded;
-        }
+    const compTexts = await Promise.all(rawComps.map((c: any) => c.template_path ? fetchRawFile(c.template_path) : Promise.resolve(null)));
+    const components: any[] = rawComps.map((comp: any, i: number) => {
+        const tplHtml = compTexts[i] || comp.templateHtml || comp.template_html || comp.template || '';
         assertThemeSafe(tplHtml, `Component [${comp.name || comp.type}] template`);
-        components.push({
+        return {
             ...comp,
             slug: comp.slug || comp.type,
             templateHtml: tplHtml,
             template_html: tplHtml
-        });
-    }
+        };
+    });
+
+    const rawTemplates = Array.isArray(manifest.templates) ? manifest.templates.filter((t: any) => t && typeof t === 'object') : [];
+    const rawLayouts = Array.isArray(manifest.layouts) ? manifest.layouts : [];
+    const rawDatasets = Array.isArray(manifest.dataset_templates) ? manifest.dataset_templates : [];
+
+    const [tplTexts, layoutTexts, dsTexts] = await Promise.all([
+        Promise.all(rawTemplates.map((tpl: any) => tpl.template_path ? fetchRawFile(tpl.template_path) : Promise.resolve(null))),
+        Promise.all(rawLayouts.map((layout: any) => layout.template_path ? fetchRawFile(layout.template_path) : Promise.resolve(null))),
+        Promise.all(rawDatasets.map((ds: any) => ds.schema_binding ? fetchRawFile(ds.schema_binding) : Promise.resolve(null)))
+    ]);
 
     const templates: any[] = [];
-    if (Array.isArray(manifest.templates)) {
-        for (const tpl of manifest.templates) {
-            if (!tpl || typeof tpl !== 'object') continue;
-            let tplHtml = tpl.templateHtml || tpl.template_html || '';
-            if (tpl.template_path) {
-                const loaded = await fetchRawFile(tpl.template_path);
-                if (loaded) tplHtml = loaded;
-            }
-            if (tplHtml) {
-                assertThemeSafe(tplHtml, `Template [${tpl.name || tpl.slug || tpl.id}] `);
-            }
-            if (Array.isArray(tpl.blocks)) {
-                assertThemeSafe(JSON.stringify(tpl.blocks), `Template [${tpl.name || tpl.slug || tpl.id}] blocks`);
-            }
-            templates.push({
-                ...tpl,
-                slug: tpl.slug || tpl.key || tpl.id,
-                name: tpl.name || tpl.title || tpl.slug,
-                ...(tplHtml ? { templateHtml: tplHtml } : {})
-            });
+    rawTemplates.forEach((tpl: any, i: number) => {
+        const tplHtml = tplTexts[i] || tpl.templateHtml || tpl.template_html || '';
+        if (tplHtml) {
+            assertThemeSafe(tplHtml, `Template [${tpl.name || tpl.slug || tpl.id}] `);
         }
-    }
-    if (Array.isArray(manifest.layouts)) {
-        for (const layout of manifest.layouts) {
-            let lHtml = '';
-            if (layout.template_path) {
-                const loaded = await fetchRawFile(layout.template_path);
-                if (loaded) lHtml = loaded;
-            }
-            assertThemeSafe(lHtml, `Page layout [${layout.name || layout.key}] `);
-            templates.push({
-                slug: layout.key,
-                name: layout.name,
-                metadata: { layout: layout.key, html: lHtml }
-            });
+        if (Array.isArray(tpl.blocks)) {
+            assertThemeSafe(JSON.stringify(tpl.blocks), `Template [${tpl.name || tpl.slug || tpl.id}] blocks`);
         }
-    }
+        templates.push({
+            ...tpl,
+            slug: tpl.slug || tpl.key || tpl.id,
+            name: tpl.name || tpl.title || tpl.slug,
+            ...(tplHtml ? { templateHtml: tplHtml } : {})
+        });
+    });
 
-    const schemas: any[] = [];
-    if (Array.isArray(manifest.dataset_templates)) {
-        for (const ds of manifest.dataset_templates) {
-            let sData: any = {};
-            if (ds.schema_binding) {
-                const loaded = await fetchRawFile(ds.schema_binding);
-                if (loaded) {
-                    try { sData = JSON.parse(loaded); } catch {}
-                }
-            }
-            schemas.push({
-                slug: ds.type,
-                name: ds.name,
-                metadata: sData
-            });
+    rawLayouts.forEach((layout: any, i: number) => {
+        const lHtml = layoutTexts[i] || '';
+        assertThemeSafe(lHtml, `Page layout [${layout.name || layout.key}] `);
+        templates.push({
+            slug: layout.key,
+            name: layout.name,
+            metadata: { layout: layout.key, html: lHtml }
+        });
+    });
+
+    const schemas: any[] = rawDatasets.map((ds: any, i: number) => {
+        let sData: any = {};
+        if (dsTexts[i]) {
+            try { sData = JSON.parse(dsTexts[i]!); } catch {}
         }
-    }
+        return {
+            slug: ds.type,
+            name: ds.name,
+            metadata: sData
+        };
+    });
 
     const assets: RepoThemeAsset[] = [];
     const knownAssetPaths = new Set<string>();
@@ -277,12 +386,19 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
             manifest.global_assets.scripts.forEach((p: string) => knownAssetPaths.add(p));
         }
     }
+    if (Array.isArray(manifest.assets)) {
+        manifest.assets.forEach((p: unknown) => {
+            if (typeof p === 'string' && p.trim()) knownAssetPaths.add(p.trim());
+        });
+    }
 
-    for (const aPath of knownAssetPaths) {
-        const cleanA = aPath.replace(/^\/+/, '');
-        const content = await fetchRawFile(cleanA);
+    const assetList = Array.from(knownAssetPaths).map(p => p.replace(/^\/+/, ''));
+    const assetContents = await Promise.all(assetList.map(cleanA => fetchRawFile(cleanA)));
+    assetList.forEach((cleanA, i) => {
+        const content = assetContents[i];
         if (content !== null) {
-            assertThemeSafe(content, `Static asset [${cleanA}] `);
+            const scanMode = cleanA.endsWith('.css') ? 'css' : (/\.(js|mjs)$/i.test(cleanA) ? 'js' : 'html');
+            assertThemeSafe(content, `Static asset [${cleanA}] `, scanMode);
             assets.push({
                 file_path: cleanA,
                 content,
@@ -290,7 +406,7 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
                 content_type: cleanA.endsWith('.css') ? 'text/css' : (cleanA.endsWith('.js') ? 'application/javascript' : 'text/plain')
             });
         }
-    }
+    });
 
     return {
         manifest,
@@ -304,6 +420,7 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
             url: options.repoUrl,
             type: repoType,
             branch,
+            ...(commitHash ? { commit_hash: commitHash } : {}),
             last_synced_at: new Date().toISOString()
         }
     };

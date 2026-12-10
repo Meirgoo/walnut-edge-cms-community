@@ -12,28 +12,37 @@ import {
     findDatasetCollectionsByIdsForExport,
     findDatasetsByCollectionId,
     getAdminLocale,
-    getAdminI18nSlice
+    getAdminI18nSlice,
+    getRequestDb
 } from '../../engine';
 import { DatasetListPage } from '../pages/DatasetList';
 import { DatasetEditorPage } from '../pages/DatasetEditor';
 import { DatasetCollectionEditorPage } from '../pages/DatasetCollectionEditor';
-import { getAdminRouteContext, runAdminPipeline, parseNodeMetadata } from './common';
+import { getAdminRouteContext, runAdminPipeline, parseNodeMetadata, resolveAdminErrorStatus, resolveAdminListPagination } from './common';
 
 const datasetRouter = new Hono<AppHonoEnv>();
 
 datasetRouter.get('/', async (c) => {
     const activeSiteId = c.get('siteId') || '';
+    const paging = resolveAdminListPagination(c, c.get('user'), 200);
     const tDbStart = performance.now();
-    const { collections, datasets, schemas, trashCount, sites } = await findDatasetsListBundle(c.env.DB, activeSiteId);
+    const { collections, allCollections, totalCount, datasets, schemas, trashCount, sites, refPagesByKey } = await findDatasetsListBundle(
+        getRequestDb(c, 'first-primary') ?? c.env.DB,
+        activeSiteId,
+        paging
+    );
     c.header('Server-Timing', `db;dur=${(performance.now() - tDbStart).toFixed(2)}`);
     const ctx = await getAdminRouteContext(c, sites);
 
     return c.html(
         <DatasetListPage
             collections={collections || []}
+            allCollections={allCollections || []}
             datasets={datasets || []}
             schemas={schemas || []}
             trashCount={trashCount}
+            pagination={{ page: paging.page, limit: paging.limit, total: totalCount }}
+            refPagesByKey={refPagesByKey}
             {...ctx}
         />
     );
@@ -88,6 +97,9 @@ datasetRouter.post('/api/collections/batch-delete', async (c) => {
     try {
         const body = await c.req.json();
         const ids = Array.isArray(body.ids) ? body.ids.filter(Boolean) : [];
+        if (ids.length > 20) {
+            return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 20 items per batch' }, 422);
+        }
         const result = await runAdminPipeline(
             c,
             'DATASET_COLLECTION_DELETE',
@@ -118,7 +130,7 @@ datasetRouter.delete('/api/collections/:id', async (c) => {
 });
 
 datasetRouter.get('/api/collections/export-selected', async (c) => {
-    const db = c.env.DB;
+    const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
     const siteId = c.get('siteId') || '';
     const idsQuery = c.req.query('ids') || '';
     const ids = idsQuery.split(',').filter(Boolean);
@@ -134,7 +146,7 @@ datasetRouter.get('/api/collections/export-selected', async (c) => {
             schema_key: col.schema_key,
             items: items.map(d => {
                 const meta = parseNodeMetadata(d.metadata);
-                return { id: d.id, slug: d.slug, title: d.title, summary: d.summary, sort_order: Number(d.sort_order) || 0, fields: meta.fields || meta };
+                return { id: d.id, slug: d.slug, status: d.status || 'published', title: d.title, summary: d.summary, sort_order: Number(d.sort_order) || 0, fields: meta.fields || meta };
             })
         };
     }));
@@ -146,15 +158,20 @@ datasetRouter.get('/api/collections/export-selected', async (c) => {
 
 async function resolveCollectionFromParam(c: any) {
     const ctx = await getAdminRouteContext(c);
-    const ref = decodeURIComponent(c.req.param('collectionRef') || '');
+    let ref = c.req.param('collectionRef') || '';
+    try {
+        ref = decodeURIComponent(ref);
+    } catch {
+        return { ctx, col: null, invalidParam: true };
+    }
     const col = (await findDatasetCollectionById(ctx.db, ref, ctx.activeSiteId))
         || (await findDatasetCollectionBySlug(ctx.db, ctx.activeSiteId, ref));
-    return { ctx, col };
+    return { ctx, col, invalidParam: false };
 }
 
 datasetRouter.get('/collection/:collectionRef', async (c) => {
-    const { ctx, col } = await resolveCollectionFromParam(c);
-    if (!col) return c.redirect('/admin/datasets');
+    const { ctx, col, invalidParam } = await resolveCollectionFromParam(c);
+    if (invalidParam || !col) return c.redirect('/admin/datasets');
 
     const [items, schemaItem] = await Promise.all([
         findDatasetsByCollectionId(ctx.db, ctx.activeSiteId, col.id),
@@ -203,7 +220,8 @@ datasetRouter.post('/api/collection-save', async (c) => {
 });
 
 datasetRouter.get('/api/export-collection/:collectionRef', async (c) => {
-    const { ctx, col } = await resolveCollectionFromParam(c);
+    const { ctx, col, invalidParam } = await resolveCollectionFromParam(c);
+    if (invalidParam) return c.json({ error: 'Invalid collection reference' }, 400);
     if (!col) return c.json({ error: 'Collection not found' }, 404);
 
     const items = await findDatasetsByCollectionId(ctx.db, ctx.activeSiteId, col.id);
@@ -212,6 +230,7 @@ datasetRouter.get('/api/export-collection/:collectionRef', async (c) => {
         return {
             id: d.id,
             slug: d.slug,
+            status: d.status || 'published',
             title: d.title,
             summary: d.summary,
             sort_order: Number(d.sort_order) || 0,
@@ -270,7 +289,12 @@ datasetRouter.post('/api/save', async (c) => {
     try {
         const body = await c.req.json();
         const datasetId = body.dataset_id || undefined;
+        const expectedVersionId = typeof body.expected_version_id === 'string'
+            ? body.expected_version_id.trim() || undefined
+            : (typeof body.expectedVersionId === 'string' ? body.expectedVersionId.trim() || undefined : undefined);
         const schemaSlug = (body.schema_slug || '').trim();
+        const slug = typeof body.slug === 'string' ? body.slug.trim() || undefined : undefined;
+        const status = typeof body.status === 'string' ? body.status.trim() || undefined : undefined;
         const title = (body.title || '').trim();
         const summary = (body.summary || '').trim();
         const sortOrder = body.sort_order !== undefined ? (Number(body.sort_order) || 0) : 0;
@@ -286,22 +310,28 @@ datasetRouter.post('/api/save', async (c) => {
         const result = await runAdminPipeline<
             {
                 id?: string;
+                expectedVersionId?: string;
                 siteId: string;
                 schemaSlug: string;
+                slug?: string;
+                status?: string;
                 title: string;
                 summary: string;
                 sortOrder: number;
                 data: Record<string, any>;
                 commitMessage: string;
             },
-            { id: string; success: boolean; versionNumber: number }
+            { id: string; success: boolean; versionNumber: number; versionId?: string; unchanged?: boolean; slug?: string }
         >(
             c,
             'DATASET_SAVE',
             {
                 id: datasetId,
+                expectedVersionId,
                 siteId,
                 schemaSlug,
+                slug,
+                status,
                 title,
                 summary,
                 sortOrder,
@@ -311,7 +341,14 @@ datasetRouter.post('/api/save', async (c) => {
             siteId
         );
 
-        return c.json({ success: true, id: result.id, version: result.versionNumber });
+        return c.json({
+            success: true,
+            id: result.id,
+            slug: result.slug,
+            version: result.versionNumber,
+            versionId: result.versionId,
+            unchanged: Boolean(result.unchanged)
+        });
     } catch (err: any) {
         return c.json({ success: false, error: err.message }, 400);
     }
@@ -321,15 +358,18 @@ datasetRouter.delete('/api/delete/:id', async (c) => {
     const id = c.req.param('id');
     const siteId = c.get('siteId') || '';
 
-    await runAdminPipeline<{ id: string }, { success: boolean }>(
-        c,
-        'DATASET_DELETE',
-        { id },
-        siteId
-    );
-
-    c.header('HX-Trigger', 'walnut:refresh-list');
-    return c.text('OK');
+    try {
+        await runAdminPipeline<{ id: string }, { success: boolean }>(
+            c,
+            'DATASET_DELETE',
+            { id },
+            siteId
+        );
+        c.header('HX-Trigger', 'walnut:refresh-list');
+        return c.text('OK');
+    } catch (err: any) {
+        return c.json({ success: false, error: err?.message || 'Delete failed' }, resolveAdminErrorStatus(err));
+    }
 });
 
 datasetRouter.post('/api/batch-import', async (c) => {
@@ -343,6 +383,7 @@ datasetRouter.post('/api/batch-import', async (c) => {
         const schemaSlug = (body.schema_slug || '').trim();
         const onConflict = body.on_conflict === 'skip' ? 'skip' : 'error';
         const clearExisting = Boolean(body.clear_existing);
+        const statusMode = (body.status_mode === 'draft' || body.statusMode === 'draft') ? 'draft' : 'preserve';
         const items = Array.isArray(body.items)
             ? body.items
             : (body && !Array.isArray(body) && body.items && Array.isArray(body.items.items) ? body.items.items : null);
@@ -355,12 +396,12 @@ datasetRouter.post('/api/batch-import', async (c) => {
         }
 
         const { count, skippedCount } = await runAdminPipeline<
-            { siteId: string; collectionId?: string; schemaSlug?: string; onConflict: 'error' | 'skip'; clearExisting?: boolean; items: any[] },
+            { siteId: string; collectionId?: string; schemaSlug?: string; onConflict: 'error' | 'skip'; clearExisting?: boolean; statusMode?: 'preserve' | 'draft'; items: any[] },
             { count: number; skippedCount: number; success: boolean }
         >(
             c,
             'DATASET_BATCH_IMPORT',
-            { siteId, collectionId, schemaSlug, onConflict, clearExisting, items },
+            { siteId, collectionId, schemaSlug, onConflict, clearExisting, statusMode, items },
             siteId
         );
 
@@ -375,7 +416,7 @@ datasetRouter.post('/api/batch-import', async (c) => {
 });
 
 datasetRouter.get('/api/export-selected', async (c) => {
-    const db = c.env.DB;
+    const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
     const siteId = c.get('siteId') || '';
     const idsQuery = c.req.query('ids') || '';
     const ids = idsQuery.split(',').filter(Boolean);
@@ -390,6 +431,8 @@ datasetRouter.get('/api/export-selected', async (c) => {
         const meta = parseNodeMetadata(r.metadata);
         return {
             id: r.id,
+            slug: r.slug,
+            status: r.status || 'published',
             title: r.title,
             summary: r.summary,
             sort_order: Number(r.sort_order) || 0,

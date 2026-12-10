@@ -49,9 +49,9 @@
         for (let i = 0; i < nodeIds.length; i += 10) {
             const fd = new FormData();
             fd.append('node_ids', JSON.stringify(nodeIds.slice(i, i + 10)));
-            const res = await fetch('/admin/trash/api/batch-restore', { method: 'POST', body: fd });
-            if (!res.ok) {
-                if (window.showToast) window.showToast(t('common.error'), 'error');
+            const r = await window.walnutFetchJson('/admin/trash/api/batch-restore', { method: 'POST', body: fd }, t('common.error'));
+            if (!r.ok) {
+                if (window.showToast) window.showToast(r.error || t('common.error'), 'error');
                 return;
             }
         }
@@ -73,9 +73,9 @@
                 for (let i = 0; i < nodeIds.length; i += 10) {
                     const fd = new FormData();
                     fd.append('node_ids', JSON.stringify(nodeIds.slice(i, i + 10)));
-                    const res = await fetch('/admin/trash/api/batch-hard-delete', { method: 'POST', body: fd });
-                    if (!res.ok) {
-                        if (window.showToast) window.showToast(t('common.error'), 'error');
+                    const r = await window.walnutFetchJson('/admin/trash/api/batch-hard-delete', { method: 'POST', body: fd }, t('common.error'));
+                    if (!r.ok) {
+                        if (window.showToast) window.showToast(r.error || t('common.error'), 'error');
                         return;
                     }
                 }
@@ -98,7 +98,15 @@
                     md = '```json\n' + JSON.stringify(JSON.parse(trimmed), null, 2) + '\n```';
                 } catch {}
             }
-            contentElem.innerHTML = window.marked.parse(md);
+            const rawRendered = window.marked.parse(md);
+            const sanitize = window.__EDGE_SANITIZE_PREVIEW_HTML__ || function(h) {
+                return String(h || '')
+                    .replace(/<(script|iframe|object|embed|svg|math|form|textarea|select|style)\b[^>]*>[\s\S]*?<\/\1\b[^>]*>/gi, '')
+                    .replace(/<\/?(?:script|iframe|object|embed|svg|math|form|input|textarea|button|select|meta|base|link|style)\b[^>]*\/?>/gi, '')
+                    .replace(/(?:^|[\s/"'])(?:on[a-z]+|srcdoc)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ' ')
+                    .replace(/\b(href|xlink:href|src|action|formaction|poster|data)\s*=\s*(?:(["'])\s*(?:[\x00-\x20\s]*)(?:javascript|vbscript|data|blob|&#)[\s\S]*?\2|(?:[\x00-\x20]*)(?:javascript|vbscript|data|blob|&#)[^\s>]*)/gi, '$1="#blocked"');
+            };
+            contentElem.innerHTML = sanitize(rawRendered);
         }
         if (modal) modal.classList.remove('hidden');
     };

@@ -1,5 +1,6 @@
 <div
-    onclick="document.getElementById('site-switcher-input').value='{{site_id}}';document.getElementById('site-switcher-form').submit();"
+    data-site-id="{{site_id}}"
+    onclick="document.getElementById('site-switcher-input').value=this.getAttribute('data-site-id')||'';document.getElementById('site-switcher-form').submit();"
     class="px-2.5 py-2 hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] cursor-pointer transition {{active_class}}"
     title="{{site_name}} ({{primary_domain}})"
 >

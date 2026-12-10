@@ -1,5 +1,6 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import type { User, SiteMember, SiteRole } from '../../types';
+import { attachInstanceMetaToSites } from './sites.dal';
 
 export function buildCreateUserStatement(
     db: D1Database,
@@ -186,7 +187,7 @@ export async function findUserAdminSites(db: D1Database, userId: string): Promis
          WHERE sm.user_id = ? AND sm.role = 'admin' AND s.status = 'active'
          ORDER BY s.created_at ASC`
     ).bind(userId).all<any>();
-    return results || [];
+    return await attachInstanceMetaToSites(db, results || []);
 }
 
 export async function findUserById(db: D1Database, id: string): Promise<User | null> {

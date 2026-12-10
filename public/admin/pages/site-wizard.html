@@ -13,11 +13,10 @@
         </div>
 
     <form
-        action="/admin/sites/create"
-        method="post"
+        hx-post="/admin/sites/create"
+        hx-swap="none"
         class="bg-[var(--admin-surface)] rounded-3xl border border-[var(--admin-border)] p-8 shadow-sm space-y-6"
     >
-        <input type="hidden" name="_csrf" value="edge-admin-csrf-valid-token" />
 
         <div class="space-y-4">
             <div class="flex items-center space-x-2 border-b border-stone-100 dark:border-stone-700 pb-2.5">

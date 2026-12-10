@@ -1,4 +1,5 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
+import { bytesToHex } from '../auth/crypto';
 
 export type ApiTokenType = 'ecosystem' | 'ecosystem_epub' | 'commercial_pat';
 
@@ -18,9 +19,7 @@ export interface ApiTokenRow {
 export async function computeTokenSha256(rawToken: string): Promise<string> {
     const buf = new TextEncoder().encode(rawToken.trim());
     const hashBuf = await crypto.subtle.digest('SHA-256', buf);
-    return Array.from(new Uint8Array(hashBuf))
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
+    return bytesToHex(new Uint8Array(hashBuf));
 }
 
 export async function findApiTokenByHash(
@@ -28,20 +27,8 @@ export async function findApiTokenByHash(
     tokenHash: string,
     siteId?: string
 ): Promise<ApiTokenRow | null> {
-    if (siteId) {
-        return (
-            (await db
-                .prepare(`SELECT * FROM api_tokens WHERE token_hash = ? AND site_id = ? LIMIT 1`)
-                .bind(tokenHash, siteId)
-                .first<ApiTokenRow>()) || null
-        );
-    }
-    return (
-        (await db
-            .prepare(`SELECT * FROM api_tokens WHERE token_hash = ? LIMIT 1`)
-            .bind(tokenHash)
-            .first<ApiTokenRow>()) || null
-    );
+    const b: any[] = siteId ? [tokenHash, siteId] : [tokenHash];
+    return (await db.prepare(`SELECT * FROM api_tokens WHERE token_hash = ?${siteId ? ' AND site_id = ?' : ''} LIMIT 1`).bind(...b).first<ApiTokenRow>()) || null;
 }
 
 export function buildRevokeApiTokensByCreatorStatement(
@@ -49,10 +36,8 @@ export function buildRevokeApiTokensByCreatorStatement(
     userId: string,
     siteId?: string
 ): D1PreparedStatement {
-    if (siteId) {
-        return db.prepare(`DELETE FROM api_tokens WHERE created_by = ? AND site_id = ?`).bind(userId, siteId);
-    }
-    return db.prepare(`DELETE FROM api_tokens WHERE created_by = ?`).bind(userId);
+    const b: any[] = siteId ? [userId, siteId] : [userId];
+    return db.prepare(`DELETE FROM api_tokens WHERE created_by = ?${siteId ? ' AND site_id = ?' : ''}`).bind(...b);
 }
 
 export async function listApiTokensBySite(

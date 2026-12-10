@@ -156,6 +156,7 @@
         const formType = document.getElementById('task-form-type-input');
         const typeLabel = document.getElementById('task-type-selected-label');
         const interval = document.getElementById('task-form-interval');
+        const runAtInput = document.getElementById('task-form-run-at');
         const targetNode = document.getElementById('task-form-target-node');
         const retDays = document.getElementById('task-form-retention-days');
         const retCount = document.getElementById('task-form-retention-count');
@@ -172,6 +173,11 @@
         const opt = isEdit ? modal?.querySelector(`[data-task-type="${taskType}"]`) : null;
         if (typeLabel) typeLabel.innerText = isEdit ? (opt?.dataset?.label || taskType) : (modal?.dataset?.defaultLabel || typeLabel.innerText);
         if (interval) interval.value = isEdit ? (task.cron_interval_minutes || 5) : '5';
+        if (runAtInput) {
+            runAtInput.value = isEdit && task.next_run_at
+                ? (typeof window.formatDateTimeLocal === 'function' ? window.formatDateTimeLocal(task.next_run_at) : String(task.next_run_at).slice(0, 16))
+                : '';
+        }
         if (targetNode) targetNode.value = isEdit ? (payload.node_id || '') : '';
         if (retDays) retDays.value = isEdit ? (payload.retention_days || 30) : '30';
         if (retCount) retCount.value = isEdit ? (payload.retention_count || 7) : '7';
@@ -249,7 +255,7 @@
         }
 
         try {
-            const res = await fetch('/admin/root/webhooks/save', {
+            const r = await window.walnutFetchJson('/admin/root/webhooks/save', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -260,14 +266,13 @@
                     form_webhook_secret: form_webhook_secret || null,
                     is_active: is_active
                 })
-            });
-            const json = await res.json();
-            if (json.success) {
+            }, t('webhooks.save_failed'));
+            if (r.ok) {
                 window.showToast(t('webhooks.save_success'), 'success');
                 window.closeWebhookModal();
                 setTimeout(function() { window.location.reload(); }, 300);
             } else {
-                window.showToast(json.error || t('webhooks.save_failed'), 'error');
+                window.showToast(r.error || t('webhooks.save_failed'), 'error');
             }
         } catch (err) {
             window.showToast(err.message, 'error');
@@ -275,23 +280,22 @@
     };
 
     window.deleteWebhookRule = function(id, name) {
+        const baseConfirm = t('webhooks.delete_confirm') || '';
+        const confirmMsg = baseConfirm.includes('{{name}}')
+            ? baseConfirm.replace('{{name}}', name || id || '')
+            : (name ? baseConfirm + ' (' + name + ')' : baseConfirm);
         window.showConfirmDialog({
             title: t('webhooks.delete_title'),
-            message: (t('webhooks.delete_confirm') || '').replace('{{name}}', name),
+            message: confirmMsg,
             onConfirm: async function() {
-                try {
-                    const res = await fetch('/admin/root/webhooks/' + encodeURIComponent(id), {
-                        method: 'DELETE'
-                    });
-                    const json = await res.json();
-                    if (json.success) {
-                        window.showToast(t('webhooks.delete_success'), 'success');
-                        setTimeout(function() { window.location.reload(); }, 300);
-                    } else {
-                        window.showToast(json.error || t('webhooks.delete_failed'), 'error');
-                    }
-                } catch (err) {
-                    window.showToast(err.message, 'error');
+                const r = await window.walnutFetchJson('/admin/root/webhooks/' + encodeURIComponent(id), {
+                    method: 'DELETE'
+                }, t('webhooks.delete_failed'));
+                if (r.ok) {
+                    window.showToast(t('webhooks.delete_success'), 'success');
+                    setTimeout(function() { window.location.reload(); }, 300);
+                } else {
+                    window.showToast(r.error || t('webhooks.delete_failed'), 'error');
                 }
             }
         });
@@ -299,18 +303,13 @@
 
     window.testWebhookDispatch = async function(id) {
         window.showToast(t('webhooks.sending_test'), 'info');
-        try {
-            const res = await fetch('/admin/webhooks/api/test/' + encodeURIComponent(id), {
-                method: 'POST'
-            });
-            const json = await res.json();
-            if (json.success) {
-                window.showToast(t('webhooks.test_success') + ' (Platform: ' + (json.data?.platform || 'custom') + ')', 'success');
-            } else {
-                window.showToast(json.error || t('webhooks.test_failed'), 'error');
-            }
-        } catch (err) {
-            window.showToast(err.message, 'error');
+        const r = await window.walnutFetchJson('/admin/webhooks/api/test/' + encodeURIComponent(id), {
+            method: 'POST'
+        }, t('webhooks.test_failed'));
+        if (r.ok) {
+            window.showToast(t('webhooks.test_success') + ' (Platform: ' + (r.data?.data?.platform || 'custom') + ')', 'success');
+        } else {
+            window.showToast(r.error || t('webhooks.test_failed'), 'error');
         }
     };
 

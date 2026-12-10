@@ -1,7 +1,7 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Page, PageVersion } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, ENGINE_CORE_VERSION, t, parseJson, getCommercialSnippet, buildExistingPageRoutesSummary, escapeHtmlAttr, normalizeContentVisibility } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, ENGINE_CORE_VERSION, t, parseJson, getCommercialSnippet, buildExistingPageRoutesSummary, escapeHtml, escapeHtmlAttr, escapeJsAttr, normalizeContentVisibility } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
 import { buildThemePreviewIframeSrcdoc } from './ThemesList';
 import { renderPastVersionsHtml, serializePageContractContext, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, formatDatetimeLocalInput } from '../routes/common';
@@ -32,6 +32,7 @@ export const PageEditorPage = async (props: {
     currentUser?: AuthenticatedUser;
     isSuperAdmin?: boolean;
     canUseFeature?: (feature?: string) => boolean;
+    commercialVfs?: any;
     isEdit?: boolean;
     locale?: string;
 }) => {
@@ -44,7 +45,7 @@ export const PageEditorPage = async (props: {
     const templatePages = props.templatePages || props.templateSinglePages || [];
     const themeComponents = props.themeComponents || [];
     const i18n = getAdminI18nSlice(locale, ['pages', 'editor', 'common', 'nav']);
-    const extIslandCardTpl = hasPublicExtensions ? getCommercialSnippet('page-editor-ext-island-card.html') : '';
+    const extIslandCardTpl = hasPublicExtensions ? getCommercialSnippet('page-editor-ext-island-card.html', props.commercialVfs) : '';
     const slotExtIslandCard = extIslandCardTpl
         ? renderTemplate(extIslandCardTpl, {
             ext_island_title: i18n.pages.ext_island_title,
@@ -91,9 +92,9 @@ export const PageEditorPage = async (props: {
         onDeleteFn: 'deletePageTransGroup'
     });
     const peerTranslationsHtml = peerTranslations.length === 0
-        ? `<div class="text-[11px] text-stone-400 italic py-1">${i18n.editor.trans_peers_empty || i18n.editor.trans_group_not_joined}</div>`
+        ? `<div class="text-[11px] text-stone-400 italic py-1">${escapeHtmlAttr(i18n.editor.trans_peers_empty || i18n.editor.trans_group_not_joined)}</div>`
         : peerTranslations.map(p =>
-            `<a href="/admin/pages/edit/${p.id}" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-stone-50 dark:bg-stone-900 border border-stone-200/70 dark:border-stone-700 hover:border-amber-500 text-xs transition-colors duration-75"><span class="truncate font-semibold text-stone-800 dark:text-stone-200">${p.title}</span><span class="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 font-mono text-[10px] font-bold shrink-0 ml-2">${p.locale}</span></a>`
+            `<a href="/admin/pages/edit/${encodeURIComponent(p.id)}" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-stone-50 dark:bg-stone-900 border border-stone-200/70 dark:border-stone-700 hover:border-amber-500 text-xs transition-colors duration-75"><span class="truncate font-semibold text-stone-800 dark:text-stone-200">${escapeHtmlAttr(p.title)}</span><span class="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 font-mono text-[10px] font-bold shrink-0 ml-2">${escapeHtmlAttr(p.locale)}</span></a>`
         ).join('');
     const addTranslationUrl = translationGroupId
         ? `/admin/pages/new?translation_group_id=${encodeURIComponent(translationGroupId)}&source_id=${encodeURIComponent(node.id || '')}`
@@ -130,8 +131,7 @@ export const PageEditorPage = async (props: {
     const pageLocaleOptionsHtml = siteSupportedLocales.map(code => {
         const label = getLocaleDisplayLabel(code, locale);
         const safeLabel = escapeHtmlAttr(label);
-        const jsLabel = label.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-        return `<div data-value="${escapeHtmlAttr(code)}" data-label="${safeLabel}" onclick="selectPageLocaleOption('${escapeHtmlAttr(code)}', '${jsLabel}')" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer">${escapeHtmlAttr(label)}</div>`;
+        return `<div data-value="${escapeHtmlAttr(code)}" data-label="${safeLabel}" onclick="selectPageLocaleOption('${escapeJsAttr(code)}', '${escapeJsAttr(label)}')" class="w-opt">${safeLabel}</div>`;
     }).join('');
 
     const existingFolderSet = new Set<string>();
@@ -147,19 +147,16 @@ export const PageEditorPage = async (props: {
         .map(f => `<option value="${escapeHtmlAttr(f)}"></option>`)
         .join('');
 
-    const optRow = (val: string, label: string, sub = '', fn = 'selectTemplatePageOption', subClass = 'text-stone-400', extraArg = '') =>
-        `<div data-value="${val}" data-label="${label}" onclick="${fn}('${val}', '${label}'${extraArg ? `, '${extraArg}'` : ''})" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer flex items-center justify-between"><span class="truncate font-medium">${label}</span>${sub ? `<span class="text-[10px] font-mono ${subClass}">${sub}</span>` : ''}</div>`;
-
     const tplSection = (title: string, list: any[], isTheme = false) => list.length === 0 ? '' :
-        `<div class="px-3 pt-2 pb-1 text-[10px] font-black text-stone-400 uppercase tracking-wider border-t border-stone-100 dark:border-stone-700/60">${title}</div>` +
+        `<div class="px-3 pt-2 pb-1 text-[10px] font-black text-stone-400 uppercase tracking-wider border-t border-stone-100 dark:border-stone-700/60">${escapeHtmlAttr(title)}</div>` +
         list.map(t => {
             const missingSlot = !isTheme && !hasPageContentSlot(t);
             const subLabel = missingSlot ? `/${t.slug} · ${missingSlotTag}` : `/${t.slug}`;
             const rowCls = missingSlot ? 'text-stone-400 opacity-75' : (isTheme ? 'text-amber-600 dark:text-amber-400 font-bold' : 'text-stone-400');
-            return `<div data-value="${t.id}" data-label="${t.title}" onclick="selectTemplatePageOption('${t.id}', '${t.title}')" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer flex items-center justify-between ${missingSlot ? 'opacity-75 text-stone-400 dark:text-stone-500' : ''}"><span class="truncate font-medium">${t.title}</span><span class="text-[10px] font-mono ${rowCls} shrink-0 ml-2">${subLabel}</span></div>`;
+            return `<div data-value="${escapeHtmlAttr(t.id)}" data-label="${escapeHtmlAttr(t.title)}" onclick="selectTemplatePageOption('${escapeJsAttr(t.id)}', '${escapeJsAttr(t.title)}')" class="w-opt flex items-center justify-between ${missingSlot ? 'opacity-75 text-stone-400 dark:text-stone-500' : ''}"><span class="truncate font-medium">${escapeHtmlAttr(t.title)}</span><span class="text-[10px] font-mono ${rowCls} shrink-0 ml-2">${escapeHtmlAttr(subLabel)}</span></div>`;
         }).join('');
 
-    const templatePageOptionsHtml = `<div data-value="" data-label="${noTemplateLabel}" onclick="selectTemplatePageOption('', '${noTemplateLabel}')" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer font-bold text-amber-700 dark:text-amber-400">${noTemplateLabel}</div>`
+    const templatePageOptionsHtml = `<div data-value="" data-label="${escapeHtmlAttr(noTemplateLabel)}" onclick="selectTemplatePageOption('', '${escapeJsAttr(noTemplateLabel)}')" class="w-opt font-bold text-amber-700 dark:text-amber-400">${escapeHtmlAttr(noTemplateLabel)}</div>`
         + (eligibleTemplatePages.length > 0
             ? tplSection(t(locale, 'pages.type_template_option'), eligibleTemplatePages, false)
             : `<div class="px-3 py-2 text-[11px] text-stone-400 dark:text-stone-500 italic border-t border-stone-100 dark:border-stone-700/60">${t(locale, 'pages.no_template_pages_hint')}</div>`);
@@ -190,9 +187,7 @@ export const PageEditorPage = async (props: {
     }
 
     const cleanSeoSummary = (node.summary || '').trim().startsWith('[') ? '' : (node.summary || '').trim();
-    const rawPubAt = String((node as any).published_at || '').trim();
-    const pubAtTs = rawPubAt ? Date.parse(rawPubAt) : NaN;
-    const publishedAtInput = Number.isNaN(pubAtTs) ? '' : new Date(pubAtTs).toISOString().slice(0, 16);
+    const publishedAtInput = formatDatetimeLocalInput((node as any).published_at, timezone);
     const metaAliasesText = Array.isArray(metaObj.aliases) ? metaObj.aliases.join('\n') : '';
 
     const themeAssetPrefix = props.activeThemeSlug ? `/theme/${props.activeThemeSlug}` : '';
@@ -236,55 +231,58 @@ export const PageEditorPage = async (props: {
         visibility: nodeVisibility,
         accessPermission: metaObj.access_permission,
         accessPassword: String(metaObj.access_password || ''),
-        scheduledAt: formatDatetimeLocalInput(metaObj.scheduled_at || publishedAtInput),
+        scheduledAt: formatDatetimeLocalInput(metaObj.scheduled_at || publishedAtInput, timezone),
+        timezone,
         canUseApiOnly: false,
         locale
     });
 
     const pageHtml = renderTemplate(pageEditorTemplate, {
-        node_id: node.id || '',
-        site_id: props.currentSiteId,
+        node_id: escapeHtmlAttr(node.id || ''),
+        expected_version_id: escapeHtmlAttr(node.current_version_id || props.latestVersion?.id || ''),
+        site_id: escapeHtmlAttr(props.currentSiteId),
         is_edit: props.isEdit ? 'true' : 'false',
-        page_type: pageType,
-        template_page_id: templatePageId,
-        page_locale: pageLocale,
+        page_type: escapeHtmlAttr(pageType),
+        template_page_id: escapeHtmlAttr(templatePageId),
+        page_locale: escapeHtmlAttr(pageLocale),
         page_folder: escapeHtmlAttr(pageFolder),
         page_folder_options_html: pageFolderOptionsHtml,
-        page_status: pageStatus,
-        meta_robots: metaRobots,
-        node_visibility: nodeVisibility,
+        page_status: escapeHtmlAttr(pageStatus),
+        meta_robots: escapeHtmlAttr(metaRobots),
+        node_visibility: escapeHtmlAttr(nodeVisibility),
         access_control_html: accessControlHtml,
-        node_title: node.title || '',
+        node_title: escapeHtmlAttr(node.title || ''),
         btn_save_page: props.isEdit ? i18n.pages.btn_save_page : i18n.pages.btn_create_page,
-        page_summary: initialBlocksJson,
-        page_type_label: pageTypeLabels[pageType] || pageType,
+        page_summary: String(initialBlocksJson || '[]').replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026'),
+        page_type_label: escapeHtmlAttr(pageTypeLabels[pageType] || pageType),
         template_box_class: pageType === 'single' ? '' : 'hidden',
-        template_page_label: templatePageLabel,
+        template_page_label: escapeHtmlAttr(templatePageLabel),
         template_page_options_html: templatePageOptionsHtml,
         locale_box_class: pageType === 'redirect' ? 'hidden' : '',
         page_locale_label: escapeHtmlAttr(getLocaleDisplayLabel(pageLocale, locale)),
         page_locale_options_html: pageLocaleOptionsHtml,
         folder_box_class: pageType === 'template' ? 'hidden' : '',
         slug_box_class: pageType === 'template' ? 'hidden' : '',
-        node_slug: nodeSlug,
-        domain: domain,
-        full_preview_path: fullPreviewPath,
-        published_at_input: publishedAtInput,
-        meta_aliases_text: metaAliasesText,
+        node_slug: escapeHtmlAttr(nodeSlug),
+        domain: escapeHtmlAttr(domain),
+        full_preview_path: escapeHtmlAttr(fullPreviewPath),
+        published_at_input: escapeHtmlAttr(publishedAtInput),
+        meta_aliases_text: escapeHtmlAttr(metaAliasesText),
         redirect_box_class: pageType === 'redirect' ? '' : 'hidden',
-        redirect_url: redirectUrl,
-        redirect_code: redirectCode,
+        redirect_url: escapeHtmlAttr(redirectUrl),
+        redirect_code: escapeHtmlAttr(redirectCode),
         redirect_code_label: redirectCode === '301' ? i18n.pages.redirect_301 : i18n.pages.redirect_302,
         redirect_301_warning_class: redirectCode === '301' ? '' : 'hidden',
         seo_section_class: (pageType === 'template' || pageType === 'redirect') ? 'hidden' : '',
-        node_summary: cleanSeoSummary,
-        canonical_url: canonicalUrl,
-        og_image: ogImage,
+        node_summary: escapeHtmlAttr(cleanSeoSummary),
+        canonical_url: escapeHtmlAttr(canonicalUrl),
+        og_image: escapeHtmlAttr(ogImage),
+        og_image_preview_src: escapeHtmlAttr(ogImage || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),
         og_image_preview_class: ogImage ? '' : 'hidden',
         nested_comp_picker_modal: nestedCompPickerModalHtml,
-        translation_group_id: translationGroupId,
+        translation_group_id: escapeHtmlAttr(translationGroupId),
         trans_group_display_value: escapeHtmlAttr(transGroupDisplayValue),
-        current_trans_group_name: currentTransGroup ? currentTransGroup.name : i18n.editor.trans_group_not_joined,
+        current_trans_group_name: escapeHtmlAttr(currentTransGroup ? currentTransGroup.name : i18n.editor.trans_group_not_joined),
         leave_trans_group_class: transGroupDisplayValue ? '' : 'hidden',
         trans_groups_options_html: transGroupsOptionsHtml,
         peer_translations_html: peerTranslationsHtml,
@@ -306,6 +304,7 @@ export const PageEditorPage = async (props: {
         <AdminLayout
             title={props.isEdit ? `${i18n.pages.edit_title}: ${node.title || ''}` : `${i18n.pages.new_title}`}
             {...props}
+            hideMobileTopbar={true}
             clientI18nSections={['pages', 'editor', 'content_transfer']}
             locale={locale}
         >

@@ -1,7 +1,7 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, t, SUPPORTED_TIMEZONES, SITE_LOCALE_CATALOG, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, normalizeSitemapChangefreq, normalizeTimezoneOptionValue, DEFAULT_DEV_HOST, buildAbsoluteUrl, resolveSiteBrandInfo, resolveSiteThemeConfig, parseJson, getCommercialSnippet, getCommercialManifest, getSharedPluginEngine, isFeatureEnabled, sanitizeHexColor, isCFAccessBuildEnabled, escapeHtmlAttr } from '../../engine';
+import type { Site, AuthenticatedUser, SiteVaultSecuritySummary } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, t, SUPPORTED_TIMEZONES, SITE_LOCALE_CATALOG, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, normalizeSitemapChangefreq, normalizeTimezoneOptionValue, DEFAULT_DEV_HOST, buildAbsoluteUrl, resolveSiteBrandInfo, resolveSiteThemeConfig, resolveEffectiveSiteLicenseKey, parseJson, getCommercialSnippet, getCommercialManifest, getSharedPluginEngine, isFeatureEnabled, sanitizeHexColor, isCFAccessBuildEnabled, escapeHtmlAttr, safeJsonStringify } from '../../engine';
 
 export const SettingsPage = async (props: {
     site: Site;
@@ -10,10 +10,15 @@ export const SettingsPage = async (props: {
     masterSiteId?: string;
     articleTemplatePages?: Array<{ id: string; title: string; slug: string; locale?: string; status?: string }>;
     routeStats?: { total: number; dirty: number };
+    vaultSecurity?: SiteVaultSecuritySummary;
     currentUser?: AuthenticatedUser;
     isSuperAdmin?: boolean;
     hasRootAccess?: boolean;
+    cfAccessEmail?: string;
+    cfAccessTeam?: string;
     canUseFeature?: (feature?: string) => boolean;
+    licenseResult?: any;
+    commercialVfs?: any;
     isCommunityEdition?: boolean;
     locale?: string;
 }) => {
@@ -79,6 +84,14 @@ export const SettingsPage = async (props: {
         dark: i18n.theme_dark,
         light: i18n.theme_light
     };
+    const currentFormInboxMode = (settings.form_inbox_mode === 'off' || settings.form_inbox_mode === 'always')
+        ? settings.form_inbox_mode
+        : 'fallback';
+    const formInboxLabels: Record<string, string> = {
+        fallback: i18n.form_inbox_fallback,
+        always: i18n.form_inbox_always,
+        off: i18n.form_inbox_off
+    };
 
     const [settingsTemplate, webColorPickerTemplate, commercialTabBtnTpl, commercialTabPanelTpl] = await Promise.all([
         fetchAsset('/admin/pages/settings.html'),
@@ -87,47 +100,60 @@ export const SettingsPage = async (props: {
         isCommunityEdition ? Promise.resolve('') : fetchAsset('/admin/snippets/settings-commercial-tab-panel.html')
     ]);
 
-    const brandInfo = resolveSiteBrandInfo(site);
-    const whitelabel = brandInfo.effectiveWhitelabel || settings.whitelabel || {};
-    const licenseKey = (site as any).license_key || settings.license_key || '';
-    const hasLicense = Boolean(licenseKey) || isCommercial;
+    const brandInfo = resolveSiteBrandInfo(site, undefined, undefined, props.licenseResult);
+    const isGlobalAdmin = Boolean(props.isSuperAdmin || props.currentUser?.global_role === 'superadmin');
+    const whitelabel = brandInfo.effectiveWhitelabel || (site as any).__instance_whitelabel || settings.whitelabel || {};
+    const licenseKey = resolveEffectiveSiteLicenseKey(site, settings);
+    const hasLicense = isCommercial;
     const isOemEnforced = brandInfo.oemMode === 'enforced';
-    const hideLicenseDetail = brandInfo.hideLicenseDetail;
-    const showWhitelabelSection = canWhitelabel || brandInfo.hasStickyWhitelabel;
+    const hideLicenseDetail = brandInfo.hideLicenseDetail || !isGlobalAdmin;
+    const showWhitelabelSection = isGlobalAdmin && (canWhitelabel || brandInfo.hasStickyWhitelabel);
+    const hasVerifiedCfa = Boolean(props.cfAccessEmail);
+    const cfaOperatorText = hasVerifiedCfa
+        ? `${i18n.cfa_operator_verified}: ${props.cfAccessEmail}${props.cfAccessTeam ? ` (${props.cfAccessTeam})` : ''}`
+        : i18n.cfa_operator_unverified;
+    const cfaOperatorBadgeClass = hasVerifiedCfa
+        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+        : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30';
+    const cfaOperatorIcon = hasVerifiedCfa ? 'verified_user' : 'shield';
 
-    const licenseBadgeClass = hasLicense
-        ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)]'
-        : 'bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] border border-[var(--admin-border)]';
-    const licenseStatusText = hideLicenseDetail
-        ? (i18n.settings?.agency_notice || '✨ Managed by Agency')
-        : (hasLicense ? i18n.license_status_active : i18n.license_status_community);
+    const licenseBadgeClass = hasLicense ? 'w-badge-accent' : 'w-badge-chrome';
+    const licenseStatusText = !isGlobalAdmin
+        ? i18n.superadmin_only_commercial_notice
+        : (hideLicenseDetail
+            ? (i18n.settings?.agency_notice || '✨ Managed by Agency')
+            : (hasLicense ? i18n.license_status_active : i18n.license_status_community));
 
     const commercialTabBtnHtml = (!isCommunityEdition && commercialTabBtnTpl)
         ? renderTemplate(commercialTabBtnTpl, {}, i18n)
         : '';
     const commercialTabPanelHtml = (!isCommunityEdition && commercialTabPanelTpl)
         ? renderTemplate(commercialTabPanelTpl, {
-            license_key: hideLicenseDetail ? '' : licenseKey,
+            license_key: hideLicenseDetail ? '' : escapeHtmlAttr(licenseKey),
             license_detail_editor_class: hideLicenseDetail ? 'hidden' : '',
             license_managed_notice_class: hideLicenseDetail ? '' : 'hidden',
+            license_managed_notice_text: escapeHtmlAttr(!isGlobalAdmin ? i18n.superadmin_only_commercial_notice : (i18n.settings?.agency_notice || 'Managed by Agency')),
             license_status_badge_class: licenseBadgeClass,
-            license_status_text: licenseStatusText,
+            license_status_text: escapeHtmlAttr(licenseStatusText),
+            cfa_operator_badge_class: isGlobalAdmin ? cfaOperatorBadgeClass : 'hidden',
+            cfa_operator_icon: cfaOperatorIcon,
+            cfa_operator_text: escapeHtmlAttr(cfaOperatorText),
             whitelabel_section_class: showWhitelabelSection ? '' : 'hidden',
             wl_readonly_attr: isOemEnforced ? 'readonly' : '',
             wl_enforced_badge_class: isOemEnforced ? '' : 'hidden',
-            wl_brand_name: whitelabel.brand_name || whitelabel.system_title || '',
-            wl_system_title: whitelabel.system_title || whitelabel.brand_name || '',
-            wl_provider_name: whitelabel.provider_name || whitelabel.brand_name || site.name || '',
-            wl_logo_url: whitelabel.logo_url || '',
-            wl_favicon_url: whitelabel.favicon_url || '',
-            wl_login_banner_url: whitelabel.login_banner_url || '',
-            wl_support_url: whitelabel.support_url || '',
-            wl_copyright: whitelabel.copyright_text || whitelabel.copyright || settings.copyright || ''
+            wl_brand_name: escapeHtmlAttr(whitelabel.brand_name || whitelabel.system_title || ''),
+            wl_system_title: escapeHtmlAttr(whitelabel.system_title || whitelabel.brand_name || ''),
+            wl_provider_name: escapeHtmlAttr(whitelabel.provider_name || whitelabel.brand_name || site.name || ''),
+            wl_logo_url: escapeHtmlAttr(whitelabel.logo_url || ''),
+            wl_favicon_url: escapeHtmlAttr(whitelabel.favicon_url || ''),
+            wl_login_banner_url: escapeHtmlAttr(whitelabel.login_banner_url || ''),
+            wl_support_url: escapeHtmlAttr(whitelabel.support_url || ''),
+            wl_copyright: escapeHtmlAttr(whitelabel.copyright_text || whitelabel.copyright || settings.copyright || '')
         }, i18n)
         : '';
 
     const webColorPickerModalHtml = renderTemplate(webColorPickerTemplate, {
-        brand_color: currentBrandColor,
+        brand_color: escapeHtmlAttr(currentBrandColor),
     }, i18n);
 
     const currentTimezone = normalizeTimezoneOptionValue(settings.timezone || '+08:00');
@@ -135,7 +161,7 @@ export const SettingsPage = async (props: {
     const tzDisplayLabel = locale === 'en-US' ? activeTz.labelEn : activeTz.labelZh;
     const timezoneOptionsHtml = SUPPORTED_TIMEZONES.map(tz => {
         const label = locale === 'en-US' ? tz.labelEn : tz.labelZh;
-        return `<div data-value="${tz.value}" data-label="${label}" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer text-[var(--admin-text)]">${label}</div>`;
+        return `<div data-value="${tz.value}" data-label="${label}" class="w-opt">${label}</div>`;
     }).join('');
 
     const currentDefaultTemplateId = String(settings.default_template_page_id || '').trim();
@@ -151,10 +177,10 @@ export const SettingsPage = async (props: {
         ? (matchedDefaultTemplate ? formatTplLabel(matchedDefaultTemplate) : currentDefaultTemplateId)
         : i18n.default_article_template_auto;
     const defaultTemplateOptionsHtml = [
-        `<div data-value="" data-label="${escapeHtmlAttr(i18n.default_article_template_auto)}" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer font-semibold text-[var(--admin-accent-text)]">${escapeHtmlAttr(i18n.default_article_template_auto)}</div>`,
+        `<div data-value="" data-label="${escapeHtmlAttr(i18n.default_article_template_auto)}" class="w-opt font-semibold text-[var(--admin-accent-text)]">${escapeHtmlAttr(i18n.default_article_template_auto)}</div>`,
         ...selectableArticleTemplates.map(tp => {
             const label = formatTplLabel(tp);
-            return `<div data-value="${escapeHtmlAttr(tp.id)}" data-label="${escapeHtmlAttr(label)}" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer text-[var(--admin-text)] truncate">${escapeHtmlAttr(label)}</div>`;
+            return `<div data-value="${escapeHtmlAttr(tp.id)}" data-label="${escapeHtmlAttr(label)}" class="w-opt truncate">${escapeHtmlAttr(label)}</div>`;
         })
     ].join('');
 
@@ -162,34 +188,28 @@ export const SettingsPage = async (props: {
     let commercialSnapshotCloneHtml = '';
     let commercialApiTokensHtml = '';
 
-    if (isCommercial) {
-        if (isFeatureEnabled('trafficAnalytics')) {
-            const edgeServicesTpl = getCommercialSnippet('settings-edge-services.html');
+    if (!isCommunityEdition) {
+        if (props.canUseFeature?.('cms:traffic_analytics') && isFeatureEnabled('trafficAnalytics')) {
+            const edgeServicesTpl = getCommercialSnippet('settings-edge-services.html', props.commercialVfs);
             if (edgeServicesTpl) {
+                const rawFormWebhookUrl = String(settings.form_webhook_url || '');
                 commercialEdgeServicesHtml = renderTemplate(edgeServicesTpl, {
-                    form_webhook_url: settings.form_webhook_url || '',
-                    cf_zone_id: settings.cf_zone_id || '',
+                    form_webhook_url: rawFormWebhookUrl.startsWith('enc:v1:') ? '••••••••' : escapeHtmlAttr(rawFormWebhookUrl),
+                    cf_zone_id: escapeHtmlAttr(String(settings.cf_zone_id || '')),
                     cf_api_token: settings.cf_api_token ? '••••••••' : ''
                 }, i18n);
             }
         }
 
-        if (props.isSuperAdmin) {
-            const snapshotCloneTpl = getCommercialSnippet('settings-snapshot-clone-card.html');
+        if (props.isSuperAdmin && props.canUseFeature?.('cms:site_cloner')) {
+            const snapshotCloneTpl = getCommercialSnippet('settings-snapshot-clone-card.html', props.commercialVfs);
             if (snapshotCloneTpl) {
                 commercialSnapshotCloneHtml = renderTemplate(snapshotCloneTpl, {}, i18n);
             }
-
-            const apiTokensTpl = getCommercialSnippet('settings-api-tokens-card.html');
-            if (apiTokensTpl) {
-                const patI18nMap = getCommercialManifest<Record<string, any>>('apiTokensProI18n') || {};
-                const patLocaleDict = patI18nMap[locale] || patI18nMap['zh-CN'] || {};
-                commercialApiTokensHtml = renderTemplate(apiTokensTpl, {
-                    ...patLocaleDict,
-                    pat_i18n_json: JSON.stringify(patLocaleDict).replace(/</g, '\\u003c')
-                }, i18n);
-            }
         }
+
+        // Hide Ecosystem & API settings tab while the companion reader integration is pending.
+        commercialApiTokensHtml = '';
     }
 
     const siteDefaultLocale = normalizeLocaleCode(site.default_locale || 'zh-CN') || 'zh-CN';
@@ -197,7 +217,7 @@ export const SettingsPage = async (props: {
     const defaultLocaleOptionsHtml = SITE_LOCALE_CATALOG.map(meta => {
         const label = getLocaleDisplayLabel(meta.code, locale);
         const hiddenCls = siteSupportedLocales.includes(meta.code) ? '' : ' hidden';
-        return `<div data-value="${escapeHtmlAttr(meta.code)}" data-label="${escapeHtmlAttr(label)}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]${hiddenCls}">${escapeHtmlAttr(label)}</div>`;
+        return `<div data-value="${escapeHtmlAttr(meta.code)}" data-label="${escapeHtmlAttr(label)}" class="w-opt${hiddenCls}">${escapeHtmlAttr(label)}</div>`;
     }).join('');
     const supportedLocalesCheckboxesHtml = SITE_LOCALE_CATALOG.map(meta => {
         const isChecked = siteSupportedLocales.includes(meta.code);
@@ -209,7 +229,34 @@ export const SettingsPage = async (props: {
         </label>`;
     }).join('');
 
+    const vs = props.vaultSecurity;
+    let vaultGuardrailHtml = '';
+    if (vs && vs.mode === 'db_system_salt') {
+        vaultGuardrailHtml = `<div id="settings-vault-guardrail" class="rounded-xl border border-amber-400/60 dark:border-amber-700/70 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 flex items-start gap-3">
+            <span class="material-symbols-outlined text-[20px] text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">warning</span>
+            <div class="min-w-0 flex-1 space-y-0.5">
+                <div class="text-xs font-bold text-amber-900 dark:text-amber-200">${escapeHtmlAttr(i18n.vault_fallback_title || t(locale, 'settings.vault_fallback_title'))}</div>
+                <div class="text-[11px] text-amber-800/90 dark:text-amber-300/90 leading-relaxed">${escapeHtmlAttr(i18n.vault_fallback_desc || t(locale, 'settings.vault_fallback_desc'))}</div>
+            </div>
+        </div>`;
+    } else if (vs && vs.mode === 'env_session_secret' && vs.legacySaltCount > 0) {
+        vaultGuardrailHtml = `<div id="settings-vault-guardrail" class="rounded-xl border border-amber-400/60 dark:border-amber-700/70 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-start gap-3 min-w-0 flex-1">
+                <span class="material-symbols-outlined text-[20px] text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">vpn_key</span>
+                <div class="min-w-0 space-y-0.5">
+                    <div class="text-xs font-bold text-amber-900 dark:text-amber-200">${escapeHtmlAttr(t(locale, 'settings.vault_legacy_title', { count: vs.legacySaltCount }))}</div>
+                    <div class="text-[11px] text-amber-800/90 dark:text-amber-300/90 leading-relaxed">${escapeHtmlAttr(i18n.vault_legacy_desc || t(locale, 'settings.vault_legacy_desc'))}</div>
+                </div>
+            </div>
+            <button type="button" data-site-id="${escapeHtmlAttr(site.id || '')}" onclick="window.reencryptVaultSecrets && window.reencryptVaultSecrets(this)" class="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors">
+                <span class="material-symbols-outlined text-[15px]">vpn_key</span>
+                <span>${escapeHtmlAttr(i18n.vault_reencrypt_btn || t(locale, 'settings.vault_reencrypt_btn'))}</span>
+            </button>
+        </div>`;
+    }
+
     const pageHtml = renderTemplate(settingsTemplate, {
+        vault_guardrail_html: vaultGuardrailHtml,
         slot_settings_commercial_tab_btn: commercialTabBtnHtml,
         slot_settings_commercial_tab_panel: commercialTabPanelHtml,
         slot_commercial_edge_services: commercialEdgeServicesHtml,
@@ -221,22 +268,22 @@ export const SettingsPage = async (props: {
         master_badge_class: (props.masterSiteId && props.masterSiteId === site.id) ? '' : 'hidden',
         switch_master_btn_class: (props.isSuperAdmin && props.masterSiteId && props.masterSiteId !== site.id && (!isCFAccessBuildEnabled() || (site.primary_domain && site.primary_domain !== '*'))) ? '' : 'hidden',
         is_cfa_enabled: isCFAccessBuildEnabled() ? 'true' : 'false',
-        primary_domain: site.primary_domain || DEFAULT_DEV_HOST,
-        site_id: site.id || '',
-        site_name: site.name || '',
-        brand_name: settings.brand_name || '',
-        site_subtitle: settings.subtitle || '',
-        default_locale: siteDefaultLocale,
-        locale_display_label: getLocaleDisplayLabel(siteDefaultLocale, locale),
+        primary_domain: escapeHtmlAttr(site.primary_domain || DEFAULT_DEV_HOST),
+        site_id: escapeHtmlAttr(site.id || ''),
+        site_name: escapeHtmlAttr(site.name || ''),
+        brand_name: escapeHtmlAttr(settings.brand_name || ''),
+        site_subtitle: escapeHtmlAttr(settings.subtitle || ''),
+        default_locale: escapeHtmlAttr(siteDefaultLocale),
+        locale_display_label: escapeHtmlAttr(getLocaleDisplayLabel(siteDefaultLocale, locale)),
         default_locale_options_html: defaultLocaleOptionsHtml,
         supported_locales_csv: escapeHtmlAttr(siteSupportedLocales.join(',')),
         supported_locales_checkboxes_html: supportedLocalesCheckboxesHtml,
-        current_timezone: currentTimezone,
-        timezone_display_label: tzDisplayLabel,
+        current_timezone: escapeHtmlAttr(currentTimezone),
+        timezone_display_label: escapeHtmlAttr(tzDisplayLabel),
         timezone_options_html: timezoneOptionsHtml,
-        logo_url: settings.logo_url || '',
-        favicon_url: settings.favicon_url || '',
-        copyright: settings.copyright || '',
+        logo_url: escapeHtmlAttr(settings.logo_url || ''),
+        favicon_url: escapeHtmlAttr(settings.favicon_url || ''),
+        copyright: escapeHtmlAttr(settings.copyright || ''),
         site_mode: currentSiteMode,
         site_mode_label: siteModeLabels[currentSiteMode] || siteModeLabels.standard,
         internal_panel_class: currentSiteMode === 'internal' ? '' : 'hidden',
@@ -245,46 +292,50 @@ export const SettingsPage = async (props: {
         internal_redirect_class: (currentInternalStatus === 301 || currentInternalStatus === 302) ? '' : 'hidden',
         internal_301_warning_class: currentInternalStatus === 301 ? '' : 'hidden',
         internal_page_class: (currentInternalStatus === 503 || currentInternalStatus === 404) ? '' : 'hidden',
-        internal_redirect_url: internalCfg.redirect_url || '',
-        internal_page_title: internalCfg.title || '',
-        internal_page_message: internalCfg.message || '',
+        internal_redirect_url: escapeHtmlAttr(internalCfg.redirect_url || ''),
+        internal_page_title: escapeHtmlAttr(internalCfg.title || ''),
+        internal_page_message: escapeHtmlAttr(internalCfg.message || ''),
         canonical_redirect_status: String(currentCanonicalRedirectStatus),
         canonical_redirect_status_label: currentCanonicalRedirectStatus === 301 ? i18n.canonical_redirect_301 : i18n.canonical_redirect_302,
         canonical_301_warning_class: currentCanonicalRedirectStatus === 301 ? '' : 'hidden',
         route_source_of_truth_checked: currentRouteSourceOfTruth ? 'checked' : '',
-        sitemap_domain: seo.sitemap_domain || settings.sitemap_domain || site.primary_domain || '',
-        title_template: settings.title_template || '',
-        current_robots: currentRobots,
-        robots_label: robotsLabels[currentRobots] || currentRobots,
-        current_seo_changefreq: currentSeoChangefreq,
-        seo_changefreq_label: seoChangefreqLabels[currentSeoChangefreq] || seoChangefreqLabels.weekly,
-        robots_txt: site.robots_txt
+        sitemap_domain: escapeHtmlAttr(seo.sitemap_domain || settings.sitemap_domain || site.primary_domain || ''),
+        title_template: escapeHtmlAttr(settings.title_template || ''),
+        current_robots: escapeHtmlAttr(currentRobots),
+        robots_label: escapeHtmlAttr(robotsLabels[currentRobots] || currentRobots),
+        current_seo_changefreq: escapeHtmlAttr(currentSeoChangefreq),
+        seo_changefreq_label: escapeHtmlAttr(seoChangefreqLabels[currentSeoChangefreq] || seoChangefreqLabels.weekly),
+        robots_txt: escapeHtmlAttr(site.robots_txt
             ? String(site.robots_txt).replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n')
-            : `User-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\n\nSitemap: ${buildAbsoluteUrl('/sitemap.xml', site.primary_domain || DEFAULT_DEV_HOST)}`,
-        description: seo.description || settings.description || '',
-        seo_keywords: Array.isArray(seo.keywords)
+            : `User-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\n\nSitemap: ${buildAbsoluteUrl('/sitemap.xml', site.primary_domain || DEFAULT_DEV_HOST)}`),
+        description: escapeHtmlAttr(seo.description || settings.description || ''),
+        seo_keywords: escapeHtmlAttr(Array.isArray(seo.keywords)
             ? seo.keywords.map((k: any) => String(k || '').trim()).filter(Boolean).join(', ')
-            : (typeof seo.keywords === 'string' ? seo.keywords.trim() : ''),
-        og_image: seo.og_image || '',
+            : (typeof seo.keywords === 'string' ? seo.keywords.trim() : '')),
+        og_image: escapeHtmlAttr(seo.og_image || ''),
         og_use_first_image_checked: seo.og_use_first_image ? 'checked' : '',
         current_theme_mode: currentThemeMode,
         theme_mode_label: themeModeLabels[currentThemeMode] || themeModeLabels.system,
         current_default_template_id: escapeHtmlAttr(currentDefaultTemplateId),
         default_template_display_label: escapeHtmlAttr(defaultTemplateDisplayLabel),
         default_template_options_html: defaultTemplateOptionsHtml,
-        current_brand_color: currentBrandColor,
-        current_primary_color: currentPrimaryColor,
-        current_primary_color_swatch: currentPrimaryColor || '#2563eb',
-        current_primary_color_dark: currentPrimaryColorDark,
-        current_primary_color_dark_swatch: currentPrimaryColorDark || currentPrimaryColor || '#2563eb',
-        footer_links: appearance.footer_links || '',
-        pro_script_badge_class: 'hidden',
-        google_analytics_id: seo.ga_id || '',
-        google_site_verification: seo.google_site_verification || '',
+        current_brand_color: escapeHtmlAttr(currentBrandColor),
+        current_primary_color: escapeHtmlAttr(currentPrimaryColor),
+        current_primary_color_swatch: escapeHtmlAttr(currentPrimaryColor || '#2563eb'),
+        current_primary_color_dark: escapeHtmlAttr(currentPrimaryColorDark),
+        current_primary_color_dark_swatch: escapeHtmlAttr(currentPrimaryColorDark || currentPrimaryColor || '#2563eb'),
+        footer_links: escapeHtmlAttr(appearance.footer_links || ''),
+        slot_footer_scripts_badge: isCommercial
+            ? `<span class="text-[10px] bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2 py-0.5 rounded-full font-semibold font-mono">${escapeHtmlAttr(i18n.badge_pro_extension || t(locale, 'settings.badge_pro_extension'))}</span>`
+            : '',
+        google_analytics_id: escapeHtmlAttr(seo.ga_id || ''),
+        google_site_verification: escapeHtmlAttr(seo.google_site_verification || ''),
         footer_scripts_class: '',
-        footer_scripts: seo.footer_scripts || '',
-        form_webhook_url: settings.form_webhook_url || '',
-        cf_zone_id: settings.cf_zone_id || '',
+        footer_scripts: escapeHtmlAttr(seo.footer_scripts || ''),
+        form_webhook_url: String(settings.form_webhook_url || '').startsWith('enc:v1:') ? '••••••••' : escapeHtmlAttr(String(settings.form_webhook_url || '')),
+        current_form_inbox_mode: currentFormInboxMode,
+        form_inbox_mode_label: escapeHtmlAttr(formInboxLabels[currentFormInboxMode] || formInboxLabels.fallback),
+        cf_zone_id: escapeHtmlAttr(String(settings.cf_zone_id || '')),
         cf_api_token: settings.cf_api_token ? '••••••••' : '',
         dirty_stats_label: escapeHtmlAttr(t(locale, 'settings.dirty_stats_label', { total: props.routeStats?.total ?? 0, dirty: props.routeStats?.dirty ?? 0 })),
         web_color_picker_modal: webColorPickerModalHtml

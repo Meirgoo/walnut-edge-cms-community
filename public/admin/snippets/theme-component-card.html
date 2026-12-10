@@ -55,6 +55,7 @@
             <div class="theme-preview-viewport theme-component-viewport w-full overflow-hidden relative bg-white dark:bg-stone-900 transition-[height] duration-200" style="min-height: 48px; height: 120px;">
                 <iframe
                     srcdoc="{{safe_component_srcdoc}}"
+                    sandbox="allow-scripts"
                     class="pointer-events-none select-none border-0 origin-top-left absolute top-0 left-0 transition-transform duration-700 ease-out"
                     style="width: 1080px; transform: scale(var(--preview-scale, 0.35)) translateY(0px); transform-origin: top left;"
                     loading="lazy"

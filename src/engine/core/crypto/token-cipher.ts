@@ -1,25 +1,39 @@
 // Encrypts third-party repo PATs with AES-256-GCM before D1 persistence so raw tokens are never stored in plaintext.
+import { bytesToBase64, base64ToBytes } from './vault';
 
-export function uint8ArrayToBase64(bytes: Uint8Array): string {
-    let binary = '';
-    for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i]);
+async function deriveTokenHkdfKey(sessionSecret: string): Promise<CryptoKey> {
+    const enc = new TextEncoder();
+    const normalizedSecret = String(sessionSecret || '').trim();
+    if (!normalizedSecret) {
+        throw new Error('SESSION_SECRET_MISSING');
     }
-    return btoa(binary);
-}
-
-export function base64ToUint8Array(b64: string): Uint8Array {
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
+    const baseKey = await crypto.subtle.importKey(
+        'raw',
+        enc.encode(normalizedSecret),
+        { name: 'HKDF' },
+        false,
+        ['deriveKey']
+    );
+    return await crypto.subtle.deriveKey(
+        {
+            name: 'HKDF',
+            hash: 'SHA-256',
+            salt: enc.encode('walnut-repo-token-salt-v1'),
+            info: enc.encode('walnut-repo-token-aes-gcm-v1')
+        },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['encrypt', 'decrypt']
+    );
 }
 
 export async function deriveTokenAesKey(sessionSecret: string): Promise<CryptoKey> {
     const enc = new TextEncoder();
-    const normalizedSecret = (sessionSecret || 'edge_default_session_secret_2026').trim();
+    const normalizedSecret = String(sessionSecret || '').trim();
+    if (!normalizedSecret) {
+        throw new Error('SESSION_SECRET_MISSING');
+    }
     const keyMaterial = await crypto.subtle.digest('SHA-256', enc.encode(normalizedSecret));
     return await crypto.subtle.importKey(
         'raw',
@@ -37,7 +51,7 @@ export async function encryptRepoToken(
     if (!token || !token.trim()) {
         throw new Error('TOKEN_EMPTY');
     }
-    const key = await deriveTokenAesKey(sessionSecret);
+    const key = await deriveTokenHkdfKey(sessionSecret);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const enc = new TextEncoder();
     const encryptedBuffer = await crypto.subtle.encrypt(
@@ -47,8 +61,8 @@ export async function encryptRepoToken(
     );
 
     return {
-        encryptedToken: uint8ArrayToBase64(new Uint8Array(encryptedBuffer)),
-        tokenIv: uint8ArrayToBase64(iv)
+        encryptedToken: `hkdf:v1:${bytesToBase64(new Uint8Array(encryptedBuffer))}`,
+        tokenIv: bytesToBase64(iv)
     };
 }
 
@@ -60,9 +74,11 @@ export async function decryptRepoToken(
     if (!encryptedToken || !tokenIv) {
         throw new Error('TOKEN_CIPHER_PARAM_MISSING');
     }
-    const key = await deriveTokenAesKey(sessionSecret);
-    const iv = base64ToUint8Array(tokenIv);
-    const ciphertextBytes = base64ToUint8Array(encryptedToken);
+    const isHkdf = encryptedToken.startsWith('hkdf:v1:');
+    const payload = isHkdf ? encryptedToken.slice('hkdf:v1:'.length) : encryptedToken;
+    const key = isHkdf ? await deriveTokenHkdfKey(sessionSecret) : await deriveTokenAesKey(sessionSecret);
+    const iv = base64ToBytes(tokenIv);
+    const ciphertextBytes = base64ToBytes(payload);
 
     try {
         const decryptedBuffer = await crypto.subtle.decrypt(

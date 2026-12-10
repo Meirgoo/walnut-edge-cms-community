@@ -6,7 +6,7 @@
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-v0.9.0--beta.3-orange.svg)](https://github.com/Meirgoo/walnut-edge-cms-community/releases)
+[![Version](https://img.shields.io/badge/version-v0.9.0--beta.4-orange.svg)](https://github.com/Meirgoo/walnut-edge-cms-community/releases)
 [![Runtime](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1%20%2B%20R2-F38020.svg)](https://workers.cloudflare.com/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](#开源协议)
 
@@ -14,13 +14,13 @@
 
 </div>
 
-> **Beta 提示 (`v0.9.0-beta.3`)**：Walnut CMS 社区版当前处于公测阶段。核心引擎、多站点架构与官方 `Univers` 主题已在线上稳定运行，部分文档与交互细节仍在持续打磨中，欢迎试用并提交 Issue 反馈。
+> **Beta 提示 (`v0.9.0-beta.4`)**：Walnut CMS 社区版当前处于公测阶段。核心引擎、多站点架构与官方 `Univers` 主题已在线上稳定运行，部分文档与交互细节仍在持续打磨中，欢迎试用并提交 Issue 反馈。
 >
-> **破坏性变更提示（`beta.2` → `beta.3`）**：本版本包含数据库表结构破坏性变更（`0.9.3`），不支持从 `beta.2` 直接原地升级。老版本用户请先导出数据，重新纯净安装后再导入。
+> **升级提示（`beta.3` → `beta.4` / Schema `0.9.4`）**：`beta.3`（`0.9.3`）存量实例可通过 `node deploy.mjs` 选择**增量升级**模式原地迁移（自动执行 `0004_upgrade_and_backfill.sql`）；`beta.2` 及更早版本仍需先导出数据，纯净重装后再导入。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/exmaple_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./repo_static/exmaple.png">
   <img alt="Walnut CMS 预览" src="./repo_static/exmaple.png">
 </picture>
 
@@ -48,7 +48,7 @@
 
 ### 第一步：配置 Cloudflare Access *（仅 `cfa` 安全强化版需要；标准版可直接跳过）*
 
-> 默认社区标准发行包 `walnut-edge-cms-community-v0.9.0.beta.3.tar.gz` 已内置开箱即用的一次性初始化密码流程，可直接跳至第二步部署；如需额外开启 Cloudflare Zero Trust 守卫（保护 `/admin/setup`、`/admin/auth/cf-access` 与 `/admin/root/*`），请在 [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) 下载 **`cfa`** 版本（`walnut-edge-cms-community-cfa-v0.9.0.beta.3.tar.gz`）并先完成以下配置。
+> 默认社区标准发行包 `walnut-edge-cms-community-v0.9.0.beta.4.tar.gz` 已内置开箱即用的一次性初始化密码流程，可直接跳至第二步部署；如需额外开启 Cloudflare Zero Trust 守卫（保护 `/admin/setup`、`/admin/auth/cf-access` 与 `/admin/root/*`），请在 [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) 下载 **`cfa`** 版本（`walnut-edge-cms-community-cfa-v0.9.0.beta.4.tar.gz`）并先完成以下配置。
 
 1. 进入 **Cloudflare Zero Trust → 访问控制（Access controls）→ 应用程序（Applications）→ 添加应用程序（Add an application）→ 自托管（Self-hosted）**。
 2. 填写应用名称，在 **Public Hostname** 填入你的站点域名，并**仅保护**以下 3 个精确 **Path（路径）**（严禁直接封锁 `/admin/*`，否则会锁死 `/admin/login` 密码登录与触发后台 AJAX 跨域异常）：
@@ -63,14 +63,14 @@
 
 #### 方式一：使用发行包一键部署（推荐）
 
-前往 [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) 下载并解压 `walnut-edge-cms-community-v0.9.0.beta.3.tar.gz`（如需 Cloudflare Zero Trust Access 则下载 `walnut-edge-cms-community-cfa-v0.9.0.beta.3.tar.gz`），在根目录运行零依赖交互式部署向导：
+前往 [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) 下载并解压 `walnut-edge-cms-community-v0.9.0.beta.4.tar.gz`（如需 Cloudflare Zero Trust Access 则下载 `walnut-edge-cms-community-cfa-v0.9.0.beta.4.tar.gz`），在根目录运行零依赖交互式部署向导：
 
 ```bash
 node deploy.mjs          # 自动识别系统语言 (zh / en)
 node deploy.mjs --lang=zh
 ```
 
-向导支持**纯净安装**与**增量升级**两种模式，会自动完成登录检查、D1/R2 资源创建或复用、已有密钥保留、增量数据库迁移与主题静态资产同步。*（注：从 `beta.2` 升级至 `beta.3` 因涉及 `0.9.3` 数据库结构破坏性变更，需导出数据后执行纯净安装并重新导入。）*
+向导支持**纯净安装**与**增量升级**两种模式（`beta.3` 升级会自动应用 `0004_upgrade_and_backfill.sql` 升级至 `0.9.4`），会自动完成登录检查、D1/R2 资源创建或复用、已有密钥保留、增量数据库迁移与主题静态资产同步。*（注：`beta.2` 及更早版本仍需导出数据后执行纯净安装并重新导入。）*
 
 #### 方式二：从源码启动本地开发
 

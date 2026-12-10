@@ -1,4 +1,4 @@
-<div id="micro-list-view" data-list-refresh-root class="p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
+<div id="micro-list-view" data-list-refresh-root class="p-4 sm:p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
         <div class="flex items-center space-x-3">
             <h1 class="text-xl font-black text-[var(--admin-text)] tracking-tight">{{title}}</h1>
@@ -47,7 +47,7 @@
                             <span>{{col_folder}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'status', this.checked, 'micro')" class="col-toggle-status rounded accent-[var(--admin-accent)] focus:ring-0" />
+                            <input type="checkbox" onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'status', this.checked, 'micro')" class="col-toggle-status rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_status}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
@@ -55,11 +55,11 @@
                             <span>{{col_maturity}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'locale', this.checked, 'micro')" class="col-toggle-locale rounded accent-[var(--admin-accent)] focus:ring-0" />
+                            <input type="checkbox" onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'locale', this.checked, 'micro')" class="col-toggle-locale rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_locale}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
-                            <input type="checkbox" onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'tags', this.checked, 'micro')" class="col-toggle-tags rounded accent-[var(--admin-accent)] focus:ring-0" />
+                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'tags', this.checked, 'micro')" class="col-toggle-tags rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_tags}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
@@ -93,6 +93,7 @@
                     class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
                 />
             </div>
+            <span id="micro-filter-count" class="hidden text-[11px] font-mono text-[var(--admin-text-muted)] shrink-0"></span>
 
             <div class="flex items-center flex-wrap gap-1.5 flex-1 min-w-0 justify-start sm:justify-end">
                 <div id="micro-folder-chips" class="flex items-center flex-wrap gap-1">
@@ -202,6 +203,7 @@
             <span class="material-symbols-outlined text-[36px] text-stone-300 dark:text-stone-600 mb-2">filter_list_off</span>
             <p>{{no_matching_records}}</p>
         </div>
+        {{pagination_html}}
     </div>
 </div>
 {{content_transfer_modal}}

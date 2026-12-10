@@ -57,6 +57,43 @@
                     <span>{{editor.btn_insert_image_link}}</span>
                 </button>
             </div>
+            <div id="editor-image-options-bar" class="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-semibold text-[var(--admin-text-muted)]">{{editor.image_size_label}}:</span>
+                    <input
+                        type="text"
+                        id="editor-image-width"
+                        oninput="window.onEditorImageOptionInput && window.onEditorImageOptionInput()"
+                        placeholder="{{editor.image_width_ph}}"
+                        class="w-24 h-7 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-md px-2 text-[11px] font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                    />
+                    <span class="text-[var(--admin-text-muted)]">×</span>
+                    <input
+                        type="text"
+                        id="editor-image-height"
+                        oninput="window.onEditorImageOptionInput && window.onEditorImageOptionInput()"
+                        placeholder="{{editor.image_height_ph}}"
+                        class="w-24 h-7 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-md px-2 text-[11px] font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                    />
+                    <div id="editor-image-size-presets" class="inline-flex items-center gap-1 flex-wrap">
+                        <button type="button" data-size-preset="" onclick="window.setEditorImageSizePreset && window.setEditorImageSizePreset('')" class="h-7 px-2 rounded-md border border-[var(--admin-accent-border)] bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] font-medium cursor-pointer transition">{{editor.image_size_orig}}</button>
+                        <button type="button" data-size-preset="320" onclick="window.setEditorImageSizePreset && window.setEditorImageSizePreset('320')" class="h-7 px-2 rounded-md border border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] font-medium cursor-pointer transition">320px</button>
+                        <button type="button" data-size-preset="560" onclick="window.setEditorImageSizePreset && window.setEditorImageSizePreset('560')" class="h-7 px-2 rounded-md border border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] font-medium cursor-pointer transition">560px</button>
+                        <button type="button" data-size-preset="760" onclick="window.setEditorImageSizePreset && window.setEditorImageSizePreset('760')" class="h-7 px-2 rounded-md border border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] font-medium cursor-pointer transition">760px</button>
+                        <button type="button" data-size-preset="100%" onclick="window.setEditorImageSizePreset && window.setEditorImageSizePreset('100%')" class="h-7 px-2 rounded-md border border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] font-medium cursor-pointer transition">100%</button>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-semibold text-[var(--admin-text-muted)]">{{editor.image_layout_label}}:</span>
+                    <div id="editor-image-layout-group" class="inline-flex items-center p-0.5 rounded-lg bg-[var(--admin-surface)] border border-[var(--admin-border)] gap-0.5">
+                        <button type="button" data-layout="default" onclick="window.setEditorImageLayout && window.setEditorImageLayout('default')" class="h-6 px-2 rounded-md font-medium cursor-pointer transition bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]">{{editor.image_layout_default}}</button>
+                        <button type="button" data-layout="center" onclick="window.setEditorImageLayout && window.setEditorImageLayout('center')" class="h-6 px-2 rounded-md font-medium cursor-pointer transition text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]">{{editor.image_layout_center}}</button>
+                        <button type="button" data-layout="left" onclick="window.setEditorImageLayout && window.setEditorImageLayout('left')" class="h-6 px-2 rounded-md font-medium cursor-pointer transition text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]">{{editor.image_layout_left}}</button>
+                        <button type="button" data-layout="right" onclick="window.setEditorImageLayout && window.setEditorImageLayout('right')" class="h-6 px-2 rounded-md font-medium cursor-pointer transition text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]">{{editor.image_layout_right}}</button>
+                        <button type="button" data-layout="grid" onclick="window.setEditorImageLayout && window.setEditorImageLayout('grid')" class="h-6 px-2 rounded-md font-medium cursor-pointer transition text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]">{{editor.image_layout_grid}}</button>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <div class="flex border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] px-5 text-xs font-semibold shrink-0">

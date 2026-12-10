@@ -7,7 +7,9 @@ import {
     renderStatusBadge,
     parseNodeIds,
     runAdminPipeline,
-    createDeleteRouteHandler
+    createDeleteRouteHandler,
+    resolveAdminErrorStatus,
+    asciiSafeJson
 } from './common';
 
 export const trashRouter = new Hono<AppHonoEnv>();
@@ -37,7 +39,10 @@ const handleRestore = (action: string, getPayload: (c: any) => any) => async (c:
         c.header('HX-Refresh', 'true');
         return c.body(null, 200);
     } catch (err: any) {
-        return c.html(await renderStatusBadge(err.message, 'text-red-500'), 500);
+        if (c.req.header('HX-Request')) {
+            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: String(err?.message || 'Error'), type: 'error' } }));
+        }
+        return c.html(await renderStatusBadge(err.message, 'text-red-500'), resolveAdminErrorStatus(err));
     }
 };
 
@@ -58,13 +63,13 @@ async function parseTrashBatchIds(c: any): Promise<string[]> {
 trashRouter.post('/api/batch-restore', async (c) => {
     const nodeIds = await parseTrashBatchIds(c);
     if (!nodeIds.length) return c.json({ success: false, error: 'No items selected' }, 400);
-    if (nodeIds.length > 15) return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 15 items per batch' }, 422);
+    if (nodeIds.length > 40) return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 40 items per batch' }, 422);
 
     try {
         await runAdminPipeline(c, 'CONTENT_BATCH_RESTORE', { nodeIds });
         return c.json({ success: true, count: nodeIds.length });
     } catch (err: any) {
-        return c.json({ error: err.message }, 500);
+        return c.json({ error: err.message }, resolveAdminErrorStatus(err));
     }
 });
 
@@ -74,21 +79,21 @@ trashRouter.delete('/api/hard-delete-version/:versionId', async (c) => {
     try {
         await runAdminPipeline(c, 'VERSION_HARD_DELETE', { versionId: c.req.param('versionId') });
         return c.body(null, 200);
-    } catch {
-        return c.body(null, 500);
+    } catch (err: any) {
+        return c.json({ success: false, error: err?.message || 'Delete failed' }, resolveAdminErrorStatus(err));
     }
 });
 
 trashRouter.post('/api/batch-hard-delete', async (c) => {
     const nodeIds = await parseTrashBatchIds(c);
     if (!nodeIds.length) return c.json({ success: false, error: 'No items selected' }, 400);
-    if (nodeIds.length > 15) return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 15 items per batch' }, 422);
+    if (nodeIds.length > 40) return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 40 items per batch' }, 422);
 
     try {
         await runAdminPipeline(c, 'CONTENT_BATCH_HARD_DELETE', { nodeIds });
         return c.json({ success: true, count: nodeIds.length });
     } catch (err: any) {
-        return c.json({ error: err.message }, 500);
+        return c.json({ error: err.message }, resolveAdminErrorStatus(err));
     }
 });
 
@@ -105,6 +110,9 @@ trashRouter.post('/api/empty', async (c) => {
         }
         return c.redirect(target);
     } catch (err: any) {
-        return c.html(await renderStatusBadge(err.message, 'text-red-500'), 500);
+        if (c.req.header('HX-Request')) {
+            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: String(err?.message || 'Error'), type: 'error' } }));
+        }
+        return c.html(await renderStatusBadge(err.message, 'text-red-500'), resolveAdminErrorStatus(err));
     }
 });

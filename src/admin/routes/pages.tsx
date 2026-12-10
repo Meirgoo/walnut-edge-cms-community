@@ -14,32 +14,40 @@ import {
     buildLocalizedRoutePath,
     parseJson,
     isFeatureEnabled,
-    t
+    t,
+    getRequestDb
 } from '../../engine';
 import { PagesListPage, PageRow } from '../pages/PagesList';
 import { PageEditorPage } from '../pages/PageEditor';
 import {
     getAdminRouteContext,
+    hasCommercialFeature,
     parseNodeMetadata,
     extractNodeFolder,
     runAdminPipeline,
     handleSaveNode,
+    resolveAdminListPagination,
     createDeleteRouteHandler,
     createBatchSoftDeleteHandler,
     createBatchPrefixReplaceHandler,
     createExportSelectedHandler,
-    createBatchImportHandler
+    createBatchImportHandler,
+    resolveAdminErrorStatus
 } from './common';
 
 export const pagesRouter = new Hono<AppHonoEnv>();
 
 pagesRouter.get('/', async (c) => {
     const activeSiteId = c.get('siteId') || '';
+    const paging = resolveAdminListPagination(c, c.get('user'), 200);
     const tDbStart = performance.now();
     const {
         pages,
         templates,
+        publishedRoutePages,
         trashCount,
+        totalCount,
+        totalRows,
         sites,
         themeComponents,
         datasetCollections,
@@ -48,7 +56,7 @@ pagesRouter.get('/', async (c) => {
         recentMedia,
         externalExtensions,
         slotQuotas
-    } = await findPagesListBundle(c.env.DB, activeSiteId);
+    } = await findPagesListBundle(getRequestDb(c, 'first-primary') ?? c.env.DB, activeSiteId, paging);
     c.header('Server-Timing', `db;dur=${(performance.now() - tDbStart).toFixed(2)}`);
     const ctx = await getAdminRouteContext(c, sites);
 
@@ -90,20 +98,24 @@ pagesRouter.get('/', async (c) => {
         };
     });
 
-    const existingRoutes = pageRows
-        .filter(r => r.page_type !== 'template' && r.status === 'published')
-        .map(r => ({
-            slug: r.slug,
-            path: r.route_path || '/',
-            title: r.title,
-            locale: r.locale,
-            ...(r.translation_group_id ? { translation_group: r.translation_group_id } : {})
+    const existingRoutes = (publishedRoutePages || pages)
+        .filter((p: any) => {
+            const metaObj = parseNodeMetadata(p.metadata);
+            return (metaObj.page_type || 'single') !== 'template' && p.status === 'published';
+        })
+        .map((p: any) => ({
+            slug: p.slug,
+            path: buildLocalizedRoutePath(computePageRoute(p), p.locale || defaultLocale, defaultLocale),
+            title: p.title,
+            locale: p.locale || defaultLocale,
+            ...(p.translation_group_id ? { translation_group: p.translation_group_id } : {})
         }));
 
     return c.html(
         <PagesListPage
             pages={pageRows}
             templates={templates}
+            pagination={{ page: paging.page, limit: paging.limit, total: totalCount, totalRows }}
             themeComponents={themeComponents}
             datasetCollections={datasetCollections}
             datasetSchemas={datasetSchemas}
@@ -124,11 +136,11 @@ pagesRouter.get('/new', async (c) => {
     const sourceId = c.req.query('source_id') || '';
     const targetLocale = c.req.query('locale') || '';
 
-    const [initData, translationGroups, sourceNode, sourceVer] = await Promise.all([
+    const sourceNode = sourceId ? await findNodeById(ctx.db, sourceId, undefined, ctx.activeSiteId) : null;
+    const [initData, translationGroups, sourceVer] = await Promise.all([
         getPageEditorInitData(ctx.db, ctx.activeSiteId),
         getTranslationGroupsData(ctx.db, ctx.activeSiteId),
-        sourceId ? findNodeById(ctx.db, sourceId, undefined, ctx.activeSiteId) : Promise.resolve(null),
-        sourceId ? findLatestActiveVersion(ctx.db, sourceId) : Promise.resolve(null)
+        (sourceId && sourceNode) ? findLatestActiveVersion(ctx.db, sourceId, ctx.activeSiteId) : Promise.resolve(null)
     ]);
 
     const srcMeta = sourceNode ? parseNodeMetadata(sourceNode.metadata) : {};
@@ -207,15 +219,24 @@ pagesRouter.post('/api/save', handleSaveNode);
 
 pagesRouter.post('/api/set-default-template', async (c) => {
     const formData = await c.req.parseBody();
-    const siteId = (formData.site_id as string) || c.get('siteId') || '';
+    const sessionSiteId = String(c.get('siteId') || '').trim();
+    const submittedSiteId = String(formData.site_id || '').trim();
+    if (submittedSiteId && sessionSiteId && submittedSiteId !== sessionSiteId && !c.get('isSuperAdmin')) {
+        return c.json({ success: false, error: 'FORBIDDEN_CROSS_SITE_ACCESS' }, 403);
+    }
+    const siteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (sessionSiteId || submittedSiteId);
     const templateId = (formData.template_id as string) || '';
     const templateSlug = (formData.template_slug as string) || '';
     const locale = getAdminLocale(c);
 
     if (!siteId) return c.json({ success: false, error: t(locale, 'common.missing_site_id') }, 400);
 
-    await runAdminPipeline(c, 'PAGE_SET_DEFAULT_TEMPLATE', { siteId, templateId, templateSlug });
-    return c.json({ success: true, message: t(locale, 'pages.default_template_set') });
+    try {
+        await runAdminPipeline(c, 'PAGE_SET_DEFAULT_TEMPLATE', { siteId, templateId, templateSlug });
+        return c.json({ success: true, message: t(locale, 'pages.default_template_set') });
+    } catch (err: any) {
+        return c.json({ success: false, error: err?.message || 'Error' }, resolveAdminErrorStatus(err));
+    }
 });
 
 pagesRouter.delete('/api/delete/:id', createDeleteRouteHandler('PAGE_DELETE'));
@@ -223,7 +244,7 @@ pagesRouter.delete('/api/delete/:id', createDeleteRouteHandler('PAGE_DELETE'));
 pagesRouter.post('/api/batch-delete', createBatchSoftDeleteHandler());
 
 pagesRouter.get('/api/bulk-landing-options', async (c) => {
-    if (!isFeatureEnabled('bulkLanding', c.env)) return c.notFound();
+    if (!isFeatureEnabled('bulkLanding', c.env) || !hasCommercialFeature(c, 'cms:bulk_landing')) return c.notFound();
     const ctx = await getAdminRouteContext(c);
     const [{ pages }, schemas, collections] = await Promise.all([
         getPagesListData(ctx.db, ctx.activeSiteId),

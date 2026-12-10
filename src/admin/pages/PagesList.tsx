@@ -1,9 +1,9 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION, t, getCommercialSnippet, isFeatureEnabled } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION, t, getCommercialSnippet, isFeatureEnabled, escapeJsAttr } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { escapeHtmlAttr, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml, serializePageContractContext, renderContentTransferModalHtml } from '../routes/common';
+import { escapeHtmlAttr, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml, serializePageContractContext, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
 
 export interface PageRow {
     id: string;
@@ -32,12 +32,14 @@ export const PagesListPage = async (props: {
     slotQuotas?: Record<string, number | null>;
     existingRoutes?: Array<{ slug: string; path: string; title: string; locale: string }>;
     trashCount?: number;
+    pagination?: { page: number; limit: number; total: number; totalRows?: number };
     sites: Site[];
     currentSiteId: string;
     currentDomain?: string;
     currentUser?: AuthenticatedUser;
     isSuperAdmin?: boolean;
     canUseFeature?: (feature?: string) => boolean;
+    commercialVfs?: any;
     locale?: string;
 }) => {
     const locale = props.locale || 'zh-CN';
@@ -98,8 +100,8 @@ export const PagesListPage = async (props: {
         const isTemplate = page.page_type === 'template';
         const normRoute = isTemplate ? '' : (page.route_path || (page.slug === '/' ? '/' : `/${page.slug.replace(/^\/+/, '')}`));
         const displayTpl = page.template_title || page.template_name || i18n.default_template;
-        const safeJsTitle = escapeHtmlAttr(page.title || '').replace(/'/g, "\\'");
-        const safeJsRoute = escapeHtmlAttr(normRoute).replace(/'/g, "\\'");
+        const safeJsTitle = escapeJsAttr(page.title || '');
+        const safeJsRoute = escapeJsAttr(normRoute);
 
         const routePathHtml = isTemplate
             ? ''
@@ -140,14 +142,14 @@ export const PagesListPage = async (props: {
         const barePath = treeOpts?.barePath || '';
         const parentPath = treeOpts?.parentPath || '';
         const hasChildren = Boolean(treeOpts?.hasChildren && barePath);
-        const safeJsBarePath = escapeHtmlAttr(barePath).replace(/'/g, "\\'");
+        const safeJsBarePath = escapeJsAttr(barePath);
         const treeToggleHtml = hasChildren
             ? `<button type="button" onclick="event.stopPropagation(); window.togglePathTreeGroup && window.togglePathTreeGroup('${safeJsBarePath}')" class="p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-[var(--admin-text-muted)] shrink-0 cursor-pointer flex items-center justify-center"><span class="material-symbols-outlined text-[16px] transition-transform path-tree-chevron" data-group-chevron="${escapeHtmlAttr(barePath)}">expand_more</span></button>`
             : (treeDepth > 0 ? `<span class="w-4 shrink-0 inline-block"></span>` : '');
         const treeIndentStyle = treeDepth > 0 ? `padding-left: ${treeDepth * 18}px;` : '';
 
         return renderTemplate(pageRowTemplate, {
-            id: page.id,
+            id: escapeHtmlAttr(page.id),
             folder: escapeHtmlAttr(folderVal),
             folder_badge_html: folderBadgeHtml,
             bare_path: escapeHtmlAttr(barePath),
@@ -157,12 +159,12 @@ export const PagesListPage = async (props: {
             tree_indent_style: treeIndentStyle,
             tree_toggle_html: treeToggleHtml,
             title: escapeHtmlAttr(page.title || ''),
-            slug: page.slug,
-            route_path: normRoute,
+            slug: escapeHtmlAttr(page.slug || ''),
+            route_path: escapeHtmlAttr(normRoute),
             route_path_html: routePathHtml,
             preview_html: previewHtml,
             template_name: escapeHtmlAttr(displayTpl),
-            locale: page.locale,
+            locale: escapeHtmlAttr(page.locale || ''),
             translation_pills_html: translationPillsHtml,
             search_text: escapeHtmlAttr(searchText),
             status_badge_class: statusClass,
@@ -225,7 +227,7 @@ export const PagesListPage = async (props: {
 
     const virtualGroupBadge = escapeHtmlAttr(i18n.pages.badge_virtual_path_group || 'Path Group Only');
     const renderVirtualGroupRow = (node: PathTrieNode, depth: number, parentPath: string): string => {
-        const safeJsPath = escapeHtmlAttr(node.prefix).replace(/'/g, "\\'");
+        const safeJsPath = escapeJsAttr(node.prefix);
         const indentPx = depth * 18;
         return `<tr class="virtual-path-group-row h-10 bg-stone-50/70 dark:bg-stone-800/40 hover:bg-stone-100/80 dark:hover:bg-stone-700/40 transition-colors cursor-pointer select-none" data-path-group="${escapeHtmlAttr(node.prefix)}" data-parent-path="${escapeHtmlAttr(parentPath)}" data-depth="${depth}" onclick="window.togglePathTreeGroup && window.togglePathTreeGroup('${safeJsPath}')">`
             + `<td class="w-12 px-4 py-2 text-center"></td>`
@@ -275,8 +277,8 @@ export const PagesListPage = async (props: {
         : flattenTrieRows(rootTrie, 0, '').join('');
 
     let bulkLandingButtonHtml = '';
-    if (isCommercial && isFeatureEnabled('bulkLanding')) {
-        const btnTpl = getCommercialSnippet('bulk-landing-button.html');
+    if (props.canUseFeature?.('cms:bulk_landing') && isFeatureEnabled('bulkLanding')) {
+        const btnTpl = getCommercialSnippet('bulk-landing-button.html', props.commercialVfs);
         if (btnTpl) {
             bulkLandingButtonHtml = renderTemplate(btnTpl, {
                 pages: {
@@ -289,11 +291,22 @@ export const PagesListPage = async (props: {
         }
     }
 
-    const totalRecordsText = groupedEntries.length !== props.pages.length
-        ? i18n.format(i18n.total_grouped_records, { groups: groupedEntries.length, count: props.pages.length })
-        : i18n.format(i18n.total_records, { count: props.pages.length });
+    const totalGroupsCount = props.pagination ? props.pagination.total : groupedEntries.length;
+    const totalRowsCount = props.pagination?.totalRows !== undefined ? props.pagination.totalRows : props.pages.length;
+    const totalRecordsText = totalGroupsCount !== totalRowsCount
+        ? i18n.format(i18n.total_grouped_records, { groups: totalGroupsCount, count: totalRowsCount })
+        : i18n.format(i18n.total_records, { count: totalRowsCount });
+    const paginationHtml = props.pagination
+        ? renderAdminPaginationHtml({
+            basePath: '/admin/pages',
+            page: props.pagination.page,
+            limit: props.pagination.limit,
+            total: props.pagination.total,
+            locale
+        })
+        : '';
 
-    const hasPublicExtensions = Boolean(isCommercial && Array.isArray(props.externalExtensions) && props.externalExtensions.length > 0);
+    const hasPublicExtensions = Boolean(props.canUseFeature?.('cms:worker_bridge') && Array.isArray(props.externalExtensions) && props.externalExtensions.length > 0);
     const {
         componentsPayload: contractComponents,
         templatesPayload: contractTemplates,
@@ -320,6 +333,7 @@ export const PagesListPage = async (props: {
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         entity_name: t(locale, 'nav.pages'),
         pages_table_body: pagesTableBodyHtml,
+        pagination_html: paginationHtml,
         content_transfer_modal: contentTransferModalHtml,
         theme_components_json: safeJsonStringify(contractComponents),
         theme_templates_json: safeJsonStringify(contractTemplates),

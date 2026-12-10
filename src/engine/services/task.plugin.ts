@@ -7,7 +7,9 @@ import type {
 } from '../types';
 import { createHookContext, nanoId } from '../kernel';
 import { DAL } from '../dal';
-import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
+import { assertSiteAdmin, resolveActiveSiteId, assertPresent } from './common.helper';
+import { buildLocalizedRoutePath } from '../core/i18n';
+import { resolveMediaVariantR2Key } from '../core/url';
 import {
     resolveMasterSiteId,
     recompileDirtySiteRoutes,
@@ -22,14 +24,21 @@ import {
     buildRescheduleTaskStatement,
     buildPublishNodesByIdStatements,
     executePublishDueArticles,
+    hasUnindexedDuePublishedNodes,
     buildUnpublishNodesByIdStatements,
     executeUnpublishDueContent,
     findExpiredDeletedMediaAssets,
+    buildSiteFeedAndSystemPaths,
     buildCleanupSoftDeletedEntitiesStatements,
     buildInsertTaskStatement,
     buildUpdateTaskStatement,
     buildTriggerTaskNowStatement,
-    buildDeleteTaskStatement
+    buildDeleteTaskStatement,
+    markSiteRoutesDirty,
+    markRoutesDirtyByDependency,
+    findInboundRelationSourcePaths,
+    purgeEdgeAndZoneCache,
+    findActiveSites
 } from '../core/dal';
 
 export interface TaskHandlerContext {
@@ -159,12 +168,33 @@ export class TaskPlugin {
                 case 'publish_node': {
                     if (payloadObj.node_id) {
                         await db.batch(buildPublishNodesByIdStatements(db, payloadObj.node_id, targetSiteId));
+                        const inboundPaths = await findInboundRelationSourcePaths(
+                            db,
+                            targetSiteId,
+                            payloadObj.node_id,
+                            payloadObj.slug ? [String(payloadObj.slug)] : [],
+                            siteRow?.default_locale || 'zh-CN'
+                        );
+                        const sysPaths = buildSiteFeedAndSystemPaths(siteRow);
+                        await markSiteRoutesDirty(db, targetSiteId, inboundPaths);
+                        await markRoutesDirtyByDependency(db, targetSiteId, ['article:*', 'page:*', 'micro:*', 'dataset:*'], sysPaths);
                         await recompileDirtySiteRoutes(db, targetSiteId, 15);
+                        if (siteRow) {
+                            await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
+                        }
+                        await purgeEdgeAndZoneCache(db, targetSiteId, Array.from(new Set([...sysPaths, ...inboundPaths])), { env: bindings });
                         executionDetails = `Scheduled publishing and precompilation succeeded for content [${payloadObj.title || payloadObj.node_id}]`;
                     } else {
-                        const changes = await executePublishDueArticles(db, targetSiteId, new Date().toISOString());
-                        if (changes > 0) {
+                        const nowStr = new Date().toISOString();
+                        const changes = await executePublishDueArticles(db, targetSiteId, nowStr);
+                        if (changes > 0 || await hasUnindexedDuePublishedNodes(db, targetSiteId, nowStr)) {
+                            const sysPaths = buildSiteFeedAndSystemPaths(siteRow);
+                            const depPaths = await markRoutesDirtyByDependency(db, targetSiteId, ['article:*', 'page:*', 'micro:*', 'dataset:*'], sysPaths).catch(() => []);
                             await recompileDirtySiteRoutes(db, targetSiteId, 15);
+                            if (siteRow) {
+                                await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
+                            }
+                            await purgeEdgeAndZoneCache(db, targetSiteId, Array.from(new Set([...sysPaths, ...depPaths])), { env: bindings });
                         }
                         executionDetails = `Scheduled publishing batch check completed (changes: ${changes})`;
                     }
@@ -173,9 +203,34 @@ export class TaskPlugin {
                 case 'scheduled_unpublish': {
                     if (payloadObj.node_id) {
                         await db.batch(buildUnpublishNodesByIdStatements(db, payloadObj.node_id, targetSiteId));
+                        const nodeSlug = payloadObj.slug ? String(payloadObj.slug) : '';
+                        const localNodePath = nodeSlug
+                            ? buildLocalizedRoutePath(nodeSlug, payloadObj.locale || siteRow?.default_locale || 'zh-CN', siteRow?.default_locale || 'zh-CN')
+                            : '';
+                        const inboundPaths = await findInboundRelationSourcePaths(
+                            db,
+                            targetSiteId,
+                            payloadObj.node_id,
+                            nodeSlug ? [nodeSlug] : [],
+                            siteRow?.default_locale || 'zh-CN'
+                        );
+                        const sysPaths = buildSiteFeedAndSystemPaths(siteRow);
+                        const aggPaths = Array.from(new Set([...sysPaths, ...(localNodePath ? [localNodePath] : []), ...inboundPaths]));
+                        await markSiteRoutesDirty(db, targetSiteId, aggPaths);
+                        await markRoutesDirtyByDependency(db, targetSiteId, ['article:*', 'page:*', 'micro:*'], ['/']);
+                        await purgeEdgeAndZoneCache(db, targetSiteId, aggPaths, { env: bindings });
+                        if (siteRow) {
+                            await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
+                        }
                         executionDetails = `Scheduled unpublish succeeded for content [${payloadObj.title || payloadObj.node_id}]`;
                     } else {
                         const changes = await executeUnpublishDueContent(db, targetSiteId, new Date().toISOString());
+                        if (changes > 0) {
+                            await markRoutesDirtyByDependency(db, targetSiteId, ['article:*', 'page:*'], buildSiteFeedAndSystemPaths(siteRow));
+                            if (siteRow) {
+                                await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
+                            }
+                        }
                         executionDetails = `Scheduled unpublish batch check completed (unpublished: ${changes})`;
                     }
                     break;
@@ -200,17 +255,24 @@ export class TaskPlugin {
                     break;
                 }
                 case 'purge_deleted': {
-                    const retentionDays = Math.max(1, Number(payloadObj.retention_days ?? 30));
+                    const rawRetention = Number(payloadObj.retention_days ?? 30);
+                    const retentionDays = Math.max(1, Number.isFinite(rawRetention) ? Math.floor(rawRetention) : 30);
                     const cutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
                     const scopedSite = task.site_id || undefined;
                     const expiredMedia = await findExpiredDeletedMediaAssets(db, cutoffIso, scopedSite);
                     if (expiredMedia.length > 0 && bindings.BUCKET) {
+                        const keysToDelete = new Set<string>();
                         for (const asset of expiredMedia) {
-                            if (asset.r2_key) {
-                                try {
-                                    await bindings.BUCKET.delete(asset.r2_key);
-                                } catch {}
-                            }
+                            if (!asset.r2_key) continue;
+                            keysToDelete.add(asset.r2_key);
+                            const smVariant = resolveMediaVariantR2Key(asset.r2_key, 'sm');
+                            const mdVariant = resolveMediaVariantR2Key(asset.r2_key, 'md');
+                            if (smVariant?.variantKey) keysToDelete.add(smVariant.variantKey);
+                            if (mdVariant?.variantKey) keysToDelete.add(mdVariant.variantKey);
+                        }
+                        const keyList = Array.from(keysToDelete);
+                        for (let i = 0; i < keyList.length; i += 10) {
+                            await Promise.allSettled(keyList.slice(i, i + 10).map(k => bindings.BUCKET!.delete(k)));
                         }
                     }
                     await db.batch(buildCleanupSoftDeletedEntitiesStatements(db, cutoffIso, scopedSite));
@@ -254,8 +316,18 @@ export class TaskPlugin {
                 await buildUpdateTaskCompletedStatement(db, task.id, executionDetails, finishIso).run();
             } else {
                 const intervalMins = resolveIntervalMinutes(task.interval_preset, task.cron_interval_minutes || 60);
-                const nextRunDate = new Date(Date.now() + intervalMins * 60 * 1000);
-                await buildRescheduleTaskStatement(db, task.id, nextRunDate.toISOString(), executionDetails, finishIso).run();
+                const stepMs = Math.max(1, intervalMins) * 60 * 1000;
+                const nowMs = Date.now();
+                let nextMs = task.next_run_at ? new Date(task.next_run_at).getTime() : NaN;
+                if (Number.isFinite(nextMs)) {
+                    if (nextMs <= nowMs) {
+                        const steps = Math.floor((nowMs - nextMs) / stepMs) + 1;
+                        nextMs += steps * stepMs;
+                    }
+                } else {
+                    nextMs = nowMs + stepMs;
+                }
+                await buildRescheduleTaskStatement(db, task.id, new Date(nextMs).toISOString(), executionDetails, finishIso).run();
             }
         } catch (err: any) {
             taskStatus = 'failed';
@@ -322,6 +394,29 @@ export class TaskPlugin {
                     console.error(`[TaskPlugin] Isolated task [${task.id}] exception:`, taskErr);
                 }
             }
+
+            // Directly advance due scheduled publish/unpublish nodes even when no recurring scheduled_tasks row is registered.
+            if (Date.now() - cronStart <= 2000) {
+                const activeSites = await findActiveSites(db);
+                for (const site of activeSites) {
+                    if (Date.now() - cronStart > 2200) break;
+                    try {
+                        const [pubChanges, unpubChanges] = await Promise.all([
+                            executePublishDueArticles(db, site.id, nowIso),
+                            executeUnpublishDueContent(db, site.id, nowIso)
+                        ]);
+                        if (pubChanges > 0 || unpubChanges > 0 || await hasUnindexedDuePublishedNodes(db, site.id, nowIso)) {
+                            const sysFeedPaths = buildSiteFeedAndSystemPaths(site);
+                            await markRoutesDirtyByDependency(db, site.id, ['article:*', 'page:*', 'micro:*', 'dataset:*'], sysFeedPaths);
+                            await recompileDirtySiteRoutes(db, site.id, 15);
+                            await rebuildSiteSitemapRoute(db, site, site.primary_domain);
+                            await purgeEdgeAndZoneCache(db, site.id, sysFeedPaths, { purgeEverything: true, env: bindings, siteOverride: site });
+                        }
+                    } catch (siteCronErr) {
+                        console.error(`[TaskPlugin] Auto publish/unpublish sweep failed for site [${site.id}]:`, siteCronErr);
+                    }
+                }
+            }
         } catch (e) {
             console.error('[TaskPlugin] Task scheduler exception:', e);
         }
@@ -353,15 +448,17 @@ export const taskPlugin: WalnutPlugin = {
                     const isEdit = !!params.id;
                     const taskId = params.id || nanoId('task');
                     const isSuper = ctx.user?.global_role === 'superadmin';
-                    const siteId = params.siteId || ctx.siteId || null;
+                    const existingForSite = isEdit ? await findTaskById(ctx.dal.db, taskId) : null;
+                    const siteId = params.siteId === null
+                        ? null
+                        : (params.siteId || (existingForSite ? existingForSite.site_id : ctx.siteId) || null);
                     if (!siteId) {
                         if (!isSuper) throw new Error('FORBIDDEN_GLOBAL_TASK_REQUIRES_SUPERADMIN');
                     } else {
                         await assertSiteAdmin(ctx.dal, siteId, ctx.user);
                     }
                     if (isEdit && !isSuper && siteId) {
-                        const existingTask = await findTaskById(ctx.dal.db, taskId, siteId);
-                        if (!existingTask) throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+                        assertPresent(await findTaskById(ctx.dal.db, taskId, siteId));
                     }
 
                     const taskType = params.taskType || 'recompile_dirty_routes';
@@ -404,8 +501,7 @@ export const taskPlugin: WalnutPlugin = {
             const scopeSiteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
             if (!isSuper) {
-                const task = await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId);
-                if (!task) throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+                assertPresent(await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId));
             }
             await ctx.dal.batch([buildTriggerTaskNowStatement(ctx.dal.db, ctx.data.id, isSuper ? undefined : scopeSiteId)]);
             return { success: true };
@@ -435,8 +531,7 @@ export const taskPlugin: WalnutPlugin = {
             const scopeSiteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
             if (!isSuper) {
-                const task = await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId);
-                if (!task) throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+                assertPresent(await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId));
             }
             await ctx.dal.batch([buildDeleteTaskStatement(ctx.dal.db, ctx.data.id, isSuper ? undefined : scopeSiteId)]);
             return { success: true };

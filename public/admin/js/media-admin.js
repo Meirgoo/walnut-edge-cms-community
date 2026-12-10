@@ -78,14 +78,9 @@
         return Array.from(set).sort(function(a, b) { return a.localeCompare(b); });
     }
 
-    function escapeHtml(str) {
-        return String(str || '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
+    const escapeHtml = (window.__WALNUT_UTILS__ && window.__WALNUT_UTILS__.escapeHtml) || function(str) {
+        return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    };
 
     function formatSize(bytes) {
         const b = Number(bytes || 0);
@@ -94,7 +89,9 @@
     }
 
     function formatDate(rawDt) {
-        const raw = String(rawDt || '').trim();
+        if (!rawDt) return '-';
+        if (typeof window.formatSiteDateTime === 'function') return window.formatSiteDateTime(rawDt);
+        const raw = String(rawDt).trim();
         if (!raw) return '-';
         const utcDt = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/.test(raw)
             ? raw.replace(' ', 'T') + 'Z'
@@ -486,8 +483,17 @@
                     message: t('media.confirm_delete_named', { name: asset.file_name }),
                     icon: 'delete',
                     onConfirm: async function() {
-                        await fetch('/admin/media/api/delete/' + encodeURIComponent(asset.id), { method: 'DELETE' });
-                        await refreshMediaData();
+                        try {
+                            const res = await fetch('/admin/media/api/delete/' + encodeURIComponent(asset.id), { method: 'DELETE' });
+                            const data = await res.json().catch(function() { return {}; });
+                            if (!res.ok || data.success === false) {
+                                window.showToast && window.showToast((data && data.error) || t('common.error'), 'error');
+                                return;
+                            }
+                            await refreshMediaData();
+                        } catch (e) {
+                            window.showToast && window.showToast((e && e.message) || t('common.network_error'), 'error');
+                        }
                     }
                 });
             });
@@ -654,14 +660,24 @@
             message: t('media.confirm_batch_delete', { count: checked.length }),
             icon: 'delete_forever',
             onConfirm: async function() {
-                for (let i = 0; i < checked.length; i++) {
-                    const id = checked[i].getAttribute('data-id');
-                    if (id) {
-                        await fetch('/admin/media/api/delete/' + encodeURIComponent(id), { method: 'DELETE' });
+                try {
+                    for (let i = 0; i < checked.length; i++) {
+                        const id = checked[i].getAttribute('data-id');
+                        if (id) {
+                            const res = await fetch('/admin/media/api/delete/' + encodeURIComponent(id), { method: 'DELETE' });
+                            const data = await res.json().catch(function() { return {}; });
+                            if (!res.ok || data.success === false) {
+                                window.showToast && window.showToast((data && data.error) || t('common.error'), 'error');
+                                await refreshMediaData();
+                                return;
+                            }
+                        }
                     }
+                    state.selectedIds.clear();
+                    await refreshMediaData();
+                } catch (e) {
+                    window.showToast && window.showToast((e && e.message) || t('common.network_error'), 'error');
                 }
-                state.selectedIds.clear();
-                await refreshMediaData();
             }
         });
     };
@@ -745,20 +761,19 @@
             message: t('media.confirm_delete_folder', { name: '/' + norm }),
             icon: 'folder_delete',
             onConfirm: async function() {
-                const res = await fetch('/admin/media/api/folders/delete', {
+                const r = await window.walnutFetchJson('/admin/media/api/folders/delete', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ path: norm, site_id: state.siteId || undefined })
-                });
-                const data = await res.json().catch(function() { return {}; });
-                if (res.ok && data.success) {
+                }, t('common.error'));
+                if (r.ok) {
                     if (state.currentFolder === norm || state.currentFolder.startsWith(norm + '/')) {
-                        state.currentFolder = data.parentPath || '';
+                        state.currentFolder = r.data.parentPath || '';
                     }
                     window.showToast && window.showToast(t('common.success'), 'success');
                     await refreshMediaData();
                 } else {
-                    window.showToast && window.showToast(data.error || t('common.error'), 'error');
+                    window.showToast && window.showToast(r.error || t('common.error'), 'error');
                 }
             }
         });
@@ -884,7 +899,7 @@
             saveBtn.onclick = async function() {
                 saveBtn.disabled = true;
                 try {
-                    const res = await fetch('/admin/media/api/update/' + encodeURIComponent(asset.id), {
+                    const r = await window.walnutFetchJson('/admin/media/api/update/' + encodeURIComponent(asset.id), {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -894,17 +909,14 @@
                             folder: editFolderInput ? editFolderInput.value : '',
                             is_public: editIsPublicInput ? editIsPublicInput.checked : true
                         })
-                    });
-                    const data = await res.json();
-                    if (data && data.success) {
+                    }, t('common.error'));
+                    if (r.ok) {
                         window.showToast && window.showToast(t('media.save_meta_success'), 'success');
                         window.closeMediaModal();
                         await refreshMediaData();
                     } else {
-                        window.showToast && window.showToast((data && data.error) || t('common.error'), 'error');
+                        window.showToast && window.showToast(r.error || t('common.error'), 'error');
                     }
-                } catch (e) {
-                    window.showToast && window.showToast(e.message || t('common.error'), 'error');
                 } finally {
                     saveBtn.disabled = false;
                 }
@@ -943,9 +955,18 @@
                     message: t('media.confirm_delete_named', { name: asset.file_name }),
                     icon: 'delete',
                     onConfirm: async function() {
-                        await fetch('/admin/media/api/delete/' + encodeURIComponent(asset.id), { method: 'DELETE' });
-                        window.closeMediaModal();
-                        await refreshMediaData();
+                        try {
+                            const res = await fetch('/admin/media/api/delete/' + encodeURIComponent(asset.id), { method: 'DELETE' });
+                            const data = await res.json().catch(function() { return {}; });
+                            if (!res.ok || data.success === false) {
+                                window.showToast && window.showToast((data && data.error) || t('common.error'), 'error');
+                                return;
+                            }
+                            window.closeMediaModal();
+                            await refreshMediaData();
+                        } catch (e) {
+                            window.showToast && window.showToast((e && e.message) || t('common.network_error'), 'error');
+                        }
                     }
                 });
             };
@@ -956,6 +977,11 @@
 
     window.closeMediaModal = function() {
         const modal = document.getElementById('media-detail-modal');
+        const imgPrev = document.getElementById('modal-img-preview');
+        if (imgPrev) {
+            imgPrev.classList.add('hidden');
+            imgPrev.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+        }
         if (modal) modal.classList.add('hidden');
     };
 
@@ -984,6 +1010,11 @@
                 ? await window.walnutConvertImageToWebp(fileList[i])
                 : fileList[i];
             fd.append('files', processedFile);
+            if (typeof window.walnutGenerateImageVariants === 'function') {
+                const vars = await window.walnutGenerateImageVariants(processedFile);
+                if (vars && vars.sm) fd.append('variant_sm_' + i, vars.sm);
+                if (vars && vars.md) fd.append('variant_md_' + i, vars.md);
+            }
         }
 
         const searchParams = new URLSearchParams(window.location.search);
@@ -1043,23 +1074,21 @@
             return { id: id, newName: newBase + ext };
         });
 
-        try {
-            const res = await fetch('/admin/media/api/batch-rename', {
+        for (let i = 0; i < items.length; i += 15) {
+            const slice = items.slice(i, i + 15);
+            const r = await window.walnutFetchJson('/admin/media/api/batch-rename', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ items: items })
-            });
-            const data = await res.json();
-            if (data.success) {
-                window.closeBatchRenameModal();
-                window.showToast && window.showToast(t('common.success'), 'success');
-                await refreshMediaData();
-            } else {
-                window.showToast && window.showToast(data.error || t('common.error'), 'error');
+                body: JSON.stringify({ items: slice })
+            }, t('common.error'));
+            if (!r.ok) {
+                window.showToast && window.showToast(r.error || t('common.error'), 'error');
+                return;
             }
-        } catch {
-            window.showToast && window.showToast(t('common.network_error'), 'error');
         }
+        window.closeBatchRenameModal();
+        window.showToast && window.showToast(t('common.success'), 'success');
+        await refreshMediaData();
     };
 
     function initMediaExplorer() {
@@ -1121,7 +1150,8 @@
         }
 
         const dropzone = document.getElementById('media-dropzone-area');
-        if (dropzone) {
+        if (dropzone && !dropzone.dataset.mediaDropBound) {
+            dropzone.dataset.mediaDropBound = '1';
             dropzone.addEventListener('dragover', function(e) {
                 const types = Array.from((e.dataTransfer && e.dataTransfer.types) || []);
                 if (types.includes('Files') && !types.includes('application/x-walnut-media')) {
@@ -1142,10 +1172,16 @@
             });
         }
 
-        window.addEventListener('popstate', function() {
-            const urlFolder = new URLSearchParams(window.location.search).get('folder') || '';
-            window.navigateMediaFolder(urlFolder, true);
-        });
+        if (!window.__walnutMediaPopstateBound) {
+            window.__walnutMediaPopstateBound = true;
+            window.addEventListener('popstate', function() {
+                if (!document.getElementById('media-explorer-grid') && !document.getElementById('media-dropzone-area')) return;
+                const urlFolder = new URLSearchParams(window.location.search).get('folder') || '';
+                if (typeof window.navigateMediaFolder === 'function') {
+                    window.navigateMediaFolder(urlFolder, true);
+                }
+            });
+        }
 
         renderMediaExplorer();
     }

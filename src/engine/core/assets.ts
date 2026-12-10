@@ -1,0 +1,64 @@
+// Read static assets via env.ASSETS (with local fs fallback) to keep them out of the Worker JS bundle.
+const assetCache = new Map<string, string>();
+
+export async function fetchAsset(assetPath: string, env?: any, cacheVersion?: string | number): Promise<string> {
+    const cleanPath = assetPath.startsWith('/') ? assetPath : `/${assetPath}`;
+    const cacheKey = cacheVersion ? `${cleanPath}?v=${String(cacheVersion)}` : cleanPath;
+    if (assetCache.has(cacheKey)) {
+        return assetCache.get(cacheKey)!;
+    }
+
+    let content = '';
+    const isThemePath = cleanPath.startsWith('/theme/');
+
+    if (isThemePath) {
+        const bucket = env?.BUCKET || (typeof globalThis !== 'undefined' && (globalThis as any).__CF_ENV__?.BUCKET);
+        if (bucket && typeof bucket.get === 'function') {
+            try {
+                const obj = await bucket.get(cleanPath.slice(1));
+                if (obj) content = await obj.text();
+            } catch (e) {
+                console.warn(`[fetchAsset] R2 bucket read failed for ${cleanPath}:`, e);
+            }
+        }
+    } else {
+        const assets = env?.ASSETS || (typeof globalThis !== 'undefined' && (globalThis as any).__CF_ENV__?.ASSETS);
+        if (assets && typeof assets.fetch === 'function') {
+            try {
+                const assetUrl = new URL(cleanPath, 'https://walnut-assets.local');
+                const res = await assets.fetch(new Request(assetUrl.toString()));
+                if (res.ok) {
+                    content = await res.text();
+                }
+            } catch (e) {
+                console.warn(`[fetchAsset] Worker env.ASSETS fetch failed for ${cleanPath}:`, e);
+            }
+        }
+    }
+
+    const proc = (globalThis as unknown as { process?: { cwd?: () => string } }).process;
+    if (!content && typeof proc?.cwd === 'function') {
+        try {
+            // @ts-ignore
+            const fs = await import('node:fs');
+            // @ts-ignore
+            const path = await import('node:path');
+            const localFile = isThemePath
+                ? path.join(proc.cwd(), 'themes', cleanPath.slice('/theme/'.length))
+                : path.join(proc.cwd(), 'public', cleanPath);
+            if (fs.existsSync(localFile)) {
+                content = fs.readFileSync(localFile, 'utf8');
+            }
+        } catch (_) {}
+    }
+
+    if (content) {
+        if (assetCache.size >= 200) {
+            const oldestKey = assetCache.keys().next().value;
+            if (oldestKey !== undefined) assetCache.delete(oldestKey);
+        }
+        assetCache.set(cacheKey, content);
+    }
+
+    return content;
+}

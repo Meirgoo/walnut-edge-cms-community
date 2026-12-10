@@ -9,7 +9,8 @@
     const GRANT_DOMAIN_KEYS = ['meta', 'seo', 'content'];
     const FORBIDDEN_AI_KEYS = new Set([
         'status', 'visibility', 'access_permission', 'access_password',
-        'site_id', 'siteId', 'robots', 'id', 'author_id'
+        'site_id', 'siteId', 'robots', 'id', 'author_id',
+        '__proto__', 'constructor', 'prototype'
     ]);
 
     function readJsonScript(id, fallback) {
@@ -21,18 +22,23 @@
         }
     }
 
-    function escapeHtml(str) {
-        return String(str || '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
+    const escapeHtml = (window.__WALNUT_UTILS__ && window.__WALNUT_UTILS__.escapeHtml) || function(str) {
+        return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    };
+
+    function sanitizeImagePreviewUrl(raw) {
+        const val = String(raw || '').trim();
+        if (!val) return '';
+        if (val.startsWith('/') && !val.startsWith('//')) return val;
+        if (/^https?:\/\//i.test(val)) return val;
+        return '';
     }
 
     function stripForbiddenAiFields(obj) {
         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
         const clean = {};
         Object.keys(obj).forEach(function(k) {
+            if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
             if (!FORBIDDEN_AI_KEYS.has(k)) clean[k] = obj[k];
         });
         return clean;
@@ -194,7 +200,7 @@
                 (ca.import_mode === 'create_only'
                     ? 'Articles List `Create Article from JSON` (`ARTICLE_CREATE_FROM_JSON`) is STRICTLY `create_only` / `no_overwrite`: it ALWAYS creates a brand-new `draft` article and rejects same-locale `meta.slug` collisions against `existing_routes` with HTTP 409 (never overwrites existing articles).'
                     : 'Article Editor import is `edit_existing` / `replace_content_merge_fields`: when `content` is granted, `content_markdown` replaces the Markdown editor buffer cleanly; when `meta`/`seo` are granted, explicitly present non-forbidden keys merge onto editor form inputs and remain unsaved until you click Save.'),
-            'Markdown formatting: Put well-structured Markdown (`#`, `##`, fenced code blocks, lists, tables) inside `content_markdown`. Use `[[slug]]` wiki-links strictly referencing real slugs in `existing_routes`, and use custom `:::<name> ... :::` containers ONLY when `<name>` appears in `theme_md_components`.',
+            'Markdown formatting: Put well-structured Markdown inside `content_markdown`. Supported syntax: `#`–`######` headings (auto-generate deterministic `#anchor` IDs), single line breaks -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__` for emphasis; underscores stay literal for identifiers), `~~strike~~`, nested lists, `- [ ]`/`- [x]` task lists, GFM tables, fenced code blocks (```lang including ```mermaid / ```math), ASCII backslash escapes (`\\*`, `\\#`), `[[slug]]` / `[[slug|label]]` wiki-links referencing real slugs in `existing_routes`, and custom `:::<name> [optional title] ... :::` containers ONLY when `<name>` appears in `theme_md_components`. Unsupported (avoid): Setext `===` headings, 4-space indented code blocks, `[a][1]` reference links, footnotes (`[^1]`), `==highlight==`, and `> [!NOTE]`.',
             'Templates & translations: Pick `meta.template_slug` ONLY from `available_templates[].slug` (or omit to use the site default / theme article prototype). To associate multi-locale versions, set the same flat lowercase `[a-z0-9_-]` key (max 64 chars) on `meta.translation_group` across siblings (or reuse `existing_routes[].translation_group`) with no import order requirement (HTTP 409 if same-site `(translation_group, locale)` collides); omit `meta.translation_group` for standalone articles.',
             'Media redline: Only assign `meta.cover_image_url` or `seo.og_image` from matching entries in `recent_media` (`{ url, filename, alt }`), or omit them—never guess image URLs.',
             'Taxonomy alignment: Prefer reusing existing entries from `site_taxonomy.folders` / `tags` / `categories` when topically appropriate.'
@@ -383,9 +389,14 @@
                 appliedCount++;
             }
             if (rawMeta.published_at && pubAtIn && (!isAppend || !pubAtIn.value)) {
-                const d = new Date(String(rawMeta.published_at));
-                if (!isNaN(d.getTime())) {
-                    pubAtIn.value = d.toISOString().slice(0, 16);
+                const formattedLocal = typeof window.formatDateTimeLocal === 'function'
+                    ? window.formatDateTimeLocal(rawMeta.published_at)
+                    : (function() {
+                        const d = new Date(String(rawMeta.published_at));
+                        return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 16);
+                    })();
+                if (formattedLocal) {
+                    pubAtIn.value = formattedLocal;
                     appliedCount++;
                 }
             }
@@ -459,8 +470,14 @@
             if (rawSeo.og_image !== undefined && ogIn && (!isAppend || !ogIn.value.trim())) {
                 ogIn.value = String(rawSeo.og_image || '');
                 if (ogPreview) {
-                    ogPreview.src = ogIn.value;
-                    ogPreview.classList.toggle('hidden', !ogIn.value);
+                    const safeSrc = sanitizeImagePreviewUrl(ogIn.value);
+                    if (safeSrc) {
+                        ogPreview.src = safeSrc;
+                        ogPreview.classList.remove('hidden');
+                    } else {
+                        ogPreview.removeAttribute('src');
+                        ogPreview.classList.add('hidden');
+                    }
                 }
                 appliedCount++;
             }
@@ -593,7 +610,7 @@
 
             const grantedList = GRANT_DOMAIN_KEYS.filter(function(k) { return grants[k]; });
             try {
-                const res = await fetch('/admin/articles/api/create-from-json', {
+                const r = await window.walnutFetchJson('/admin/articles/api/create-from-json', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -604,10 +621,10 @@
                             ...(grants.content && typeof rawContent === 'string' ? { content_markdown: rawContent } : {})
                         }
                     })
-                });
-                const data = await res.json();
-                if (!res.ok || !data.success) {
-                    if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(data.error || t('common.error')) + '</span>';
+                }, t('common.error'));
+                const data = r.data || {};
+                if (!r.ok) {
+                    if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(r.error || t('common.error')) + '</span>';
                     return;
                 }
                 window.closeArticleContractModal();
@@ -626,6 +643,7 @@
             return;
         }
 
+        const statusMode = typeof window.getContentTransferStatusMode === 'function' ? window.getContentTransferStatusMode() : 'draft';
         const batchItems = (bundle.items || []).map(function(it, idx) {
             const m = grants.meta ? stripForbiddenAiFields(it?.meta || it?.metadata) : {};
             const s = String((grants.meta && (m.slug || it?.slug)) || (idx === 0 ? slugIn : '') || ('article-' + Date.now().toString(36) + '-' + idx)).trim();
@@ -638,14 +656,19 @@
                 ...(seoObj.canonical_url ? { canonical_url: seoObj.canonical_url } : {}),
                 ...(seoObj.aliases ? { aliases: seoObj.aliases } : {})
             });
+            const rawStatus = it?.status || m.status;
+            const resolvedStatus = statusMode === 'draft'
+                ? 'draft'
+                : ((rawStatus === 'draft' || rawStatus === 'scheduled' || rawStatus === 'published') ? rawStatus : 'draft');
             return {
                 title: tl,
                 slug: s,
                 locale: (grants.meta && (m.locale || it?.locale)) || undefined,
                 summary: grants.seo ? String(seoObj.description ?? it?.summary ?? '') : '',
                 content_raw: md,
-                status: 'draft',
-                visibility: 'public',
+                status: resolvedStatus,
+                visibility: it?.visibility || m.visibility || 'public',
+                ...(it?.published_at !== undefined ? { published_at: it.published_at } : {}),
                 metadata: metaMerged
             };
         });
@@ -656,18 +679,39 @@
 
         try {
             let totalCreated = 0;
-            for (let i = 0; i < batchItems.length; i += 15) {
-                const res = await fetch('/admin/articles/api/batch-import', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ items: batchItems.slice(i, i + 15), conflict_strategy: 'skip' })
+            const runFn = window.runChunkedBatchRequest;
+            if (typeof runFn === 'function') {
+                const runRes = await runFn({
+                    items: batchItems,
+                    chunkSize: 15,
+                    fallbackError: t('common.error'),
+                    sendChunk: async function(chunk) {
+                        const r = await window.walnutFetchJson('/admin/articles/api/batch-import', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ items: chunk, conflict_strategy: 'skip', status_mode: statusMode })
+                        }, t('common.error'));
+                        return { ok: r.ok, error: r.error, data: r.data };
+                    }
                 });
-                const data = await res.json();
-                if (!res.ok || !data.success) {
-                    if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(data.error || t('common.error')) + '</span>';
+                if (!runRes.ok) {
+                    window.closeArticleContractModal();
                     return;
                 }
-                totalCreated += Number(data.count || 0);
+                (runRes.results || []).forEach(function(d) { totalCreated += Number(d.count || 0); });
+            } else {
+                for (let i = 0; i < batchItems.length; i += 15) {
+                    const r = await window.walnutFetchJson('/admin/articles/api/batch-import', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ items: batchItems.slice(i, i + 15), conflict_strategy: 'skip', status_mode: statusMode })
+                    }, t('common.error'));
+                    if (!r.ok) {
+                        if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(r.error || t('common.error')) + '</span>';
+                        return;
+                    }
+                    totalCreated += Number(r.data.count || 0);
+                }
             }
             window.closeArticleContractModal();
             if (window.showToast) {

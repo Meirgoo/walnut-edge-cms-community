@@ -1,12 +1,9 @@
 import { t } from '../core/i18n';
 import { escapeHtml } from '../core/utils';
+import { bytesToHex } from '../core/auth/crypto';
 import { fetchAsset, renderTemplate } from '../render/template';
 
 const UNLOCK_TTL_MS = 24 * 60 * 60 * 1000;
-
-function toHex(bytes: Uint8Array): string {
-    return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 function timingSafeEqualStr(a: string, b: string): boolean {
     const enc = new TextEncoder();
@@ -20,11 +17,6 @@ function timingSafeEqualStr(a: string, b: string): boolean {
     return diff === 0;
 }
 
-async function sha256Prefix(value: string): Promise<string> {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-    return toHex(new Uint8Array(digest)).slice(0, 12);
-}
-
 async function signHmac(secret: string, payload: string): Promise<string> {
     const enc = new TextEncoder();
     const key = await crypto.subtle.importKey(
@@ -35,7 +27,12 @@ async function signHmac(secret: string, payload: string): Promise<string> {
         ['sign']
     );
     const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payload));
-    return toHex(new Uint8Array(sig));
+    return bytesToHex(new Uint8Array(sig));
+}
+
+// Keyed HMAC fingerprint prevents offline rainbow-table brute-forcing if an unlock cookie leaks while invalidating cookies on password rotation.
+async function passwordFingerprintHmac(secret: string, nodeId: string, expectedPassword: string): Promise<string> {
+    return (await signHmac(secret, `${nodeId}:${expectedPassword}`)).slice(0, 12);
 }
 
 export function getUnlockCookieName(nodeId: string): string {
@@ -49,7 +46,7 @@ export function verifyPasswordMatch(input: string, expected: string): boolean {
 
 export async function createUnlockToken(secret: string, nodeId: string, expectedPassword: string): Promise<string> {
     const exp = Date.now() + UNLOCK_TTL_MS;
-    const pwDigest = await sha256Prefix(expectedPassword);
+    const pwDigest = await passwordFingerprintHmac(secret, nodeId, expectedPassword);
     const payload = `${nodeId}.${exp}.${pwDigest}`;
     const sig = await signHmac(secret, payload);
     return `${payload}.${sig}`;
@@ -61,7 +58,7 @@ export async function verifyUnlockToken(
     nodeId: string,
     expectedPassword: string
 ): Promise<boolean> {
-    if (!token || !expectedPassword) return false;
+    if (!secret || !token || !expectedPassword) return false;
     const parts = token.split('.');
     if (parts.length !== 4) return false;
     const [tokenNodeId, expStr, pwDigest, sig] = parts;
@@ -69,7 +66,7 @@ export async function verifyUnlockToken(
     const exp = Number(expStr);
     if (!Number.isFinite(exp) || Date.now() > exp) return false;
 
-    const currentPwDigest = await sha256Prefix(expectedPassword);
+    const currentPwDigest = await passwordFingerprintHmac(secret, nodeId, expectedPassword);
     if (!timingSafeEqualStr(pwDigest, currentPwDigest)) return false;
 
     const expectedSig = await signHmac(secret, `${tokenNodeId}.${expStr}.${pwDigest}`);

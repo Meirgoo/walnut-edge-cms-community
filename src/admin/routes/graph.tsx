@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { AppHonoEnv } from '../../engine';
-import { findSiteImpactAnalysisGraph, recompileDirtySiteRoutes, isFeatureEnabled } from '../../engine';
+import { findSiteImpactAnalysisGraph, isFeatureEnabled } from '../../engine';
 import { AdminWikiGraphPage, WikiRelationItem, WikiNodeItem } from '../pages/AdminWikiGraph';
 import { getAdminRouteContext, runAdminPipeline } from './common';
 
@@ -62,7 +62,12 @@ graphRouter.get('/impact', handleGraphPage);
 
 graphRouter.post('/api/recompile', async (c) => {
     const ctx = await getAdminRouteContext(c);
-    const res = await recompileDirtySiteRoutes(ctx.db, ctx.activeSiteId, 50);
+    const res = await runAdminPipeline<{ siteId: string; limit: number }, { compiledCount: number; syncedCount: number }>(
+        c,
+        'SITE_ROUTES_RECOMPILE',
+        { siteId: ctx.activeSiteId, limit: 50 },
+        ctx.activeSiteId
+    );
     return c.json({
         success: true,
         compiledCount: res.compiledCount || 0,

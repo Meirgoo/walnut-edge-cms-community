@@ -1,11 +1,11 @@
 import { Hono, type Context } from 'hono';
 import type { AppHonoEnv, MediaAsset } from '../types';
-import { findSiteById, resolveSiteWithMemoryCache, resolveMasterSiteId } from '../core/dal';
+import { findSiteById, resolveSiteWithMemoryCache, resolveMasterSiteId, getRequestDb, checkQueryRateLimit } from '../core/dal';
 import { resolveCurrentUser } from '../core/auth';
 import { createHookContext } from '../kernel';
 import { t, getAdminLocale } from '../core/i18n';
 import { DEFAULT_DEV_HOST } from '../core/url';
-import { isSiteAdminUser, verifySameOriginRequest, parseJson } from '../core/utils';
+import { isSiteAdminUser, verifySameOriginRequest, parseJson, extractClientIp, validateMediaUploadFile, getCookieValue } from '../core/utils';
 import { quickActionsRouter } from './quick-actions';
 import { publicQueriesRouter, resolveApiReadAccess } from './public-queries';
 import { ecosystemRouter } from './ecosystem';
@@ -14,14 +14,6 @@ export const apiApp = new Hono<AppHonoEnv>();
 
 apiApp.route('/', publicQueriesRouter);
 apiApp.route('/', ecosystemRouter);
-
-const FORBIDDEN_UPLOAD_EXTENSIONS = new Set([
-    'html', 'htm', 'xhtml', 'shtml', 'js', 'mjs', 'cjs', 'ts', 'tsx',
-    'php', 'phtml', 'sh', 'bash', 'zsh', 'bat', 'cmd', 'ps1',
-    'exe', 'dll', 'so', 'dylib', 'jsp', 'asp', 'aspx', 'py', 'rb', 'pl', 'cgi'
-]);
-
-const MAX_UPLOAD_SIZE_BYTES = 25 * 1024 * 1024;
 
 export async function handleMediaUpload(c: Context<AppHonoEnv>) {
     const user = c.get('user') || await resolveCurrentUser(c);
@@ -37,57 +29,38 @@ export async function handleMediaUpload(c: Context<AppHonoEnv>) {
     }
 
     try {
-        const body = await c.req.parseBody();
+        let body: Record<string, any>;
+        try {
+            body = await c.req.parseBody();
+        } catch {
+            return c.json({ error: `${t(locale, 'common.error')}: Invalid upload body`, code: 'INVALID_BODY' }, 400);
+        }
         const file = (body['file'] || body['image']) as File;
-        if (!file || typeof file.arrayBuffer !== 'function') {
-            return c.json({ error: `${t(locale, 'common.error')}: File missing` }, 400);
-        }
-
-        if (file.size > MAX_UPLOAD_SIZE_BYTES) {
-            return c.json({ error: 'Payload Too Large: File exceeds 25MB limit', code: 'FILE_TOO_LARGE' }, 413);
-        }
-
-        const originalName = (file.name || '').trim();
-        const ext = (originalName.includes('.') ? originalName.split('.').pop() : '')?.toLowerCase() || '';
-        const mime = (file.type || '').toLowerCase();
-
-        if (
-            FORBIDDEN_UPLOAD_EXTENSIONS.has(ext) ||
-            mime.includes('text/html') ||
-            mime.includes('application/javascript') ||
-            mime.includes('text/javascript') ||
-            mime.includes('application/x-httpd-php')
-        ) {
-            return c.json({
-                error: 'Forbidden File Type: Executable or active HTML/script uploads are prohibited',
-                code: 'SECURITY_FORBIDDEN_FILE_TYPE'
-            }, 400);
-        }
-
-        // Reject SVGs containing active scripts, inline event handlers, or foreignObject to prevent stored XSS.
-        if (ext === 'svg' || mime.includes('svg')) {
-            const textContent = await file.text();
-            if (
-                /<\s*script\b/i.test(textContent) ||
-                /\bon[a-z]+\s*=/i.test(textContent) ||
-                /javascript\s*:/i.test(textContent) ||
-                /<\s*foreignObject\b/i.test(textContent)
-            ) {
-                return c.json({
-                    error: 'Security Violation: SVG contains active scripts or event handlers',
-                    code: 'SECURITY_SVG_XSS_BLOCKED'
-                }, 400);
+        const validation = await validateMediaUploadFile(file);
+        if (!validation.ok) {
+            if (validation.code === 'FILE_MISSING') {
+                return c.json({ error: `${t(locale, 'common.error')}: File missing` }, 400);
             }
+            return c.json({ error: validation.error, code: validation.code }, validation.status);
         }
 
-        const siteId = c.get('siteId') || (c.env.DB ? await resolveMasterSiteId(c.env.DB) : 'site_default');
+        const reqDb = getRequestDb(c, 'first-primary');
+        const siteId = c.get('siteId') || (reqDb ? await resolveMasterSiteId(reqDb) : 'site_default');
         const pluginEngine = c.get('pluginEngine');
         const folder = typeof body['folder'] === 'string'
             ? body['folder']
             : (c.req.query('folder') || '');
+        const smVar = body['variant_sm'];
+        const mdVar = body['variant_md'];
+        const variants = (smVar instanceof File || mdVar instanceof File)
+            ? {
+                sm: smVar instanceof File && smVar.size > 0 ? smVar : undefined,
+                md: mdVar instanceof File && mdVar.size > 0 ? mdVar : undefined
+            }
+            : undefined;
 
         const txContext = createHookContext<
-            { file: File; siteId: string; uploaderId?: string; folder?: string },
+            { file: File; siteId: string; uploaderId?: string; folder?: string; variants?: { sm?: File; md?: File } },
             MediaAsset
         >({
             action: 'MEDIA_UPLOAD',
@@ -95,7 +68,8 @@ export async function handleMediaUpload(c: Context<AppHonoEnv>) {
                 file,
                 siteId,
                 uploaderId: user.id,
-                folder
+                folder,
+                variants
             },
             c,
             user,
@@ -108,6 +82,8 @@ export async function handleMediaUpload(c: Context<AppHonoEnv>) {
             id: asset.id,
             file_name: asset.file_name,
             url: asset.public_url,
+            thumbnail_url: asset.thumbnail_url,
+            variants: asset.variants,
             r2_key: asset.r2_key
         });
     } catch (e: any) {
@@ -141,7 +117,11 @@ async function handleWebhookSubmit(c: Context<AppHonoEnv>) {
         let rawPayload: Record<string, any> = {};
         if (contentType.includes('application/json')) {
             const rawText = new TextDecoder().decode(rawBuf);
-            rawPayload = rawText.trim() ? JSON.parse(rawText) : {};
+            const parsed = rawText.trim() ? JSON.parse(rawText) : {};
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                return c.json({ success: false, error: 'Invalid JSON object payload' }, 400);
+            }
+            rawPayload = parsed;
         } else if (contentType.includes('multipart/form-data')) {
             const fd = await new Request(c.req.url, {
                 method: c.req.method,
@@ -156,22 +136,40 @@ async function handleWebhookSubmit(c: Context<AppHonoEnv>) {
             rawPayload = Object.fromEntries(new URLSearchParams(rawText).entries());
         }
 
-        const siteId = (rawPayload.siteId || rawPayload.site_id || c.get('siteId') || (c.env.DB ? await resolveMasterSiteId(c.env.DB) : 'site_default')) as string;
-        const db = c.env.DB;
+        const db = getRequestDb(c, 'first-primary');
+        const host = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
+        const resolvedSite = db ? await resolveSiteWithMemoryCache(db, host) : null;
+        const hostSiteId = c.get('siteId') || resolvedSite?.id || (db ? await resolveMasterSiteId(db) : 'site_default');
+        const requestedSiteId = String(rawPayload.siteId || rawPayload.site_id || '').trim();
+        const user = c.get('user') || await resolveCurrentUser(c).catch(() => null);
+        const siteId = (requestedSiteId && requestedSiteId !== hostSiteId && user?.global_role === 'superadmin')
+            ? requestedSiteId
+            : hostSiteId;
+        if (!checkQueryRateLimit(`webhook:${extractClientIp(c)}:${siteId}`, 60)) {
+            return c.json({ success: false, code: 'TOO_MANY_REQUESTS', error: 'Too many requests' }, 429);
+        }
+        const authHeader = c.req.header('authorization') || '';
+        const hasBearer = authHeader.startsWith('Bearer ') || Boolean(c.req.header('x-api-key'));
+        if (db && hasBearer) {
+            const tokenCheck = await resolveApiReadAccess(c, db, siteId, false, 'forms:submit');
+            if ('err' in tokenCheck) return tokenCheck.err;
+        }
         if (db) {
-            const host = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
-            const resolved = await resolveSiteWithMemoryCache(db, host);
-            const site = (resolved && resolved.id === siteId) ? resolved : await findSiteById(db, siteId);
+            const site = (resolvedSite && resolvedSite.id === siteId) ? resolvedSite : await findSiteById(db, siteId);
             if (site) {
                 const settings = parseJson<Record<string, any>>(site.settings, {});
                 const rawMode = settings.site_mode as string | undefined;
                 const isInternal = rawMode === 'internal' || rawMode === 'maintenance' || settings.routing?.maintenance_mode === 1;
+                const hasSessionCookie = Boolean(getCookieValue(c.req.header('cookie') || '', 'edge_session'));
+                const hasAdmin = isSiteAdminUser(user);
+                if (hasAdmin && hasSessionCookie) {
+                    const originCheck = verifySameOriginRequest(c, host);
+                    if (!originCheck.valid) {
+                        return c.json({ success: false, code: 'CSRF_BLOCKED', error: originCheck.error || 'Forbidden' }, 403);
+                    }
+                }
                 if (isInternal) {
-                    const user = c.get('user') || await resolveCurrentUser(c).catch(() => null);
-                    const hasAdmin = isSiteAdminUser(user);
                     const accessRes = hasAdmin ? { allowApiOnly: true } : await resolveApiReadAccess(c, db, siteId, false, 'forms:submit');
-                    const authHeader = c.req.header('authorization') || '';
-                    const hasBearer = authHeader.startsWith('Bearer ') || Boolean(c.req.header('x-api-key'));
                     if ('err' in accessRes) return accessRes.err;
                     if (!hasAdmin && !hasBearer) {
                         return c.json({ success: false, code: 'INTERNAL_MODE_FORBIDDEN', error: 'Forbidden: Internal mode blocks unauthenticated form submissions' }, 403);
@@ -182,6 +180,9 @@ async function handleWebhookSubmit(c: Context<AppHonoEnv>) {
         const paramFormId = c.req.param('form_id');
         const formId = (paramFormId || rawPayload.form_id || rawPayload.formId || rawPayload.form_name || rawPayload.formName || 'default') as string;
         const formName = (rawPayload.form_name || rawPayload.formName || formId) as string;
+        if (!checkQueryRateLimit(`form_burst:${extractClientIp(c)}:${siteId}:${formId}`, 20)) {
+            return c.json({ success: false, code: 'TOO_MANY_REQUESTS', error: 'Too many requests for this form' }, 429);
+        }
 
         // Strip caller-supplied webhookUrl so the Worker cannot be abused as an SSRF or flood relay.
         const rawFieldsObj: Record<string, unknown> =

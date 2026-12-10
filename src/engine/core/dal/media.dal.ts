@@ -1,6 +1,6 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import type { MediaAsset } from '../../types';
-import { applyPublicAssetDomain } from '../url';
+import { applyPublicAssetDomain, buildContentVariantUrl } from '../url';
 
 const MAX_MEDIA_FOLDER_DEPTH = 10;
 
@@ -160,9 +160,10 @@ export function buildUpdateMediaAssetMetadataStatement(
         isPublic: number;
     }
 ): D1PreparedStatement {
-    return params.siteId
-        ? db.prepare(`UPDATE media_assets SET file_name = ?, metadata = ?, is_public = ? WHERE id = ? AND site_id = ? AND deleted_at IS NULL`).bind(params.fileName, params.metadataStr, params.isPublic, params.id, params.siteId)
-        : db.prepare(`UPDATE media_assets SET file_name = ?, metadata = ?, is_public = ? WHERE id = ? AND deleted_at IS NULL`).bind(params.fileName, params.metadataStr, params.isPublic, params.id);
+    const s = params.siteId ? ' AND site_id = ?' : '';
+    const b: any[] = [params.fileName, params.metadataStr, params.isPublic, params.id];
+    if (params.siteId) b.push(params.siteId);
+    return db.prepare(`UPDATE media_assets SET file_name = ?, metadata = ?, is_public = ? WHERE id = ?${s} AND deleted_at IS NULL`).bind(...b);
 }
 
 export async function findMediaAssetById(
@@ -170,14 +171,10 @@ export async function findMediaAssetById(
     mediaId: string,
     siteId?: string
 ): Promise<MediaAsset | null> {
-    if (siteId) {
-        return (await db.prepare(
-            `SELECT * FROM media_assets WHERE id = ? AND site_id = ? AND deleted_at IS NULL LIMIT 1`
-        ).bind(mediaId, siteId).first<MediaAsset>()) || null;
-    }
+    const b: any[] = siteId ? [mediaId, siteId] : [mediaId];
     return (await db.prepare(
-        `SELECT * FROM media_assets WHERE id = ? AND deleted_at IS NULL LIMIT 1`
-    ).bind(mediaId).first<MediaAsset>()) || null;
+        `SELECT * FROM media_assets WHERE id = ?${siteId ? ' AND site_id = ?' : ''} AND deleted_at IS NULL LIMIT 1`
+    ).bind(...b).first<MediaAsset>()) || null;
 }
 
 export async function findMediaAssetByIdAnyState(
@@ -185,14 +182,10 @@ export async function findMediaAssetByIdAnyState(
     mediaId: string,
     siteId?: string
 ): Promise<MediaAsset | null> {
-    if (siteId) {
-        return (await db.prepare(
-            `SELECT * FROM media_assets WHERE id = ? AND site_id = ? LIMIT 1`
-        ).bind(mediaId, siteId).first<MediaAsset>()) || null;
-    }
+    const b: any[] = siteId ? [mediaId, siteId] : [mediaId];
     return (await db.prepare(
-        `SELECT * FROM media_assets WHERE id = ? LIMIT 1`
-    ).bind(mediaId).first<MediaAsset>()) || null;
+        `SELECT * FROM media_assets WHERE id = ?${siteId ? ' AND site_id = ?' : ''} LIMIT 1`
+    ).bind(...b).first<MediaAsset>()) || null;
 }
 
 export async function findMediaAssetsBySite(
@@ -227,6 +220,44 @@ export async function getMediaR2Key(db: D1Database, mediaId: string): Promise<st
     return asset?.r2_key || null;
 }
 
+function buildPublicMediaWhereClause(
+    siteId: string,
+    params: { id?: string; mime?: string; folder?: string }
+): { whereSql: string; bindVals: any[] } {
+    const whereParts = ['site_id = ?', 'is_public = 1', 'deleted_at IS NULL'];
+    const bindVals: any[] = [siteId];
+
+    if (params.id) {
+        whereParts.push('id = ?');
+        bindVals.push(String(params.id).trim());
+    }
+    if (params.mime) {
+        const escapedMime = String(params.mime).trim().replace(/[\\%_]/g, '\\$&');
+        whereParts.push(`mime_type LIKE ? ESCAPE '\\'`);
+        bindVals.push(`${escapedMime}%`);
+    }
+    if (params.folder) {
+        const cleanFolder = normalizeMediaFolderPath(params.folder);
+        if (cleanFolder) {
+            whereParts.push(`json_extract(metadata, '$.folder') = ?`);
+            bindVals.push(cleanFolder);
+        }
+    }
+    return { whereSql: whereParts.join(' AND '), bindVals };
+}
+
+export async function countPublicMediaAssets(
+    db: D1Database,
+    siteId: string,
+    params: { id?: string; mime?: string; folder?: string } = {}
+): Promise<number> {
+    const { whereSql, bindVals } = buildPublicMediaWhereClause(siteId, params);
+    const row = await db.prepare(
+        `SELECT COUNT(*) as total FROM media_assets WHERE ${whereSql}`
+    ).bind(...bindVals).first<{ total?: number }>();
+    return Number(row?.total || 0);
+}
+
 export async function queryPublicMediaAssets(
     db: D1Database,
     siteId: string,
@@ -239,24 +270,7 @@ export async function queryPublicMediaAssets(
         publicAssetsDomain?: string;
     } = {}
 ): Promise<Array<Record<string, any>>> {
-    const whereParts = ['site_id = ?', 'is_public = 1', 'deleted_at IS NULL'];
-    const bindVals: any[] = [siteId];
-
-    if (params.id) {
-        whereParts.push('id = ?');
-        bindVals.push(String(params.id).trim());
-    }
-    if (params.mime) {
-        whereParts.push('mime_type LIKE ?');
-        bindVals.push(`${String(params.mime).trim()}%`);
-    }
-    if (params.folder) {
-        const cleanFolder = normalizeMediaFolderPath(params.folder);
-        if (cleanFolder) {
-            whereParts.push(`json_extract(metadata, '$.folder') = ?`);
-            bindVals.push(cleanFolder);
-        }
-    }
+    const { whereSql, bindVals } = buildPublicMediaWhereClause(siteId, params);
 
     const limit = Math.max(1, Math.min(100, Number(params.limit) || 20));
     const offset = Math.max(0, Number(params.offset) || 0);
@@ -264,7 +278,7 @@ export async function queryPublicMediaAssets(
     const { results } = await db.prepare(`
         SELECT id, file_name, file_size, mime_type, public_url, metadata, created_at
         FROM media_assets
-        WHERE ${whereParts.join(' AND ')}
+        WHERE ${whereSql}
         ORDER BY created_at DESC
         LIMIT ? OFFSET ?
     `).bind(...bindVals, limit, offset).all<any>();
@@ -277,6 +291,11 @@ export async function queryPublicMediaAssets(
             metaObj = r.metadata;
         }
         const assetUrl = applyPublicAssetDomain(r.public_url, params.publicAssetsDomain);
+        const isImg = String(r.mime_type || '').startsWith('image/');
+        const rawSm = typeof metaObj.variants?.sm === 'string' ? applyPublicAssetDomain(metaObj.variants.sm, params.publicAssetsDomain) : '';
+        const rawMd = typeof metaObj.variants?.md === 'string' ? applyPublicAssetDomain(metaObj.variants.md, params.publicAssetsDomain) : '';
+        const thumbUrl = isImg ? (rawSm || buildContentVariantUrl(assetUrl, 'sm')) : assetUrl;
+        const cardUrl = isImg ? (rawMd || buildContentVariantUrl(assetUrl, 'md')) : assetUrl;
         return {
             ...metaObj,
             id: r.id,
@@ -288,6 +307,8 @@ export async function queryPublicMediaAssets(
             public_url: assetUrl,
             url: assetUrl,
             image_url: assetUrl,
+            thumbnail_url: thumbUrl,
+            variants: isImg ? { sm: thumbUrl, md: cardUrl } : undefined,
             folder: normalizeMediaFolderPath(metaObj.folder),
             metadata: metaObj,
             created_at: r.created_at

@@ -9,8 +9,8 @@ import {
     t,
     isFeatureEnabled
 } from '../../engine';
-import { getAdminRouteContext, runAdminPipeline, renderStatusMessage } from './common';
-import { fetchWebhookLogs, extractWebhookConfigsFromSettings } from './webhooks';
+import { getAdminRouteContext, runAdminPipeline, renderStatusMessage, resolveAdminErrorStatus } from './common';
+import { fetchWebhookLogs, resolveWebhookConfigsForAdmin } from './webhooks';
 import { hasAdminRootSession } from './root';
 import {
     AuditListPage,
@@ -77,7 +77,7 @@ auditRouter.get('/', async (c) => {
                 ).catch(() => null)
                 : Promise.resolve(null),
         ]);
-        webhookConfigs = extractWebhookConfigsFromSettings(activeSite?.settings, dbWebhooks);
+        webhookConfigs = await resolveWebhookConfigsForAdmin(ctx.db, c.env, activeSiteId, activeSite?.settings, dbWebhooks);
         logs = logsRes;
         webhookLogs = whLogsRes;
         backups = listRes?.snapshots || [];
@@ -86,13 +86,14 @@ auditRouter.get('/', async (c) => {
     }
 
     const tabParam = c.req.query('tab');
-    let activeTab: 'tab-logs' | 'tab-tasks' | 'tab-webhooks' | 'tab-backups' | 'tab-blocklist' | 'tab-traffic' | 'tab-users' | undefined = undefined;
+    let activeTab: 'tab-logs' | 'tab-tasks' | 'tab-webhooks' | 'tab-backups' | 'tab-blocklist' | 'tab-traffic' | 'tab-workers' | 'tab-users' | undefined = undefined;
     if (tabParam === 'logs' || tabParam === 'tab-logs') activeTab = 'tab-logs';
     else if (tabParam === 'tasks' || tabParam === 'tab-tasks') activeTab = 'tab-tasks';
     else if (tabParam === 'webhooks' || tabParam === 'tab-webhooks') activeTab = 'tab-webhooks';
     else if (tabParam === 'backups' || tabParam === 'tab-backups') activeTab = 'tab-backups';
     else if (tabParam === 'blocklist' || tabParam === 'tab-blocklist') activeTab = 'tab-blocklist';
     else if (trafficEnabled && (tabParam === 'traffic' || tabParam === 'tab-traffic')) activeTab = 'tab-traffic';
+    else if (isCommercial && (tabParam === 'workers' || tabParam === 'tab-workers')) activeTab = 'tab-workers';
     else if (tabParam === 'users' || tabParam === 'tab-users') activeTab = 'tab-users';
 
     return c.html(
@@ -121,27 +122,39 @@ auditRouter.post('/api/blocklist/add', async (c) => {
     if (!ip) {
         return renderStatusMessage(c, 'IP is required', 'error', 400);
     }
-    await runAdminPipeline(c, 'BLOCKLIST_ADD', { ip, reason, siteId: activeSiteId });
-    c.header('HX-Refresh', 'true');
-    return renderStatusMessage(c, 'IP added to blocklist', 'success');
+    try {
+        await runAdminPipeline(c, 'BLOCKLIST_ADD', { ip, reason, siteId: activeSiteId });
+        c.header('HX-Refresh', 'true');
+        return renderStatusMessage(c, 'IP added to blocklist', 'success');
+    } catch (err: any) {
+        return renderStatusMessage(c, err?.message || 'Failed to add IP', 'error', resolveAdminErrorStatus(err));
+    }
 });
 
 auditRouter.post('/api/blocklist/remove/:id', async (c) => {
     const ctx = await getAdminRouteContext(c);
     const id = c.req.param('id');
     const activeSiteId = ctx.activeSite?.id || ctx.siteId || '';
-    await runAdminPipeline(c, 'BLOCKLIST_REMOVE', { id, siteId: activeSiteId });
-    c.header('HX-Refresh', 'true');
-    return renderStatusMessage(c, 'IP removed from blocklist', 'success');
+    try {
+        await runAdminPipeline(c, 'BLOCKLIST_REMOVE', { id, siteId: activeSiteId });
+        c.header('HX-Refresh', 'true');
+        return renderStatusMessage(c, 'IP removed from blocklist', 'success');
+    } catch (err: any) {
+        return renderStatusMessage(c, err?.message || 'Failed to remove IP', 'error', resolveAdminErrorStatus(err));
+    }
 });
 
 auditRouter.post('/api/traffic/sync', async (c) => {
     if (!isFeatureEnabled('trafficAnalytics', c.env)) return c.notFound();
     const ctx = await getAdminRouteContext(c);
     const activeSiteId = ctx.activeSite?.id || ctx.siteId || '';
-    await runAdminPipeline(c, 'TRAFFIC_SYNC', { siteId: activeSiteId });
-    c.header('HX-Refresh', 'true');
-    return renderStatusMessage(c, 'Traffic metrics synchronized', 'success');
+    try {
+        await runAdminPipeline(c, 'TRAFFIC_SYNC', { siteId: activeSiteId });
+        c.header('HX-Refresh', 'true');
+        return renderStatusMessage(c, 'Traffic metrics synchronized', 'success');
+    } catch (err: any) {
+        return renderStatusMessage(c, err?.message || 'Traffic sync failed', 'error', resolveAdminErrorStatus(err));
+    }
 });
 
 auditRouter.get('/api/workers', async (c) => {
@@ -159,6 +172,17 @@ auditRouter.post('/api/workers/save', async (c) => {
     try {
         const body = await c.req.json();
         const res = await runAdminPipeline(c, 'WORKER_BRIDGE_SAVE', { ...body, siteId }, siteId);
+        return c.json(res);
+    } catch (e: any) {
+        return c.json({ success: false, error: e?.message || 'Error' }, e?.message?.startsWith('LICENSE_') ? 403 : 400);
+    }
+});
+
+auditRouter.post('/api/workers/degrade', async (c) => {
+    const siteId = c.get('siteId') || '';
+    try {
+        const body = await c.req.json();
+        const res = await runAdminPipeline(c, 'WORKER_BRIDGE_DEGRADE_SET', { ...body, siteId }, siteId);
         return c.json(res);
     } catch (e: any) {
         return c.json({ success: false, error: e?.message || 'Error' }, e?.message?.startsWith('LICENSE_') ? 403 : 400);

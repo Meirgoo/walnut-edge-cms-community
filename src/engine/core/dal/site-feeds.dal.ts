@@ -1,12 +1,446 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Site } from '../../types';
 import { resolveSitePublicName } from './sites.dal';
-import { buildLocalizedRoutePath, normalizeLocaleCode } from '../i18n';
+import { buildLocalizedRoutePath, normalizeLocaleCode, parseUtcDate } from '../i18n';
+import { normalizeTaxonomySlug } from '../../../shared/content-rules';
 import { buildAbsoluteUrl, resolveEffectiveDomain } from '../url';
 import { parseJson, escapeXml, normalizeSitemapChangefreq } from '../utils';
-import { isRestrictedAccess } from './content-common';
+import { isRestrictedAccess, normalizeContentVisibility, buildPublicAccessSqlPredicate, buildPageTypeNotInSqlPredicate, buildRobotsIndexableSqlPredicate } from './content-common';
+import { processThemeMarkdownComponents, renderMarkdownToHtml } from '../../render/markdown-parser';
+import { resolveWikiTargetsForMarkdown } from '../../render/block-renderer';
+import { parseApiProtocolQuery } from '../../render/api-protocol';
 import { normalizeRoutePath } from './route-fallback.dal';
+import { buildThemePriorityOrderSql, findPublishedTheme } from './themes.dal';
 import { buildUpsertSiteRouteStatement, getOrBuildSiteCacheIndex, type SiteCacheIndex } from './cache-index.dal';
+
+function pickMaxTimestamp(a?: string | null, b?: string | null): string | undefined {
+    const cleanA = typeof a === 'string' ? a.trim() : '';
+    const cleanB = typeof b === 'string' ? b.trim() : '';
+    if (!cleanA) return cleanB || undefined;
+    if (!cleanB) return cleanA;
+    const msA = parseUtcDate(cleanA)?.getTime() ?? NaN;
+    const msB = parseUtcDate(cleanB)?.getTime() ?? NaN;
+    if (Number.isNaN(msA)) return cleanB;
+    if (Number.isNaN(msB)) return cleanA;
+    return msB > msA ? cleanB : cleanA;
+}
+
+function collectApiQueriesFromValue(val: unknown, out: Set<string>): void {
+    if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (/^@api:/i.test(trimmed)) out.add(trimmed);
+        return;
+    }
+    if (Array.isArray(val)) {
+        for (const item of val) collectApiQueriesFromValue(item, out);
+        return;
+    }
+    if (val && typeof val === 'object') {
+        for (const v of Object.values(val)) collectApiQueriesFromValue(v, out);
+    }
+}
+
+function extractPageBlocksList(contentRaw?: string | null, meta?: Record<string, any>): any[] {
+    if (typeof contentRaw === 'string' && contentRaw.trim().startsWith('[')) {
+        try {
+            const parsed = JSON.parse(contentRaw.trim());
+            if (Array.isArray(parsed)) return parsed;
+            if (parsed && Array.isArray(parsed.blocks)) return parsed.blocks;
+        } catch {}
+    }
+    if (meta && Array.isArray(meta.blocks)) return meta.blocks;
+    if (meta?.content && Array.isArray(meta.content.blocks)) return meta.content.blocks;
+    return [];
+}
+
+function normalizeTagSet(rawTags: unknown): Set<string> {
+    const out = new Set<string>();
+    const list = Array.isArray(rawTags)
+        ? rawTags
+        : (typeof rawTags === 'string' ? rawTags.split(',') : []);
+    for (const item of list) {
+        const clean = normalizeTaxonomySlug(String(item ?? '').trim());
+        if (clean) out.add(clean);
+    }
+    return out;
+}
+
+async function enrichSitemapIndexLastmods(
+    db: D1Database,
+    site: Site,
+    index: SiteCacheIndex
+): Promise<SiteCacheIndex> {
+    const entries = Object.entries(index);
+    if (entries.length === 0) return index;
+
+    const nowIso = new Date().toISOString();
+    const siteSettings = parseJson<Record<string, any>>(site.settings, {});
+    const defaultLocale = site.default_locale || 'zh-CN';
+
+    const [artRes, pageRes, microRes, dsRes, themeRes, mediaRes, routeDepRes] = await db.batch([
+        db.prepare(`
+            SELECT id, slug, locale, maturity, visibility, metadata, updated_at, published_at, created_at
+            FROM articles
+            WHERE site_id = ? AND status = 'published'
+              AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)
+              AND deleted_at IS NULL
+        `).bind(site.id, nowIso),
+        db.prepare(`
+            SELECT p.id, p.slug, p.locale, p.metadata, p.updated_at, p.published_at, p.created_at, v.content_raw
+            FROM pages p
+            LEFT JOIN entity_versions v ON v.id = p.current_version_id AND v.entity_type = 'page'
+            WHERE p.site_id = ? AND p.status = 'published'
+              AND (p.published_at IS NULL OR REPLACE(p.published_at, ' ', 'T') <= ?)
+              AND p.deleted_at IS NULL
+        `).bind(site.id, nowIso),
+        db.prepare(`
+            SELECT id, slug, locale, progress, visibility, metadata, updated_at, published_at, created_at
+            FROM micros
+            WHERE site_id = ? AND status = 'published'
+              AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)
+              AND deleted_at IS NULL
+        `).bind(site.id, nowIso),
+        db.prepare(`
+            SELECT d.id, d.slug, d.collection_id, d.schema_slug, d.metadata, d.updated_at, d.created_at,
+                   dc.slug as collection_slug, dc.schema_key as collection_schema_key
+            FROM datasets d
+            LEFT JOIN dataset_collections dc ON dc.id = d.collection_id AND dc.site_id = d.site_id AND dc.deleted_at IS NULL
+            WHERE d.site_id = ? AND d.status = 'published' AND d.deleted_at IS NULL
+        `).bind(site.id),
+        db.prepare(`
+            SELECT t.metadata FROM themes t
+            LEFT JOIN sites s ON s.id = ?
+            WHERE t.deleted_at IS NULL
+            ORDER BY ${buildThemePriorityOrderSql('s.id')}
+            LIMIT 1
+        `).bind(site.id),
+        db.prepare(`
+            SELECT id, metadata, created_at FROM media_assets
+            WHERE site_id = ? AND is_public = 1 AND deleted_at IS NULL
+        `).bind(site.id),
+        db.prepare(`
+            SELECT entity_id, dependencies_json FROM site_routes
+            WHERE site_id = ? AND entity_id IS NOT NULL AND dependencies_json IS NOT NULL
+        `).bind(site.id)
+    ]);
+
+    const articleById = new Map<string, string>();
+    const publicArticles: Array<{
+        id: string;
+        slug: string;
+        locale: string;
+        folder: string;
+        maturity: string;
+        tags: Set<string>;
+        updatedAt: string;
+    }> = [];
+    for (const r of (artRes.results || []) as any[]) {
+        const ts = String(r.updated_at || r.published_at || r.created_at || '');
+        if (r.id && ts) articleById.set(r.id, ts);
+        const meta = parseJson<Record<string, any>>(r.metadata, {});
+        const vis = normalizeContentVisibility(r.visibility, meta.access_permission);
+        if (vis !== 'public' || isRestrictedAccess(r.visibility, meta)) continue;
+        publicArticles.push({
+            id: String(r.id || ''),
+            slug: String(r.slug || '').replace(/^\/+/, '').toLowerCase(),
+            locale: normalizeLocaleCode(r.locale || defaultLocale),
+            folder: normalizeTaxonomySlug(String(meta.folder || meta.category || '')),
+            maturity: String(r.maturity || '').trim().toLowerCase(),
+            tags: normalizeTagSet(meta.tags),
+            updatedAt: ts
+        });
+    }
+
+    const publicMicros: Array<{
+        id: string;
+        slug: string;
+        locale: string;
+        folder: string;
+        progress: string;
+        tags: Set<string>;
+        updatedAt: string;
+    }> = [];
+    for (const r of (microRes.results || []) as any[]) {
+        const meta = parseJson<Record<string, any>>(r.metadata, {});
+        const vis = normalizeContentVisibility(r.visibility, meta.access_permission);
+        if (vis !== 'public' || isRestrictedAccess(r.visibility, meta)) continue;
+        publicMicros.push({
+            id: String(r.id || ''),
+            slug: String(r.slug || '').replace(/^\/+/, '').toLowerCase(),
+            locale: normalizeLocaleCode(r.locale || defaultLocale),
+            folder: normalizeTaxonomySlug(String(meta.folder || meta.category || '')),
+            progress: String(r.progress || '').trim().toLowerCase(),
+            tags: normalizeTagSet(meta.tags),
+            updatedAt: String(r.updated_at || r.published_at || r.created_at || '')
+        });
+    }
+
+    const themeMetaRow = (themeRes.results?.[0] as any)?.metadata;
+    const themeMeta = parseJson<Record<string, any>>(themeMetaRow, {});
+    const apiOnlySchemas = new Set<string>();
+    for (const s of [...(Array.isArray(themeMeta.schemas) ? themeMeta.schemas : []), ...(Array.isArray(siteSettings.custom_schemas) ? siteSettings.custom_schemas : [])]) {
+        if (s && s.api_only && (s.slug || s.type)) {
+            apiOnlySchemas.add(String(s.slug || s.type).trim().toLowerCase());
+        }
+    }
+    const compDefaultPropsBySlug = new Map<string, Record<string, any>>();
+    for (const comp of (Array.isArray(themeMeta.components) ? themeMeta.components : [])) {
+        const slug = String(comp?.slug || comp?.type || '').trim().toLowerCase();
+        const defProps = (comp?.default_props && typeof comp.default_props === 'object') ? comp.default_props : null;
+        if (slug && defProps) compDefaultPropsBySlug.set(slug, defProps);
+    }
+
+    const publicDatasets: Array<{
+        id: string;
+        slug: string;
+        collectionSlug: string;
+        schemaSlug: string;
+        folder: string;
+        updatedAt: string;
+    }> = [];
+    for (const r of (dsRes.results || []) as any[]) {
+        const meta = parseJson<Record<string, any>>(r.metadata, {});
+        const schemaSlug = String(r.schema_slug || meta.schema_slug || r.collection_schema_key || '').trim().toLowerCase();
+        if (schemaSlug && apiOnlySchemas.has(schemaSlug)) continue;
+        const fields = (meta.fields && typeof meta.fields === 'object') ? meta.fields : {};
+        publicDatasets.push({
+            id: String(r.id || ''),
+            slug: String(r.slug || '').trim().toLowerCase(),
+            collectionSlug: String(r.collection_slug || '').trim().toLowerCase(),
+            schemaSlug,
+            folder: String(fields.folder || meta.folder || '').trim().toLowerCase(),
+            updatedAt: String(r.updated_at || r.created_at || '')
+        });
+    }
+
+    const publicMedia: Array<{ id: string; folder: string; updatedAt: string }> = [];
+    for (const r of (mediaRes.results || []) as any[]) {
+        const meta = parseJson<Record<string, any>>(r.metadata, {});
+        publicMedia.push({
+            id: String(r.id || ''),
+            folder: String(meta.folder || '').trim().toLowerCase(),
+            updatedAt: String(r.created_at || '')
+        });
+    }
+
+    const depsByEntityId = new Map<string, string[]>();
+    for (const r of (routeDepRes.results || []) as any[]) {
+        if (!r.entity_id || !r.dependencies_json) continue;
+        const parsed = parseJson<string[]>(r.dependencies_json, []);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+            const prev = depsByEntityId.get(r.entity_id) || [];
+            depsByEntityId.set(r.entity_id, Array.from(new Set([...prev, ...parsed])));
+        }
+    }
+
+    const pageById = new Map<string, any>();
+    const pagesBySlug = new Map<string, any[]>();
+    for (const r of (pageRes.results || []) as any[]) {
+        const meta = parseJson<Record<string, any>>(r.metadata, {});
+        const rec = {
+            ...r,
+            _meta: meta,
+            _localeNorm: normalizeLocaleCode(r.locale || defaultLocale),
+            _updatedAt: String(r.updated_at || r.published_at || r.created_at || ''),
+            _blocks: extractPageBlocksList(r.content_raw, meta)
+        };
+        if (r.id) pageById.set(r.id, rec);
+        const slugKey = normalizeRoutePath(r.slug || '/').toLowerCase();
+        pagesBySlug.set(slugKey, [...(pagesBySlug.get(slugKey) || []), rec]);
+    }
+
+    const maxArticlesTs = (opts: { locale?: string; allLocales?: boolean; folder?: string; tag?: string; maturity?: string; idOrSlug?: string }): string | undefined => {
+        const targetLoc = opts.locale ? normalizeLocaleCode(opts.locale) : '';
+        let best: string | undefined;
+        for (const a of publicArticles) {
+            if (!opts.allLocales && targetLoc && a.locale !== targetLoc) continue;
+            if (opts.idOrSlug && a.id !== opts.idOrSlug && a.slug !== opts.idOrSlug.toLowerCase()) continue;
+            if (opts.folder && a.folder !== normalizeTaxonomySlug(opts.folder)) continue;
+            if (opts.maturity && a.maturity !== opts.maturity.toLowerCase()) continue;
+            if (opts.tag && !a.tags.has(normalizeTaxonomySlug(opts.tag))) continue;
+            best = pickMaxTimestamp(best, a.updatedAt);
+        }
+        return best;
+    };
+
+    const maxMicrosTs = (opts: { locale?: string; allLocales?: boolean; folder?: string; tag?: string; progress?: string; idOrSlug?: string }): string | undefined => {
+        const targetLoc = opts.locale ? normalizeLocaleCode(opts.locale) : '';
+        let best: string | undefined;
+        for (const m of publicMicros) {
+            if (!opts.allLocales && targetLoc && m.locale !== targetLoc) continue;
+            if (opts.idOrSlug && m.id !== opts.idOrSlug && m.slug !== opts.idOrSlug.toLowerCase()) continue;
+            if (opts.folder && m.folder !== normalizeTaxonomySlug(opts.folder)) continue;
+            if (opts.progress && m.progress !== opts.progress.toLowerCase()) continue;
+            if (opts.tag && !m.tags.has(normalizeTaxonomySlug(opts.tag))) continue;
+            best = pickMaxTimestamp(best, m.updatedAt);
+        }
+        return best;
+    };
+
+    const maxDatasetsTs = (targetSlug?: string, folder?: string): string | undefined => {
+        const cleanSlug = (targetSlug || '').trim().toLowerCase();
+        const cleanFolder = (folder || '').trim().toLowerCase();
+        let best: string | undefined;
+        for (const d of publicDatasets) {
+            if (cleanSlug && d.collectionSlug !== cleanSlug && d.schemaSlug !== cleanSlug && d.id !== cleanSlug && d.slug !== cleanSlug) continue;
+            if (cleanFolder && d.folder !== cleanFolder) continue;
+            best = pickMaxTimestamp(best, d.updatedAt);
+        }
+        return best;
+    };
+
+    const maxMediaTs = (opts: { id?: string; folder?: string }): string | undefined => {
+        const cleanFolder = (opts.folder || '').trim().toLowerCase();
+        let best: string | undefined;
+        for (const m of publicMedia) {
+            if (opts.id && m.id !== opts.id) continue;
+            if (cleanFolder && m.folder !== cleanFolder) continue;
+            best = pickMaxTimestamp(best, m.updatedAt);
+        }
+        return best;
+    };
+
+    const evalApiExpr = (expr: string, pageLocale: string): string | undefined => {
+        const parsed = parseApiProtocolQuery(expr, pageLocale);
+        if (!parsed) return undefined;
+        const { kind, params, rawRest, hasBareValue } = parsed;
+        const rawLoc = (params.get('locale') || '').trim();
+        const allLocales = rawLoc === 'all';
+        const effLoc = allLocales ? '' : (rawLoc && rawLoc !== 'auto' ? rawLoc : pageLocale);
+        const folder = params.get('folder') || undefined;
+        const tag = params.get('tag') || undefined;
+        const idOrSlug = (params.get('id') || params.get('slug') || (hasBareValue ? rawRest : '') || '').replace(/^\/+/, '') || undefined;
+        const maturity = params.get('progress') || params.get('maturity') || undefined;
+
+        if (kind === 'article' || kind === 'related' || kind === 'prev' || kind === 'next' || kind === 'prev_next' || kind === 'backlinks') {
+            return maxArticlesTs({ locale: effLoc, allLocales, folder, tag, maturity, idOrSlug });
+        }
+        if (kind === 'micro') {
+            return maxMicrosTs({ locale: effLoc, allLocales, folder, tag, progress: maturity, idOrSlug });
+        }
+        if (kind === 'dataset') {
+            const targetSlug = params.get('collection') || params.get('collection_slug') || params.get('schema') || params.get('schema_slug') || (hasBareValue ? rawRest : undefined);
+            return maxDatasetsTs(targetSlug, folder);
+        }
+        if (kind === 'media') {
+            return maxMediaTs({ id: params.get('id') || undefined, folder });
+        }
+        if (kind === 'feed') {
+            const rawTypes = (params.get('types') || '').trim();
+            const extraDatasets = [params.get('dataset'), params.get('datasets')]
+                .filter(Boolean)
+                .flatMap(v => String(v).split(',').map(s => s.trim()).filter(Boolean));
+            const tokens = rawTypes
+                ? rawTypes.split(',').map(s => s.trim()).filter(Boolean)
+                : (extraDatasets.length > 0 ? [] : ['article', 'micro']);
+            let feedMax: string | undefined;
+            for (const tok of tokens) {
+                const lower = tok.toLowerCase();
+                if (lower === 'article' || lower === 'articles') {
+                    feedMax = pickMaxTimestamp(feedMax, maxArticlesTs({ locale: effLoc, allLocales, folder, tag }));
+                } else if (lower === 'micro' || lower === 'micros') {
+                    feedMax = pickMaxTimestamp(feedMax, maxMicrosTs({ locale: effLoc, allLocales, folder, tag }));
+                } else if (lower.startsWith('dataset:')) {
+                    feedMax = pickMaxTimestamp(feedMax, maxDatasetsTs(tok.slice('dataset:'.length).trim(), folder));
+                } else if (lower === 'dataset' || lower === 'datasets') {
+                    feedMax = pickMaxTimestamp(feedMax, maxDatasetsTs(undefined, folder));
+                }
+            }
+            for (const dsSlug of extraDatasets) {
+                feedMax = pickMaxTimestamp(feedMax, maxDatasetsTs(dsSlug, folder));
+            }
+            return feedMax;
+        }
+        return undefined;
+    };
+
+    const resolveBoundTemplatePage = (pageRec: any): any | null => {
+        const meta = pageRec._meta || {};
+        const ref = String(meta.template_page_id || meta.template_id || meta.template_slug || siteSettings?.default_template_page_id || '').trim();
+        if (!ref) return null;
+        let tpl = pageById.get(ref) || null;
+        if (!tpl) {
+            const slugKey = normalizeRoutePath(ref).toLowerCase();
+            const candidates = (pagesBySlug.get(slugKey) || []).filter(p => p._meta?.page_type === 'template');
+            tpl = candidates.find(p => p._localeNorm === pageRec._localeNorm) || candidates[0] || null;
+        } else if (tpl._localeNorm !== pageRec._localeNorm) {
+            const tgId = tpl.translation_group_id || tpl._meta?.translation_group_id;
+            if (tgId) {
+                for (const cand of pageById.values()) {
+                    if (cand._meta?.page_type === 'template' && (cand.translation_group_id || cand._meta?.translation_group_id) === tgId && cand._localeNorm === pageRec._localeNorm) {
+                        tpl = cand;
+                        break;
+                    }
+                }
+            }
+        }
+        return tpl && tpl.id !== pageRec.id ? tpl : null;
+    };
+
+    const collectBlockApiQueries = (blocks: any[], out: Set<string>) => {
+        for (const blk of blocks) {
+            if (!blk || typeof blk !== 'object') continue;
+            const rawProps = (blk.props && typeof blk.props === 'object') ? blk.props : (blk.data && typeof blk.data === 'object' ? blk.data : {});
+            collectApiQueriesFromValue(rawProps, out);
+            const compSlug = String(blk.component || blk.componentSlug || blk.componentType || blk.type || '').trim().toLowerCase();
+            const defProps = compDefaultPropsBySlug.get(compSlug);
+            if (defProps) {
+                for (const [k, v] of Object.entries(defProps)) {
+                    if (rawProps[k] === undefined) {
+                        collectApiQueriesFromValue(v, out);
+                    }
+                }
+            }
+        }
+    };
+
+    const updatedIndex: SiteCacheIndex = {};
+    for (const [k, entry] of entries) {
+        if (entry.type === 'article' && entry.node_id && articleById.has(entry.node_id)) {
+            updatedIndex[k] = { ...entry, updated_at: articleById.get(entry.node_id)! };
+            continue;
+        }
+        if (entry.type === 'page' && entry.node_id && pageById.has(entry.node_id)) {
+            const pageRec = pageById.get(entry.node_id);
+            let bestTs = pageRec._updatedAt || entry.updated_at;
+            const apiExprs = new Set<string>();
+            collectBlockApiQueries(pageRec._blocks, apiExprs);
+            const tplPage = resolveBoundTemplatePage(pageRec);
+            if (tplPage) {
+                collectBlockApiQueries(tplPage._blocks, apiExprs);
+            }
+
+            if (apiExprs.size > 0) {
+                for (const expr of apiExprs) {
+                    bestTs = pickMaxTimestamp(bestTs, evalApiExpr(expr, pageRec._localeNorm)) || bestTs;
+                }
+            } else {
+                const recordedDeps = depsByEntityId.get(entry.node_id) || [];
+                for (const dep of recordedDeps) {
+                    if (dep === 'article:*') {
+                        bestTs = pickMaxTimestamp(bestTs, maxArticlesTs({ locale: pageRec._localeNorm })) || bestTs;
+                    } else if (dep === 'micro:*') {
+                        bestTs = pickMaxTimestamp(bestTs, maxMicrosTs({ locale: pageRec._localeNorm })) || bestTs;
+                    } else if (dep === 'feed:*') {
+                        bestTs = pickMaxTimestamp(bestTs, maxArticlesTs({ locale: pageRec._localeNorm })) || bestTs;
+                        bestTs = pickMaxTimestamp(bestTs, maxMicrosTs({ locale: pageRec._localeNorm })) || bestTs;
+                    } else if (dep === 'media:*') {
+                        bestTs = pickMaxTimestamp(bestTs, maxMediaTs({})) || bestTs;
+                    } else if (dep === 'dataset:*') {
+                        bestTs = pickMaxTimestamp(bestTs, maxDatasetsTs()) || bestTs;
+                    } else if (dep.startsWith('dataset:')) {
+                        bestTs = pickMaxTimestamp(bestTs, maxDatasetsTs(dep.slice('dataset:'.length))) || bestTs;
+                    }
+                }
+            }
+            updatedIndex[k] = { ...entry, updated_at: bestTs };
+            continue;
+        }
+        updatedIndex[k] = entry;
+    }
+
+    return updatedIndex;
+}
 
 const escapeCdata = (val?: string | null): string =>
     String(val || '').replace(/\]\]>/g, ']]]]><![CDATA[>');
@@ -44,6 +478,7 @@ async function filterIndexForSitemap(
     }
     const filtered: SiteCacheIndex = {};
     for (const [pathKey, item] of Object.entries(index)) {
+        if (item.type && item.type !== 'article' && item.type !== 'page') continue;
         const normPath = normalizeRoutePath(item.path || pathKey);
         if (excludedPaths.has(normPath)) continue;
         if (Array.isArray(item.translations) && item.translations.length > 0) {
@@ -60,35 +495,39 @@ export async function rebuildSiteSitemapRoute(
     db: D1Database,
     site: Site,
     host?: string,
-    existingIndex?: SiteCacheIndex
+    existingIndex?: SiteCacheIndex,
+    persist = true
 ): Promise<string> {
     const rawIndex = existingIndex || await getOrBuildSiteCacheIndex(db, undefined, site.id);
-    const index = await filterIndexForSitemap(db, site, rawIndex);
+    const filteredIndex = await filterIndexForSitemap(db, site, rawIndex);
+    const index = await enrichSitemapIndexLastmods(db, site, filteredIndex);
+    const siteSettings = parseJson<Record<string, any>>(site.settings, {});
     const targetHost = resolveEffectiveDomain(site.primary_domain, host);
     const xml = renderRichSitemapXml(index, site, targetHost);
 
-    const siteSettings = parseJson<Record<string, any>>(site.settings, {});
     const declaredSitemapChangefreq = siteSettings?.seo?.changefreq
         ? normalizeSitemapChangefreq(siteSettings.seo.changefreq)
         : 'weekly';
 
-    const upsertSitemapStmt = buildUpsertSiteRouteStatement(db, {
-        id: `sr_${site.id}_sitemap`,
-        siteId: site.id,
-        path: '/sitemap.xml',
-        entityType: 'sitemap',
-        entityId: 'sitemap',
-        locale: site.default_locale || 'zh-CN',
-        title: 'Sitemap XML',
-        renderedHtml: xml,
-        statusCode: 200,
-        visibility: 'unlisted',
-        isDirty: 0,
-        changefreq: declaredSitemapChangefreq,
-        priority: 1.0
-    });
+    if (persist) {
+        const upsertSitemapStmt = buildUpsertSiteRouteStatement(db, {
+            id: `sr_${site.id}_sitemap`,
+            siteId: site.id,
+            path: '/sitemap.xml',
+            entityType: 'sitemap',
+            entityId: 'sitemap',
+            locale: site.default_locale || 'zh-CN',
+            title: 'Sitemap XML',
+            renderedHtml: xml,
+            statusCode: 200,
+            visibility: 'unlisted',
+            isDirty: 0,
+            changefreq: declaredSitemapChangefreq,
+            priority: 1.0
+        });
 
-    await upsertSitemapStmt.run();
+        await upsertSitemapStmt.run();
+    }
     return xml;
 }
 
@@ -106,10 +545,13 @@ export function renderRichSitemapXml(
         : undefined;
 
     for (const item of entries) {
-        if (item.path === '/sitemap.xml') continue;
+        if (item.path === '/sitemap.xml' || (item.type && item.type !== 'article' && item.type !== 'page')) continue;
         const normPath = normalizeRoutePath(item.path);
         const loc = buildAbsoluteUrl(normPath, domain);
-        const lastmod = item.updated_at ? item.updated_at.split('T')[0].split(' ')[0] : new Date().toISOString().split('T')[0];
+        const parsedMod = item.updated_at ? parseUtcDate(item.updated_at) : null;
+        const lastmod = parsedMod
+            ? parsedMod.toISOString().replace(/\.\d{3}Z$/, 'Z')
+            : (item.updated_at ? item.updated_at.split('T')[0].split(' ')[0] : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'));
         const changefreq = declaredChangefreq || item.changefreq || 'weekly';
         const priority = (item.priority !== undefined ? item.priority : 0.8).toFixed(1);
 
@@ -142,7 +584,8 @@ export async function rebuildSiteFeedRoute(
     host: string,
     format: 'xml' | 'json',
     routePath?: string,
-    targetLocale?: string
+    targetLocale?: string,
+    persist = true
 ): Promise<string> {
     const domain = resolveEffectiveDomain(site.primary_domain, host);
     const defaultLocale = site.default_locale || 'zh-CN';
@@ -153,41 +596,66 @@ export async function rebuildSiteFeedRoute(
     const feedUrl = buildAbsoluteUrl(feedPath, domain);
 
     const localeCondition = isDefaultFeedLocale
-        ? `(a.locale = ? OR a.locale IS NULL)`
-        : `a.locale = ?`;
+        ? `(LOWER(REPLACE(COALESCE(a.locale, ''), '_', '-')) = LOWER(?) OR a.locale IS NULL)`
+        : `LOWER(REPLACE(COALESCE(a.locale, ''), '_', '-')) = LOWER(?)`;
     const nowIso = new Date().toISOString();
     const querySql = `
-        SELECT a.id, a.slug, a.title, a.summary, a.published_at, a.updated_at,
+        SELECT a.id, a.slug, a.title, a.summary, a.visibility, a.metadata, a.published_at, a.created_at, a.updated_at,
                av.content_rendered, av.content_raw
         FROM articles a
         LEFT JOIN entity_versions av ON a.current_version_id = av.id AND av.entity_type = 'article'
         WHERE a.site_id = ?
           AND a.status = 'published'
-          AND (a.visibility = 'public' OR a.visibility IS NULL)
-          AND NOT EXISTS (
-              SELECT 1 FROM site_routes sr
-              WHERE sr.site_id = a.site_id AND sr.entity_id = a.id
-                AND sr.visibility IS NOT NULL AND sr.visibility != 'public'
-          )
+          AND ${buildPublicAccessSqlPredicate('a', true)}
           AND (a.published_at IS NULL OR REPLACE(a.published_at, ' ', 'T') <= ?)
           AND a.deleted_at IS NULL
-          AND (a.metadata NOT LIKE '%"robots":"noindex%' OR a.metadata IS NULL)
+          AND ${buildRobotsIndexableSqlPredicate('a')}
           AND ${localeCondition}
-        ORDER BY COALESCE(a.published_at, a.updated_at) DESC
+        ORDER BY COALESCE(a.published_at, a.created_at) DESC, a.created_at DESC
         LIMIT 20
     `;
-    const { results } = await db.prepare(querySql).bind(site.id, nowIso, feedLocale).all<{
-        id: string;
-        slug: string;
-        title: string;
-        summary: string;
-        published_at: string;
-        updated_at: string;
-        content_rendered?: string;
-        content_raw?: string;
-    }>();
+    const [feedTheme, { results }] = await Promise.all([
+        findPublishedTheme(db, site.id),
+        db.prepare(querySql).bind(site.id, nowIso, feedLocale).all<{
+            id: string;
+            slug: string;
+            title: string;
+            summary: string;
+            visibility?: string | null;
+            metadata?: string | null;
+            published_at: string;
+            created_at: string;
+            updated_at: string;
+            content_rendered?: string;
+            content_raw?: string;
+        }>()
+    ]);
 
-    const items = results || [];
+    const items = (results || []).filter((it) => {
+        const meta = parseJson<Record<string, any>>(it.metadata, {});
+        if (normalizeContentVisibility(it.visibility, meta.access_permission) !== 'public') return false;
+        if (isRestrictedAccess(it.visibility, meta)) return false;
+        return !String(meta.robots || meta.meta_robots || '').toLowerCase().includes('noindex');
+    });
+    const renderItemHtml = async (it: typeof items[number]) => {
+        if (it.content_rendered) return it.content_rendered;
+        if (it.content_raw) {
+            const wikiMap = await resolveWikiTargetsForMarkdown(db, site.id, it.content_raw, feedLocale, defaultLocale);
+            return feedTheme?.metadata
+                ? processThemeMarkdownComponents(it.content_raw, feedTheme.metadata, {
+                    currentLocale: feedLocale,
+                    defaultLocale,
+                    targetPathMap: wikiMap
+                })
+                : renderMarkdownToHtml(it.content_raw, {
+                    currentLocale: feedLocale,
+                    defaultLocale,
+                    targetPathMap: wikiMap
+                });
+        }
+        return it.summary || '';
+    };
+    const renderedBodies = await Promise.all(items.map((it) => renderItemHtml(it)));
     let body = '';
     const publicSiteName = resolveSitePublicName(site);
     if (format === 'json') {
@@ -197,25 +665,25 @@ export async function rebuildSiteFeedRoute(
             home_page_url: siteUrl,
             feed_url: feedUrl,
             language: feedLocale,
-            items: items.map(it => ({
+            items: items.map((it, idx) => ({
                 id: it.id,
                 url: buildAbsoluteUrl(buildLocalizedRoutePath(it.slug, feedLocale, defaultLocale), domain),
                 title: it.title || '',
                 summary: it.summary || '',
-                content_html: it.content_rendered || it.content_raw || '',
-                date_published: it.published_at || it.updated_at
+                content_html: renderedBodies[idx] || '',
+                date_published: it.published_at || it.created_at || it.updated_at
             }))
         }, null, 2);
     } else {
-        const rssItems = items.map(it => {
+        const rssItems = items.map((it, idx) => {
             const link = buildAbsoluteUrl(buildLocalizedRoutePath(it.slug, feedLocale, defaultLocale), domain);
-            const fullHtml = it.content_rendered || it.content_raw || it.summary || '';
+            const fullHtml = renderedBodies[idx] || '';
             return [
                 '<item>',
                 `<title>${escapeXml(it.title)}</title>`,
                 `<link>${escapeXml(link)}</link>`,
                 `<guid isPermaLink="true">${escapeXml(link)}</guid>`,
-                `<pubDate>${new Date(it.published_at || it.updated_at || Date.now()).toUTCString()}</pubDate>`,
+                `<pubDate>${(parseUtcDate(it.published_at || it.created_at || it.updated_at) || new Date()).toUTCString()}</pubDate>`,
                 `<description><![CDATA[${escapeCdata(it.summary || '')}]]></description>`,
                 `<content:encoded><![CDATA[${escapeCdata(fullHtml)}]]></content:encoded>`,
                 '</item>'
@@ -225,20 +693,22 @@ export async function rebuildSiteFeedRoute(
         body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>${escapeXml(publicSiteName)}</title><link>${escapeXml(siteUrl)}</link><description>${escapeXml(siteDesc)}</description><language>${escapeXml(feedLocale)}</language><lastBuildDate>${new Date().toUTCString()}</lastBuildDate><atom:link href="${escapeXml(feedUrl)}" rel="self" type="application/rss+xml" />${rssItems}</channel></rss>`;
     }
 
-    try {
-        await buildUpsertSiteRouteStatement(db, {
-            siteId: site.id,
-            path: feedPath,
-            entityType: 'page',
-            title: format === 'xml' ? 'RSS Feed' : 'JSON Feed',
-            renderedHtml: body,
-            statusCode: 200,
-            visibility: 'unlisted',
-            isDirty: 0,
-            changefreq: 'hourly',
-            priority: 0.3
-        }).run();
-    } catch {}
+    if (persist) {
+        try {
+            await buildUpsertSiteRouteStatement(db, {
+                siteId: site.id,
+                path: feedPath,
+                entityType: 'page',
+                title: format === 'xml' ? 'RSS Feed' : 'JSON Feed',
+                renderedHtml: body,
+                statusCode: 200,
+                visibility: 'unlisted',
+                isDirty: 0,
+                changefreq: 'hourly',
+                priority: 0.3
+            }).run();
+        } catch {}
+    }
     return body;
 }
 
@@ -246,7 +716,8 @@ export async function rebuildSiteLlmTxtRoute(
     db: D1Database,
     site: Site,
     host: string,
-    routePath: '/llm.txt' | '/llms.txt' = '/llm.txt'
+    routePath: '/llm.txt' | '/llms.txt' = '/llm.txt',
+    persist = true
 ): Promise<string> {
     const domain = resolveEffectiveDomain(site.primary_domain, host);
     const siteDefaultLocale = site.default_locale || 'zh-CN';
@@ -255,39 +726,43 @@ export async function rebuildSiteLlmTxtRoute(
         db.prepare(`
             SELECT id, slug, locale, visibility, title, summary, metadata
             FROM pages
-            WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL)
-              AND NOT EXISTS (
-                  SELECT 1 FROM site_routes sr
-                  WHERE sr.site_id = pages.site_id AND sr.entity_id = pages.id
-                    AND sr.visibility IS NOT NULL AND sr.visibility != 'public'
-              )
+            WHERE site_id = ? AND status = 'published' AND ${buildPublicAccessSqlPredicate('', true)}
+              AND ${buildPageTypeNotInSqlPredicate('', ['template', 'redirect'])}
+              AND LOWER(TRIM(slug, '/')) NOT IN ('404', '500', '503', 'maintenance')
               AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
-            ORDER BY updated_at DESC
+            ORDER BY COALESCE(published_at, created_at) DESC, created_at DESC
             LIMIT 50
         `).bind(site.id, nowIso),
         db.prepare(`
             SELECT id, slug, locale, visibility, title, summary, metadata
             FROM articles
-            WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL)
-              AND NOT EXISTS (
-                  SELECT 1 FROM site_routes sr
-                  WHERE sr.site_id = articles.site_id AND sr.entity_id = articles.id
-                    AND sr.visibility IS NOT NULL AND sr.visibility != 'public'
-              )
+            WHERE site_id = ? AND status = 'published' AND ${buildPublicAccessSqlPredicate('', true)}
               AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
-            ORDER BY COALESCE(published_at, updated_at) DESC
+            ORDER BY COALESCE(published_at, created_at) DESC, created_at DESC
             LIMIT 50
         `).bind(site.id, nowIso)
     ]);
 
-    const pages = ((pagesRes?.results || []) as Array<{ id: string; slug: string; locale?: string | null; visibility?: string | null; title: string; summary?: string; metadata?: string }>)
-        .filter((p) => {
-            const pMeta = parseJson<Record<string, any>>(p.metadata, {});
-            const pType = pMeta.page_type;
-            return pType !== 'template' && pType !== 'redirect' && !isRestrictedAccess(p.visibility, pMeta);
-        });
-    const articles = ((articlesRes?.results || []) as Array<{ slug: string; locale?: string | null; visibility?: string | null; title: string; summary?: string; metadata?: string }>)
-        .filter((a) => !isRestrictedAccess(a.visibility, a.metadata));
+    const siteRobots = String(site.settings?.seo?.robots || site.settings?.robots_control || '').toLowerCase();
+    const isSiteNoindex = siteRobots.includes('noindex');
+    const isEntityNoindex = (metaObj: Record<string, any>) =>
+        String(metaObj?.robots || metaObj?.meta_robots || '').toLowerCase().includes('noindex');
+
+    const pages = isSiteNoindex
+        ? []
+        : ((pagesRes?.results || []) as Array<{ id: string; slug: string; locale?: string | null; visibility?: string | null; title: string; summary?: string; metadata?: string }>)
+            .filter((p) => {
+                const pMeta = parseJson<Record<string, any>>(p.metadata, {});
+                const pType = pMeta.page_type;
+                return pType !== 'template' && pType !== 'redirect' && !isRestrictedAccess(p.visibility, pMeta) && !isEntityNoindex(pMeta);
+            });
+    const articles = isSiteNoindex
+        ? []
+        : ((articlesRes?.results || []) as Array<{ slug: string; locale?: string | null; visibility?: string | null; title: string; summary?: string; metadata?: string }>)
+            .filter((a) => {
+                const aMeta = parseJson<Record<string, any>>(a.metadata, {});
+                return !isRestrictedAccess(a.visibility, aMeta) && !isEntityNoindex(aMeta);
+            });
     const siteDesc = (site as any)?.settings?.site_description || (site as any)?.settings?.description || '';
 
     const lines: string[] = [`# ${resolveSitePublicName(site)}`];
@@ -317,19 +792,186 @@ export async function rebuildSiteLlmTxtRoute(
     );
 
     const body = lines.join('\n') + '\n';
-    try {
-        await buildUpsertSiteRouteStatement(db, {
-            siteId: site.id,
-            path: routePath,
-            entityType: 'page',
-            title: 'LLM Site Index',
-            renderedHtml: body,
-            statusCode: 200,
-            visibility: 'unlisted',
-            isDirty: 0,
-            changefreq: 'daily',
-            priority: 0.3
-        }).run();
-    } catch {}
+    if (persist) {
+        try {
+            await buildUpsertSiteRouteStatement(db, {
+                siteId: site.id,
+                path: routePath,
+                entityType: 'page',
+                title: 'LLM Site Index',
+                renderedHtml: body,
+                statusCode: 200,
+                visibility: 'unlisted',
+                isDirty: 0,
+                changefreq: 'daily',
+                priority: 0.3
+            }).run();
+        } catch {}
+    }
     return body;
+}
+
+export interface SearchIndexItem {
+    id: string;
+    type: 'article' | 'page';
+    title: string;
+    summary: string;
+    tags: string[];
+    category: string;
+    url: string;
+    locale: string;
+    published_at: string;
+}
+
+export async function collectPublicSearchableNodes(
+    db: D1Database,
+    site: Site,
+    opts?: { q?: string; type?: 'article' | 'page' | 'all'; locale?: string; limit?: number }
+): Promise<SearchIndexItem[]> {
+    const siteSettings = parseJson<Record<string, any>>(site.settings, {});
+    const siteRobots = String(siteSettings?.seo?.robots || siteSettings?.robots_control || '').toLowerCase();
+    if (siteRobots.includes('noindex')) return [];
+
+    const nowIso = new Date().toISOString();
+    const defaultLocale = site.default_locale || 'zh-CN';
+    const wantType = opts?.type || 'all';
+    const normLoc = opts?.locale && opts.locale !== 'all' ? normalizeLocaleCode(opts.locale).toLowerCase() : '';
+    const qLower = (opts?.q || '').trim().toLowerCase().slice(0, 80);
+    const maxItems = Math.max(1, Math.min(2000, opts?.limit || 2000));
+    const BATCH_READ = 500;
+
+    const fetchTable = async (table: 'articles' | 'pages', type: 'article' | 'page') => {
+        if (wantType !== 'all' && wantType !== type) return [];
+        const extraLike = qLower
+            ? ` AND (LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(summary, '')) LIKE ? ESCAPE '\\' OR LOWER(slug) LIKE ? ESCAPE '\\' OR (json_valid(metadata) AND LOWER(COALESCE(json_extract(metadata, '$.tags'), '')) LIKE ? ESCAPE '\\'))`
+            : '';
+        const escapedQ = qLower.replace(/[\\%_]/g, '\\$&');
+        const pattern = `%${escapedQ}%`;
+        const localeFilterSql = normLoc
+            ? (normLoc === normalizeLocaleCode(defaultLocale).toLowerCase()
+                ? ` AND (LOWER(REPLACE(COALESCE(locale, ''), '_', '-')) = ? OR locale IS NULL OR TRIM(locale) = '')`
+                : ` AND LOWER(REPLACE(COALESCE(locale, ''), '_', '-')) = ?`)
+            : '';
+        const pageFilterSql = type === 'page'
+            ? ` AND ${buildPageTypeNotInSqlPredicate('', ['template', 'redirect'])} AND LOWER(TRIM(slug, '/')) NOT IN ('404', '500', '503', 'maintenance')`
+            : '';
+        const binds: any[] = [site.id, nowIso];
+        if (normLoc) binds.push(normLoc);
+        if (qLower) binds.push(pattern, pattern, pattern, pattern);
+
+        const out: SearchIndexItem[] = [];
+        for (let offset = 0; out.length < maxItems; offset += BATCH_READ) {
+            const take = Math.min(BATCH_READ, maxItems - out.length);
+            const { results } = await db.prepare(`
+                SELECT id, slug, locale, title, summary,
+                       CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.tags') ELSE NULL END as tags_raw,
+                       CASE WHEN json_valid(metadata) THEN COALESCE(NULLIF(TRIM(json_extract(metadata, '$.category')), ''), NULLIF(TRIM(json_extract(metadata, '$.folder')), ''), '') ELSE '' END as category_val,
+                       published_at, created_at, updated_at
+                FROM ${table}
+                WHERE site_id = ? AND status = 'published'
+                  AND ${buildPublicAccessSqlPredicate('', true)}
+                  AND ${buildRobotsIndexableSqlPredicate('')}
+                  AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)
+                  AND deleted_at IS NULL${pageFilterSql}${localeFilterSql}${extraLike}
+                ORDER BY COALESCE(published_at, created_at) DESC, created_at DESC
+                LIMIT ? OFFSET ?
+            `).bind(...binds, take, offset).all<{
+                id: string; slug: string; locale?: string | null;
+                title: string; summary?: string | null; tags_raw?: unknown; category_val?: string | null;
+                published_at?: string | null; created_at?: string | null; updated_at: string;
+            }>();
+            const batchRows = results || [];
+            for (const row of batchRows) {
+                const itemLoc = row.locale || defaultLocale;
+                let parsedTags: any = row.tags_raw;
+                if (typeof parsedTags === 'string' && parsedTags.trim().startsWith('[')) {
+                    parsedTags = parseJson<string[]>(parsedTags, []);
+                }
+                const tags: string[] = Array.isArray(parsedTags)
+                    ? parsedTags.map((x: any) => String(x ?? '').trim()).filter(Boolean)
+                    : (typeof parsedTags === 'string' ? parsedTags.split(',').map((s: string) => s.trim()).filter(Boolean) : []);
+                const bareNorm = normalizeRoutePath(row.slug);
+                out.push({
+                    id: row.id,
+                    type,
+                    title: String(row.title || ''),
+                    summary: String(row.summary || '').slice(0, 240),
+                    tags,
+                    category: String(row.category_val || '').trim(),
+                    url: buildLocalizedRoutePath(bareNorm, itemLoc, defaultLocale),
+                    locale: itemLoc,
+                    published_at: String(row.published_at || row.created_at || row.updated_at || '')
+                });
+            }
+            if (batchRows.length < take) break;
+        }
+        return out;
+    };
+
+    const [articles, pages] = await Promise.all([fetchTable('articles', 'article'), fetchTable('pages', 'page')]);
+    const combined = [...articles, ...pages];
+    if (qLower) {
+        combined.sort((a, b) => {
+            const aHit = a.title.toLowerCase().includes(qLower) ? 1 : 0;
+            const bHit = b.title.toLowerCase().includes(qLower) ? 1 : 0;
+            if (aHit !== bHit) return bHit - aHit;
+            return b.published_at.localeCompare(a.published_at);
+        });
+    } else {
+        combined.sort((a, b) => b.published_at.localeCompare(a.published_at));
+    }
+    return combined.slice(0, maxItems);
+}
+
+export async function rebuildSiteSearchIndexRoute(
+    db: D1Database,
+    site: Site,
+    _host: string,
+    persist = true
+): Promise<string> {
+    const items = await collectPublicSearchableNodes(db, site, { limit: 2000 });
+    const jsonStr = JSON.stringify({
+        generated_at: new Date().toISOString(),
+        site_id: site.id,
+        total: items.length,
+        items
+    });
+    if (persist) {
+        try {
+            await buildUpsertSiteRouteStatement(db, {
+                id: `sr_${site.id}_search_index`,
+                siteId: site.id,
+                path: '/search-index.json',
+                entityType: 'page',
+                title: 'Search Index',
+                renderedHtml: jsonStr,
+                statusCode: 200,
+                visibility: 'unlisted',
+                isDirty: 0,
+                changefreq: 'daily',
+                priority: 0.3
+            }).run();
+        } catch {}
+    }
+    return jsonStr;
+}
+
+export async function searchPublicPublishedContent(
+    db: D1Database,
+    site: Site,
+    query: string,
+    opts: { type?: 'article' | 'page' | 'all'; locale?: string; page?: number; limit?: number } = {}
+): Promise<{ items: SearchIndexItem[]; total: number }> {
+    const cleanQ = String(query || '').trim();
+    if (!cleanQ) return { items: [], total: 0 };
+    const matched = await collectPublicSearchableNodes(db, site, {
+        q: cleanQ,
+        type: opts.type || 'all',
+        locale: opts.locale,
+        limit: 200
+    });
+    const limit = Math.max(1, Math.min(50, Number(opts.limit) || 20));
+    const page = Math.max(1, Number(opts.page) || 1);
+    const offset = (page - 1) * limit;
+    return { items: matched.slice(offset, offset + limit), total: matched.length };
 }

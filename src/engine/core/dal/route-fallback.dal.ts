@@ -1,6 +1,10 @@
 import { t } from '../i18n';
 import { escapeXml } from '../utils';
+import { getEdgeCache } from '../platform';
 import { ENGINE_CORE_VERSION } from '../../version';
+import { normalizeRoutePath, inspectSpecialRouteRule } from '../../../shared/content-rules';
+
+export { normalizeRoutePath };
 
 export interface SpecialRouteCheckResult {
     normPath: string;
@@ -9,64 +13,19 @@ export interface SpecialRouteCheckResult {
     message?: string;
 }
 
-export function normalizeRoutePath(rawSlugOrPath?: string | null, parentSlugOrPath?: string | null): string {
-    const rawWithoutQuery = (rawSlugOrPath || '').trim().split('?')[0].split('#')[0];
-    const cleaned = rawWithoutQuery.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
-
-    if (parentSlugOrPath) {
-        const cleanParent = parentSlugOrPath.trim().split('?')[0].split('#')[0].replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
-        if (cleanParent && cleanParent !== 'index') {
-            if (!cleaned || cleaned === 'index') {
-                return `/${cleanParent}`;
-            }
-            return `/${cleanParent}/${cleaned}`;
-        }
-    }
-
-    if (!cleaned || cleaned === 'index') {
-        return '/';
-    }
-    return `/${cleaned}`;
-}
-
-const FORBIDDEN_PREFIXES = new Set(['admin', 'api', 'shared', 'assets', 'content', 'theme', 'commercial', 'cdn-cgi', '.well-known']);
-
 export function inspectSpecialRoute(
     rawSlugOrPath?: string | null,
     parentSlugOrPath?: string | null,
-    locale: string = 'zh-CN'
+    locale: string = 'zh-CN',
+    extraLocaleCodes?: readonly string[]
 ): SpecialRouteCheckResult {
-    const rawTrimmed = (rawSlugOrPath || '').trim();
-    const normPath = normalizeRoutePath(rawTrimmed, parentSlugOrPath);
-    const lowerPath = normPath.toLowerCase();
-    const firstSegment = lowerPath.replace(/^\/+/, '').split('/')[0] || '';
-
-    if (['/zh-cn', '/en-us'].includes(lowerPath)) {
-        return { normPath, level: 'forbidden', code: 'RESERVED_SYSTEM', message: t(locale, 'common.route_forbidden_locale', { path: lowerPath === '/zh-cn' ? '/zh-CN' : '/en-US' }) };
-    }
-    const exactName = { '/sitemap.xml': 'sitemap', '/robots.txt': 'robots', '/favicon.ico': 'favicon', '/app.css': 'appcss' }[lowerPath];
-    if (exactName) {
-        return { normPath, level: 'forbidden', code: 'RESERVED_SYSTEM', message: t(locale, `common.route_forbidden_${exactName}`) };
-    }
-    if (FORBIDDEN_PREFIXES.has(firstSegment)) {
-        return { normPath, level: 'forbidden', code: 'RESERVED_SYSTEM', message: t(locale, `common.route_forbidden_${firstSegment.replace(/[^a-z0-9]/g, '')}`) };
-    }
-
-    if (normPath === '/') {
-        const isRawIndex = rawTrimmed.replace(/^\/+|\/+$/g, '').toLowerCase() === 'index';
-        return {
-            normPath: '/',
-            level: 'warning',
-            code: 'HOME_INDEX',
-            message: isRawIndex ? t(locale, 'common.route_warn_home_index') : t(locale, 'common.route_warn_home_root')
-        };
-    }
-
-    if (lowerPath === '/404') return { normPath: '/404', level: 'warning', code: 'CUSTOM_404', message: t(locale, 'common.route_warn_404') };
-    if (lowerPath === '/500') return { normPath: '/500', level: 'warning', code: 'CUSTOM_500', message: t(locale, 'common.route_warn_500') };
-    if (lowerPath === '/503' || lowerPath === '/maintenance') return { normPath, level: 'warning', code: 'CUSTOM_503', message: t(locale, 'common.route_warn_503', { path: normPath }) };
-
-    return { normPath, level: 'none' };
+    const res = inspectSpecialRouteRule(rawSlugOrPath, parentSlugOrPath, extraLocaleCodes);
+    return {
+        normPath: res.normPath,
+        level: res.level,
+        ...(res.code ? { code: res.code } : {}),
+        ...(res.i18nKey ? { message: t(locale, res.i18nKey, res.i18nParams) } : {})
+    };
 }
 
 export function buildSpecialRouteCacheRequest(siteId: string, routeKey: '404' | '500' | '503'): Request {
@@ -78,9 +37,10 @@ export async function putSpecialRouteToEdgeCache(
     routeKey: '404' | '500' | '503',
     html: string,
     statusCode: number,
-    executionCtx?: any
+    executionCtx?: any,
+    env?: Record<string, any>
 ): Promise<void> {
-    const edgeCache: Cache | undefined = (globalThis as any).caches?.default;
+    const edgeCache = getEdgeCache(env);
     if (!edgeCache || !html) return;
 
     const cacheReq = buildSpecialRouteCacheRequest(siteId, routeKey);
@@ -100,9 +60,10 @@ export async function putSpecialRouteToEdgeCache(
 
 export async function matchSpecialRouteFromEdgeCache(
     siteId: string,
-    routeKey: '404' | '500' | '503'
+    routeKey: '404' | '500' | '503',
+    env?: Record<string, any>
 ): Promise<{ html: string; status: number } | null> {
-    const edgeCache: Cache | undefined = (globalThis as any).caches?.default;
+    const edgeCache = getEdgeCache(env);
     if (!edgeCache || !siteId) return null;
     try {
         const hit = await edgeCache.match(buildSpecialRouteCacheRequest(siteId, routeKey));

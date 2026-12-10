@@ -1,9 +1,12 @@
-import { formatSafeLocaleDate, buildLocalizedRoutePath } from '../core/i18n';
+import { formatSafeLocaleDate, buildLocalizedRoutePath, resolveGlobalLocaleValue } from '../core/i18n';
+import { fetchAsset } from '../core/assets';
 import { ENGINE_CORE_VERSION } from '../version';
 
-let globalLocaleResolver: ((locale: string, key: string) => any) | null = null;
+export { fetchAsset };
+
+let globalLocaleResolver: ((locale: string, key: string) => any) | null = resolveGlobalLocaleValue;
 export function setGlobalLocaleResolver(fn: ((locale: string, key: string) => any) | null): void {
-    globalLocaleResolver = fn;
+    globalLocaleResolver = fn || resolveGlobalLocaleValue;
 }
 
 export function sweepTemplateVariables(html: string): string {
@@ -12,13 +15,15 @@ export function sweepTemplateVariables(html: string): string {
 }
 
 function resolvePath(obj: Record<string, any>, path: string): any {
-    if (!obj) return undefined;
-    if (path in obj) return obj[path];
+    if (!obj || typeof obj !== 'object') return undefined;
+    if (path === '__proto__' || path === 'constructor' || path === 'prototype') return undefined;
+    if (Object.hasOwn(obj, path)) return obj[path];
     const parts = path.split('.');
     if (parts.length > 1) {
         let curr: any = obj;
         for (const part of parts) {
-            if (curr && typeof curr === 'object' && part in curr) {
+            if (part === '__proto__' || part === 'constructor' || part === 'prototype') return undefined;
+            if (curr && typeof curr === 'object' && Object.hasOwn(curr, part)) {
                 curr = curr[part];
             } else {
                 return undefined;
@@ -27,11 +32,21 @@ function resolvePath(obj: Record<string, any>, path: string): any {
         return curr;
     }
     for (const sub of Object.values(obj)) {
-        if (sub && typeof sub === 'object' && !Array.isArray(sub) && path in sub) {
+        if (sub && typeof sub === 'object' && !Array.isArray(sub) && Object.hasOwn(sub, path)) {
             return sub[path];
         }
     }
     return undefined;
+}
+
+function stripProtoKeys(obj: Record<string, any>): Record<string, any> {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(obj)) {
+        if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') {
+            out[k] = v;
+        }
+    }
+    return out;
 }
 
 function expandLoopItemScope(parentValues: Record<string, any>, item: any, idx: number): Record<string, any> {
@@ -42,27 +57,33 @@ function expandLoopItemScope(parentValues: Record<string, any>, item: any, idx: 
         } else if (item.metadata && typeof item.metadata === 'object') {
             metaObj = item.metadata;
         }
-        const fieldsObj = (metaObj.fields && typeof metaObj.fields === 'object') ? metaObj.fields : {};
+        const safeMeta = stripProtoKeys(metaObj);
+        const safeFields = (safeMeta.fields && typeof safeMeta.fields === 'object') ? stripProtoKeys(safeMeta.fields) : {};
+        const safeItem = stripProtoKeys(item);
         const itemSlug = String(item.slug || '');
         const siteDefaultLocale = String(parentValues.site?.default_locale || parentValues.default_locale || 'zh-CN');
         const targetLocale = String(item.locale || parentValues.locale || parentValues.page?.locale || siteDefaultLocale);
+        const isNonRoutedItem = item.type === 'micro' || item.kind === 'micro' || item.type === 'dataset' || item.collection_id !== undefined || item.schema_slug !== undefined;
         const itemUrl = item.url !== undefined
             ? item.url
             : (item.href !== undefined
                 ? item.href
-                : (item.type === 'micro' || item.kind === 'micro' ? '' : (itemSlug ? (itemSlug.startsWith('/') ? itemSlug : buildLocalizedRoutePath(itemSlug, targetLocale, siteDefaultLocale)) : '')));
+                : (isNonRoutedItem ? '' : (itemSlug ? (itemSlug.startsWith('/') ? itemSlug : buildLocalizedRoutePath(itemSlug, targetLocale, siteDefaultLocale)) : '')));
         const itemText = item.text || item.label || item.title || item.name || itemSlug || '';
         const itemLocale = String(parentValues.locale || 'zh-CN');
         const publishedDate = item.published_date || (item.published_at ? formatSafeLocaleDate(item.published_at, itemLocale) : '');
-        const rawProg = item.progress !== undefined ? item.progress : (metaObj.progress !== undefined ? metaObj.progress : (item.maturity || metaObj.maturity || ''));
+        const rawProg = item.progress !== undefined ? item.progress : (safeMeta.progress !== undefined ? safeMeta.progress : (item.maturity || safeMeta.maturity || ''));
         const itemProgress = (rawProg && rawProg !== 'none') ? String(rawProg).trim() : '';
-        const itemFolder = item.folder || metaObj.folder || fieldsObj.folder || '';
+        const itemFolder = item.folder || safeMeta.folder || safeFields.folder || '';
         const resolvedTitle = item.title !== undefined ? item.title : (item.text || item.label || item.name || '');
+        const itemAuthor = item.author || safeMeta.author || safeFields.author || '';
+        const itemTags = item.tags ?? safeMeta.tags ?? [];
+        const itemCategory = item.category ?? safeMeta.category ?? '';
         return {
             ...parentValues,
-            ...metaObj,
-            ...fieldsObj,
-            ...item,
+            ...safeMeta,
+            ...safeFields,
+            ...safeItem,
             url: itemUrl,
             href: itemUrl,
             text: itemText,
@@ -71,10 +92,13 @@ function expandLoopItemScope(parentValues: Record<string, any>, item: any, idx: 
             description: item.description || item.summary || '',
             summary: item.summary || item.description || '',
             published_date: publishedDate,
-            maturity: item.maturity || metaObj.maturity || 'none',
+            author: itemAuthor,
+            tags: itemTags,
+            category: itemCategory,
+            maturity: item.maturity || safeMeta.maturity || 'none',
             progress: itemProgress,
             folder: itemFolder,
-            this: { ...metaObj, ...fieldsObj, ...item, url: itemUrl, text: itemText, progress: itemProgress, folder: itemFolder },
+            this: { ...safeMeta, ...safeFields, ...safeItem, url: itemUrl, text: itemText, progress: itemProgress, folder: itemFolder },
             '@index': idx,
             index: idx
         };
@@ -87,91 +111,112 @@ function expandLoopItemScope(parentValues: Record<string, any>, item: any, idx: 
     };
 }
 
-function renderBalancedIf(
+function renderBalancedBlocks(
     tpl: string,
     values: Record<string, any>,
     sweep: boolean,
     i18nSlice?: Record<string, any>
 ): string {
-    const openTag = '{{#if ';
-    let startIndex = tpl.indexOf(openTag);
-    if (startIndex === -1) return tpl;
+    const IF_OPEN = '{{#if ';
+    const IF_CLOSE = '{{/if}}';
+    const ELSE_TAG = '{{else}}';
+    const EACH_OPEN = '{{#each ';
+    const EACH_CLOSE = '{{/each}}';
+    if (!tpl.includes(IF_OPEN) && !tpl.includes(EACH_OPEN)) return tpl;
 
     let result = '';
     let curr = 0;
 
     while (curr < tpl.length) {
-        startIndex = tpl.indexOf(openTag, curr);
-        if (startIndex === -1) {
+        const nextIf = tpl.indexOf(IF_OPEN, curr);
+        const nextEach = tpl.indexOf(EACH_OPEN, curr);
+        if (nextIf === -1 && nextEach === -1) {
             result += tpl.slice(curr);
             break;
         }
 
+        const isEach = nextEach !== -1 && (nextIf === -1 || nextEach < nextIf);
+        const startIndex = isEach ? nextEach : nextIf;
         result += tpl.slice(curr, startIndex);
 
+        const openTag = isEach ? EACH_OPEN : IF_OPEN;
+        const closeTag = isEach ? EACH_CLOSE : IF_CLOSE;
         const tagClose = tpl.indexOf('}}', startIndex);
         if (tagClose === -1) {
             result += tpl.slice(startIndex);
             break;
         }
 
-        const condKey = tpl.slice(startIndex + openTag.length, tagClose).trim();
+        const exprKey = tpl.slice(startIndex + openTag.length, tagClose).trim();
         let depth = 1;
         let scan = tagClose + 2;
         let elseIndex = -1;
 
         while (scan < tpl.length && depth > 0) {
-            const nextOpen = tpl.indexOf('{{#if ', scan);
-            const nextClose = tpl.indexOf('{{/if}}', scan);
-            const nextElse = tpl.indexOf('{{else}}', scan);
+            const innerOpen = tpl.indexOf(openTag, scan);
+            const innerClose = tpl.indexOf(closeTag, scan);
+            const innerElse = (!isEach && depth === 1) ? tpl.indexOf(ELSE_TAG, scan) : -1;
 
             let nextEvent = -1;
             let eventType: 'open' | 'close' | 'else' = 'close';
-
-            if (nextClose !== -1) {
-                nextEvent = nextClose;
+            if (innerClose !== -1) {
+                nextEvent = innerClose;
                 eventType = 'close';
             }
-            if (nextOpen !== -1 && (nextEvent === -1 || nextOpen < nextEvent)) {
-                nextEvent = nextOpen;
+            if (innerOpen !== -1 && (nextEvent === -1 || innerOpen < nextEvent)) {
+                nextEvent = innerOpen;
                 eventType = 'open';
             }
-            if (nextElse !== -1 && depth === 1 && (nextEvent === -1 || nextElse < nextEvent)) {
-                nextEvent = nextElse;
+            if (innerElse !== -1 && (nextEvent === -1 || innerElse < nextEvent)) {
+                nextEvent = innerElse;
                 eventType = 'else';
             }
-
-            if (nextEvent === -1) break;
+            if (nextEvent === -1) {
+                scan = tpl.length;
+                break;
+            }
 
             if (eventType === 'open') {
                 depth++;
-                scan = nextOpen + 6;
-            } else if (eventType === 'close') {
+                scan = innerOpen + openTag.length;
+            } else if (eventType === 'else') {
+                if (elseIndex === -1) elseIndex = innerElse;
+                scan = innerElse + ELSE_TAG.length;
+            } else {
                 depth--;
                 if (depth === 0) {
-                    const condVal = resolvePath(values, condKey);
-                    const isTruthy = Array.isArray(condVal)
-                        ? condVal.length > 0
-                        : Boolean(condVal !== undefined && condVal !== null && condVal !== '' && condVal !== false && condVal !== 'false' && condVal !== '0');
-
-                    if (elseIndex !== -1) {
-                        const thenPart = tpl.slice(tagClose + 2, elseIndex);
-                        const elsePart = tpl.slice(elseIndex + 8, nextEvent);
-                        result += isTruthy
-                            ? renderTemplate(thenPart, values, sweep, i18nSlice)
-                            : renderTemplate(elsePart, values, sweep, i18nSlice);
+                    if (isEach) {
+                        const innerBody = tpl.slice(tagClose + 2, innerClose);
+                        let rawList = resolvePath(values, exprKey);
+                        if (typeof rawList === 'string' && rawList.trim().startsWith('[')) {
+                            try { rawList = JSON.parse(rawList); } catch {}
+                        }
+                        if (Array.isArray(rawList) && rawList.length > 0) {
+                            result += rawList.map((item, idx) => {
+                                const itemScope = expandLoopItemScope(values, item, idx);
+                                return renderTemplateInternal(innerBody, itemScope, sweep, i18nSlice);
+                            }).join('\n');
+                        }
                     } else {
-                        const innerBody = tpl.slice(tagClose + 2, nextEvent);
-                        result += isTruthy ? renderTemplate(innerBody, values, sweep, i18nSlice) : '';
+                        const condVal = resolvePath(values, exprKey);
+                        const isTruthy = Array.isArray(condVal)
+                            ? condVal.length > 0
+                            : Boolean(condVal !== undefined && condVal !== null && condVal !== '' && condVal !== false && condVal !== 'false' && condVal !== 0 && condVal !== '0');
+                        if (elseIndex !== -1) {
+                            const thenPart = tpl.slice(tagClose + 2, elseIndex);
+                            const elsePart = tpl.slice(elseIndex + ELSE_TAG.length, innerClose);
+                            result += isTruthy
+                                ? renderTemplateInternal(thenPart, values, sweep, i18nSlice)
+                                : renderTemplateInternal(elsePart, values, sweep, i18nSlice);
+                        } else {
+                            const innerBody = tpl.slice(tagClose + 2, innerClose);
+                            result += isTruthy ? renderTemplateInternal(innerBody, values, sweep, i18nSlice) : '';
+                        }
                     }
-
-                    curr = nextEvent + 7;
+                    curr = innerClose + closeTag.length;
                     break;
                 }
-                scan = nextClose + 7;
-            } else if (eventType === 'else') {
-                elseIndex = nextElse;
-                scan = nextElse + 8;
+                scan = innerClose + closeTag.length;
             }
         }
 
@@ -182,6 +227,83 @@ function renderBalancedIf(
     }
 
     return result;
+}
+
+const encodeLiteralBraces = (str: string) => str.replace(/\{\{/g, '\x00WALNUT_TPL_LB\x00').replace(/\}\}/g, '\x00WALNUT_TPL_RB\x00');
+
+function renderTemplateInternal(
+    tpl: string,
+    values: Record<string, any> = {},
+    sweep = true,
+    i18nSlice?: Record<string, any>
+): string {
+    if (!tpl || typeof tpl !== 'string') return '';
+
+    let processedTpl = renderBalancedBlocks(tpl, values, sweep, i18nSlice);
+
+    processedTpl = processedTpl.replace(/\{\{\{([\w@.-]+)\}\}\}/g, (match, key) => {
+        let val = resolvePath(values, key);
+        if (val === undefined || val === null) {
+            return sweep ? '' : match;
+        }
+        return (typeof val === 'object' || typeof val === 'function') ? '' : encodeLiteralBraces(String(val));
+    });
+
+    const escapeI18nHtml = (str: string) => str
+        .replace(/&(?!(?:amp|lt|gt|quot|#39);)/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    return processedTpl.replace(/\{\{([\w@.-]+)\}\}/g, (match, key) => {
+        let val = resolvePath(values, key);
+        if ((val === undefined || val === null) && key === 'engine_version') {
+            val = ENGINE_CORE_VERSION;
+        }
+        let fromI18n = false;
+        if (val === undefined || val === null) {
+            if (i18nSlice && typeof i18nSlice === 'object') {
+                val = resolvePath(i18nSlice, key);
+                if (val === undefined || val === null) {
+                    for (const ns of Object.keys(i18nSlice)) {
+                        const sub = i18nSlice[ns];
+                        if (sub && typeof sub === 'object' && key in sub) {
+                            val = sub[key];
+                            break;
+                        }
+                    }
+                }
+                if (val !== undefined && val !== null) {
+                    fromI18n = true;
+                }
+            }
+        } else if (
+            key.startsWith('i18n.') ||
+            (i18nSlice && typeof i18nSlice === 'object' && key in i18nSlice && val === i18nSlice[key])
+        ) {
+            fromI18n = true;
+        }
+
+        if ((val === undefined || val === null) && globalLocaleResolver) {
+            const loc = String(values.locale || (i18nSlice && i18nSlice.locale) || 'zh-CN');
+            val = globalLocaleResolver(loc, key);
+            if (val !== undefined && val !== null) {
+                fromI18n = true;
+            }
+        }
+
+        if (val !== undefined && val !== null) {
+            if (typeof val === 'object' || typeof val === 'function') {
+                return '';
+            }
+            const strVal = String(val);
+            if (fromI18n && !key.endsWith('preview_prompt')) {
+                return encodeLiteralBraces(escapeI18nHtml(strVal));
+            }
+            return encodeLiteralBraces(strVal);
+        }
+        return sweep ? '' : match;
+    });
 }
 
 export function renderTemplate(
@@ -205,156 +327,12 @@ export function renderTemplate(
         i18nSlice = maybeSlice || values._i18n || values.i18nSlice || values.__i18n;
     }
 
-    let processedTpl = tpl;
-    if (processedTpl.includes('{{#each ')) {
-        processedTpl = processedTpl.replace(/\{\{#each\s+([\w.-]+)\}\}([\s\S]*?)\{\{\/each\}\}/g, (_match, listKey, innerBody) => {
-            let rawList = resolvePath(values, listKey);
-            if (typeof rawList === 'string' && rawList.trim().startsWith('[')) {
-                try { rawList = JSON.parse(rawList); } catch {}
-            }
-            if (!Array.isArray(rawList) || rawList.length === 0) {
-                return '';
-            }
-            return rawList.map((item, idx) => {
-                const itemScope = expandLoopItemScope(values, item, idx);
-                return renderTemplate(innerBody, itemScope, sweep, i18nSlice);
-            }).join('\n');
-        });
-    }
-
-    if (processedTpl.includes('{{#if ')) {
-        processedTpl = renderBalancedIf(processedTpl, values, sweep, i18nSlice);
-    }
-
-    processedTpl = processedTpl.replace(/\{\{\{([\w@.-]+)\}\}\}/g, (match, key) => {
-        let val = resolvePath(values, key);
-        if (val === undefined || val === null) {
-            return sweep ? '' : match;
-        }
-        return typeof val === 'object' ? '' : String(val);
-    });
-
-    const escapeI18nHtml = (str: string) => str
-        .replace(/&(?!(?:amp|lt|gt|quot|#39);)/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-
-    let result = processedTpl.replace(/\{\{([\w@.-]+)\}\}/g, (match, key) => {
-        let val = resolvePath(values, key);
-        if ((val === undefined || val === null) && key === 'engine_version') {
-            val = ENGINE_CORE_VERSION;
-        }
-        let fromI18n = false;
-        if (val === undefined || val === null) {
-            if (i18nSlice && typeof i18nSlice === 'object') {
-                val = resolvePath(i18nSlice, key);
-                if (val === undefined || val === null) {
-                    for (const ns of Object.keys(i18nSlice)) {
-                        const sub = i18nSlice[ns];
-                        if (sub && typeof sub === 'object' && key in sub) {
-                            val = sub[key];
-                            break;
-                        }
-                    }
-                }
-                if (val !== undefined && val !== null) {
-                    fromI18n = true;
-                }
-            }
-        } else if (i18nSlice && typeof i18nSlice === 'object' && key in i18nSlice && val === i18nSlice[key]) {
-            fromI18n = true;
-        }
-
-        if ((val === undefined || val === null) && globalLocaleResolver) {
-            const loc = String(values.locale || (i18nSlice && i18nSlice.locale) || 'zh-CN');
-            val = globalLocaleResolver(loc, key);
-            if (val !== undefined && val !== null) {
-                fromI18n = true;
-            }
-        }
-
-        if (val !== undefined && val !== null) {
-            if (typeof val === 'object') {
-                return '';
-            }
-            const strVal = String(val);
-            if (fromI18n && !key.endsWith('preview_prompt')) {
-                return escapeI18nHtml(strVal);
-            }
-            return strVal;
-        }
-        return sweep ? '' : match;
-    });
-
+    let result = renderTemplateInternal(tpl, values, sweep, i18nSlice);
     if (sweep) {
         result = sweepTemplateVariables(result);
     }
 
-    return result;
-}
-
-// Read static assets via env.ASSETS (with local fs fallback) to keep them out of the Worker JS bundle.
-const assetCache = new Map<string, string>();
-
-export async function fetchAsset(assetPath: string, env?: any, cacheVersion?: string | number): Promise<string> {
-    const cleanPath = assetPath.startsWith('/') ? assetPath : `/${assetPath}`;
-    const cacheKey = cacheVersion ? `${cleanPath}?v=${String(cacheVersion)}` : cleanPath;
-    if (assetCache.has(cacheKey)) {
-        return assetCache.get(cacheKey)!;
-    }
-
-    let content = '';
-    const isThemePath = cleanPath.startsWith('/theme/');
-
-    if (isThemePath) {
-        const bucket = env?.BUCKET || (typeof globalThis !== 'undefined' && (globalThis as any).__CF_ENV__?.BUCKET);
-        if (bucket && typeof bucket.get === 'function') {
-            try {
-                const obj = await bucket.get(cleanPath.slice(1));
-                if (obj) content = await obj.text();
-            } catch (e) {
-                console.warn(`[fetchAsset] R2 bucket read failed for ${cleanPath}:`, e);
-            }
-        }
-    } else {
-        const assets = env?.ASSETS || (typeof globalThis !== 'undefined' && (globalThis as any).__CF_ENV__?.ASSETS);
-        if (assets && typeof assets.fetch === 'function') {
-            try {
-                const assetUrl = new URL(cleanPath, 'https://walnut-assets.local');
-                const res = await assets.fetch(new Request(assetUrl.toString()));
-                if (res.ok) {
-                    content = await res.text();
-                }
-            } catch (e) {
-                console.warn(`[fetchAsset] Worker env.ASSETS fetch failed for ${cleanPath}:`, e);
-            }
-        }
-    }
-
-    const proc = (globalThis as unknown as { process?: { cwd?: () => string } }).process;
-    if (!content && typeof proc?.cwd === 'function') {
-        try {
-            // @ts-ignore
-            const fs = await import('node:fs');
-            // @ts-ignore
-            const path = await import('node:path');
-            const localFile = isThemePath
-                ? path.join(proc.cwd(), 'themes', cleanPath.slice('/theme/'.length))
-                : path.join(proc.cwd(), 'public', cleanPath);
-            if (fs.existsSync(localFile)) {
-                content = fs.readFileSync(localFile, 'utf8');
-            }
-        } catch (_) {}
-    }
-
-    if (content) {
-        if (assetCache.size >= 200) {
-            const oldestKey = assetCache.keys().next().value;
-            if (oldestKey !== undefined) assetCache.delete(oldestKey);
-        }
-        assetCache.set(cacheKey, content);
-    }
-
-    return content;
+    return result
+        .replace(/\x00WALNUT_TPL_LB\x00/g, '{{')
+        .replace(/\x00WALNUT_TPL_RB\x00/g, '}}');
 }

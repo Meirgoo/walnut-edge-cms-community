@@ -77,11 +77,12 @@
                 iframe.style.width = '960px';
                 iframe.style.height = '480px';
                 iframe.style.transformOrigin = '0 0';
+                iframe.setAttribute('sandbox', 'allow-scripts');
                 iframe.setAttribute('data-srcdoc', comp.preview_srcdoc);
                 iframe.setAttribute('tabindex', '-1');
                 viewport.appendChild(iframe);
             } else {
-                viewport.innerHTML = `<div class="w-full h-full flex items-center justify-center text-[var(--admin-text-muted)]"><span class="material-symbols-outlined text-[32px]">${comp.icon || 'widgets'}</span></div>`;
+                viewport.innerHTML = `<div class="w-full h-full flex items-center justify-center text-[var(--admin-text-muted)]"><span class="material-symbols-outlined text-[32px]">${escapeHtmlText(comp.icon || 'widgets')}</span></div>`;
             }
             previewWrap.appendChild(viewport);
             card.appendChild(previewWrap);
@@ -89,13 +90,13 @@
             const info = document.createElement('div');
             info.className = 'p-4 flex-1 flex flex-col justify-between space-y-2.5';
             const slotsBadges = cSlots.map(function(s) {
-                return `<span class="bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold">${s}</span>`;
+                return `<span class="bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold">${escapeHtmlText(s)}</span>`;
             }).join(' ');
             info.innerHTML = `
                 <div>
                     <div class="flex items-center justify-between gap-2">
                         <div class="flex items-center space-x-2 min-w-0">
-                            <span class="material-symbols-outlined text-[16px] text-[var(--admin-accent-text)] shrink-0">${comp.icon || 'widgets'}</span>
+                            <span class="material-symbols-outlined text-[16px] text-[var(--admin-accent-text)] shrink-0">${escapeHtmlText(comp.icon || 'widgets')}</span>
                             <span class="font-black text-xs text-[var(--admin-text)] truncate">${escapeHtmlText(comp.title)}</span>
                         </div>
                         <span class="text-[10px] font-mono text-[var(--admin-text-muted)] shrink-0">${escapeHtmlText(comp.slug)}</span>
@@ -171,8 +172,9 @@
                 : 'px-3 py-1 rounded-full text-xs font-semibold bg-[var(--admin-surface)] text-[var(--admin-text-muted)] border border-[var(--admin-border)] hover:text-[var(--admin-text)] hover:border-[var(--admin-accent-border)] transition-colors duration-75 cursor-pointer';
         });
 
-        // Keep mounted card iframes alive in DOM across category switches to eliminate srcdoc reload flashes.
-        if (!galleryCardsInitialized) {
+        // Keep mounted card iframes alive in DOM across category switches to eliminate srcdoc reload flashes,
+        // while rebuilding cleanly if HTMX swaps out the gallery container.
+        if (!galleryCardsInitialized || !gridEl.querySelector('#comp-gallery-slot-card')) {
             gridEl.innerHTML = '';
             buildGalleryCardDom(gridEl);
             galleryCardsInitialized = true;

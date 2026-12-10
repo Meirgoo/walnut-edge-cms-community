@@ -1,9 +1,32 @@
 import type { WalnutPlugin, IPluginEngine, Site } from '../types';
-import { buildAbsoluteUrl, resolveEffectiveDomain } from '../core/url';
-import { escapeHtml } from '../core/utils';
+import { buildAbsoluteUrl, buildCanonicalUrl, normalizeHostKey, resolveEffectiveDomain } from '../core/url';
+import { parseJson, escapeHtml } from '../core/utils';
 import { buildLocalizedRoutePath } from '../core/i18n';
 import { resolveSitePublicName } from '../core/dal/sites.dal';
 import { safeJsonStringify } from '../render/markdown-parser';
+
+const SAFE_GA_ID_RE = /^(?:G|GT|AW|DC)-[A-Z0-9]{4,24}$|^UA-\d{4,12}-\d{1,4}$|^GTM-[A-Z0-9]{4,16}$/;
+
+/** Extracts and strictly validates the site's configured Google Analytics / Tag Manager measurement ID. */
+export function resolveValidAnalyticsId(settingsInput: unknown): string {
+    const settings = typeof settingsInput === 'string'
+        ? parseJson<Record<string, any>>(settingsInput, {})
+        : ((settingsInput && typeof settingsInput === 'object') ? settingsInput as Record<string, any> : {});
+    const raw = String(settings?.seo?.ga_id || settings?.google_analytics_id || '').trim().toUpperCase();
+    return SAFE_GA_ID_RE.test(raw) ? raw : '';
+}
+
+export function buildAnalyticsHeadHtml(settingsInput: unknown): string {
+    const gaId = resolveValidAnalyticsId(settingsInput);
+    if (!gaId) return '';
+    if (gaId.startsWith('GTM-')) {
+        const jsId = safeJsonStringify(gaId);
+        return `<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer',${jsId});</script>`;
+    }
+    const safeUrlId = encodeURIComponent(gaId);
+    const jsId = safeJsonStringify(gaId);
+    return `<script async src="https://www.googletagmanager.com/gtag/js?id=${safeUrlId}"></script>\n<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config',${jsId});</script>`;
+}
 
 export interface SeoTargetEntity {
     title?: string;
@@ -216,7 +239,7 @@ export class SeoPlugin {
         const title = trimmedBaseTitle
             ? (baseAlreadyHasBrand
                 ? trimmedBaseTitle
-                : (titleTemplate.includes('%s') ? titleTemplate.replace('%s', trimmedBaseTitle) : `${trimmedBaseTitle} - ${siteName}`))
+                : (titleTemplate.includes('%s') ? titleTemplate.replace('%s', () => trimmedBaseTitle) : `${trimmedBaseTitle} - ${siteName}`))
             : siteName;
 
         const contentDescCandidate = sanitizeDirtySeoText(contentMeta.meta_description || contentMeta.seo_description) || sanitizeDirtySeoText(contentNode?.summary) || autoExtracted.extractedSummary;
@@ -244,7 +267,7 @@ export class SeoPlugin {
         else keywords = [];
 
         const contentRobots = contentMeta.robots || contentMeta.meta_robots;
-        const pageRobots = pageMeta.robots || pageMeta.meta_robots;
+        const pageRobots = isTemplatePageNode ? undefined : (pageMeta.robots || pageMeta.meta_robots);
         const siteRobots = siteSeo.robots || site.settings?.robots_control;
         const robots = resolveMostRestrictiveRobots(contentRobots, pageRobots, siteRobots);
 
@@ -255,9 +278,25 @@ export class SeoPlugin {
         const effectiveHost = resolveEffectiveDomain(site.primary_domain, currentUrlHost);
         const contentCanonical = contentMeta.canonical_url || contentMeta.meta_canonical_url;
         const pageCanonical = isTemplatePageNode ? undefined : (pageMeta.canonical_url || pageMeta.meta_canonical_url);
-        const defaultCanonical = options?.currentUrl || buildAbsoluteUrl('/', effectiveHost);
-        const rawCanonical = contentCanonical || pageCanonical || defaultCanonical;
-        const canonicalUrl = buildAbsoluteUrl(rawCanonical, effectiveHost);
+        const defaultCanonical = buildCanonicalUrl(options?.currentUrl || '/', effectiveHost);
+        const explicitCanonicalRaw = String(contentCanonical || pageCanonical || '').trim();
+        let canonicalUrl = defaultCanonical;
+        if (explicitCanonicalRaw) {
+            if (!/^https?:\/\//i.test(explicitCanonicalRaw)) {
+                canonicalUrl = buildCanonicalUrl(explicitCanonicalRaw, effectiveHost);
+            } else {
+                try {
+                    const parsedExplicit = new URL(explicitCanonicalRaw);
+                    const explicitHostKey = normalizeHostKey(parsedExplicit.host);
+                    const siteHostKey = normalizeHostKey(effectiveHost);
+                    canonicalUrl = explicitHostKey && explicitHostKey === siteHostKey
+                        ? buildCanonicalUrl(explicitCanonicalRaw, effectiveHost)
+                        : buildAbsoluteUrl(explicitCanonicalRaw, effectiveHost);
+                } catch {
+                    canonicalUrl = defaultCanonical;
+                }
+            }
+        }
 
         const useFirstImage = contentMeta.og_use_first_image === true || contentMeta.og_use_first_image === '1'
             ? true
@@ -356,7 +395,8 @@ export class SeoPlugin {
         site: Site,
         seo: SeoMetadataPayload,
         hreflangs?: HreflangLink[],
-        locale?: string
+        locale?: string,
+        paginationLinks?: { prevUrl?: string; nextUrl?: string }
     ): string {
         const googleVerification = site.settings?.seo?.google_site_verification || '';
 
@@ -396,10 +436,15 @@ export class SeoPlugin {
         const rssPath = buildLocalizedRoutePath('/feed.xml', locale || siteDefaultLocale, siteDefaultLocale);
         const rssUrl = escapeHtml(buildAbsoluteUrl(rssPath, resolvedDomain));
 
+        const safePrevUrl = paginationLinks?.prevUrl ? escapeHtml(paginationLinks.prevUrl) : '';
+        const safeNextUrl = paginationLinks?.nextUrl ? escapeHtml(paginationLinks.nextUrl) : '';
+
         return [
             `<title>${safeTitle}</title>`,
             `<meta name="description" content="${safeDesc}">`,
             `<link rel="canonical" href="${safeCanonical}">`,
+            safePrevUrl && `<link rel="prev" href="${safePrevUrl}">`,
+            safeNextUrl && `<link rel="next" href="${safeNextUrl}">`,
             `<link rel="alternate" type="application/rss+xml" title="${safeSiteName}" href="${rssUrl}" />`,
             safeRobots && `<meta name="robots" content="${safeRobots}">`,
             safeKeywords && `<meta name="keywords" content="${safeKeywords}">`,

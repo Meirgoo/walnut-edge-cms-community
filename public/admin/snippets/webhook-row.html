@@ -8,7 +8,8 @@
             <span>/api/forms/submit/{{form_id}}</span>
             <button
                 type="button"
-                onclick="window.copyToClipboard ? window.copyToClipboard('/api/forms/submit/{{form_id}}') : copyText('/api/forms/submit/{{form_id}}')"
+                data-endpoint="/api/forms/submit/{{form_id}}"
+                onclick="window.walnutCopyText && window.walnutCopyText(this.getAttribute('data-endpoint'), (window.t && window.t('common.copy_clipboard_success')) || '', (window.t && window.t('common.error')) || '')"
                 class="hover:text-amber-500 cursor-pointer"
                 title="{{webhooks.tip_copy_endpoint}}"
             >
@@ -33,7 +34,8 @@
     <td class="px-5 py-3.5 text-right space-x-2">
         <button
             type="button"
-            onclick="testWebhookDispatch('{{id}}')"
+            data-id="{{id}}"
+            onclick="testWebhookDispatch(this.getAttribute('data-id'))"
             class="px-2.5 py-1 rounded-lg text-[11px] font-bold text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition cursor-pointer"
             title="{{webhooks.tip_test_webhook}}"
         >
@@ -41,14 +43,17 @@
         </button>
         <button
             type="button"
-            onclick="openWebhookModal({{config_json}})"
+            data-config="{{config_json}}"
+            onclick="openWebhookModal(JSON.parse(this.getAttribute('data-config')))"
             class="px-2.5 py-1 rounded-lg text-[11px] font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition cursor-pointer"
         >
             {{common.edit}}
         </button>
         <button
             type="button"
-            onclick="deleteWebhookRule('{{id}}', '{{name}}')"
+            data-id="{{id}}"
+            data-name="{{name}}"
+            onclick="deleteWebhookRule(this.getAttribute('data-id'), this.getAttribute('data-name'))"
             class="px-2.5 py-1 rounded-lg text-[11px] font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 transition cursor-pointer"
         >
             {{common.delete}}

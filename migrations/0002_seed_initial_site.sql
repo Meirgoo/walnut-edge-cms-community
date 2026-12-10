@@ -8,8 +8,8 @@ ON CONFLICT(key) DO NOTHING;
 INSERT INTO system_meta (key, value) VALUES ('master_site_id', 'site_default')
 ON CONFLICT(key) DO NOTHING;
 
-INSERT INTO system_meta (key, value) VALUES ('schema_version', '0.9.3')
-ON CONFLICT(key) DO UPDATE SET value = '0.9.3', updated_at = CURRENT_TIMESTAMP;
+INSERT INTO system_meta (key, value) VALUES ('schema_version', '0.9.4')
+ON CONFLICT(key) DO UPDATE SET value = '0.9.4', updated_at = CURRENT_TIMESTAMP;
 
 -- 1.1 社区版默认粘性白标印章 (源码零硬编码品牌词，无商业 Key 时通过白标管道自然呈现)
 INSERT INTO system_meta (key, value) VALUES ('oem_seal', '{"tier":"community","brand_name":"Walnut Edge CMS"}')

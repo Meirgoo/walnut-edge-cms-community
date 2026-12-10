@@ -1,7 +1,7 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, SUPPORTED_LOCALES, getCommercialSnippet } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, SUPPORTED_LOCALES, getCommercialSnippet, escapeHtmlAttr } from '../../engine';
 
 export const SiteWizardPage = async (props: {
     sites: Site[];
@@ -9,6 +9,7 @@ export const SiteWizardPage = async (props: {
     currentUser?: AuthenticatedUser;
     isSuperAdmin?: boolean;
     canUseFeature?: (feature?: string) => boolean;
+    commercialVfs?: any;
     backupSnapshots?: Array<{ key: string; label?: string }>;
     locale?: string;
 }) => {
@@ -25,15 +26,15 @@ export const SiteWizardPage = async (props: {
 
     let slotWizardCloneOptions = '';
     if (isCommercial) {
-        const cloneSnippetTpl = getCommercialSnippet('site-wizard-clone-options.html');
+        const cloneSnippetTpl = getCommercialSnippet('site-wizard-clone-options.html', props.commercialVfs);
         if (cloneSnippetTpl) {
             const sourceSitesOptionsHtml = (props.sites || []).map(s =>
-                `<option value="${s.id}">${s.name} (${s.primary_domain})</option>`
+                `<option value="${escapeHtmlAttr(s.id)}">${escapeHtmlAttr(s.name)} (${escapeHtmlAttr(s.primary_domain)})</option>`
             ).join('');
             const backups = props.backupSnapshots || [];
             const backupSnapshotsOptionsHtml = backups.length > 0
-                ? backups.map(b => `<option value="${b.key}">${b.label || b.key}</option>`).join('')
-                : `<option value="">${wizardI18n.no_backups_found || 'No R2 Snapshots'}</option>`;
+                ? backups.map(b => `<option value="${escapeHtmlAttr(b.key)}">${escapeHtmlAttr(b.label || b.key)}</option>`).join('')
+                : `<option value="">${escapeHtmlAttr(wizardI18n.no_backups_found || 'No R2 Snapshots')}</option>`;
             slotWizardCloneOptions = renderTemplate(cloneSnippetTpl, {
                 source_sites_options_html: sourceSitesOptionsHtml,
                 backup_snapshots_options_html: backupSnapshotsOptionsHtml

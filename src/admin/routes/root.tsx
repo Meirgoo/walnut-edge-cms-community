@@ -4,10 +4,11 @@ import {
     extractCFAccessIdentity,
     isCFAccessBuildEnabled,
     exportAuditLogsBySite,
-    purgeAuditLogsBySite,
     getAdminLocale,
     hashPassword,
-    t
+    t,
+    getRequestDb,
+    setSessionCookie
 } from '../../engine';
 import { runAdminPipeline, renderStatusMessage } from './common';
 
@@ -142,7 +143,8 @@ rootRouter.get('/backups/download', async (c) => {
 rootRouter.get('/audit/export', async (c) => {
     const siteId = c.get('siteId') || '';
     const limit = Math.min(5000, Math.max(1, Number(c.req.query('limit') || 1000)));
-    const rows = c.env.DB ? await exportAuditLogsBySite(c.env.DB, siteId, limit) : [];
+    const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
+    const rows = db ? await exportAuditLogsBySite(db, siteId, limit) : [];
     const payload = JSON.stringify({ siteId, exportedAt: new Date().toISOString(), total: rows.length, logs: rows }, null, 2);
     return new Response(payload, {
         headers: {
@@ -156,9 +158,17 @@ rootRouter.post('/audit/purge', async (c) => {
     const siteId = c.get('siteId') || '';
     const body = await c.req.json().catch(() => ({})) as Record<string, any>;
     const retentionDays = Math.max(1, Math.min(3650, Number(body.retention_days ?? body.retentionDays ?? 90)));
-    const cutoffIso = new Date(Date.now() - retentionDays * 86400_000).toISOString().replace('T', ' ').slice(0, 19);
-    const deleted = c.env.DB ? await purgeAuditLogsBySite(c.env.DB, siteId, cutoffIso) : 0;
-    return c.json({ success: true, deleted, cutoffIso });
+    try {
+        const res = await runAdminPipeline<{ siteId: string; retentionDays: number }, { success: boolean; deleted: number; cutoffIso: string }>(
+            c,
+            'AUDIT_LOG_PURGE',
+            { siteId, retentionDays },
+            siteId
+        );
+        return c.json(res);
+    } catch (e: any) {
+        return errRootJson(c, e, 'Failed to purge audit logs');
+    }
 });
 
 rootRouter.get('/tokens', async (c) => {
@@ -324,9 +334,14 @@ rootRouter.post('/profile/change-password', async (c) => {
         return renderStatusMessage(c, t(locale, 'profile.passwords_mismatch'), 'error', 400);
     }
     const newPasswordHash = await hashPassword(newPassword);
-    await runAdminPipeline<{ userId: string; newPasswordHash: string }, { success: boolean }>(
-        c, 'USER_PASSWORD_CHANGE', { userId: currentUser.id, newPasswordHash }
-    );
+    try {
+        await runAdminPipeline<{ userId: string; newPasswordHash: string }, { success: boolean }>(
+            c, 'USER_PASSWORD_CHANGE', { userId: currentUser.id, newPasswordHash }
+        );
+        await setSessionCookie(c, currentUser.id, 7, undefined, 'cf_access');
+    } catch (e: any) {
+        return renderStatusMessage(c, e?.message || t(locale, 'common.error'), 'error', 400);
+    }
     const i18n = getAdminI18nSliceSafe(locale);
     return renderStatusMessage(c, i18n, 'success');
 });

@@ -1,12 +1,15 @@
 import type { Context } from 'hono';
 import type { D1Database, R2Bucket, KVNamespace, ExecutionContext } from '@cloudflare/workers-types';
 import type { DAL } from './dal';
+import type { PlatformAssets, PlatformCache } from './core/platform';
 
 export interface EngineStorageBindings {
     DB: D1Database;
     BUCKET: R2Bucket;
     BUCKET_BACKUP?: R2Bucket;
     KV?: KVNamespace;
+    ASSETS?: PlatformAssets;
+    CACHE?: PlatformCache | null;
     AI?: any;
 }
 
@@ -57,8 +60,10 @@ export interface AppContextVariables {
     isSuperAdmin?: boolean;
     cfAccessEmail?: string;
     cfAccessSub?: string;
+    cfAccessTeam?: string;
     pluginEngine: IPluginEngine;
     dal: DAL;
+    db?: D1Database;
     [key: string]: any;
 }
 
@@ -70,6 +75,8 @@ export type AppHonoEnv = {
         PUBLIC_ASSETS_DOMAIN?: string;
         LICENSE_KEY?: string;
         SESSION_SECRET?: string;
+        TRUST_PROXY_HEADERS?: boolean | string;
+        CLIENT_IP_HEADER?: string;
         [key: string]: any;
     };
     Variables: AppContextVariables;
@@ -107,6 +114,7 @@ export interface SiteSettings {
     default_template_slug?: string;
     media_folders?: string[];
     site_mode?: 'standard' | 'internal';
+    ext_degrade_mode?: boolean;
     internal?: {
         status_code?: 503 | 404 | 301 | 302;
         redirect_url?: string;
@@ -290,6 +298,8 @@ export interface MediaAsset {
     mime_type: string;
     r2_key: string;
     public_url: string;
+    thumbnail_url?: string;
+    variants?: { sm?: string; md?: string };
     metadata?: any;
     is_public: number;
     uploader_id: string;
@@ -589,6 +599,7 @@ export type ActionType =
     | 'USER_UNBIND_CF_ACCESS'
     | 'SETTINGS_UPDATE'
     | 'SETTINGS_SAVE'
+    | 'VAULT_REENCRYPT_SECRETS'
     | 'TASK_CREATE'
     | 'TASK_TRIGGER'
     | 'MEDIA_DELETE'
@@ -626,6 +637,7 @@ export type ActionType =
     | 'WORKER_BRIDGE_DELETE'
     | 'WORKER_BRIDGE_PROXY'
     | 'WORKER_BRIDGE_RESOLVE_PUBLIC'
+    | 'WORKER_BRIDGE_DEGRADE_SET'
     | (string & {});
 
 export type WalnutEnvBindings = EngineStorageBindings & {
@@ -673,6 +685,7 @@ export interface CreateHookContextOptions<TData = any> {
     clientIp?: string;
     host?: string;
     locale?: string;
+    dbConstraint?: 'first-primary' | 'first-unconstrained';
     meta?: Record<string, any>;
     metadata?: Record<string, any>;
 }

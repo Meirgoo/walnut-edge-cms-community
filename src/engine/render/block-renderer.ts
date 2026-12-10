@@ -9,7 +9,10 @@ import {
     type ApiResolveContext,
     type ParsedApiQuery
 } from './api-protocol';
-import { processThemeMarkdownComponents } from './markdown-parser';
+import { processThemeMarkdownComponents, escapeHtmlAttr, sanitizeUrlAttr } from './markdown-parser';
+import { extractWikiSlugs } from './md-core';
+import { scanThemeSecurityCode } from '../services/theme-repo';
+import { isForbiddenProtoKey } from '../core/utils';
 import { buildLocalizedRoutePath, normalizeLocaleCode, resolveLocaleFromPathSegment } from '../core/i18n';
 import {
     buildTemplateScope,
@@ -34,6 +37,15 @@ export interface PrecomputedArticleData {
     nodeType?: string;
     isArticleLike?: boolean;
     backlinks?: Array<{ id?: string; title: string; slug: string; url: string; type?: string; maturity?: string }>;
+    prevArticle?: any;
+    nextArticle?: any;
+    relatedArticles?: any[];
+    archiveContext?: {
+        type: 'tag' | 'category' | 'paginated';
+        term?: string;
+        page: number;
+        perPage: number;
+    };
     apiCache?: Map<string, Promise<any[]>>;
 }
 
@@ -45,9 +57,7 @@ export async function resolveWikiTargetsForMarkdown(
     siteDefaultLocale?: string
 ): Promise<Record<string, string> | undefined> {
     if (!rawMarkdown || !rawMarkdown.includes('[[')) return undefined;
-    const rawMatches = Array.from(String(rawMarkdown).matchAll(/\[\[([^\[\]\n|]+)(?:\|[^\[\]\n]+)?\]\]/g))
-        .map((m) => m[1].trim())
-        .filter(t => t && !t.includes(':') && !t.includes('：'));
+    const rawMatches = extractWikiSlugs(rawMarkdown);
     if (rawMatches.length === 0) return undefined;
     const defaultLoc = siteDefaultLocale || 'zh-CN';
     const currentLoc = requestLocale || defaultLoc;
@@ -134,7 +144,7 @@ function resolveThemeAssetProps(props: Record<string, any>, base: string): void 
 
 const RESERVED_INTERNAL_PREFIX_RE = /^\/(?:admin|api|shared|assets|content|theme|commercial|ext|cdn-cgi|\.well-known)(?:\/|$)/i;
 const RESERVED_INTERNAL_EXACT = new Set([
-    '/sitemap.xml',
+    '/sitemap.xml', '/search-index.json',
     '/llm.txt', '/llms.txt', '/robots.txt', '/favicon.ico', '/app.css'
 ]);
 const NAV_URL_KEY_RE = /^(?:.*_)?(?:url|href|link)$/i;
@@ -217,24 +227,25 @@ function injectBlockIdToHtml(html: string, blockId: string): string {
     if (!html || !blockId) return html;
     if (html.includes('data-block-id=')) return html;
 
+    const safeBlockId = escapeHtmlAttr(blockId);
     const trimmed = html.trim();
     const tagMatch = trimmed.match(/^((?:<!--[\s\S]*?-->\s*)*<[a-zA-Z0-9-]+)([\s>])/i);
     if (tagMatch) {
         return trimmed.replace(
             /^((?:<!--[\s\S]*?-->\s*)*<[a-zA-Z0-9-]+)([\s>])/i,
-            `$1 data-block-id="${blockId}"$2`
+            `$1 data-block-id="${safeBlockId}"$2`
         );
     }
-    return `<div data-block-id="${blockId}">${trimmed}</div>`;
+    return `<div data-block-id="${safeBlockId}">${trimmed}</div>`;
 }
 
 function collectApiDep(raw: string, deps?: Set<string>): void {
     if (!deps || !raw) return;
-    const m = raw.trim().match(/^@api:(dataset|datasets|micro|micros|article|articles|feed|feeds|media|medias|backlink|backlinks)(?:[:?&]([^\s]*))?/i);
+    const m = raw.trim().match(/^@api:(dataset|datasets|micro|micros|article|articles|feed|feeds|media|medias|backlink|backlinks|related|prev|next|prev_next|article_nav)(?:[:?&]([^\s]*))?/i);
     if (!m) return;
     const kind = m[1].toLowerCase();
     const rest = (m[2] || '').trim();
-    if (kind.startsWith('backlink')) {
+    if (kind.startsWith('backlink') || kind === 'related' || kind === 'prev' || kind === 'next' || kind === 'prev_next' || kind === 'article_nav') {
         deps.add('article:*');
         return;
     }
@@ -263,12 +274,13 @@ function collectApiDep(raw: string, deps?: Set<string>): void {
         return;
     }
     if (kind.startsWith('dataset')) {
-        if (rest.includes('=')) {
-            const params = new URLSearchParams(rest.replace(/^\?/, ''));
+        const isQueryStringOnly = rest.startsWith('?') || (rest.includes('=') && !/^[a-z0-9_-]+\?/i.test(rest));
+        if (isQueryStringOnly) {
+            const params = new URLSearchParams(rest.replace(/^[?&]+/, ''));
             const schema = (params.get('collection') || params.get('collection_slug') || params.get('schema') || params.get('schema_slug') || '').trim();
             deps.add(schema ? `dataset:${schema}` : 'dataset:*');
         } else {
-            const slugPart = rest.split('?')[0].trim();
+            const slugPart = rest.split(/[?&]/)[0].trim();
             deps.add(slugPart ? `dataset:${slugPart}` : 'dataset:*');
         }
     } else if (kind.startsWith('micro')) {
@@ -352,7 +364,11 @@ export async function renderBlockItem(
         currentEntitySlug: precomputed.nodeSlug || cleanSlug,
         currentEntityTitle: precomputed.nodeTitle || builtinContext?.page?.title,
         currentEntityType: precomputed.nodeType,
-        precomputedBacklinks: precomputed.backlinks
+        precomputedBacklinks: precomputed.backlinks,
+        precomputedPrevArticle: precomputed.prevArticle,
+        precomputedNextArticle: precomputed.nextArticle,
+        precomputedRelatedArticles: precomputed.relatedArticles,
+        archiveContext: precomputed.archiveContext
     };
     const apiCache = precomputed.apiCache || (precomputed.apiCache = new Map<string, Promise<any[]>>());
     const resolveCachedApiList = (parsed: ParsedApiQuery): Promise<any[]> => {
@@ -369,58 +385,51 @@ export async function renderBlockItem(
         return cached;
     };
 
-    const resolvePropApiBindings = async (val: any, isTopLevel: boolean, topPropKey?: string): Promise<any> => {
+    const SSR_API_URL_KEYS = new Set([
+        'url', 'link', 'href', 'src', 'cover_image', 'cover_image_url', 'image', 'avatar_url',
+        'thumbnail', 'logo_url', 'cta_link', 'action_url', 'primary_url', 'secondary_url',
+        'site_url', 'repo_url', 'preview_image'
+    ]);
+    const SSR_API_RAW_HTML_KEYS = new Set(['content_html', 'rendered_html', 'excerpt_html']);
+    const isBlockUrlKey = (keyName: string): boolean => Boolean(
+        keyName && (
+            SSR_API_URL_KEYS.has(keyName)
+            || NAV_URL_KEY_RE.test(keyName)
+            || ASSET_KEY_RE.test(keyName)
+            || keyName === 'form_action'
+            || keyName === 'action'
+            || keyName === 'background_image'
+            || keyName === 'bg_image'
+        )
+    );
+    const sanitizeFormAction = (rawUrl: string): string => {
+        const safe = rawUrl.trim() ? sanitizeUrlAttr(rawUrl) : '';
+        if (!safe) return '';
+        return (safe.startsWith('/') && !safe.startsWith('//')) ? safe : sanitizeUrlAttr(safe);
+    };
+
+    const sanitizeSsrApiValue = (val: any, keyName = '', allowRawHtml = true): any => {
+        if (val === null || val === undefined) return val;
         if (typeof val === 'string') {
-            if (!val.trim().startsWith('@api:')) return val;
-            const parsed = parseApiProtocolQuery(val, apiLocale, apiContext);
-            if (!parsed) return val;
-            if (!parsed.pick && (!isTopLevel || (topPropKey && STATIC_COPY_KEYS.has(topPropKey)))) {
-                return val;
-            }
-            collectApiDep(val, collectedDeps);
-            const list = await resolveCachedApiList(parsed);
-            if (parsed.pick) {
-                return extractPickedScalar(list, parsed.pick);
-            }
-            if (parsed.kind === 'dataset') {
-                hasDatasetApiBinding = true;
-            }
-            return list;
+            if (allowRawHtml && SSR_API_RAW_HTML_KEYS.has(keyName)) return val;
+            if (isBlockUrlKey(keyName)) return val.trim() ? sanitizeUrlAttr(val) : '';
+            return escapeHtmlAttr(val);
         }
         if (Array.isArray(val)) {
-            return await Promise.all(val.map((item) => resolvePropApiBindings(item, false)));
+            return val.map((item) => sanitizeSsrApiValue(item, '', allowRawHtml));
         }
-        if (val && typeof val === 'object') {
-            const out: Record<string, any> = {};
-            await Promise.all(
-                Object.entries(val).map(async ([k, v]) => {
-                    out[k] = await resolvePropApiBindings(v, false);
-                })
-            );
-            return out;
+        if (typeof val === 'object') {
+            const safeObj: Record<string, any> = {};
+            for (const [k, v] of Object.entries(val)) {
+                if (!isForbiddenProtoKey(k)) {
+                    // Never bypass HTML escaping for raw HTML keys nested inside metadata.* objects.
+                    safeObj[k] = sanitizeSsrApiValue(v, k, allowRawHtml && k !== 'metadata');
+                }
+            }
+            return safeObj;
         }
         return val;
     };
-
-    let mirroredListResult: any[] | null = null;
-    for (const [propKey, propVal] of Object.entries(mergedProps)) {
-        const isScalarPickTop = typeof propVal === 'string' && propVal.trim().startsWith('@api:') && Boolean(parseApiProtocolQuery(propVal, apiLocale, apiContext)?.pick);
-        const resolved = await resolvePropApiBindings(propVal, true, propKey);
-        mergedProps[propKey] = resolved;
-        if (!isScalarPickTop && Array.isArray(resolved) && typeof propVal === 'string' && propVal.trim().startsWith('@api:') && propKey !== 'items' && mirroredListResult === null) {
-            mirroredListResult = resolved;
-        }
-    }
-    if (mirroredListResult !== null && !Array.isArray(mergedProps.items)) {
-        mergedProps.items = mirroredListResult;
-    }
-
-    if (hasDatasetApiBinding && Array.isArray(mergedProps.items) && rawBlockFieldMap) {
-        mergedProps.items = applyBlockFieldMap(mergedProps.items, rawBlockFieldMap);
-    }
-
-    const themeAssetsBase = builtinContext?.site?.assetsBase || '';
-    resolveThemeAssetProps(mergedProps, themeAssetsBase);
 
     const schemaFieldSources = [
         ...(Array.isArray(compMeta.ui_schema) ? compMeta.ui_schema : []),
@@ -439,6 +448,79 @@ export async function renderBlockItem(
             markdownFieldKeys.add(String(fKey));
         }
     }
+
+    const apiResolvedTopKeys = new Set<string>();
+    const resolvePropApiBindings = async (val: any, isTopLevel: boolean, topPropKey?: string): Promise<any> => {
+        if (typeof val === 'string') {
+            if (!val.trim().startsWith('@api:')) return val;
+            const parsed = parseApiProtocolQuery(val, apiLocale, apiContext);
+            if (!parsed) return val;
+            if (!parsed.pick && (!isTopLevel || (topPropKey && STATIC_COPY_KEYS.has(topPropKey)))) {
+                return val;
+            }
+            collectApiDep(val, collectedDeps);
+            const list = await resolveCachedApiList(parsed);
+            const allowRawHtml = parsed.kind !== 'dataset';
+            if (topPropKey) apiResolvedTopKeys.add(topPropKey);
+            if (parsed.pick) {
+                const picked = extractPickedScalar(list, parsed.pick);
+                if (topPropKey && markdownFieldKeys.has(topPropKey)) {
+                    return typeof picked === 'string' ? picked : (picked ?? '');
+                }
+                return sanitizeSsrApiValue(picked, parsed.pick, allowRawHtml);
+            }
+            if (parsed.kind === 'dataset') {
+                hasDatasetApiBinding = true;
+            }
+            return Array.isArray(list) ? list.map((item) => sanitizeSsrApiValue(item, '', allowRawHtml)) : [];
+        }
+        if (Array.isArray(val)) {
+            return await Promise.all(val.map((item) => resolvePropApiBindings(item, false)));
+        }
+        if (val && typeof val === 'object') {
+            const out: Record<string, any> = {};
+            await Promise.all(
+                Object.entries(val).map(async ([k, v]) => {
+                    if (!isForbiddenProtoKey(k)) {
+                        out[k] = await resolvePropApiBindings(v, false, k);
+                    }
+                })
+            );
+            return out;
+        }
+        return val;
+    };
+
+    let mirroredListResult: any[] | null = null;
+    for (const [propKey, propVal] of Object.entries(mergedProps)) {
+        const isScalarPickTop = typeof propVal === 'string' && propVal.trim().startsWith('@api:') && Boolean(parseApiProtocolQuery(propVal, apiLocale, apiContext)?.pick);
+        const resolved = await resolvePropApiBindings(propVal, true, propKey);
+        mergedProps[propKey] = resolved;
+        if (!isScalarPickTop && Array.isArray(resolved) && typeof propVal === 'string' && propVal.trim().startsWith('@api:') && propKey !== 'items' && mirroredListResult === null) {
+            mirroredListResult = resolved;
+        }
+    }
+    if (mirroredListResult !== null && !Array.isArray(mergedProps.items)) {
+        mergedProps.items = mirroredListResult;
+        apiResolvedTopKeys.add('items');
+    }
+
+    if (hasDatasetApiBinding && Array.isArray(mergedProps.items) && rawBlockFieldMap) {
+        mergedProps.items = applyBlockFieldMap(mergedProps.items, rawBlockFieldMap).map((item: any) => {
+            if (!item || typeof item !== 'object') return item;
+            const out = { ...item };
+            for (const [k, v] of Object.entries(out)) {
+                if (typeof v === 'string' && isBlockUrlKey(k)) {
+                    out[k] = v.trim() ? sanitizeUrlAttr(v) : '';
+                }
+            }
+            return out;
+        });
+    }
+
+    const themeAssetsBase = builtinContext?.site?.assetsBase || '';
+    resolveThemeAssetProps(mergedProps, themeAssetsBase);
+
     const navLocale = precomputed.requestLocale || builtinContext?.page?.locale || builtinContext?.site?.default_locale || 'zh-CN';
     const navDefaultLocale = precomputed.siteDefaultLocale || builtinContext?.site?.default_locale || 'zh-CN';
     localizeBlockNavProps(mergedProps, navLocale, navDefaultLocale, urlFieldKeys);
@@ -472,18 +554,82 @@ export async function renderBlockItem(
         // Strip optional wrapper <script> tags so editors accept either bare JS or tagged snippets cleanly.
         const jsBody = rawProps.custom_js.trim()
             .replace(/^<script\b[^>]*>/i, '')
-            .replace(/<\/script\s*>$/i, '')
+            .replace(/<\/script\b[^>]*>\s*$/i, '')
             .trim()
-            .replace(/<\/script>/gi, '<\\/script>');
-        if (jsBody) {
+            .replace(/<\/script\b[^>]*>/gi, '<\\/script>');
+        if (jsBody && scanThemeSecurityCode(jsBody, 'js').safe) {
             mountScriptTag = `<script>window.__edgeMount(document.currentScript,function(root,$,$$,onCleanup){${jsBody}\n})</script>`;
+        }
+    }
+
+    const decodeHtmlEntitiesForScheme = (val: string): string => val
+        .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16) || 0))
+        .replace(/&#([0-9]+);?/g, (_, dec) => String.fromCharCode(parseInt(dec, 10) || 0))
+        .replace(/&colon;/gi, ':')
+        .replace(/&tab;/gi, '\t')
+        .replace(/&newline;/gi, '\n')
+        .replace(/[\u0000-\u0020]+/g, '');
+
+    const sanitizeCompiledHtmlProp = (html: string): string => {
+        let out = html;
+        let prev = '';
+        while (prev !== out) {
+            prev = out;
+            out = out
+                .replace(/<(script|iframe|object|embed|svg|math|style|link|meta|base|form|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+                .replace(/<(script|iframe|object|embed|svg|math|style|link|meta|base|form|input|button|textarea|select|noscript)\b[^>]*\/?>/gi, '')
+                .replace(/(^|[\s/]+|["'])(?:on[a-z0-9_-]+|srcdoc|style)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '$1');
+        }
+        return out.replace(
+            /(\b(?:href|src|action|formaction|poster|data|xlink:href)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+            (m, prefix, dq, sq, bare) => {
+                const rawVal = dq ?? sq ?? bare ?? '';
+                const decoded = decodeHtmlEntitiesForScheme(rawVal).trim().toLowerCase();
+                if (/^(?:javascript|vbscript|blob|data\s*:\s*(?:text\/html|image\/svg\+xml|application\/xhtml\+xml))/i.test(decoded)) {
+                    const quote = dq !== undefined ? '"' : (sq !== undefined ? "'" : '');
+                    return `${prefix}${quote}#blocked${quote}`;
+                }
+                return m;
+            }
+        );
+    };
+
+    const sanitizeStaticBlockValue = (val: any, keyName = ''): any => {
+        if (val === null || val === undefined) return val;
+        if (typeof val === 'string') {
+            if (keyName === 'content_html' || keyName === 'body_html') return sanitizeCompiledHtmlProp(val);
+            if (keyName === 'form_action' || keyName === 'action') return sanitizeFormAction(val);
+            if (isBlockUrlKey(keyName) || urlFieldKeys.has(keyName)) return val.trim() ? sanitizeUrlAttr(val) : '';
+            return escapeHtmlAttr(val);
+        }
+        if (Array.isArray(val)) {
+            return val.map((item) => sanitizeStaticBlockValue(item, ''));
+        }
+        if (typeof val === 'object') {
+            const safeObj: Record<string, any> = {};
+            for (const [k, v] of Object.entries(val)) {
+                if (!isForbiddenProtoKey(k)) {
+                    safeObj[k] = sanitizeStaticBlockValue(v, k);
+                }
+            }
+            return safeObj;
+        }
+        return val;
+    };
+    const sanitizedMergedProps: Record<string, any> = {};
+    for (const [k, v] of Object.entries(mergedProps)) {
+        if (isForbiddenProtoKey(k)) continue;
+        if (markdownFieldKeys.has(k) || apiResolvedTopKeys.has(k)) {
+            sanitizedMergedProps[k] = v;
+        } else {
+            sanitizedMergedProps[k] = sanitizeStaticBlockValue(v, k);
         }
     }
 
     // Order mergedProps after baseExtra so explicit "" overrides globals, while protecting reserved content/i18n/powered_by data.
     const blockScope = buildTemplateScope(builtinContext, {
         ...baseExtra,
-        ...mergedProps,
+        ...sanitizedMergedProps,
         custom_js: '',
         powered_by: builtinContext.site.powered_by,
         translations: precomputed.translations,

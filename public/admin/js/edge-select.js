@@ -15,11 +15,13 @@
     (window.__EDGE_RUNTIME__ = window.__EDGE_RUNTIME__ || {}).isCpuLimitResponse = isCpuLimitResponse;
 
     const CSRF_TOKEN = 'edge-admin-csrf-valid-token';
-    const TAB_LOCKED_SITE_ID = (typeof document !== 'undefined' && document.body && document.body.dataset)
-        ? (document.body.dataset.activeSiteId || '')
-        : '';
+    function getLockedSiteId() {
+        return (typeof document !== 'undefined' && document.body && document.body.dataset)
+            ? (document.body.dataset.activeSiteId || '')
+            : '';
+    }
     function shouldAttachLockedSiteHeader(urlStr) {
-        if (!TAB_LOCKED_SITE_ID) return false;
+        if (!getLockedSiteId()) return false;
         return !String(urlStr || '').includes('/admin/switch-site');
     }
 
@@ -32,24 +34,25 @@
             if (method !== 'GET' && method !== 'HEAD') {
                 opts.headers = opts.headers || {};
                 const attachSiteHeader = shouldAttachLockedSiteHeader(reqUrl);
+                const lockedId = getLockedSiteId();
                 if (opts.headers instanceof Headers) {
                     if (!opts.headers.has('X-Admin-CSRF-Token')) {
                         opts.headers.set('X-Admin-CSRF-Token', CSRF_TOKEN);
                     }
                     if (attachSiteHeader && !opts.headers.has('X-Walnut-Site-Id')) {
-                        opts.headers.set('X-Walnut-Site-Id', TAB_LOCKED_SITE_ID);
+                        opts.headers.set('X-Walnut-Site-Id', lockedId);
                     }
                 } else if (Array.isArray(opts.headers)) {
                     opts.headers = opts.headers.slice();
                     opts.headers.push(['X-Admin-CSRF-Token', CSRF_TOKEN]);
-                    if (attachSiteHeader) opts.headers.push(['X-Walnut-Site-Id', TAB_LOCKED_SITE_ID]);
+                    if (attachSiteHeader) opts.headers.push(['X-Walnut-Site-Id', lockedId]);
                 } else {
                     opts.headers = Object.assign({}, opts.headers);
                     if (!opts.headers['X-Admin-CSRF-Token']) {
                         opts.headers['X-Admin-CSRF-Token'] = CSRF_TOKEN;
                     }
                     if (attachSiteHeader && !opts.headers['X-Walnut-Site-Id']) {
-                        opts.headers['X-Walnut-Site-Id'] = TAB_LOCKED_SITE_ID;
+                        opts.headers['X-Walnut-Site-Id'] = lockedId;
                     }
                 }
             }
@@ -79,7 +82,7 @@
             evt.detail.headers['X-Admin-CSRF-Token'] = CSRF_TOKEN;
             const verb = String(evt.detail.verb || '').toUpperCase();
             if (verb && verb !== 'GET' && verb !== 'HEAD' && shouldAttachLockedSiteHeader(evt.detail.path)) {
-                evt.detail.headers['X-Walnut-Site-Id'] = TAB_LOCKED_SITE_ID;
+                evt.detail.headers['X-Walnut-Site-Id'] = getLockedSiteId();
             }
         }
     });
@@ -93,9 +96,10 @@
 
     function mergeAdminDict(target, source) {
         if (!source || typeof source !== 'object') return target;
-        for (const k in source) {
+        for (const k of Object.keys(source)) {
+            if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
             if (source[k] && typeof source[k] === 'object' && !Array.isArray(source[k])) {
-                target[k] = Object.assign(target[k] || {}, source[k]);
+                target[k] = Object.assign(Object.create(null), target[k] || {}, source[k]);
             } else {
                 target[k] = source[k];
             }
@@ -156,7 +160,20 @@
         closeAllEdgeSelects();
     }, true);
     window.addEventListener('resize', function() { closeAllEdgeSelects(); });
-    document.addEventListener('htmx:beforeSwap', function() { closeAllEdgeSelects(); });
+    document.addEventListener('htmx:beforeSwap', function(evt) {
+        closeAllEdgeSelects();
+        const detail = evt && evt.detail;
+        const xhr = detail && detail.xhr;
+        if (!detail || !xhr) return;
+        const status = xhr.status;
+        const targetId = detail.target && detail.target.id ? detail.target.id : '';
+        if (status >= 400 && status < 500 && /(feedback|error-msg|status-message|-msg)$/i.test(targetId)) {
+            const ct = (xhr.getResponseHeader && xhr.getResponseHeader('Content-Type')) || '';
+            if ((!ct || ct.includes('text/html')) && (xhr.responseText || '').trim()) {
+                detail.shouldSwap = true;
+            }
+        }
+    });
 
     class WalnutSelect extends HTMLElement {
         constructor() {
@@ -487,14 +504,6 @@
                 }
             } else {
                 this.dispatchEvent(evt);
-            }
-            const inlineOnChange = this.getAttribute('onchange');
-            if (inlineOnChange) {
-                try {
-                    new Function('event', inlineOnChange).call(this, evt);
-                } catch (err) {
-                    console.error('[WalnutSelect] onchange error:', err);
-                }
             }
         }
 

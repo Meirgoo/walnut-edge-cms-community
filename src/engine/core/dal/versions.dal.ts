@@ -145,6 +145,7 @@ export function buildUpdateEntityVersionSnapshotStatement(
 export function buildAppendEntityVersionContentStatement(
     db: D1Database,
     params: {
+        siteId: string;
         versionId: string;
         entityType: VersionEntityType;
         entityId: string;
@@ -156,11 +157,11 @@ export function buildAppendEntityVersionContentStatement(
 ): D1PreparedStatement {
     if (params.title === undefined && params.summary === undefined && params.metadataSnapshot === undefined) {
         return db.prepare(
-            `UPDATE entity_versions SET content_raw = COALESCE(content_raw, '') || ? WHERE id = ? AND entity_type = ? AND entity_id = ?`
-        ).bind(params.chunkText, params.versionId, params.entityType, params.entityId);
+            `UPDATE entity_versions SET content_raw = COALESCE(content_raw, '') || ? WHERE id = ? AND entity_type = ? AND entity_id = ? AND site_id = ?`
+        ).bind(params.chunkText, params.versionId, params.entityType, params.entityId, params.siteId);
     }
     return db.prepare(
-        `UPDATE entity_versions SET content_raw = COALESCE(content_raw, '') || ?, title = COALESCE(?, title), summary = COALESCE(?, summary), metadata_snapshot = COALESCE(?, metadata_snapshot) WHERE id = ? AND entity_type = ? AND entity_id = ?`
+        `UPDATE entity_versions SET content_raw = COALESCE(content_raw, '') || ?, title = COALESCE(?, title), summary = COALESCE(?, summary), metadata_snapshot = COALESCE(?, metadata_snapshot) WHERE id = ? AND entity_type = ? AND entity_id = ? AND site_id = ?`
     ).bind(
         params.chunkText,
         params.title ?? null,
@@ -168,6 +169,7 @@ export function buildAppendEntityVersionContentStatement(
         params.metadataSnapshot ?? null,
         params.versionId,
         params.entityType,
-        params.entityId
+        params.entityId,
+        params.siteId
     );
 }

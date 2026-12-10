@@ -106,7 +106,7 @@ export function buildPresetThemeSyncStatements(manifest, slugOverride) {
         `INSERT INTO entity_versions (id, site_id, entity_type, entity_id, version_number, version_tag, metadata_snapshot, commit_message, author_id)`,
         `SELECT ${sqlQuote(versionId)}, t.site_id, 'theme', t.id,`,
         `  COALESCE((SELECT MAX(v.version_number) FROM entity_versions v WHERE v.entity_type = 'theme' AND v.entity_id = t.id), 0) + 1,`,
-        `  t.version, '{}', ${sqlQuote(`Direct DB sync for preset theme ${slug}`)}, 'admin'`,
+        `  t.version, t.metadata, ${sqlQuote(`Direct DB sync for preset theme ${slug}`)}, 'admin'`,
         `FROM themes t WHERE t.slug = ${sqlQuote(slug)} AND t.deleted_at IS NULL LIMIT 1;`
     ].join('\n');
 

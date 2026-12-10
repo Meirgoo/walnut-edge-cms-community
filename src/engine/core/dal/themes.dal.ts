@@ -85,6 +85,16 @@ export function normalizeThemeMetadata(meta: any): any {
     return meta;
 }
 
+export function buildThemePriorityOrderSql(siteIdExpr: 's.id' | '?' = 's.id'): string {
+    return `CASE
+        WHEN t.id = s.theme_id THEN 0
+        WHEN t.slug = s.theme_id AND t.site_id = ${siteIdExpr} THEN 1
+        WHEN t.slug = s.theme_id THEN 2
+        WHEN t.site_id = ${siteIdExpr} THEN 3
+        ELSE 4
+    END ASC, t.updated_at DESC`;
+}
+
 export async function findPublishedTheme(db: D1Database, siteId: string): Promise<Theme | null> {
     const row = await db.prepare(`
         SELECT t.*,
@@ -92,11 +102,9 @@ export async function findPublishedTheme(db: D1Database, siteId: string): Promis
         FROM themes t
         LEFT JOIN sites s ON s.id = ?
         WHERE t.deleted_at IS NULL
-        ORDER BY
-          CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 2 END ASC,
-          t.updated_at DESC
+        ORDER BY ${buildThemePriorityOrderSql('?')}
         LIMIT 1
-    `).bind(siteId).first<any>();
+    `).bind(siteId, siteId, siteId).first<any>();
 
     if (!row) return null;
     return {
@@ -105,11 +113,11 @@ export async function findPublishedTheme(db: D1Database, siteId: string): Promis
     };
 }
 
-export async function findLatestThemeBySite(db: D1Database, _siteId: string): Promise<{ id: string; metadata?: any } | null> {
+export async function findLatestThemeBySite(db: D1Database, siteId: string): Promise<{ id: string; site_id?: string; metadata?: any } | null> {
     try {
         const row = await db.prepare(
-            `SELECT id, metadata FROM themes WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1`
-        ).first<{ id: string; metadata?: string }>();
+            `SELECT id, site_id, metadata FROM themes WHERE deleted_at IS NULL ORDER BY CASE WHEN site_id = ? THEN 0 ELSE 1 END ASC, updated_at DESC LIMIT 1`
+        ).bind(siteId).first<{ id: string; site_id?: string; metadata?: string }>();
         return row || null;
     } catch {
         return null;
@@ -388,7 +396,7 @@ export function buildUpsertThemeStatement(
             updated_at = CURRENT_TIMESTAMP
     `).bind(
         theme.id,
-        'site_default',
+        theme.siteId || 'site_default',
         theme.slug,
         theme.name,
         theme.author || 'Admin',
@@ -423,7 +431,7 @@ export function buildCreateThemeStatement(
         )
     `).bind(
         theme.id,
-        'site_default',
+        theme.siteId || 'site_default',
         theme.slug,
         theme.name,
         theme.author || 'Admin',
@@ -447,6 +455,27 @@ export function buildUpdateThemeInfoStatement(
         metadataJson?: string;
     }
 ): D1PreparedStatement {
+    const metaVal = params.metadataJson !== undefined ? sanitizeThemeMetadataJson(params.metadataJson) : null;
+    if (params.siteId) {
+        return db.prepare(`
+            UPDATE themes
+            SET name = COALESCE(?, name),
+                slug = COALESCE(?, slug),
+                author = COALESCE(?, author),
+                description = COALESCE(?, description),
+                metadata = COALESCE(?, metadata),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND site_id = ?
+        `).bind(
+            params.name ?? null,
+            params.slug ?? null,
+            params.author ?? null,
+            params.description ?? null,
+            metaVal,
+            params.id,
+            params.siteId
+        );
+    }
     return db.prepare(`
         UPDATE themes
         SET name = COALESCE(?, name),
@@ -461,7 +490,7 @@ export function buildUpdateThemeInfoStatement(
         params.slug ?? null,
         params.author ?? null,
         params.description ?? null,
-        params.metadataJson !== undefined ? sanitizeThemeMetadataJson(params.metadataJson) : null,
+        metaVal,
         params.id
     );
 }
@@ -569,7 +598,7 @@ export async function isThemeActiveOnAnySite(
     themeSlug?: string
 ): Promise<boolean> {
     const row = await db.prepare(
-        `SELECT id FROM sites WHERE status = 'active' AND (theme_id = ? OR theme_id = ?) LIMIT 1`
+        `SELECT id FROM sites WHERE (theme_id = ? OR theme_id = ?) LIMIT 1`
     ).bind(themeId, themeSlug || themeId).first<{ id: string }>();
     return Boolean(row);
 }
@@ -588,31 +617,32 @@ export async function findSiteIdsUsingTheme(
 export function buildSoftDeleteThemeStatement(
     db: D1Database,
     themeId: string,
-    _siteId?: string
+    siteId?: string
 ): D1PreparedStatement {
-    return db.prepare(
-        `UPDATE themes SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`
-    ).bind(themeId);
+    return siteId
+        ? db.prepare(`UPDATE themes SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND site_id = ?`).bind(themeId, siteId)
+        : db.prepare(`UPDATE themes SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(themeId);
 }
 
 export function buildRestoreThemeStatement(
     db: D1Database,
     themeId: string,
-    _siteId?: string
+    siteId?: string
 ): D1PreparedStatement {
-    return db.prepare(
-        `UPDATE themes SET deleted_at = NULL WHERE id = ?`
-    ).bind(themeId);
+    const b: any[] = siteId ? [themeId, siteId] : [themeId];
+    return db.prepare(`UPDATE themes SET deleted_at = NULL WHERE id = ?${siteId ? ' AND site_id = ?' : ''}`).bind(...b);
 }
 
 export function buildPurgeThemeStatements(
     db: D1Database,
     themeId: string,
-    _siteId?: string
+    siteId?: string
 ): D1PreparedStatement[] {
+    const s = siteId ? ' AND site_id = ?' : '';
+    const b: any[] = siteId ? [themeId, siteId] : [themeId];
     return [
-        db.prepare(`DELETE FROM entity_versions WHERE entity_type = 'theme' AND entity_id = ?`).bind(themeId),
-        db.prepare(`DELETE FROM themes WHERE id = ?`).bind(themeId)
+        db.prepare(`DELETE FROM entity_versions WHERE entity_type = 'theme' AND entity_id = ?${s}`).bind(...b),
+        db.prepare(`DELETE FROM themes WHERE id = ?${s}`).bind(...b)
     ];
 }
 
@@ -642,11 +672,12 @@ export async function findThemeVersionByIdOrNumber(
 export async function findThemeRawById(
     db: D1Database,
     themeId: string,
-    _siteId?: string
-): Promise<{ id: string; deleted_at: string | null } | null> {
+    siteId?: string
+): Promise<{ id: string; slug: string; site_id: string | null; deleted_at: string | null } | null> {
+    const b: any[] = siteId ? [themeId, siteId] : [themeId];
     return await db.prepare(
-        `SELECT id, deleted_at FROM themes WHERE id = ? LIMIT 1`
-    ).bind(themeId).first<{ id: string; deleted_at: string | null }>();
+        `SELECT id, slug, site_id, deleted_at FROM themes WHERE id = ?${siteId ? ' AND site_id = ?' : ''} LIMIT 1`
+    ).bind(...b).first<{ id: string; slug: string; site_id: string | null; deleted_at: string | null }>();
 }
 
 export async function checkThemeSlugExists(
@@ -654,9 +685,7 @@ export async function checkThemeSlugExists(
     _siteId: string,
     slug: string
 ): Promise<boolean> {
-    const row = await db.prepare(
-        `SELECT id FROM themes WHERE slug = ? AND deleted_at IS NULL LIMIT 1`
-    ).bind(slug).first<{ id: string }>();
+    const row = await db.prepare(`SELECT id FROM themes WHERE slug = ? AND deleted_at IS NULL LIMIT 1`).bind(slug).first<{ id: string }>();
     return Boolean(row);
 }
 

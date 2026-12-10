@@ -75,6 +75,7 @@
     }
 
     disconnectedCallback() {
+      this._bound = false;
       if (this._onKeyDown) {
         document.removeEventListener('keydown', this._onKeyDown);
         this._onKeyDown = null;
@@ -117,30 +118,34 @@
         if (controls) controls.style.display = 'flex';
         if (currentPage >= totalPages) currentPage = 0;
 
-        const renderPage = () => {
-          const start = currentPage * itemsPerView;
-          const end = start + itemsPerView;
-          slides.forEach((slide, idx) => {
+        this._slides = slides;
+        this._renderSliderPage = () => {
+          const perView = window.innerWidth >= 768 ? 3 : 1;
+          const total = Math.max(1, Math.ceil(this._slides.length / perView));
+          if (currentPage >= total) currentPage = total - 1;
+          const start = currentPage * perView;
+          const end = start + perView;
+          this._slides.forEach((slide, idx) => {
             slide.style.display = (idx >= start && idx < end) ? '' : 'none';
           });
         };
 
-        renderPage();
+        this._renderSliderPage();
 
         if (!this._hasBoundEvents) {
           this._hasBoundEvents = true;
           prevBtn?.addEventListener('click', (e) => {
             e.preventDefault();
-            const currentTotalPages = Math.ceil(slides.length / (window.innerWidth >= 768 ? 3 : 1));
+            const currentTotalPages = Math.max(1, Math.ceil((this._slides || []).length / (window.innerWidth >= 768 ? 3 : 1)));
             currentPage = (currentPage - 1 + currentTotalPages) % currentTotalPages;
-            renderPage();
+            this._renderSliderPage?.();
           });
 
           nextBtn?.addEventListener('click', (e) => {
             e.preventDefault();
-            const currentTotalPages = Math.ceil(slides.length / (window.innerWidth >= 768 ? 3 : 1));
+            const currentTotalPages = Math.max(1, Math.ceil((this._slides || []).length / (window.innerWidth >= 768 ? 3 : 1)));
             currentPage = (currentPage + 1) % currentTotalPages;
-            renderPage();
+            this._renderSliderPage?.();
           });
         }
       };
@@ -149,13 +154,26 @@
 
       if (window.matchMedia && !this._hasMediaBound) {
         this._hasMediaBound = true;
-        const mql = window.matchMedia('(min-width: 768px)');
-        const resizeHandler = () => setupSlider();
-        if (mql.addEventListener) {
-          mql.addEventListener('change', resizeHandler);
-        } else if (mql.addListener) {
-          mql.addListener(resizeHandler);
+        this._mql = window.matchMedia('(min-width: 768px)');
+        this._mqlHandler = () => setupSlider();
+        if (this._mql.addEventListener) {
+          this._mql.addEventListener('change', this._mqlHandler);
+        } else if (this._mql.addListener) {
+          this._mql.addListener(this._mqlHandler);
         }
+      }
+    }
+
+    disconnectedCallback() {
+      if (this._mql && this._mqlHandler) {
+        if (this._mql.removeEventListener) {
+          this._mql.removeEventListener('change', this._mqlHandler);
+        } else if (this._mql.removeListener) {
+          this._mql.removeListener(this._mqlHandler);
+        }
+        this._mql = null;
+        this._mqlHandler = null;
+        this._hasMediaBound = false;
       }
     }
   }
@@ -358,6 +376,8 @@
 
   class UniversArticleArchive extends HTMLElement {
     connectedCallback() {
+      if (this._initDone) return;
+      this._initDone = true;
       const items = Array.from(this.querySelectorAll('.univers-archive-item'));
       const filterBar = this.querySelector('.univers-archive-filters');
       const pager = this.querySelector('.univers-archive-pager');
@@ -478,6 +498,15 @@
   }
 
   let activeTocObserver = null;
+  let tocSyncTimer = null;
+
+  function scheduleSyncUniversTocs() {
+    if (tocSyncTimer) clearTimeout(tocSyncTimer);
+    tocSyncTimer = setTimeout(() => {
+      tocSyncTimer = null;
+      syncAllUniversTocs();
+    }, 30);
+  }
 
   function syncAllUniversTocs() {
     if (activeTocObserver) {
@@ -571,8 +600,17 @@
   class UniversTocSidebar extends HTMLElement {
     connectedCallback() {
       syncAllUniversTocs();
-      requestAnimationFrame(syncAllUniversTocs);
-      setTimeout(syncAllUniversTocs, 80);
+      scheduleSyncUniversTocs();
+    }
+    disconnectedCallback() {
+      if (tocSyncTimer) {
+        clearTimeout(tocSyncTimer);
+        tocSyncTimer = null;
+      }
+      if (activeTocObserver && document.querySelectorAll('.univers-toc-list').length === 0) {
+        activeTocObserver.disconnect();
+        activeTocObserver = null;
+      }
     }
   }
   if (!customElements.get('univers-toc-sidebar')) {
@@ -609,10 +647,29 @@
     });
   }
 
+  const syncDocLangFromEdge = () => {
+    const loc = window.__EDGE__?.route?.locale || window.__EDGE__?.route?.resolved_locale || window.__EDGE__?.site?.locale;
+    if (loc && document.documentElement && document.documentElement.lang !== loc) {
+      document.documentElement.lang = loc;
+    }
+  };
+  let enhancerRaf = null;
   const runPageEnhancers = () => {
-    syncAllUniversTocs();
-    enhanceExternalLinks();
-    formatUniversDates();
+    syncDocLangFromEdge();
+    if (typeof requestAnimationFrame !== 'function') {
+      syncAllUniversTocs();
+      enhanceExternalLinks();
+      formatUniversDates();
+      return;
+    }
+    if (enhancerRaf) cancelAnimationFrame(enhancerRaf);
+    enhancerRaf = requestAnimationFrame(() => {
+      enhancerRaf = null;
+      syncDocLangFromEdge();
+      syncAllUniversTocs();
+      enhanceExternalLinks();
+      formatUniversDates();
+    });
   };
 
   if (typeof document !== 'undefined') {
@@ -621,10 +678,13 @@
     } else {
       runPageEnhancers();
     }
-    document.addEventListener('htmx:afterSettle', runPageEnhancers);
-    document.addEventListener('htmx:afterSwap', runPageEnhancers);
-    document.addEventListener('htmx:load', runPageEnhancers);
-    window.addEventListener('pageshow', runPageEnhancers);
+    if (typeof window === 'undefined' || !window.__universEnhancersBound) {
+      if (typeof window !== 'undefined') window.__universEnhancersBound = true;
+      document.addEventListener('htmx:afterSettle', runPageEnhancers);
+      document.addEventListener('htmx:afterSwap', runPageEnhancers);
+      document.addEventListener('htmx:load', runPageEnhancers);
+      if (typeof window !== 'undefined') window.addEventListener('pageshow', runPageEnhancers);
+    }
   }
 
   // Register passive layout containers so :not(:defined) cloak styles lift immediately.
@@ -647,9 +707,14 @@
       if (copyBtn) {
         copyBtn.addEventListener('click', (e) => {
           e.preventDefault();
-          if (navigator.clipboard) {
-            navigator.clipboard.writeText(window.location.href);
-            if (window.showToast) window.showToast(isZhLocale() ? '链接已复制到剪贴板' : 'Link copied to clipboard', 'success');
+          const okMsg = isZhLocale() ? '链接已复制到剪贴板' : 'Link copied to clipboard';
+          const errMsg = isZhLocale() ? '复制失败，请手动复制链接' : 'Copy failed';
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(window.location.href).then(() => {
+              if (window.showToast) window.showToast(okMsg, 'success');
+            }).catch(() => {
+              if (window.showToast) window.showToast(errMsg, 'warning');
+            });
           }
         });
       }

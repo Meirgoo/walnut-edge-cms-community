@@ -3,7 +3,7 @@ import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
 import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, parseJson, getSiteSupportedLocales, ENGINE_CORE_VERSION } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml, renderContentTransferModalHtml } from '../routes/common';
+import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml, renderContentTransferModalHtml, escapeHtmlAttr, renderAdminPaginationHtml } from '../routes/common';
 
 export interface MicroRow {
     id: string;
@@ -31,6 +31,9 @@ export const MicroListPage = async (props: {
     locale?: string;
     activeType?: string;
     trashCount?: number;
+    pagination?: { page: number; limit: number; total: number };
+    mdComponents?: Record<string, string>;
+    siteNodes?: Array<{ id: string; title: string; slug: string; type: string }>;
 }) => {
     const locale = props.locale || 'zh-CN';
     const trashCount = props.trashCount || 0;
@@ -84,20 +87,20 @@ export const MicroListPage = async (props: {
             const displayTitle = (node.title || '').trim() || fallbackExcerpt || node.slug || node.id;
 
             return renderTemplate(microRowTemplate, {
-                id: node.id,
-                folder: node.folder || '',
+                id: escapeHtmlAttr(node.id),
+                folder: escapeHtmlAttr(node.folder || ''),
                 folder_badge_html: (node.folder && node.folder !== '/')
-                    ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--admin-chrome)] text-[var(--admin-text-muted)]"><span class="material-symbols-outlined text-[13px] opacity-75">folder</span><span>${node.folder}</span></span>`
-                    : `<span class="text-stone-400 dark:text-stone-500 text-xs">${i18n.common?.uncategorized || i18n.uncategorized || ''}</span>`,
-                title: displayTitle,
+                    ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--admin-chrome)] text-[var(--admin-text-muted)]"><span class="material-symbols-outlined text-[13px] opacity-75">folder</span><span>${escapeHtmlAttr(node.folder)}</span></span>`
+                    : `<span class="text-stone-400 dark:text-stone-500 text-xs">${escapeHtmlAttr(i18n.common?.uncategorized || i18n.uncategorized || '')}</span>`,
+                title: escapeHtmlAttr(displayTitle),
                 status_badge_class: statusBadgeClass,
                 status_badge_text: statusBadgeText,
                 maturity_html: maturityHtml,
-                locale: node.locale || siteDefaultLocale,
+                locale: escapeHtmlAttr(node.locale || siteDefaultLocale),
                 tags_html: tagsHtml,
-                updated_at: node.updated_at,
-                updated_at_formatted: ts.short,
-                updated_at_full: ts.full,
+                updated_at: escapeHtmlAttr(node.updated_at),
+                updated_at_formatted: escapeHtmlAttr(ts.short),
+                updated_at_full: escapeHtmlAttr(ts.full),
                 btn_convert_to_article: i18n.btn_convert_to_article,
                 edit: i18n.edit,
                 confirm_delete: i18n.confirm_delete,
@@ -105,19 +108,38 @@ export const MicroListPage = async (props: {
             });
         }).join('');
 
+    const totalCount = props.pagination ? props.pagination.total : props.micros.length;
+    const paginationHtml = props.pagination
+        ? renderAdminPaginationHtml({
+            basePath: '/admin/micros',
+            page: props.pagination.page,
+            limit: props.pagination.limit,
+            total: props.pagination.total,
+            query: props.activeType && props.activeType !== 'all' ? { type: props.activeType } : undefined,
+            locale
+        })
+        : '';
     const pageHtml = renderTemplate(microListTemplate, {
         title: i18n.title,
         trash_badge_html: trashBadgeHtml,
         folder_chips_html: folderChipsHtml,
-        total_records_text: i18n.format(i18n.total_records, { count: props.micros.length }),
+        total_records_text: i18n.format(i18n.total_records, { count: totalCount }),
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         entity_name: i18n.title,
         micro_table_body: microTableBodyHtml,
+        pagination_html: paginationHtml,
         content_transfer_modal: contentTransferModalHtml,
         content_transfer_json: safeJsonStringify({
             supportedLocales: getSiteSupportedLocales(activeSite),
             folders: distinctFolders,
-            tags: distinctTags
+            tags: distinctTags,
+            mdComponents: Object.keys(props.mdComponents || {}),
+            existingRoutes: (props.siteNodes || []).filter(n => n.type === 'article' || n.type === 'page').slice(0, 60).map(n => ({
+                slug: n.slug,
+                path: `/${String(n.slug || '').replace(/^\/+/, '')}`,
+                title: n.title,
+                type: n.type
+            }))
         }),
         engine_version: ENGINE_CORE_VERSION
     }, i18n);

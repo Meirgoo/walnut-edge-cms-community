@@ -11,6 +11,7 @@ import {
     getMediaFolderBasename,
     normalizeMediaFolderPath,
     escapeHtmlAttr,
+    safeJsonStringify,
     parseJson
 } from '../../engine';
 
@@ -127,13 +128,13 @@ export const MediaListPage = async (props: {
         modal_rename_title: i18n.format(i18n.modal_rename_title, { count: 0 }),
     }, i18n);
 
-    const explorerStatePayload = JSON.stringify({
+    const explorerStatePayload = safeJsonStringify({
         siteId: props.currentSiteId,
         currentFolder,
         viewMode,
         folders: allFolders,
         assets: normalizedAssets
-    }).replace(/</g, '\\u003c');
+    });
 
     const totalInView = childFolders.length + directAssets.length;
     const pageHtml = renderTemplate(mediaListTemplate, {

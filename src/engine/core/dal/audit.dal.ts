@@ -90,6 +90,117 @@ export async function findWebhookDispatchLogs(
     }
 }
 
+export interface FormSubmissionRow {
+    id: string;
+    site_id: string;
+    form_id: string;
+    form_name?: string | null;
+    payload: string;
+    status: string;
+    delivery_state: string;
+    last_error?: string | null;
+    client_ip?: string | null;
+    created_at: string;
+}
+
+const FORM_SUBMISSIONS_DDL = `CREATE TABLE IF NOT EXISTS form_submissions (
+    id TEXT PRIMARY KEY, site_id TEXT NOT NULL, form_id TEXT NOT NULL DEFAULT 'default',
+    form_name TEXT, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unread',
+    delivery_state TEXT NOT NULL DEFAULT 'stored_no_webhook', last_error TEXT, client_ip TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+)`;
+
+export async function insertFormSubmission(
+    db: D1Database,
+    entry: {
+        id: string;
+        siteId: string;
+        formId: string;
+        formName?: string | null;
+        payloadJson: string;
+        deliveryState: 'stored_no_webhook' | 'stored_forwarded' | 'fallback_failed';
+        lastError?: string | null;
+        clientIp?: string | null;
+    }
+): Promise<boolean> {
+    const runInsert = () => db.prepare(`
+        INSERT INTO form_submissions (id, site_id, form_id, form_name, payload, status, delivery_state, last_error, client_ip, created_at)
+        VALUES (?, ?, ?, ?, ?, 'unread', ?, ?, ?, CURRENT_TIMESTAMP)
+    `).bind(
+        entry.id,
+        entry.siteId,
+        entry.formId || 'default',
+        entry.formName || null,
+        entry.payloadJson,
+        entry.deliveryState,
+        entry.lastError || null,
+        entry.clientIp || '127.0.0.1'
+    ).run();
+
+    try {
+        await runInsert();
+        return true;
+    } catch {
+        try {
+            await db.prepare(FORM_SUBMISSIONS_DDL).run();
+            await runInsert();
+            return true;
+        } catch {
+            return false;
+        }
+    }
+}
+
+export async function findFormSubmissionsBySite(
+    db: D1Database,
+    siteId: string,
+    limit = 100
+): Promise<FormSubmissionRow[]> {
+    try {
+        const { results } = await db.prepare(`
+            SELECT id, site_id, form_id, form_name, payload, status, delivery_state, last_error, client_ip, created_at
+            FROM form_submissions
+            WHERE site_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+        `).bind(siteId, Math.max(1, Math.min(200, limit))).all<FormSubmissionRow>();
+        return results || [];
+    } catch {
+        return [];
+    }
+}
+
+export async function updateFormSubmissionStatus(
+    db: D1Database,
+    siteId: string,
+    id: string,
+    status: 'unread' | 'read' | 'archived'
+): Promise<boolean> {
+    try {
+        const res = await db.prepare(
+            `UPDATE form_submissions SET status = ? WHERE id = ? AND site_id = ?`
+        ).bind(status, id, siteId).run();
+        return Number((res as any)?.meta?.changes || 0) > 0;
+    } catch {
+        return false;
+    }
+}
+
+export async function deleteFormSubmission(
+    db: D1Database,
+    siteId: string,
+    id: string
+): Promise<boolean> {
+    try {
+        const res = await db.prepare(
+            `DELETE FROM form_submissions WHERE id = ? AND site_id = ?`
+        ).bind(id, siteId).run();
+        return Number((res as any)?.meta?.changes || 0) > 0;
+    } catch {
+        return false;
+    }
+}
+
 export async function findRecentUserAuditLogs(
     db: D1Database,
     siteId: string,

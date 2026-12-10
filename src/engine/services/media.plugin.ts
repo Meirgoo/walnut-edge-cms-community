@@ -25,7 +25,9 @@ import {
     expandMediaFolderAncestors,
     extractMediaAssetFolder
 } from '../core/dal';
-import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
+import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite, assertPresent } from './common.helper';
+import { validateMediaUploadFile } from '../core/utils';
+import { buildContentVariantUrl } from '../core/url';
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 
 export interface UploadMediaActionParams {
@@ -34,6 +36,7 @@ export interface UploadMediaActionParams {
     uploaderId?: string;
     publicAssetsDomain?: string;
     folder?: string;
+    variants?: { sm?: File; md?: File };
 }
 
 export interface BatchRenameItem {
@@ -92,6 +95,13 @@ async function prepareSiteMediaFoldersUpdate(
 }
 
 export function registerMediaServices(engine: IPluginEngine): void {
+    engine.tapBefore<UploadMediaActionParams>('MEDIA_UPLOAD', async (ctx) => {
+        const check = await validateMediaUploadFile(ctx.data?.file);
+        if (!check.ok) {
+            throw new Error(`${check.code}: ${check.error}`);
+        }
+    });
+
     engine.registerService<UploadMediaActionParams, MediaAsset>('MEDIA_UPLOAD', async (ctx) => {
         const params = ctx.data;
         const targetSiteId = await resolveActiveSiteId(ctx.dal, params.siteId || ctx.siteId);
@@ -102,8 +112,11 @@ export function registerMediaServices(engine: IPluginEngine): void {
         }
 
         const uploaderId = params.uploaderId || ctx.user?.id || 'admin';
-        const originalName = params.file.name || 'image.png';
-        const ext = originalName.split('.').pop()?.toLowerCase() || 'png';
+        const originalName = (params.file.name || 'image.png').trim();
+        const baseName = originalName.split(/[\\/]/).pop()?.trim() || 'image.png';
+        const dotIdx = baseName.lastIndexOf('.');
+        const rawExt = dotIdx >= 0 ? baseName.slice(dotIdx + 1).toLowerCase() : '';
+        const ext = /^[a-z0-9]{1,16}$/.test(rawExt) ? rawExt : 'bin';
         const nanoid = nanoId();
         const year = new Date().getFullYear();
         const month = String(new Date().getMonth() + 1).padStart(2, '0');
@@ -116,10 +129,35 @@ export function registerMediaServices(engine: IPluginEngine): void {
             httpMetadata: { contentType: params.file.type }
         });
 
+        const uploadedVariantKeys: string[] = [];
+        const variantMap: { sm?: string; md?: string } = {};
+        if (params.variants && typeof params.variants === 'object') {
+            const baseR2Key = r2Path.replace(/\.[^/.]+$/, '');
+            const candidates: Array<{ tier: 'sm' | 'md'; width: number; file?: File }> = [
+                { tier: 'sm', width: 480, file: params.variants.sm },
+                { tier: 'md', width: 960, file: params.variants.md }
+            ];
+            for (const c of candidates) {
+                if (!c.file || c.file.size <= 0 || c.file.size > 2 * 1024 * 1024) continue;
+                const vCheck = await validateMediaUploadFile(c.file);
+                if (!vCheck.ok || !String(c.file.type || '').startsWith('image/') || c.file.type === 'image/svg+xml') continue;
+                const vKey = `${baseR2Key}__w${c.width}.webp`;
+                await bucket.put(vKey, await c.file.arrayBuffer(), {
+                    httpMetadata: { contentType: c.file.type || 'image/webp' }
+                });
+                uploadedVariantKeys.push(vKey);
+                variantMap[c.tier] = `/${vKey}`;
+            }
+        }
+
         const publicUrl = `/${r2Path}`;
         const mediaId = `media_${nanoid}`;
         const nowIso = new Date().toISOString();
-        const metadataStr = targetFolder ? JSON.stringify({ folder: targetFolder }) : null;
+        const metaObj: Record<string, any> = {};
+        if (targetFolder) metaObj.folder = targetFolder;
+        if (Object.keys(variantMap).length > 0) metaObj.variants = variantMap;
+        const metadataStr = Object.keys(metaObj).length > 0 ? JSON.stringify(metaObj) : null;
+        const thumbnailUrl = variantMap.sm || (String(params.file.type || '').startsWith('image/') ? buildContentVariantUrl(publicUrl, 'sm') : publicUrl);
 
         const assetRecord: MediaAsset = {
             id: mediaId,
@@ -129,6 +167,8 @@ export function registerMediaServices(engine: IPluginEngine): void {
             mime_type: params.file.type,
             r2_key: r2Path,
             public_url: publicUrl,
+            thumbnail_url: thumbnailUrl,
+            ...(Object.keys(variantMap).length > 0 ? { variants: variantMap } : {}),
             metadata: metadataStr || undefined,
             is_public: 1,
             uploader_id: uploaderId,
@@ -158,7 +198,12 @@ export function registerMediaServices(engine: IPluginEngine): void {
             }
         }
 
-        await ctx.dal.batch(stmts);
+        try {
+            await ctx.dal.batch(stmts);
+        } catch (err) {
+            await Promise.allSettled([r2Path, ...uploadedVariantKeys].map(k => bucket.delete(k)));
+            throw err;
+        }
         if (touchedSettings) {
             invalidateSiteMemoryCache(targetSiteId);
         }
@@ -175,19 +220,22 @@ export function registerMediaServices(engine: IPluginEngine): void {
         const mediaId = ctx.data.id;
         const isSuper = ctx.user?.global_role === 'superadmin';
         const scopeSiteId = isSuper ? undefined : siteId;
-        const asset = mode === 'delete'
+        const asset = assertPresent(mode === 'delete'
             ? await findMediaAssetById(ctx.dal.db, mediaId, scopeSiteId)
-            : await findMediaAssetByIdAnyState(ctx.dal.db, mediaId, scopeSiteId);
-        if (!asset) {
-            throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
-        }
+            : await findMediaAssetByIdAnyState(ctx.dal.db, mediaId, scopeSiteId));
         let r2Key = asset.r2_key || undefined;
         if (mode === 'purge') {
             r2Key = asset.r2_key || await getMediaR2Key(ctx.dal.db, mediaId) || undefined;
             if (r2Key && ctx.dal.bucket) {
-                try {
-                    await ctx.dal.bucket.delete(r2Key);
-                } catch {}
+                const assetMeta = parseAssetMetadataObj(asset.metadata);
+                const variantKeys: string[] = [];
+                if (assetMeta.variants && typeof assetMeta.variants === 'object') {
+                    for (const vUrl of Object.values(assetMeta.variants)) {
+                        const cleanV = typeof vUrl === 'string' ? vUrl.replace(/^\/+/, '') : '';
+                        if (cleanV && cleanV.startsWith('content/')) variantKeys.push(cleanV);
+                    }
+                }
+                await Promise.allSettled([r2Key, ...variantKeys].map(k => ctx.dal.bucket!.delete(k)));
             }
         }
         const stmt = mode === 'delete'
@@ -263,7 +311,7 @@ export function registerMediaServices(engine: IPluginEngine): void {
         const existing = await findMediaAssetById(ctx.dal.db, mediaId);
         if (!existing) throw new Error('Media asset not found');
         if (existing.site_id !== siteId && ctx.user?.global_role !== 'superadmin') {
-            throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+            denyCrossSite();
         }
 
         const prevMeta = parseAssetMetadataObj(existing.metadata);
@@ -331,8 +379,7 @@ export function registerMediaServices(engine: IPluginEngine): void {
         const affectedSites = new Set<string>([siteId]);
 
         for (const id of ids) {
-            const existing = await findMediaAssetById(ctx.dal.db, id, isSuper ? undefined : siteId);
-            if (!existing) throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
+            const existing = assertPresent(await findMediaAssetById(ctx.dal.db, id, isSuper ? undefined : siteId));
             const meta = parseAssetMetadataObj(existing.metadata);
             if (targetFolder) meta.folder = targetFolder;
             else delete meta.folder;
@@ -460,9 +507,11 @@ export function registerMediaServices(engine: IPluginEngine): void {
         });
         if (folderPatch.statement) stmts.push(folderPatch.statement);
 
-        if (stmts.length > 0) {
-            await ctx.dal.batch(stmts);
-            if (folderPatch.statement) invalidateSiteMemoryCache(siteId);
+        for (let i = 0; i < stmts.length; i += 45) {
+            await ctx.dal.batch(stmts.slice(i, i + 45));
+        }
+        if (stmts.length > 0 && folderPatch.statement) {
+            invalidateSiteMemoryCache(siteId);
         }
 
         return {
@@ -532,9 +581,11 @@ export function registerMediaServices(engine: IPluginEngine): void {
         });
         if (folderPatch.statement) stmts.push(folderPatch.statement);
 
-        if (stmts.length > 0) {
-            await ctx.dal.batch(stmts);
-            if (folderPatch.statement) invalidateSiteMemoryCache(siteId);
+        for (let i = 0; i < stmts.length; i += 45) {
+            await ctx.dal.batch(stmts.slice(i, i + 45));
+        }
+        if (stmts.length > 0 && folderPatch.statement) {
+            invalidateSiteMemoryCache(siteId);
         }
 
         return {
@@ -586,7 +637,6 @@ export function registerMediaServices(engine: IPluginEngine): void {
         'MEDIA_RESTORE',
         'MEDIA_PURGE',
         'MEDIA_BATCH_RENAME',
-        'MEDIA_BATCH_DELETE',
         'MEDIA_BATCH_MOVE_FOLDER',
         'MEDIA_FOLDER_CREATE',
         'MEDIA_FOLDER_RENAME',

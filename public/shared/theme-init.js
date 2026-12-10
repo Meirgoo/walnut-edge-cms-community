@@ -40,13 +40,15 @@
     function mergeDict(target, source) {
         if (!source || typeof source !== 'object') return target;
         for (const k in source) {
-            if (Object.prototype.hasOwnProperty.call(source, k)) {
-                if (source[k] && typeof source[k] === 'object' && !Array.isArray(source[k])) {
-                    if (!target[k] || typeof target[k] !== 'object' || Array.isArray(target[k])) target[k] = {};
-                    mergeDict(target[k], source[k]);
-                } else {
-                    target[k] = source[k];
+            if (!Object.prototype.hasOwnProperty.call(source, k)) continue;
+            if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+            if (source[k] && typeof source[k] === 'object' && !Array.isArray(source[k])) {
+                if (!Object.prototype.hasOwnProperty.call(target, k) || !target[k] || typeof target[k] !== 'object' || Array.isArray(target[k])) {
+                    target[k] = {};
                 }
+                mergeDict(target[k], source[k]);
+            } else {
+                target[k] = source[k];
             }
         }
         return target;
@@ -87,10 +89,14 @@
                 }
             }
             if (typeof cur !== 'string') return path;
-            if (params) {
-                return cur.replace(/\{(\w+)\}/g, function(_, k) {
-                    return params[k] !== undefined ? String(params[k]) : '{' + k + '}';
-                });
+            if (params !== undefined && params !== null) {
+                if (typeof params !== 'object' || Array.isArray(params)) {
+                    console.warn('[i18n] t() params must be a plain object, ignoring non-object value for key:', path);
+                } else {
+                    return cur.replace(/\{(\w+)\}/g, function(_, k) {
+                        return params[k] !== undefined ? String(params[k]) : '{' + k + '}';
+                    });
+                }
             }
             return cur;
         };

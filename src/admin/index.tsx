@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { raw } from 'hono/html';
-import { getCookie, setCookie } from 'hono/cookie';
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { AppHonoEnv } from '../engine';
 import { AdminLayout } from './layout';
 import { setupRouter } from './setup';
@@ -46,11 +46,24 @@ import {
     DEFAULT_DEV_HOST,
     sanitizeHostHeader,
     resolveSiteWithMemoryCache,
+    resolveEffectiveSiteLicenseKey,
     autoClaimSiteDomainIfEligible,
     isPreviewRequest,
     verifySameOriginRequest,
     getCommercialJs,
-    forwardWorkerBridgeProxy
+    forwardWorkerBridgeProxy,
+    initRequestD1Session,
+    getRequestDb,
+    escapeHtmlAttr,
+    isSecureContext,
+    parseJson,
+    checkQueryRateLimit,
+    extractClientIp,
+    renderDynamicVisitorPage,
+    normalizeContentSlug,
+    normalizeRoutePath,
+    buildLocalizedRoutePath,
+    normalizeContentVisibility
 } from '../engine';
 
 const adminApp = new Hono<AppHonoEnv>();
@@ -59,6 +72,8 @@ adminApp.use('*', async (c, next) => {
     if (isPreviewRequest(c)) {
         return c.text('Forbidden: Admin workspace cannot be accessed within preview sandbox.', 403);
     }
+
+    initRequestD1Session(c);
 
     c.header('X-Frame-Options', 'DENY');
     c.header('Content-Security-Policy', "frame-ancestors 'none'");
@@ -70,7 +85,15 @@ adminApp.use('*', async (c, next) => {
     // Force full-page redirect when HTMX requests originate outside /admin (e.g. boosted public pages) to prevent injecting the admin shell into a public body.
     if (c.req.header('HX-Request')) {
         const hxCur = c.req.header('HX-Current-URL');
-        if (c.req.header('HX-Boosted') === 'true' || (hxCur && !new URL(hxCur, 'http://l').pathname.startsWith('/admin'))) {
+        let isExternalHxUrl = false;
+        if (hxCur) {
+            try {
+                isExternalHxUrl = !new URL(hxCur, 'http://l').pathname.startsWith('/admin');
+            } catch {
+                isExternalHxUrl = true;
+            }
+        }
+        if (c.req.header('HX-Boosted') === 'true' || isExternalHxUrl) {
             c.header('HX-Redirect', c.req.url);
             return c.body(null, 200);
         }
@@ -86,6 +109,9 @@ adminApp.use('*', async (c, next) => {
     }
     if (cfIdentity?.sub) {
         c.set('cfAccessSub', cfIdentity.sub);
+    }
+    if (cfIdentity?.team) {
+        c.set('cfAccessTeam', cfIdentity.team);
     }
 
     await next();
@@ -105,10 +131,17 @@ adminApp.route('/setup', setupRouter);
 
 adminApp.use('*', async (c, next) => {
     const path = c.get('actualPath') || new URL(c.req.url).pathname;
+    const db = getRequestDb(c) ?? c.env.DB;
 
     if (!path.startsWith('/admin/setup') && !path.startsWith('/admin/switch-locale')) {
-        const isInstalled = await checkSystemInstalledCached(c.env.DB);
+        const isInstalled = await checkSystemInstalledCached(db);
         if (!isInstalled) {
+            if (path === '/admin/api/login' && c.req.method.toUpperCase() === 'POST') {
+                if (!checkQueryRateLimit(`admin_login:${extractClientIp(c)}`, 12)) {
+                    c.header('Retry-After', '60');
+                    return c.text('Too many login attempts', 429);
+                }
+            }
             return c.redirect('/admin/setup');
         }
     }
@@ -116,12 +149,12 @@ adminApp.use('*', async (c, next) => {
     const activeSiteCookie = getCookie(c, 'edge_active_site');
     let currentSiteId = activeSiteCookie || c.get('siteId');
     const hasExplicitSiteCookie = Boolean(activeSiteCookie);
-    let matchedByHost = false;
-    let resolvedViaSwitchCookie = false;
     let resolvedSite: any = c.get('site' as any);
+    let matchedByHost = !hasExplicitSiteCookie && Boolean(currentSiteId && resolvedSite);
+    let resolvedViaSwitchCookie = false;
     if (activeSiteCookie && (!resolvedSite || resolvedSite.id !== activeSiteCookie)) {
         try {
-            const byId = await findSiteById(c.env.DB, activeSiteCookie);
+            const byId = await findSiteById(db, activeSiteCookie);
             if (byId && byId.status === 'active') {
                 currentSiteId = byId.id;
                 resolvedSite = byId;
@@ -133,9 +166,10 @@ adminApp.use('*', async (c, next) => {
         } catch {}
     } else if (currentSiteId && !resolvedSite) {
         try {
-            const byId = await findSiteById(c.env.DB, currentSiteId);
+            const byId = await findSiteById(db, currentSiteId);
             if (byId && byId.status === 'active') {
                 resolvedSite = byId;
+                if (!hasExplicitSiteCookie) matchedByHost = true;
             } else {
                 currentSiteId = undefined;
             }
@@ -144,7 +178,7 @@ adminApp.use('*', async (c, next) => {
     if (!currentSiteId || !resolvedSite) {
         try {
             const host = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
-            const matchedSite = await resolveSiteWithMemoryCache(c.env.DB, host);
+            const matchedSite = await resolveSiteWithMemoryCache(db, host);
             if (matchedSite) {
                 currentSiteId = matchedSite.id;
                 resolvedSite = matchedSite;
@@ -157,9 +191,7 @@ adminApp.use('*', async (c, next) => {
     }
     if (resolvedSite) {
         c.set('site' as any, resolvedSite);
-        if (resolvedSite.license_key && !c.get('licenseKey' as any)) {
-            c.set('licenseKey' as any, resolvedSite.license_key);
-        }
+        c.set('licenseKey' as any, resolveEffectiveSiteLicenseKey(resolvedSite));
     }
 
     if (!c.get('cfAccessEmail') || !c.get('cfAccessSub')) {
@@ -169,6 +201,9 @@ adminApp.use('*', async (c, next) => {
         }
         if (cfIdentity?.sub) {
             c.set('cfAccessSub', cfIdentity.sub);
+        }
+        if (cfIdentity?.team) {
+            c.set('cfAccessTeam', cfIdentity.team);
         }
     }
 
@@ -180,14 +215,20 @@ adminApp.use('*', async (c, next) => {
             c.set('user', user);
             c.set('isSuperAdmin', user.global_role === 'superadmin');
         }
+    } else if (user.global_role !== 'superadmin' && currentSiteId && db && (user.site_role === undefined || resolvedViaSwitchCookie || matchedByHost)) {
+        try {
+            const role = await findSiteMemberRole(db, currentSiteId, user.id);
+            user = { ...user, site_role: role || undefined };
+            c.set('user', user);
+        } catch {}
     }
 
     // Resolve missing site context strictly by user role: superadmin -> master_site_id, regular admin -> own site_members only.
     let didAutoFallbackSite = false;
-    if ((!currentSiteId || !resolvedSite) && c.env?.DB) {
+    if ((!currentSiteId || !resolvedSite) && db) {
         try {
             if (user && user.global_role !== 'superadmin') {
-                const adminSites = await findUserAdminSites(c.env.DB, user.id);
+                const adminSites = await findUserAdminSites(db, user.id);
                 if (adminSites.length > 0) {
                     resolvedSite = adminSites[0];
                     currentSiteId = resolvedSite.id;
@@ -196,16 +237,16 @@ adminApp.use('*', async (c, next) => {
                     didAutoFallbackSite = true;
                 }
             } else {
-                const masterId = await resolveMasterSiteId(c.env.DB);
-                resolvedSite = await findSiteById(c.env.DB, masterId);
+                const masterId = await resolveMasterSiteId(db);
+                resolvedSite = await findSiteById(db, masterId);
                 if (!resolvedSite || resolvedSite.status !== 'active') {
-                    const activeSites = await findActiveSites(c.env.DB);
+                    const activeSites = await findActiveSites(db);
                     resolvedSite = activeSites?.[0];
                 }
                 if (resolvedSite) {
                     currentSiteId = resolvedSite.id;
                     if (user && user.global_role !== 'superadmin' && currentSiteId) {
-                        const role = await findSiteMemberRole(c.env.DB, currentSiteId, user.id);
+                        const role = await findSiteMemberRole(db, currentSiteId, user.id);
                         user = { ...user, site_role: role || undefined };
                         c.set('user', user);
                     }
@@ -214,9 +255,10 @@ adminApp.use('*', async (c, next) => {
             if (currentSiteId && resolvedSite) {
                 c.set('siteId', currentSiteId);
                 c.set('site' as any, resolvedSite);
-                if (resolvedSite.license_key && !c.get('licenseKey' as any)) {
-                    c.set('licenseKey' as any, resolvedSite.license_key);
-                }
+                const resolvedInstKey = (resolvedSite as any).__has_instance_license_row
+                    ? ((resolvedSite as any).__instance_license_key || '')
+                    : ((resolvedSite as any).__instance_license_key || resolvedSite.license_key || '');
+                c.set('licenseKey' as any, resolvedInstKey);
             }
         } catch {}
     }
@@ -224,10 +266,11 @@ adminApp.use('*', async (c, next) => {
     const pluginEngine = initAdminPluginEngine(c);
     if (pluginEngine.hasCommercialPlugins() && !path.startsWith('/admin/setup') && !path.startsWith('/admin/switch-locale')) {
         try {
-            const licCtx = createHookContext({ action: 'LICENSE_READ', data: {}, c, siteId: currentSiteId });
+            const licCtx = createHookContext({ action: 'LICENSE_READ', data: {}, c, siteId: currentSiteId, dbConstraint: 'first-unconstrained' });
             const licenseResult = await pluginEngine.runPipeline(licCtx);
             if (licenseResult) {
                 c.set('licenseResult' as any, licenseResult);
+                c.set('commercialVfs' as any, (licenseResult as any).commercialVfs ?? null);
             }
         } catch {
             // Fail closed: hasCommercialFeature returns false when license resolution fails.
@@ -262,7 +305,7 @@ adminApp.use('*', async (c, next) => {
             }
 
             const lockedSiteId = (c.req.header('X-Walnut-Site-Id') || c.req.header('x-walnut-site-id') || '').trim();
-            if (path !== '/admin/switch-site' && !path.startsWith('/admin/root/') && lockedSiteId && currentSiteId && lockedSiteId !== currentSiteId) {
+            if (path !== '/admin/switch-site' && lockedSiteId && currentSiteId && lockedSiteId !== currentSiteId) {
                 return c.json({
                     success: false,
                     code: 'SITE_CONTEXT_MISMATCH',
@@ -281,15 +324,19 @@ adminApp.use('*', async (c, next) => {
         if (path.startsWith('/admin/api/') || path.includes('/api/') || c.req.header('Accept')?.includes('application/json')) {
             return c.json({ success: false, error: 'Unauthorized', code: 'UNAUTHORIZED' }, 401);
         }
+        if (c.req.header('HX-Request')) {
+            c.header('HX-Redirect', '/admin/login');
+            return c.body(null, 401);
+        }
         return c.redirect('/admin/login');
     }
 
     if (path !== '/admin/logout' && user && user.global_role !== 'superadmin') {
         if (!user.site_role || user.site_role !== 'admin') {
             // Auto-switch only when entering without an explicit cross-tenant cookie or domain target.
-            const masterSiteId = c.env.DB ? await resolveMasterSiteId(c.env.DB) : 'site_default';
+            const masterSiteId = db ? await resolveMasterSiteId(db) : 'site_default';
             const canAutoSwitch = !hasExplicitSiteCookie && (!matchedByHost || currentSiteId === masterSiteId);
-            const adminSites = canAutoSwitch && c.env.DB ? await findUserAdminSites(c.env.DB, user.id) : [];
+            const adminSites = canAutoSwitch && db ? await findUserAdminSites(db, user.id) : [];
             if (adminSites.length > 0) {
                 const fallbackSite = adminSites[0];
                 currentSiteId = fallbackSite.id;
@@ -298,9 +345,28 @@ adminApp.use('*', async (c, next) => {
                 c.set('site' as any, resolvedSite);
                 user = { ...user, site_role: 'admin' };
                 c.set('user', user);
-                setCookie(c, 'edge_active_site', currentSiteId, { path: '/', httpOnly: true, sameSite: 'Lax' });
+                setCookie(c, 'edge_active_site', currentSiteId, { path: '/', httpOnly: true, sameSite: 'Lax', secure: isSecureContext(c) });
                 didAutoFallbackSite = true;
+                const fallbackInstKey = (resolvedSite as any).__has_instance_license_row
+                    ? ((resolvedSite as any).__instance_license_key || '')
+                    : ((resolvedSite as any).__instance_license_key || resolvedSite.license_key || '');
+                c.set('licenseKey' as any, fallbackInstKey);
+                c.set('licenseResult' as any, null);
+                c.set('commercialVfs' as any, null);
+                if (pluginEngine.hasCommercialPlugins() && !path.startsWith('/admin/setup') && !path.startsWith('/admin/switch-locale')) {
+                    try {
+                        const fallbackLicCtx = createHookContext({ action: 'LICENSE_READ', data: {}, c, siteId: currentSiteId, dbConstraint: 'first-unconstrained' });
+                        const fallbackLic = await pluginEngine.runPipeline(fallbackLicCtx);
+                        if (fallbackLic) {
+                            c.set('licenseResult' as any, fallbackLic);
+                            c.set('commercialVfs' as any, (fallbackLic as any).commercialVfs ?? null);
+                        }
+                    } catch {}
+                }
             } else {
+                if (resolvedViaSwitchCookie) {
+                    deleteCookie(c, 'edge_active_site', { path: '/', httpOnly: true, sameSite: 'Lax', secure: isSecureContext(c) });
+                }
                 return c.text('Forbidden: You do not have administrator permissions for this site.', 403);
             }
         }
@@ -308,14 +374,14 @@ adminApp.use('*', async (c, next) => {
 
     if (resolvedSite && !didAutoFallbackSite && !resolvedViaSwitchCookie) {
         const host = c.get('host') || c.req.header('host') || '';
-        await autoClaimSiteDomainIfEligible(c.env.DB, resolvedSite, host);
+        await autoClaimSiteDomainIfEligible(db, resolvedSite, host);
     }
 
     await next();
 });
 
 adminApp.post('/switch-site', async (c) => {
-    const db = c.env.DB;
+    const db = getRequestDb(c) ?? c.env.DB;
     const user = c.get('user');
     let targetSiteId = '';
     try {
@@ -346,7 +412,7 @@ adminApp.post('/switch-site', async (c) => {
     }
 
     // Always stay on current admin origin so edge_session & edge_active_site cookies remain intact across sites.
-    c.header('Set-Cookie', `edge_active_site=${targetSiteId}; Path=/; SameSite=Lax; Max-Age=2592000`);
+    setCookie(c, 'edge_active_site', targetSiteId, { path: '/', httpOnly: true, sameSite: 'Lax', maxAge: 2592000, secure: isSecureContext(c) });
     if (c.req.header('HX-Request')) {
         c.header('HX-Redirect', '/admin');
         return c.text('OK', 200);
@@ -387,13 +453,27 @@ adminApp.get('/connect/:app', async (c) => {
     const i18n = getAdminI18nSlice(ctx.locale, 'connect');
     const tpl = await fetchAsset('/admin/pages/connect-epub.html');
     const rawCallback = (c.req.query('callback') || '').trim();
-    const safeCallback = (rawCallback.startsWith('https://') || rawCallback.startsWith('http://localhost') || rawCallback.startsWith('http://127.0.0.1'))
-        ? rawCallback
-        : '';
+    let safeCallback = '';
+    if (rawCallback) {
+        try {
+            const parsed = new URL(rawCallback);
+            const hostname = parsed.hostname.toLowerCase();
+            const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
+            const reqHostOnly = String(c.get('host') || c.req.header('host') || '').toLowerCase().split(':')[0];
+            const siteSettings = parseJson<Record<string, any>>(ctx.activeSite?.settings, {});
+            const allowedList = Array.isArray(siteSettings.ecosystem_allowed_origins)
+                ? siteSettings.ecosystem_allowed_origins.map((o: any) => String(o || '').trim().toLowerCase()).filter(Boolean)
+                : [];
+            const isAllowedHost = isLocal || (reqHostOnly && hostname === reqHostOnly) || allowedList.includes(parsed.origin.toLowerCase()) || allowedList.includes(hostname);
+            if (!parsed.username && !parsed.password && isAllowedHost && (parsed.protocol === 'https:' || (isLocal && parsed.protocol === 'http:'))) {
+                safeCallback = parsed.toString();
+            }
+        } catch {}
+    }
     const htmlStr = renderTemplate(tpl, {
         site_id: ctx.activeSiteId,
         ecosystem_app: appParam,
-        callback_url: safeCallback
+        callback_url: escapeHtmlAttr(safeCallback)
     }, i18n);
     return c.html(
         <AdminLayout title={i18n.epub_title} {...ctx}>
@@ -409,7 +489,7 @@ adminApp.get('/commercial-assets/:file', async (c) => {
         return c.notFound();
     }
     const file = c.req.param('file') || '';
-    const js = getCommercialJs(file);
+    const js = getCommercialJs(file, ctx.commercialVfs ?? null);
     if (!js) {
         return c.notFound();
     }
@@ -420,6 +500,106 @@ adminApp.get('/commercial-assets/:file', async (c) => {
 });
 
 adminApp.post('/api/save', handleSaveNode);
+
+// Stateless in-memory SSR preview endpoint: never mutates D1 or VCS history.
+adminApp.post('/preview/render', async (c) => {
+    const ctx = await getAdminRouteContext(c);
+    if (!ctx.isSuperAdmin && ctx.user?.site_role !== 'admin') {
+        return c.json({ success: false, error: 'Forbidden' }, 403);
+    }
+
+    let body: Record<string, any> = {};
+    try {
+        body = (await c.req.json()) || {};
+    } catch {
+        return c.json({ success: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const reqSiteId = String(body.site_id || '').trim();
+    if (reqSiteId && ctx.activeSiteId && reqSiteId !== ctx.activeSiteId && !ctx.isSuperAdmin) {
+        return c.json({ success: false, error: 'Forbidden cross-site access' }, 403);
+    }
+    const targetSite = (reqSiteId ? ctx.sites.find((s: any) => s.id === reqSiteId) : null)
+        || (reqSiteId ? await findSiteById(ctx.db, reqSiteId) : null)
+        || ctx.activeSite;
+    if (!targetSite) {
+        return c.json({ success: false, error: 'Site not found' }, 404);
+    }
+
+    const rawType = String(body.type || 'article').trim().toLowerCase();
+    const nodeType: 'article' | 'page' | 'micro' = rawType === 'page' ? 'page' : (rawType === 'micro' ? 'micro' : 'article');
+    const siteDefaultLocale = targetSite.default_locale || 'zh-CN';
+    const nodeLocale = String(body.locale || siteDefaultLocale).trim() || siteDefaultLocale;
+    const rawSlug = String(body.slug || '').trim();
+    const cleanSlug = normalizeContentSlug(rawSlug, nodeType, nodeType === 'page' ? '/' : 'preview');
+    const contentRaw = String(body.content_raw ?? body.content ?? '');
+
+    const rawMeta = (body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata))
+        ? { ...body.metadata }
+        : parseJson<Record<string, any>>(body.metadata, {});
+    if (nodeType === 'page' && !Array.isArray(rawMeta.blocks)) {
+        const parsedBlocks = parseJson<any>(contentRaw, null);
+        if (Array.isArray(parsedBlocks)) rawMeta.blocks = parsedBlocks;
+        else if (parsedBlocks && Array.isArray(parsedBlocks.blocks)) rawMeta.blocks = parsedBlocks.blocks;
+    }
+    if (body.template_id !== undefined && rawMeta.template_id === undefined) {
+        const cleanTpl = String(body.template_id || '').trim();
+        if (cleanTpl) {
+            rawMeta.template_id = cleanTpl;
+            rawMeta.template_page_id = cleanTpl;
+        }
+    }
+
+    const visibility = normalizeContentVisibility(body.visibility, rawMeta.access_permission);
+    const bareRoutePath = normalizeRoutePath(cleanSlug);
+    const localizedPreviewPath = buildLocalizedRoutePath(bareRoutePath, nodeLocale, siteDefaultLocale);
+    const previewTitle = String(body.title || '').trim() || (nodeType === 'page' ? 'Untitled Page' : 'Untitled Article');
+    const nowIso = new Date().toISOString();
+
+    const previewNode = {
+        id: String(body.id || '').trim() || 'preview_mem_node',
+        site_id: targetSite.id,
+        type: nodeType,
+        slug: cleanSlug,
+        locale: nodeLocale,
+        status: String(body.status || 'draft').trim() || 'draft',
+        visibility,
+        title: previewTitle,
+        summary: String(body.summary || ''),
+        cover_image_url: String(body.cover_image_url || rawMeta.cover_image_url || ''),
+        maturity: String(body.maturity || 'none'),
+        translation_group_id: String(body.translation_group_id || rawMeta.translation_group_id || '').trim() || null,
+        metadata: JSON.stringify(rawMeta),
+        current_version_id: 'preview_mem_ver',
+        published_at: body.published_at || nowIso,
+        created_at: nowIso,
+        updated_at: nowIso
+    };
+
+    const rendered = await renderDynamicVisitorPage(
+        ctx.db,
+        targetSite,
+        bareRoutePath,
+        ctx.requestHost,
+        nodeLocale,
+        ctx.user,
+        true,
+        undefined,
+        {
+            requestPath: bareRoutePath,
+            env: c.env,
+            previewOverride: { node: previewNode, contentRaw }
+        }
+    );
+
+    c.header('Cache-Control', 'no-store');
+    return c.json({
+        success: true,
+        html: rendered.html || '',
+        title: previewTitle,
+        path: localizedPreviewPath
+    });
+});
 
 const handleAdminExtProxy = async (c: any) => {
     const pluginEngine = c.get('pluginEngine');

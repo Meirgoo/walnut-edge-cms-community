@@ -1,8 +1,9 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import type { Dataset, DatasetCollection } from '../../types';
-import { findPublishedTheme } from './themes.dal';
+import { findPublishedTheme, buildThemePriorityOrderSql } from './themes.dal';
 import { findSiteById } from './sites.dal';
 import { parseJson } from '../utils';
+import { buildTrashCountStatement, normalizePagination, queryChunkedRowsByIds, updStmt } from './content-common';
 import { findMaxEntityVersionNumberByType, buildInsertEntityVersionStatement } from './versions.dal';
 
 export function mergeSiteAndThemeSchemas(themeSchemas: any[], siteSettings: any): any[] {
@@ -103,14 +104,10 @@ export async function findDatasetById(
     id: string,
     siteId?: string
 ): Promise<Dataset | null> {
-    if (siteId) {
-        return (await db.prepare(
-            `SELECT * FROM datasets WHERE id = ? AND site_id = ? AND deleted_at IS NULL LIMIT 1`
-        ).bind(id, siteId).first<Dataset>()) || null;
-    }
+    const b: any[] = siteId ? [id, siteId] : [id];
     return (await db.prepare(
-        `SELECT * FROM datasets WHERE id = ? AND deleted_at IS NULL LIMIT 1`
-    ).bind(id).first<Dataset>()) || null;
+        `SELECT * FROM datasets WHERE id = ?${siteId ? ' AND site_id = ?' : ''} AND deleted_at IS NULL LIMIT 1`
+    ).bind(...b).first<Dataset>()) || null;
 }
 
 export async function findLatestDatasetVersionNumber(
@@ -130,12 +127,39 @@ export async function findDatasetSlugConflict(
 ): Promise<boolean> {
     const normCol = collectionId || '';
     const sql = excludeId
-        ? `SELECT id FROM datasets WHERE site_id = ? AND collection_id = ? AND slug = ? AND id != ? LIMIT 1`
-        : `SELECT id FROM datasets WHERE site_id = ? AND collection_id = ? AND slug = ? LIMIT 1`;
+        ? `SELECT id FROM datasets WHERE site_id = ? AND collection_id = ? AND slug = ? AND id != ? AND deleted_at IS NULL LIMIT 1`
+        : `SELECT id FROM datasets WHERE site_id = ? AND collection_id = ? AND slug = ? AND deleted_at IS NULL LIMIT 1`;
     const row = excludeId
         ? await db.prepare(sql).bind(siteId, normCol, slug, excludeId).first<{ id: string }>()
         : await db.prepare(sql).bind(siteId, normCol, slug).first<{ id: string }>();
     return Boolean(row);
+}
+
+export function buildPurgeTrashedDatasetStatements(
+    db: D1Database,
+    siteId: string,
+    collectionId: string,
+    slug: string
+): D1PreparedStatement[] {
+    const normCol = collectionId || '';
+    return [
+        db.prepare(
+            `DELETE FROM entity_versions WHERE site_id = ? AND entity_type = 'dataset' AND entity_id IN (SELECT id FROM datasets WHERE site_id = ? AND collection_id = ? AND slug = ? AND deleted_at IS NOT NULL)`
+        ).bind(siteId, siteId, normCol, slug),
+        db.prepare(
+            `DELETE FROM datasets WHERE site_id = ? AND collection_id = ? AND slug = ? AND deleted_at IS NOT NULL`
+        ).bind(siteId, normCol, slug)
+    ];
+}
+
+export function buildPurgeTrashedDatasetCollectionStatement(
+    db: D1Database,
+    siteId: string,
+    slug: string
+): D1PreparedStatement {
+    return db.prepare(
+        `DELETE FROM dataset_collections WHERE site_id = ? AND slug = ? AND deleted_at IS NOT NULL`
+    ).bind(siteId, slug);
 }
 
 export const getLatestDatasetVersionNumber = findLatestDatasetVersionNumber;
@@ -147,7 +171,7 @@ export async function findDatasetsBySite(
     const { results } = await db.prepare(`
         SELECT * FROM datasets 
         WHERE site_id = ? AND deleted_at IS NULL
-        ORDER BY updated_at DESC
+        ORDER BY sort_order DESC, updated_at DESC, created_at DESC
     `).bind(siteId).all<Dataset>();
     return results || [];
 }
@@ -174,14 +198,10 @@ export async function findDatasetCollectionById(
     id: string,
     siteId?: string
 ): Promise<DatasetCollection | null> {
-    if (siteId) {
-        return (await db.prepare(
-            `SELECT * FROM dataset_collections WHERE id = ? AND site_id = ? AND deleted_at IS NULL LIMIT 1`
-        ).bind(id, siteId).first<DatasetCollection>()) || null;
-    }
+    const b: any[] = siteId ? [id, siteId] : [id];
     return (await db.prepare(
-        `SELECT * FROM dataset_collections WHERE id = ? AND deleted_at IS NULL LIMIT 1`
-    ).bind(id).first<DatasetCollection>()) || null;
+        `SELECT * FROM dataset_collections WHERE id = ?${siteId ? ' AND site_id = ?' : ''} AND deleted_at IS NULL LIMIT 1`
+    ).bind(...b).first<DatasetCollection>()) || null;
 }
 
 export async function findDatasetCollectionBySlug(
@@ -212,20 +232,32 @@ export async function findDatasetCollectionsByIdsForExport(
     ids: string[],
     siteId: string
 ): Promise<DatasetCollection[]> {
-    if (!ids || ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(',');
-    const { results } = await db.prepare(`
-        SELECT * FROM dataset_collections WHERE id IN (${placeholders}) AND site_id = ? AND deleted_at IS NULL
-    `).bind(...ids, siteId).all<DatasetCollection>();
-    return results || [];
+    return await queryChunkedRowsByIds<DatasetCollection>(ids, async (chunk, placeholders) => {
+        const { results } = await db.prepare(
+            `SELECT * FROM dataset_collections WHERE id IN (${placeholders}) AND site_id = ? AND deleted_at IS NULL`
+        ).bind(...chunk, siteId).all<DatasetCollection>();
+        return results || [];
+    });
 }
 
 export async function findDatasetsListBundle(
     db: D1Database,
-    siteId: string
-): Promise<{ collections: DatasetCollection[]; datasets: Dataset[]; schemas: ThemeSchemaItem[]; trashCount: number; sites: any[] }> {
-    const [colRes, dsRes, trashRes, themeRes, sitesRes] = await db.batch([
-        db.prepare(`
+    siteId: string,
+    pagination?: { page?: number | string; limit?: number | string }
+): Promise<{
+    collections: DatasetCollection[];
+    allCollections: Array<{ id: string; slug: string; name: string; schema_key: string }>;
+    totalCount: number;
+    datasets: Dataset[];
+    schemas: ThemeSchemaItem[];
+    trashCount: number;
+    sites: any[];
+    refPagesByKey: Record<string, number>;
+}> {
+    const usePagination = Boolean(pagination && (pagination.page !== undefined || pagination.limit !== undefined));
+    const norm = usePagination ? normalizePagination({ page: pagination?.page, limit: pagination?.limit, maxLimit: 200 }) : null;
+    const colsStmt = norm
+        ? db.prepare(`
             SELECT dc.*,
                    COUNT(d.id) as item_count,
                    COALESCE(MAX(d.updated_at), dc.updated_at) as latest_updated_at
@@ -234,29 +266,75 @@ export async function findDatasetsListBundle(
             WHERE dc.site_id = ? AND dc.deleted_at IS NULL
             GROUP BY dc.id
             ORDER BY latest_updated_at DESC, dc.created_at DESC
-        `).bind(siteId),
+            LIMIT ? OFFSET ?
+        `).bind(siteId, norm.limit, norm.offset)
+        : db.prepare(`
+            SELECT dc.*,
+                   COUNT(d.id) as item_count,
+                   COALESCE(MAX(d.updated_at), dc.updated_at) as latest_updated_at
+            FROM dataset_collections dc
+            LEFT JOIN datasets d ON d.collection_id = dc.id AND d.site_id = dc.site_id AND d.deleted_at IS NULL
+            WHERE dc.site_id = ? AND dc.deleted_at IS NULL
+            GROUP BY dc.id
+            ORDER BY latest_updated_at DESC, dc.created_at DESC
+        `).bind(siteId);
+    const batchQueries: D1PreparedStatement[] = [
+        colsStmt,
         db.prepare(`SELECT * FROM datasets WHERE site_id = ? AND deleted_at IS NULL ORDER BY sort_order DESC, updated_at DESC`).bind(siteId),
-        db.prepare(`
-            SELECT COUNT(DISTINCT d.id) as total
-            FROM datasets d
-            LEFT JOIN entity_versions v ON v.entity_type = 'dataset' AND v.entity_id = d.id
-            WHERE d.site_id = ? AND (d.deleted_at IS NOT NULL OR v.deleted_at IS NOT NULL)
-        `).bind(siteId),
+        buildTrashCountStatement(db, 'datasets', 'dataset', siteId),
         db.prepare(`
             SELECT t.metadata FROM themes t
             LEFT JOIN sites s ON s.id = ?
             WHERE t.deleted_at IS NULL
-            ORDER BY CASE WHEN t.id = s.theme_id OR t.slug = s.theme_id THEN 1 ELSE 2 END ASC, t.updated_at DESC
+            ORDER BY ${buildThemePriorityOrderSql('s.id')}
             LIMIT 1
         `).bind(siteId),
-        db.prepare(`SELECT * FROM sites WHERE status = 'active' ORDER BY created_at ASC`)
-    ]);
+        db.prepare(`SELECT * FROM sites WHERE status = 'active' ORDER BY created_at ASC`),
+        db.prepare(`
+            SELECT p.id, p.metadata, pv.content_raw
+            FROM pages p
+            LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page'
+            WHERE p.site_id = ? AND p.deleted_at IS NULL
+        `).bind(siteId)
+    ];
+    if (norm) {
+        batchQueries.push(
+            db.prepare(`SELECT id, slug, name, schema_key FROM dataset_collections WHERE site_id = ? AND deleted_at IS NULL ORDER BY created_at DESC`).bind(siteId)
+        );
+    }
+    const batchRes = await db.batch(batchQueries);
+    const colRes = batchRes[0];
+    const dsRes = batchRes[1];
+    const trashRes = batchRes[2];
+    const themeRes = batchRes[3];
+    const sitesRes = batchRes[4];
+    const pagesRefRes = batchRes[5];
+    const allColsRes = norm ? batchRes[6] : undefined;
     const collections = (colRes.results || []) as DatasetCollection[];
+    const allCollections = allColsRes
+        ? (allColsRes.results || []) as Array<{ id: string; slug: string; name: string; schema_key: string }>
+        : collections.map(c => ({ id: c.id, slug: c.slug, name: c.name, schema_key: c.schema_key }));
     const datasets = (dsRes.results || []) as Dataset[];
     const trashCount = Number((trashRes.results?.[0] as { total?: number } | undefined)?.total || 0);
     const themeRow = (themeRes.results?.[0] as any) || null;
     const currentSiteRow = (sitesRes.results || []).find((s: any) => s.id === siteId) as any;
     const siteSettings = parseJson<Record<string, any>>(currentSiteRow?.settings, {});
+    const refPagesByKey: Record<string, number> = {};
+    for (const p of (pagesRefRes.results || []) as Array<{ id: string; metadata?: string; content_raw?: string }>) {
+        const hay = `${p.content_raw || ''}\n${p.metadata || ''}`;
+        if (!hay.includes('@api:') && !hay.includes('dataset')) continue;
+        const matchedKeys = new Set<string>();
+        for (const m of hay.matchAll(/@api:datasets?(?:[:?&]([a-zA-Z0-9_-]+)|[?&](?:collection|collection_slug|schema|schema_slug)=([a-zA-Z0-9_-]+))/gi)) {
+            const key = String(m[1] || m[2] || '').trim();
+            if (key) matchedKeys.add(key);
+        }
+        for (const m of hay.matchAll(/["'](?:datasetSchemaSlug|dataset_schema_slug|collection_slug|collection|schema_slug)["']\s*:\s*["']([a-zA-Z0-9_-]+)["']/gi)) {
+            if (m[1]) matchedKeys.add(m[1]);
+        }
+        for (const key of matchedKeys) {
+            refPagesByKey[key] = (refPagesByKey[key] || 0) + 1;
+        }
+    }
     let themeSchemas: any[] = [];
     if (themeRow?.metadata) {
         try {
@@ -273,7 +351,16 @@ export async function findDatasetsListBundle(
         metadata: s,
         fields: extractSchemaFields(s)
     }));
-    return { collections, datasets, schemas, trashCount, sites: sitesRes.results || [] };
+    return {
+        collections,
+        allCollections,
+        totalCount: allCollections.length,
+        datasets,
+        schemas,
+        trashCount,
+        sites: sitesRes.results || [],
+        refPagesByKey
+    };
 }
 
 export async function findSchemasBySite(
@@ -301,18 +388,12 @@ export async function findDatasetsByIdsForExport(
     ids: string[],
     siteId?: string
 ): Promise<Dataset[]> {
-    if (!ids || ids.length === 0) return [];
-    const placeholders = ids.map(() => '?').join(',');
-    if (siteId) {
-        const { results } = await db.prepare(`
-            SELECT * FROM datasets WHERE id IN (${placeholders}) AND site_id = ? AND deleted_at IS NULL
-        `).bind(...ids, siteId).all<Dataset>();
+    return await queryChunkedRowsByIds<Dataset>(ids, async (chunk, placeholders) => {
+        const { results } = siteId
+            ? await db.prepare(`SELECT * FROM datasets WHERE id IN (${placeholders}) AND site_id = ? AND deleted_at IS NULL`).bind(...chunk, siteId).all<Dataset>()
+            : await db.prepare(`SELECT * FROM datasets WHERE id IN (${placeholders}) AND deleted_at IS NULL`).bind(...chunk).all<Dataset>();
         return results || [];
-    }
-    const { results } = await db.prepare(`
-        SELECT * FROM datasets WHERE id IN (${placeholders}) AND deleted_at IS NULL
-    `).bind(...ids).all<Dataset>();
-    return results || [];
+    });
 }
 
 export async function queryDatasetsJson1FromDb(
@@ -355,9 +436,10 @@ export async function queryDatasetsWithJson1Filter(
     offset = 0,
     onlyPublished = false,
     excludeApiOnly = false,
-    sortMode: 'order' | 'latest' | 'created' = 'order'
+    sortMode: 'order' | 'latest' | 'created' = 'order',
+    maxLimit = 100
 ): Promise<{ items: Dataset[]; total: number }> {
-    const safeLimit = Math.max(1, Math.min(100, Number(limit) || 50));
+    const safeLimit = Math.max(1, Math.min(maxLimit, Number(limit) || 50));
     const safeOffset = Math.max(0, Number(offset) || 0);
     const whereParts: string[] = ["site_id = ?", "deleted_at IS NULL"];
     const bindValues: any[] = [siteId];
@@ -378,9 +460,40 @@ export async function queryDatasetsWithJson1Filter(
             whereParts.push("(collection_id = ? OR ((collection_id IS NULL OR collection_id = '') AND schema_slug = ?))");
             bindValues.push(matchedCollection.id, matchedCollection.slug);
         } else {
-            // Fallback for uncollected legacy rows; never leaks items bound to a different collection.
-            whereParts.push("schema_slug = ? AND (collection_id IS NULL OR collection_id = '')");
-            bindValues.push(schemaSlug);
+            const directSchema = await findSchemaBySlug(db, siteId, schemaSlug);
+            if (directSchema) {
+                if (excludeApiOnly && (directSchema.metadata?.api_only || (directSchema as any).api_only)) {
+                    return { items: [], total: 0 };
+                }
+                whereParts.push("schema_slug = ?");
+                bindValues.push(directSchema.slug);
+            } else {
+                whereParts.push("schema_slug = ? AND (collection_id IS NULL OR collection_id = '')");
+                bindValues.push(schemaSlug);
+            }
+        }
+    } else if (excludeApiOnly) {
+        const [siteSchemas, siteCollections] = await Promise.all([
+            findSchemasBySite(db, siteId),
+            findDatasetCollectionsBySite(db, siteId)
+        ]);
+        const apiOnlySchemaSlugs = Array.from(new Set(
+            siteSchemas.filter((s: any) => s.api_only || s.metadata?.api_only).map((s: any) => String(s.slug || '').trim()).filter(Boolean)
+        ));
+        if (apiOnlySchemaSlugs.length > 0) {
+            const apiOnlySet = new Set(apiOnlySchemaSlugs);
+            const ph = apiOnlySchemaSlugs.map(() => '?').join(', ');
+            whereParts.push(`(schema_slug IS NULL OR schema_slug NOT IN (${ph}))`);
+            bindValues.push(...apiOnlySchemaSlugs);
+            const blockedColIds = siteCollections
+                .filter(c => apiOnlySet.has(String(c.schema_key || '').trim()))
+                .map(c => c.id)
+                .filter(Boolean);
+            if (blockedColIds.length > 0) {
+                const cPh = blockedColIds.map(() => '?').join(', ');
+                whereParts.push(`(collection_id IS NULL OR collection_id NOT IN (${cPh}))`);
+                bindValues.push(...blockedColIds);
+            }
         }
     }
 
@@ -424,6 +537,7 @@ export function buildUpdateDatasetStatement(
     params: {
         id: string;
         siteId?: string;
+        slug?: string;
         title: string;
         summary?: string;
         metadataStr: string;
@@ -435,18 +549,15 @@ export function buildUpdateDatasetStatement(
     const sortVal = params.sortOrder !== undefined && Number.isFinite(params.sortOrder)
         ? Math.trunc(params.sortOrder)
         : null;
-    if (params.siteId) {
-        return db.prepare(`
-            UPDATE datasets 
-            SET title = ?, summary = ?, metadata = ?, current_version_id = ?, status = COALESCE(?, status), sort_order = COALESCE(?, sort_order), updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND site_id = ?
-        `).bind(params.title, params.summary || '', params.metadataStr, params.currentVersionId, params.status ?? null, sortVal, params.id, params.siteId);
-    }
-    return db.prepare(`
-        UPDATE datasets 
-        SET title = ?, summary = ?, metadata = ?, current_version_id = ?, status = COALESCE(?, status), sort_order = COALESCE(?, sort_order), updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-    `).bind(params.title, params.summary || '', params.metadataStr, params.currentVersionId, params.status ?? null, sortVal, params.id);
+    const cleanSlug = params.slug ? String(params.slug).trim() : null;
+    return updStmt(
+        db,
+        'datasets',
+        `slug = COALESCE(?, slug), title = ?, summary = ?, metadata = ?, current_version_id = ?, status = COALESCE(?, status), sort_order = COALESCE(?, sort_order)`,
+        [cleanSlug, params.title, params.summary || '', params.metadataStr, params.currentVersionId, params.status ?? null, sortVal],
+        params.id,
+        params.siteId
+    );
 }
 
 export function buildInsertDatasetCollectionStatement(

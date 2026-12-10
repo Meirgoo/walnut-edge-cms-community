@@ -12,6 +12,7 @@ export const TasksListPage = async (props: {
     currentUser?: AuthenticatedUser;
     isSuperAdmin?: boolean;
     canUseFeature?: (feature?: string) => boolean;
+    commercialVfs?: any;
     locale?: string;
 }) => {
     const locale = props.locale || 'zh-CN';
@@ -23,10 +24,12 @@ export const TasksListPage = async (props: {
 
     const [
         tasksListTemplate,
+        tasksTabTemplate,
         taskModalTemplate,
         taskRowTemplate
     ] = await Promise.all([
         fetchAsset('/admin/pages/tasks-list.html'),
+        fetchAsset('/admin/snippets/audit-tasks-tab.html'),
         fetchAsset('/admin/modals/task-modal.html'),
         fetchAsset('/admin/snippets/task-row.html')
     ]);
@@ -36,7 +39,7 @@ export const TasksListPage = async (props: {
 
     let commercialTaskTypesHtml = '';
     if (isCommercial) {
-        const typesTpl = getCommercialSnippet('task-types.html');
+        const typesTpl = getCommercialSnippet('task-types.html', props.commercialVfs);
         if (typesTpl) {
             commercialTaskTypesHtml = renderTemplate(typesTpl, {}, i18n);
         }
@@ -47,11 +50,15 @@ export const TasksListPage = async (props: {
         slot_commercial_task_types: commercialTaskTypesHtml.trim(),
     }, i18n);
 
-    const pageHtml = renderTemplate(tasksListTemplate, {
+    const tasksTabContentHtml = renderTemplate(tasksTabTemplate, {
         folder_chips_html: folderChipsHtml,
         total_records_text: i18n.format(i18n.total_records, { count: props.tasks.length }),
         tasks_table_body: tasksTableBodyHtml,
         task_modal: taskModalHtml
+    }, i18n);
+
+    const pageHtml = renderTemplate(tasksListTemplate, {
+        tasks_tab_content: tasksTabContentHtml
     }, i18n);
 
     return (

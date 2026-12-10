@@ -6,6 +6,20 @@
         return typeof fn === 'function' ? fn(k, params) : k;
     };
 
+    const walnutSafeFetchJson = async function(url, options, fallbackErr) {
+        if (typeof window.walnutFetchJson === 'function') return window.walnutFetchJson(url, options, fallbackErr);
+        try {
+            const res = await fetch(url, options);
+            const raw = await res.text();
+            let data = null;
+            if (raw) { try { data = JSON.parse(raw); } catch {} }
+            const ok = res.ok && (!data || data.success !== false);
+            return { ok, status: res.status, data: data || {}, error: (data && data.error) || (!res.ok ? res.statusText : '') || fallbackErr || '' };
+        } catch (err) {
+            return { ok: false, status: 0, data: {}, error: (err && err.message) || fallbackErr || 'Network error' };
+        }
+    };
+
     window.switchThemeSubTab = function(tabId) {
         if (!tabId) return;
         ['tab-themes', 'tab-templates', 'tab-components', 'tab-md-components', 'tab-dataset-schemas', 'tab-themes-trash'].forEach(function(id) {
@@ -90,7 +104,7 @@
     async function parseZipInBrowser(arrayBuffer) {
         const view = new DataView(arrayBuffer);
         const bytes = new Uint8Array(arrayBuffer);
-        const files = {};
+        const files = Object.create(null);
         const len = bytes.byteLength;
 
         // Prefer Central Directory so macOS/streaming ZIPs with Bit-3 Data Descriptor (local compSize=0) inflate reliably.
@@ -255,20 +269,21 @@
                     }
                 }
 
-                const initRes = await fetch('/admin/themes/api/chunk/init', {
+                const initRes = await walnutSafeFetchJson('/admin/themes/api/chunk/init', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ manifest: manifestObj, tokens: tokensObj })
-                });
-                const initData = await initRes.json();
-                if (!initRes.ok || !initData.success) {
-                    throw new Error(initData.error || t('themes.import_session_failed'));
+                }, t('themes.import_session_failed'));
+                const initData = initRes.data || {};
+                if (!initRes.ok) {
+                    throw new Error(initRes.error || t('themes.import_session_failed'));
                 }
 
                 const themeId = initData.themeId || manifestObj.id;
 
                 const components = [];
-                const manifestComps = manifestObj.components || manifestObj.componentNodes || [];
+                const rawManifestComps = manifestObj.components || manifestObj.componentNodes || [];
+                const manifestComps = Array.isArray(rawManifestComps) ? rawManifestComps : [];
                 for (const p in unzippedFiles) {
                     if (p.includes('__MACOSX')) continue;
                     const match = p.match(/(?:blocks|components)\/([^/]+)\.html$/i);
@@ -289,7 +304,8 @@
                 }
 
                 const templates = [];
-                const manifestTemplates = manifestObj.templates || manifestObj.templateNodes || [];
+                const rawManifestTemplates = manifestObj.templates || manifestObj.templateNodes || [];
+                const manifestTemplates = Array.isArray(rawManifestTemplates) ? rawManifestTemplates : [];
                 const layoutPathNorm = (manifestObj.layout_file || manifestObj.skeleton_file || '').replace(/^\/+/, '').toLowerCase();
                 for (const p in unzippedFiles) {
                     if (p.includes('__MACOSX')) continue;
@@ -325,7 +341,7 @@
 
                 if (components.length > 0 || templates.length > 0 || schemas.length > 0) {
                     updateProgress(45, t('themes.import_status_assembling'));
-                    const blocksRes = await fetch('/admin/themes/api/chunk/blocks', {
+                    const blocksRes = await walnutSafeFetchJson('/admin/themes/api/chunk/blocks', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -334,10 +350,9 @@
                             templates: templates,
                             schemas: schemas
                         })
-                    });
-                    const blocksData = await blocksRes.json();
-                    if (!blocksRes.ok || !blocksData.success) {
-                        throw new Error(blocksData.error || t('themes.import_chunk_failed'));
+                    }, t('themes.import_chunk_failed'));
+                    if (!blocksRes.ok) {
+                        throw new Error(blocksRes.error || t('themes.import_chunk_failed'));
                     }
                 }
 
@@ -349,7 +364,7 @@
 
                 for (let i = 0; i < totalAssets; i++) {
                     const p = assetPaths[i];
-                    const assetRes = await fetch('/admin/themes/api/chunk/asset', {
+                    const assetRes = await walnutSafeFetchJson('/admin/themes/api/chunk/asset', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -358,24 +373,22 @@
                             content: uint8ArrayToBase64(unzippedFiles[p]),
                             is_base64: true
                         })
-                    });
-                    const assetData = await assetRes.json();
-                    if (!assetRes.ok || !assetData.success) {
-                        throw new Error(assetData.error || t('themes.import_chunk_failed'));
+                    }, t('themes.import_chunk_failed'));
+                    if (!assetRes.ok) {
+                        throw new Error(assetRes.error || t('themes.import_chunk_failed'));
                     }
                     const pct = Math.floor(50 + (((i + 1) / totalAssets) * 40));
                     updateProgress(pct, t('themes.import_status_uploading_assets', { current: i + 1, total: totalAssets }));
                 }
 
                 updateProgress(95, t('themes.import_status_finishing'));
-                const compRes = await fetch('/admin/themes/api/chunk/finish', {
+                const compRes = await walnutSafeFetchJson('/admin/themes/api/chunk/finish', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ theme_id: themeId, activate: true })
-                });
-                const compData = await compRes.json();
-                if (!compRes.ok || !compData.success) {
-                    throw new Error(compData.error || t('themes.import_compile_failed'));
+                }, t('themes.import_compile_failed'));
+                if (!compRes.ok) {
+                    throw new Error(compRes.error || t('themes.import_compile_failed'));
                 }
 
                 updateProgress(100, t('themes.import_status_done'));
@@ -388,23 +401,23 @@
                 if (file) fd.append('file', file);
                 if (jsonInput?.value?.trim()) fd.append('json', jsonInput.value.trim());
 
-                const res = await fetch('/admin/themes/api/import', {
+                const r = await walnutSafeFetchJson('/admin/themes/api/import', {
                     method: 'POST',
                     body: fd
-                });
-                const data = await res.json();
-                if (data.success) {
+                }, t('themes.import_failed'));
+                if (r.ok) {
                     updateProgress(100, t('themes.import_success'));
                     if (window.showToast) window.showToast(t('themes.import_success'), 'success');
                     setTimeout(function() { window.location.reload(); }, 600);
                 } else {
-                    throw new Error(data.error || t('themes.import_failed'));
+                    throw new Error(r.error || t('themes.import_failed'));
                 }
             }
         } catch (err) {
             console.error('[ThemeImport]', err);
+            const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
             if (msgBox) {
-                msgBox.innerHTML = '<span class="text-red-500 font-bold">' + err.message + '</span>';
+                msgBox.innerHTML = '<span class="text-red-500 font-bold">' + esc((err && err.message) || t('themes.import_failed')) + '</span>';
                 msgBox.classList.remove('hidden');
             }
             if (progressBox) progressBox.classList.add('hidden');
@@ -498,47 +511,72 @@
         initThemeFileDropzone();
     }
 
+    window.openCloneTemplatePageModal = function(sourceId, title, slug, summary) {
+        const modal = document.getElementById('clone-template-page-modal');
+        if (!modal) return;
+        const sourceIdInput = document.getElementById('clone-template-source-id');
+        const sourceLabel = document.getElementById('clone-template-source-label');
+        const titleInput = document.getElementById('clone-template-title');
+        const slugInput = document.getElementById('clone-template-slug');
+        const summaryInput = document.getElementById('clone-template-summary');
+        const cleanSlug = String(slug || '').replace(/^\/+/, '').trim();
+        if (sourceIdInput) sourceIdInput.value = sourceId || '';
+        if (sourceLabel) sourceLabel.textContent = (title ? title + ' ' : '') + (cleanSlug ? '(/' + cleanSlug + ')' : '');
+        if (titleInput) titleInput.value = title ? title + ' Copy' : '';
+        if (slugInput) slugInput.value = cleanSlug ? cleanSlug + '-copy' : '';
+        if (summaryInput) summaryInput.value = summary || '';
+        modal.classList.remove('hidden');
+        if (titleInput) titleInput.focus();
+    };
+
+    window.closeCloneTemplatePageModal = function() {
+        const modal = document.getElementById('clone-template-page-modal');
+        if (modal) modal.classList.add('hidden');
+    };
+
     window.handleThemeRepoImportSubmit = async function(event) {
         event.preventDefault();
-        const repoUrl = (document.getElementById('repo-url-input')?.value || '').trim();
-        const token = (document.getElementById('repo-token-input')?.value || '').trim();
-        const branch = (document.getElementById('repo-branch-input')?.value || '').trim();
-        const btn = document.getElementById('btn-repo-import-submit');
+        const repoUrl = (document.getElementById('theme-repo-url')?.value || '').trim();
+        const token = (document.getElementById('theme-repo-token')?.value || '').trim();
+        const branch = (document.getElementById('theme-repo-branch')?.value || '').trim();
+        const activateEl = document.getElementById('theme-repo-activate');
+        const activate = activateEl ? !!activateEl.checked : true;
+        const btn = document.getElementById('theme-repo-import-btn');
         const msg = document.getElementById('repo-import-msg');
+        const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
 
         if (!repoUrl) return;
         if (btn) {
             btn.disabled = true;
-            btn.innerHTML = '<span class="material-symbols-outlined text-[16px] animate-spin">refresh</span><span>' + t('themes.importing_repo') + '</span>';
+            btn.innerHTML = '<span class="material-symbols-outlined text-[16px] animate-spin">refresh</span><span>' + esc(t('themes.importing_repo')) + '</span>';
         }
         if (msg) msg.classList.add('hidden');
 
         try {
-            const res = await fetch('/admin/themes/api/repo-import', {
+            const r = await walnutSafeFetchJson('/admin/themes/api/repo-import', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ repoUrl: repoUrl, token: token || undefined, branch: branch || undefined })
-            });
-            const data = await res.json();
-            if (res.ok && data.success) {
+                body: JSON.stringify({ repoUrl: repoUrl, token: token || undefined, branch: branch || undefined, activate: activate })
+            }, t('common.error'));
+            if (r.ok) {
                 if (window.showToast) window.showToast(t('themes.repo_import_success'), 'success');
                 setTimeout(function() { window.location.reload(); }, 600);
             } else {
                 if (msg) {
-                    msg.innerHTML = '<span class="text-red-500 font-bold">' + (data.error || t('common.error')) + '</span>';
+                    msg.innerHTML = '<span class="text-red-500 font-bold">' + esc(r.error || t('common.error')) + '</span>';
                     msg.classList.remove('hidden');
                 }
             }
         } catch (err) {
             console.error('[ThemeRepoImport]', err);
             if (msg) {
-                msg.innerHTML = '<span class="text-red-500 font-bold">' + err.message + '</span>';
+                msg.innerHTML = '<span class="text-red-500 font-bold">' + esc(err && err.message || t('common.error')) + '</span>';
                 msg.classList.remove('hidden');
             }
         } finally {
             if (btn) {
                 btn.disabled = false;
-                btn.innerHTML = '<span class="material-symbols-outlined text-[16px]">cloud_download</span><span>' + t('themes.btn_start_import') + '</span>';
+                btn.innerHTML = '<span class="material-symbols-outlined text-[16px]">cloud_download</span><span>' + esc(t('themes.btn_repo_import')) + '</span>';
             }
         }
     };
@@ -557,9 +595,9 @@
         modal.classList.remove('hidden');
 
         try {
-            const res = await fetch('/admin/themes/api/versions/' + encodeURIComponent(themeId));
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || t('common.error'));
+            const r = await walnutSafeFetchJson('/admin/themes/api/versions/' + encodeURIComponent(themeId), undefined, t('common.error'));
+            if (!r.ok) throw new Error(r.error || t('common.error'));
+            const data = r.data || {};
 
             const versions = data.versions || [];
             const currentTheme = data.theme || {};
@@ -568,26 +606,28 @@
                 return;
             }
 
+            const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
             listEl.innerHTML = versions.map(function(v, i) {
                 const isCurrent = (currentTheme.current_version_id === v.id) || (v.version_number === 1 && !currentTheme.current_version_id && i === 0);
                 const tag = isCurrent
-                    ? '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-600 border border-amber-200 dark:bg-amber-950/60 dark:border-amber-800">' + t('themes.version_current') + '</span>'
-                    : '<button type="button" onclick="window.rollbackThemeVersion(\'' + themeId + '\', \'' + v.id + '\')" class="text-xs text-[var(--admin-accent-text)] hover:underline font-semibold cursor-pointer">' + t('themes.btn_rollback') + '</button>';
+                    ? '<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-600 border border-amber-200 dark:bg-amber-950/60 dark:border-amber-800">' + esc(t('themes.version_current')) + '</span>'
+                    : '<button type="button" data-theme-id="' + esc(themeId) + '" data-version-id="' + esc(v.id) + '" onclick="window.rollbackThemeVersion(this.getAttribute(\'data-theme-id\'), this.getAttribute(\'data-version-id\'))" class="text-xs text-[var(--admin-accent-text)] hover:underline font-semibold cursor-pointer">' + esc(t('themes.btn_rollback')) + '</button>';
 
                 return '<div class="flex items-center justify-between p-3 rounded-xl border border-stone-200 dark:border-stone-700 bg-white dark:bg-stone-800">' +
                     '<div>' +
                     '<div class="flex items-center space-x-2">' +
-                    '<span class="font-mono text-xs font-bold text-stone-900 dark:text-white">v' + v.version_number + '</span>' +
-                    '<span class="text-xs text-stone-500 font-mono">(' + (v.commit_hash ? v.commit_hash.slice(0, 7) : 'snapshot') + ')</span>' +
+                    '<span class="font-mono text-xs font-bold text-stone-900 dark:text-white">v' + esc(v.version_number) + '</span>' +
+                    '<span class="text-xs text-stone-500 font-mono">(' + esc(v.commit_hash ? v.commit_hash.slice(0, 7) : 'snapshot') + ')</span>' +
                     '</div>' +
-                    '<div class="text-[11px] text-stone-400 mt-0.5">' + (v.changelog || v.commit_message || t('themes.no_changelog')) + '</div>' +
-                    '<div class="text-[10px] text-stone-400 mt-0.5 font-mono">' + new Date(v.created_at).toLocaleString() + '</div>' +
+                    '<div class="text-[11px] text-stone-400 mt-0.5">' + esc(v.changelog || v.commit_message || t('themes.no_changelog')) + '</div>' +
+                    '<div class="text-[10px] text-stone-400 mt-0.5 font-mono">' + esc(window.formatSiteDateTime ? window.formatSiteDateTime(v.created_at) : new Date(v.created_at).toLocaleString()) + '</div>' +
                     '</div>' +
                     '<div>' + tag + '</div>' +
                     '</div>';
             }).join('');
         } catch (e) {
-            if (listEl) listEl.innerHTML = '<div class="text-xs text-red-500 text-center py-8">' + e.message + '</div>';
+            const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+            if (listEl) listEl.innerHTML = '<div class="text-xs text-red-500 text-center py-8">' + esc(e && e.message || t('common.error')) + '</div>';
         }
     };
 
@@ -598,20 +638,15 @@
             message: t('themes.rollback_confirm_msg'),
             icon: 'history',
             onConfirm: async function() {
-                try {
-                    const res = await fetch('/admin/themes/api/rollback/' + encodeURIComponent(themeId), {
-                        method: 'POST',
-                        body: new URLSearchParams({ version_id: versionId })
-                    });
-                    const data = await res.json();
-                    if (res.ok && data.success) {
-                        if (window.showToast) window.showToast(t('themes.rollback_success'), 'success');
-                        setTimeout(function() { window.location.reload(); }, 600);
-                    } else {
-                        if (window.showToast) window.showToast(data.error || t('common.error'), 'error');
-                    }
-                } catch (e) {
-                    if (window.showToast) window.showToast(t('common.network_error'), 'error');
+                const r = await walnutSafeFetchJson('/admin/themes/api/rollback/' + encodeURIComponent(themeId), {
+                    method: 'POST',
+                    body: new URLSearchParams({ version_id: versionId })
+                }, t('common.error'));
+                if (r.ok) {
+                    if (window.showToast) window.showToast(t('themes.rollback_success'), 'success');
+                    setTimeout(function() { window.location.reload(); }, 600);
+                } else {
+                    if (window.showToast) window.showToast(r.error || t('common.error'), 'error');
                 }
             }
         });
@@ -654,8 +689,9 @@
         const slotsEl = document.getElementById('component-contract-slots');
         if (slotsEl) {
             if (Array.isArray(slots) && slots.length > 0) {
+                const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
                 slotsEl.innerHTML = slots.map(function(s) {
-                    return '<span class="bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/80 px-2 py-0.5 rounded-lg font-mono text-xs font-semibold">' + s + '</span>';
+                    return '<span class="bg-indigo-50 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/80 px-2 py-0.5 rounded-lg font-mono text-xs font-semibold">' + esc(s) + '</span>';
                 }).join(' ');
             } else {
                 slotsEl.innerHTML = '<span class="bg-stone-100 dark:bg-stone-800 text-stone-500 dark:text-stone-400 border border-stone-200 dark:border-stone-700 px-2 py-0.5 rounded-lg font-mono text-xs font-semibold">main</span>';
@@ -714,6 +750,31 @@
         }
     };
 
+    window.openExportSchemaModal = function(title, slug, jsonStr) {
+        const modal = document.getElementById('export-schema-modal');
+        const titleEl = document.getElementById('export-schema-modal-title');
+        const infoEl = document.getElementById('export-schema-modal-info');
+        const jsonEl = document.getElementById('export-schema-modal-json');
+
+        if (titleEl) titleEl.textContent = title || '';
+        if (infoEl) infoEl.textContent = slug || '';
+        if (jsonEl) jsonEl.value = jsonStr || '';
+        if (modal) modal.classList.remove('hidden');
+    };
+
+    window.copySchemaJsonToClipboard = function() {
+        const jsonEl = document.getElementById('export-schema-modal-json');
+        if (!jsonEl) return;
+        const okMsg = t('common.copy_clipboard_success');
+        if (window.walnutCopyText) {
+            window.walnutCopyText(jsonEl.value, okMsg, t('common.error'));
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(jsonEl.value).then(function() {
+                if (window.showToast) window.showToast(okMsg, 'success');
+            }).catch(function() {});
+        }
+    };
+
     window.downloadSchemaJsonFile = function() {
         const text = document.getElementById('export-schema-modal-json')?.value || '';
         if (text && window.walnutDownloadFile) {
@@ -743,21 +804,23 @@
     };
 
     // Scale component previews from a 1080px desktop viewport (1280px for page templates) and pan on hover when taller than the card.
-    window.adaptThemeComponentHeight = function(iframeEl) {
+    window.adaptThemeComponentHeight = function(iframeEl, reportedHeight) {
         if (!iframeEl) return;
         try {
-            const doc = iframeEl.contentDocument || (iframeEl.contentWindow && iframeEl.contentWindow.document);
-            if (!doc || !doc.body) return;
-
-            const body = doc.body;
-            let contentHeight = body.offsetHeight || body.scrollHeight || 0;
-            const firstChild = body.firstElementChild;
-            if (firstChild) {
-                const childH = firstChild.offsetHeight || firstChild.scrollHeight || 0;
-                if (childH > 0) {
-                    contentHeight = Math.max(contentHeight, childH);
+            let contentHeight = Number(reportedHeight || iframeEl.dataset.reportedHeight || 0);
+            if (!contentHeight) {
+                const doc = iframeEl.contentDocument || (iframeEl.contentWindow && iframeEl.contentWindow.document);
+                if (doc && doc.body) {
+                    contentHeight = doc.body.offsetHeight || doc.body.scrollHeight || 0;
+                    const firstChild = doc.body.firstElementChild;
+                    if (firstChild) {
+                        const childH = firstChild.offsetHeight || firstChild.scrollHeight || 0;
+                        if (childH > 0) contentHeight = Math.max(contentHeight, childH);
+                    }
                 }
             }
+            if (!contentHeight) return;
+            iframeEl.dataset.reportedHeight = String(contentHeight);
 
             const viewport = iframeEl.closest('.theme-component-viewport');
             if (viewport) {
@@ -845,6 +908,18 @@
         }
     }
 
+    if (typeof window.addEventListener === 'function' && !window.__walnutPreviewHeightListenerBound) {
+        window.__walnutPreviewHeightListenerBound = true;
+        window.addEventListener('message', function(e) {
+            if (!e.data || e.data.type !== 'walnut:preview_height' || typeof e.data.height !== 'number') return;
+            document.querySelectorAll('.theme-component-viewport iframe').forEach(function(ifr) {
+                if (ifr.contentWindow === e.source && typeof window.adaptThemeComponentHeight === 'function') {
+                    window.adaptThemeComponentHeight(ifr, e.data.height);
+                }
+            });
+        });
+    }
+
     function initThemePreviewScalers() {
         if (typeof window.syncThemePreviewsDarkMode === 'function') {
             window.syncThemePreviewsDarkMode();
@@ -864,6 +939,8 @@
                     updatePreviewElementScale(entry.target, entry.contentRect.width);
                 }
             });
+        } else {
+            themePreviewObserver.disconnect();
         }
 
         document.querySelectorAll('.theme-preview-viewport').forEach(function(el) {
@@ -878,6 +955,8 @@
             if (typeof window.adaptThemeComponentHeight === 'function' && iframe.closest('.theme-component-viewport')) {
                 window.adaptThemeComponentHeight(iframe);
             }
+            if (!iframe.dataset || iframe.dataset.walnutLoadBound) return;
+            iframe.dataset.walnutLoadBound = '1';
             iframe.addEventListener('load', function() {
                 if (typeof window.syncThemePreviewsDarkMode === 'function') {
                     window.syncThemePreviewsDarkMode();
@@ -904,19 +983,22 @@
         }
     }
 
-    document.addEventListener('htmx:afterRequest', function(evt) {
-        const reqPath = evt?.detail?.requestConfig?.path || evt?.detail?.pathInfo?.requestPath || '';
-        if (evt?.detail?.successful && String(reqPath).includes('/admin/themes/api/activate/')) {
-            try { sessionStorage.setItem('edge_theme_activated_check', '1'); } catch {}
-        }
-    });
+    if (!window.__walnutThemesAdminBound) {
+        window.__walnutThemesAdminBound = true;
+        document.addEventListener('htmx:afterRequest', function(evt) {
+            const reqPath = evt?.detail?.requestConfig?.path || evt?.detail?.pathInfo?.requestPath || '';
+            if (evt?.detail?.successful && String(reqPath).includes('/admin/themes/api/activate/')) {
+                try { sessionStorage.setItem('edge_theme_activated_check', '1'); } catch {}
+            }
+        });
 
-    document.addEventListener('DOMContentLoaded', function() {
-        initThemePreviewScalers();
-        notifyBrokenThemeBlocksIfJustActivated();
-    });
+        document.addEventListener('DOMContentLoaded', function() {
+            initThemePreviewScalers();
+            notifyBrokenThemeBlocksIfJustActivated();
+        });
 
-    document.addEventListener('htmx:afterSwap', function() {
-        initThemePreviewScalers();
-    });
+        document.addEventListener('htmx:afterSwap', function() {
+            initThemePreviewScalers();
+        });
+    }
 })();

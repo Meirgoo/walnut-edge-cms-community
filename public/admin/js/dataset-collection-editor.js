@@ -19,6 +19,9 @@
         const colIdEl = document.getElementById('collection-id');
         const slugEl = document.getElementById('collection-schema-slug');
         if (!schemaEl || !rowsEl || !slugEl) return;
+        if (rowsEl.dataset && rowsEl.dataset.dceBound) return;
+        if (rowsEl.dataset) rowsEl.dataset.dceBound = '1';
+        deletedIds.length = 0;
 
         collectionId = colIdEl ? (colIdEl.value || '') : '';
         schemaSlug = slugEl.value || '';
@@ -91,7 +94,6 @@
 
         if (aiCleanBtn) aiCleanBtn.addEventListener('click', () => openModalTab('ai'));
         if (openExportBtn) openExportBtn.addEventListener('click', () => openModalTab('export'));
-        if (openImportBtn) openModalTab.addEventListener ? null : null;
         if (openImportBtn) openImportBtn.addEventListener('click', () => openModalTab('import'));
 
         const transferOpenBtn = document.getElementById('btn-open-collection-transfer');
@@ -298,6 +300,7 @@
             updateImportState(null);
             return;
         }
+        const escColHtml = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
         try {
             const parsed = JSON.parse(rawText);
             const items = window.unwrapCollectionImportPayload(parsed);
@@ -322,13 +325,13 @@
                 });
             });
             if (errors.length > 0) {
-                const errList = errors.map(e => `<div>&bull; ${String(e).replace(/</g, '&lt;')}</div>`).join('');
+                const errList = errors.map(e => `<div>&bull; ${escColHtml(e)}</div>`).join('');
                 updateImportState({ errorHtml: `<div class="text-red-500 font-bold mb-1">${t('datasets.import_validation_failed', { errors: errors.length })}</div><div class="max-h-24 overflow-y-auto text-red-400 space-y-0.5">${errList}</div>` });
             } else {
                 updateImportState({ items });
             }
         } catch (err) {
-            const safeMsg = String(err.message || t('datasets.import_invalid_json')).replace(/</g, '&lt;');
+            const safeMsg = escColHtml(err.message || t('datasets.import_invalid_json'));
             updateImportState({ errorHtml: `<span class="text-red-500 font-bold">${safeMsg}</span>` });
         }
     }
@@ -347,7 +350,7 @@
             const isOverwrite = typeof window.getContentTransferWriteMode === 'function' && window.getContentTransferWriteMode() === 'overwrite';
             for (let i = 0; i < parsedImportItems.length; i += 10) {
                 const slice = parsedImportItems.slice(i, i + 10);
-                const res = await fetch('/admin/datasets/api/batch-import', {
+                const r = await window.walnutFetchJson('/admin/datasets/api/batch-import', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -357,17 +360,16 @@
                         clear_existing: Boolean(isOverwrite && i === 0),
                         items: slice
                     })
-                });
-                const data = await res.json();
-                if (!res.ok || !data.success) {
-                    const errMsg = (data && data.error) || t('datasets.import_failed');
+                }, t('datasets.import_failed'));
+                if (!r.ok) {
+                    const errMsg = r.error || t('datasets.import_failed');
                     if (feedback) feedback.innerHTML = `<span class="text-red-500 font-bold">${String(errMsg).replace(/</g, '&lt;')}</span>`;
                     if (window.showToast) window.showToast(errMsg, 'error');
                     if (btn) btn.disabled = false;
                     return;
                 }
-                totalImported += Number(data.count || 0);
-                totalSkipped += Number(data.skippedCount || 0);
+                totalImported += Number(r.data.count || 0);
+                totalSkipped += Number(r.data.skippedCount || 0);
             }
             const okMsg = totalSkipped > 0
                 ? t('datasets.import_success_with_skipped', { count: totalImported, skipped: totalSkipped })
@@ -383,15 +385,21 @@
     function renderHeader() {
         const headTr = document.getElementById('collection-table-head');
         if (!headTr) return;
-        let html = '<th class="w-10 px-3 py-3 text-center">#</th>';
-        html += `<th class="px-4 py-3 min-w-[160px]">${t('datasets.col_title') || 'Title'}</th>`;
-        html += `<th class="w-24 px-3 py-3 text-center">${t('datasets.col_sort_order') || 'Weight'}</th>`;
+        headTr.innerHTML = '';
+        const makeTh = (cls, text) => {
+            const th = document.createElement('th');
+            th.className = cls;
+            th.textContent = text;
+            return th;
+        };
+        headTr.appendChild(makeTh('w-10 px-3 py-3 text-center', '#'));
+        headTr.appendChild(makeTh('px-4 py-3 min-w-[160px]', t('datasets.col_title') || 'Title'));
+        headTr.appendChild(makeTh('w-24 px-3 py-3 text-center', t('datasets.col_sort_order') || 'Weight'));
         schemaFields.forEach(f => {
             if (f.key === 'title') return;
-            html += `<th class="px-4 py-3 min-w-[140px]">${f.label || f.key}</th>`;
+            headTr.appendChild(makeTh('px-4 py-3 min-w-[140px]', f.label || f.key));
         });
-        html += `<th class="w-16 px-3 py-3 text-center">${t('datasets.col_actions') || 'Actions'}</th>`;
-        headTr.innerHTML = html;
+        headTr.appendChild(makeTh('w-16 px-3 py-3 text-center', t('datasets.col_actions') || 'Actions'));
     }
 
     function renderBody() {
@@ -515,23 +523,31 @@
         const btn = document.getElementById('btn-save-collection');
         if (btn) btn.disabled = true;
         try {
-            const res = await fetch('/admin/datasets/api/collection-save', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    collection_id: collectionId || undefined,
-                    schema_slug: schemaSlug,
-                    rows: rows,
-                    deleted_ids: deletedIds
-                })
-            });
-            const data = await res.json();
-            if (data && data.success) {
-                if (window.showToast) window.showToast(t('datasets.save_collection_success') || 'Saved!', 'success');
-                setTimeout(() => window.location.reload(), 500);
-            } else {
-                if (window.showToast) window.showToast((data && data.error) || t('common.error') || 'Error', 'error');
+            let activeColId = collectionId || undefined;
+            const totalBatches = Math.max(1, Math.ceil(Math.max(rows.length, deletedIds.length) / 15));
+            for (let b = 0; b < totalBatches; b++) {
+                const rowSlice = rows.slice(b * 15, (b + 1) * 15);
+                const delSlice = deletedIds.slice(b * 15, (b + 1) * 15);
+                const r = await window.walnutFetchJson('/admin/datasets/api/collection-save', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        collection_id: activeColId,
+                        schema_slug: schemaSlug,
+                        rows: rowSlice,
+                        deleted_ids: delSlice
+                    })
+                }, t('common.error'));
+                if (!r.ok) {
+                    if (window.showToast) window.showToast(r.error || t('common.error') || 'Error', 'error');
+                    return;
+                }
+                if (r.data && r.data.data && r.data.data.collectionId) {
+                    activeColId = r.data.data.collectionId;
+                }
             }
+            if (window.showToast) window.showToast(t('datasets.save_collection_success') || 'Saved!', 'success');
+            setTimeout(() => window.location.reload(), 500);
         } catch (err) {
             if (window.showToast) window.showToast(err.message || 'Error', 'error');
         } finally {
@@ -612,7 +628,7 @@
                 let totalSkipped = 0;
                 for (let i = 0; i < parsedImportItems.length; i += 10) {
                     const slice = parsedImportItems.slice(i, i + 10);
-                    const res = await fetch('/admin/datasets/api/batch-import', {
+                    const r = await window.walnutFetchJson('/admin/datasets/api/batch-import', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -622,16 +638,15 @@
                             clear_existing: Boolean(isOverwrite && i === 0),
                             items: slice
                         })
-                    });
-                    const data = await res.json();
-                    if (!res.ok || !data.success) {
-                        const errMsg = (data && data.error) || t('datasets.import_failed');
+                    }, t('datasets.import_failed'));
+                    if (!r.ok) {
+                        const errMsg = r.error || t('datasets.import_failed');
                         if (feedback) feedback.innerHTML = `<span class="text-red-500 font-bold">${String(errMsg).replace(/</g, '&lt;')}</span>`;
                         if (window.showToast) window.showToast(errMsg, 'error');
                         return;
                     }
-                    totalImported += Number(data.count || 0);
-                    totalSkipped += Number(data.skippedCount || 0);
+                    totalImported += Number(r.data.count || 0);
+                    totalSkipped += Number(r.data.skippedCount || 0);
                 }
                 const okMsg = totalSkipped > 0
                     ? t('datasets.import_success_with_skipped', { count: totalImported, skipped: totalSkipped })
@@ -649,5 +664,8 @@
         document.addEventListener('DOMContentLoaded', init);
     } else {
         init();
+    }
+    if (typeof document.addEventListener === 'function') {
+        document.addEventListener('htmx:afterSettle', init);
     }
 })();
