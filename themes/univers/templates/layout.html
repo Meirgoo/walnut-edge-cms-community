@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="{{page.locale}}">
 <head>
-  {{edge_head}}
+  {{{edge_head}}}
 </head>
 <body class="min-h-screen flex flex-col univers-shell-body antialiased transition-colors duration-200">
   <header data-slot="header" class="sticky top-0 z-50 w-full univers-header-bar empty:hidden">{{slot:header:1}}</header>
@@ -16,6 +16,6 @@
     </div>
   </div>
   <footer data-slot="footer" class="mt-auto univers-footer-bar empty:hidden">{{slot:footer:1}}</footer>
-  {{edge_foot}}
+  {{{edge_foot}}}
 </body>
 </html>

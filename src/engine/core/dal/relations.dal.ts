@@ -1,7 +1,9 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import { buildLocalizedRoutePath, normalizeLocaleCode } from '../i18n';
-import { GardenMaturity, isRestrictedAccess, parseJson, buildPublicAccessSqlPredicate, buildRobotsIndexableSqlPredicate } from './content-common';
+import type { MicroProgress } from '../../types';
+import { isRestrictedAccess, parseJson, buildPublicAccessSqlPredicate, buildRobotsIndexableSqlPredicate } from './content-common';
 import { parseWikiReference } from '../../render/md-core';
+import { normalizeContentSlug, normalizeTaxonomySlug, extractApiProtocolReferences } from '../../../shared/content-rules';
 
 const TRANSLATION_GROUP_KEY_RE = /^[a-z0-9_-]+$/;
 export const MAX_TRANSLATION_GROUP_LENGTH = 64;
@@ -33,31 +35,18 @@ export async function assertTranslationGroupConstraints(
     const tgId = params.translationGroupId;
     if (!tgId || !params.siteId) return;
 
-    const [pagePeersRes, articlePeersRes] = await db.batch([
-        db.prepare(`
-            SELECT id, locale, metadata
-            FROM pages
-            WHERE site_id = ?
-              AND deleted_at IS NULL
-              AND translation_group_id = ?
-        `).bind(params.siteId, tgId),
-        db.prepare(`
-            SELECT id, locale
-            FROM articles
-            WHERE site_id = ?
-              AND deleted_at IS NULL
-              AND translation_group_id = ?
-        `).bind(params.siteId, tgId)
-    ]);
+    const tbl = params.entityType === 'page' ? 'pages' : 'articles';
+    const peersRes = await db.prepare(
+        params.entityType === 'page'
+            ? `SELECT id, locale, metadata FROM pages WHERE site_id = ? AND deleted_at IS NULL AND translation_group_id = ?`
+            : `SELECT id, locale FROM articles WHERE site_id = ? AND deleted_at IS NULL AND translation_group_id = ?`
+    ).bind(params.siteId, tgId).all<{ id: string; locale?: string; metadata?: string }>();
 
     const targetLocNorm = normalizeLocaleCode(params.locale || 'zh-CN').toLowerCase();
     const excludeId = params.entityId || '';
-    const pageRows = ((pagePeersRes?.results || []) as Array<{ id: string; locale?: string; metadata?: string }>)
-        .filter(r => r.id !== excludeId);
-    const articleRows = ((articlePeersRes?.results || []) as Array<{ id: string; locale?: string }>)
-        .filter(r => r.id !== excludeId);
+    const peers = (peersRes?.results || []).filter(r => r.id !== excludeId);
 
-    for (const peer of [...pageRows, ...articleRows]) {
+    for (const peer of peers) {
         const peerLocNorm = normalizeLocaleCode(peer.locale || 'zh-CN').toLowerCase();
         if (peerLocNorm === targetLocNorm) {
             throw new Error(`TRANSLATION_GROUP_LOCALE_CONFLICT: Translation group "${tgId}" already contains a "${params.locale}" entry`);
@@ -66,7 +55,7 @@ export async function assertTranslationGroupConstraints(
 
     if (params.entityType === 'page') {
         const incomingPageType = String(params.pageType || 'single').trim() || 'single';
-        for (const pagePeer of pageRows) {
+        for (const pagePeer of peers) {
             const pMeta = parseJson<Record<string, any>>(pagePeer.metadata, {});
             const existingPageType = String(pMeta.page_type || 'single').trim() || 'single';
             if (existingPageType !== incomingPageType) {
@@ -74,38 +63,78 @@ export async function assertTranslationGroupConstraints(
             }
         }
     }
+    void tbl;
 }
 
 export async function shouldDetachIntoFreshTranslationGroup(
     db: D1Database,
     siteId: string,
     existingTgId: string,
-    excludeEntityId?: string | null
+    excludeEntityId?: string | null,
+    entityType?: 'article' | 'page'
 ): Promise<boolean> {
     if (!existingTgId) return false;
     if (!existingTgId.startsWith('tg_')) return true;
 
     const excludeId = excludeEntityId || '';
-    const [pagePeer, articlePeer, siteRow] = await db.batch([
-        db.prepare(`
-            SELECT id FROM pages
-            WHERE site_id = ? AND deleted_at IS NULL AND id != ?
-              AND translation_group_id = ?
-            LIMIT 1
-        `).bind(siteId, excludeId, existingTgId),
-        db.prepare(`
-            SELECT id FROM articles
-            WHERE site_id = ? AND deleted_at IS NULL AND id != ?
-              AND translation_group_id = ?
-            LIMIT 1
-        `).bind(siteId, excludeId, existingTgId),
-        db.prepare(`SELECT settings FROM sites WHERE id = ? LIMIT 1`).bind(siteId)
-    ]);
-
-    if ((pagePeer?.results?.length || 0) > 0 || (articlePeer?.results?.length || 0) > 0) return true;
-    const settingsRaw = (siteRow?.results?.[0] as { settings?: string } | undefined)?.settings;
-    const customNames = extractCustomTranslationGroupNames(settingsRaw);
+    const queries: D1PreparedStatement[] = [];
+    if (!entityType || entityType === 'page') {
+        queries.push(db.prepare(`SELECT id FROM pages WHERE site_id = ? AND deleted_at IS NULL AND id != ? AND translation_group_id = ? LIMIT 1`).bind(siteId, excludeId, existingTgId));
+    }
+    if (!entityType || entityType === 'article') {
+        queries.push(db.prepare(`SELECT id FROM articles WHERE site_id = ? AND deleted_at IS NULL AND id != ? AND translation_group_id = ? LIMIT 1`).bind(siteId, excludeId, existingTgId));
+    }
+    queries.push(db.prepare(`SELECT settings FROM sites WHERE id = ? LIMIT 1`).bind(siteId));
+    const res = await db.batch(queries);
+    const peerHits = res.slice(0, queries.length - 1);
+    if (peerHits.some((r) => (r?.results?.length || 0) > 0)) return true;
+    const settingsRaw = (res[queries.length - 1]?.results?.[0] as { settings?: string } | undefined)?.settings;
+    const customNames = extractCustomTranslationGroupNames(settingsRaw, entityType);
     return Boolean(customNames[existingTgId]);
+}
+
+export async function resolveAndValidateEntityTranslationGroupInDb(
+    db: D1Database,
+    params: {
+        siteId: string;
+        entityType: 'page' | 'article';
+        entityId?: string | null;
+        isEdit: boolean;
+        rawExplicitTg?: unknown;
+        hasExplicitTgField: boolean;
+        existingTgId?: string | null;
+        locale: string;
+        pageType?: string;
+    }
+): Promise<string> {
+    const genGroupId = () => `tg_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+    const normTg = normalizeTranslationGroupKey(params.rawExplicitTg);
+    let finalTgId: string;
+    if (normTg) {
+        finalTgId = normTg;
+    } else if (!params.isEdit) {
+        finalTgId = genGroupId();
+    } else {
+        const prevTg = String(params.existingTgId || '').trim();
+        if (!params.hasExplicitTgField) {
+            finalTgId = prevTg || genGroupId();
+        } else if (prevTg && await shouldDetachIntoFreshTranslationGroup(db, params.siteId, prevTg, params.entityId, params.entityType)) {
+            finalTgId = genGroupId();
+        } else {
+            finalTgId = prevTg || genGroupId();
+        }
+    }
+
+    await assertTranslationGroupConstraints(db, {
+        siteId: params.siteId,
+        entityType: params.entityType,
+        entityId: params.isEdit ? params.entityId : null,
+        translationGroupId: finalTgId,
+        locale: params.locale,
+        pageType: params.pageType
+    });
+
+    return finalTgId;
 }
 
 export async function getNodeBacklinks(
@@ -120,7 +149,7 @@ export async function getNodeBacklinks(
     slug: string;
     locale?: string;
     type: string;
-    maturity: GardenMaturity;
+    progress: MicroProgress;
 }>> {
     const nowIso = new Date().toISOString();
     const cleanSlug = (targetSlug || targetSlugOrId).replace(/^\/+/, '').toLowerCase();
@@ -131,19 +160,19 @@ export async function getNodeBacklinks(
     const targetCond = `(r.target_id = ? OR LOWER(r.target_slug) IN (?, ?, ?, ?, ?))`;
     const targetBinds = [siteId, targetSlugOrId, cleanSlug, slashSlug, pagePrefSlug, artPrefSlug, cleanTitleLower];
     const { results } = await db.prepare(`
-        SELECT DISTINCT a.id, a.title, a.slug, a.locale, 'article' as type, a.maturity, a.visibility, a.password, a.metadata
+        SELECT DISTINCT a.id, a.title, a.slug, a.locale, 'article' as type, a.progress as progress, a.visibility, a.password
         FROM content_relations r
         JOIN articles a ON a.id = r.source_id
         WHERE r.site_id = ? AND ${targetCond}
           AND a.status = 'published' AND (a.visibility = 'public' OR a.visibility IS NULL) AND (a.password IS NULL OR a.password = '') AND (a.published_at IS NULL OR REPLACE(a.published_at, ' ', 'T') <= ?) AND a.deleted_at IS NULL
         UNION
-        SELECT DISTINCT p.id, p.title, p.slug, p.locale, 'page' as type, 'none' as maturity, p.visibility, p.password, p.metadata
+        SELECT DISTINCT p.id, p.title, p.slug, p.locale, 'page' as type, 'none' as progress, p.visibility, p.password
         FROM content_relations r
         JOIN pages p ON p.id = r.source_id
         WHERE r.site_id = ? AND ${targetCond}
           AND p.status = 'published' AND (p.visibility = 'public' OR p.visibility IS NULL) AND (p.password IS NULL OR p.password = '') AND (p.published_at IS NULL OR REPLACE(p.published_at, ' ', 'T') <= ?) AND p.deleted_at IS NULL
         UNION
-        SELECT DISTINCT m.id, m.title, m.slug, m.locale, 'micro' as type, m.progress as maturity, m.visibility, '' as password, m.metadata
+        SELECT DISTINCT m.id, m.title, m.slug, m.locale, 'micro' as type, m.progress as progress, m.visibility, '' as password
         FROM content_relations r
         JOIN micros m ON m.id = r.source_id
         WHERE r.site_id = ? AND ${targetCond}
@@ -155,8 +184,8 @@ export async function getNodeBacklinks(
     ).all<any>();
 
     return (results || [])
-        .filter((r: any) => !r.password && !isRestrictedAccess(r.visibility, r.metadata))
-        .map(({ visibility: _v, password: _p, metadata: _m, ...rest }: any) => rest);
+        .filter((r: any) => !r.password && !isRestrictedAccess(r.visibility))
+        .map(({ visibility: _v, password: _p, ...rest }: any) => rest);
 }
 
 export interface ArticleNavSummary {
@@ -166,7 +195,7 @@ export interface ArticleNavSummary {
     url: string;
     summary: string;
     cover_image: string;
-    folder: string;
+    category: string;
     tags: string[];
     published_at: string;
     locale: string;
@@ -257,15 +286,15 @@ export async function getArticleNavigationAndRelated(
         `).bind(...baseBinds, currentNode.id, relatedCandidateCap)
     ]);
 
-    const toNavSummary = (r: any): (ArticleNavSummary & { rawTagsLower: string[]; folderLower: string }) | null => {
+    const toNavSummary = (r: any): (ArticleNavSummary & { rawTagsLower: string[]; categoryLower: string }) | null => {
         if (!r || r.password) return null;
         const meta = parseJson<Record<string, any>>(r.metadata, {});
-        if (isRestrictedAccess(r.visibility, meta)) return null;
+        if (isRestrictedAccess(r.visibility)) return null;
         if (String(meta.robots || meta.meta_robots || '').toLowerCase().includes('noindex')) return null;
         const rowLoc = r.locale || siteDefaultLocale;
         const cleanSlug = String(r.slug || '').replace(/^\/+/, '');
         const tags = parseMetaTags(meta);
-        const folder = String(meta.category || meta.folder || '').trim();
+        const category = String(meta.category || '').trim();
         return {
             id: r.id,
             title: String(r.title || r.slug || ''),
@@ -273,21 +302,21 @@ export async function getArticleNavigationAndRelated(
             url: buildLocalizedRoutePath(cleanSlug ? `/${cleanSlug}` : '/', rowLoc, siteDefaultLocale),
             summary: String(r.summary || ''),
             cover_image: String(r.cover_image_url || meta.cover_image || meta.og_image || ''),
-            folder,
+            category,
             tags,
             published_at: String(r.published_at || r.created_at || ''),
             locale: rowLoc,
-            rawTagsLower: tags.map(t => t.toLowerCase()),
-            folderLower: folder.toLowerCase()
+            rawTagsLower: tags.map(t => normalizeTaxonomySlug(t)).filter(Boolean),
+            categoryLower: normalizeTaxonomySlug(category)
         };
     };
-    const stripExtras = ({ rawTagsLower: _rt, folderLower: _fl, ...rest }: ArticleNavSummary & { rawTagsLower: string[]; folderLower: string }): ArticleNavSummary => rest;
+    const stripExtras = ({ rawTagsLower: _rt, categoryLower: _cl, ...rest }: ArticleNavSummary & { rawTagsLower: string[]; categoryLower: string }): ArticleNavSummary => rest;
 
     const nextWrapped = toNavSummary((nextBatch?.results || [])[0]);
     const prevWrapped = toNavSummary((prevBatch?.results || [])[0]);
     const currentMeta = parseJson<Record<string, any>>(curMetaRaw, {});
-    const currentTags = new Set(parseMetaTags(currentMeta).map(t => t.toLowerCase()));
-    const currentFolder = String(currentMeta.category || currentMeta.folder || '').trim().toLowerCase();
+    const currentTags = new Set(parseMetaTags(currentMeta).map(t => normalizeTaxonomySlug(t)).filter(Boolean));
+    const currentCategory = normalizeTaxonomySlug(currentMeta.category || '');
 
     const scored: Array<{ item: ArticleNavSummary; score: number; idx: number }> = [];
     ((relBatch?.results || []) as any[]).forEach((row, idx) => {
@@ -297,7 +326,7 @@ export async function getArticleNavigationAndRelated(
         for (const t of cand.rawTagsLower) {
             if (currentTags.has(t)) score += 3;
         }
-        if (currentFolder && cand.folderLower && currentFolder === cand.folderLower) {
+        if (currentCategory && cand.categoryLower && currentCategory === cand.categoryLower) {
             score += 2;
         }
         if (score > 0 || scored.length < relatedLimit) {
@@ -316,18 +345,29 @@ export async function getArticleNavigationAndRelated(
 export async function findPeerTranslationNodes(
     db: D1Database,
     siteId: string,
-    translationGroupId: string
+    translationGroupId: string,
+    entityType?: 'article' | 'page'
 ): Promise<Array<{ id: string; slug: string; locale: string }>> {
     const nowIso = new Date().toISOString();
-    const { results } = await db.prepare(
-        `SELECT id, slug, locale, metadata FROM articles
-         WHERE site_id = ? AND translation_group_id = ?
-           AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
-         UNION ALL
-         SELECT id, slug, locale, metadata FROM pages
-         WHERE site_id = ? AND translation_group_id = ?
-           AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL`
-    ).bind(siteId, translationGroupId, nowIso, siteId, translationGroupId, nowIso).all<{ id: string; slug: string; locale: string; metadata?: string | null }>();
+    const sql = entityType === 'article'
+        ? `SELECT id, slug, locale, metadata FROM articles
+           WHERE site_id = ? AND translation_group_id = ?
+             AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL`
+        : entityType === 'page'
+            ? `SELECT id, slug, locale, metadata FROM pages
+               WHERE site_id = ? AND translation_group_id = ?
+                 AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL`
+            : `SELECT id, slug, locale, metadata FROM articles
+               WHERE site_id = ? AND translation_group_id = ?
+                 AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
+               UNION ALL
+               SELECT id, slug, locale, metadata FROM pages
+               WHERE site_id = ? AND translation_group_id = ?
+                 AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL`;
+    const binds = entityType
+        ? [siteId, translationGroupId, nowIso]
+        : [siteId, translationGroupId, nowIso, siteId, translationGroupId, nowIso];
+    const { results } = await db.prepare(sql).bind(...binds).all<{ id: string; slug: string; locale: string; metadata?: string | null }>();
     const rows = results || [];
     const resolved: Array<{ id: string; slug: string; locale: string }> = [];
     for (const r of rows) {
@@ -341,16 +381,27 @@ export async function findPeerTranslationNodes(
 export async function findNodeTranslationInfo(
     db: D1Database,
     nodeIdOrSlug: string,
-    siteId?: string
-): Promise<{ id: string; translation_group_id: string | null; slug: string; locale: string } | null> {
+    siteId?: string,
+    entityType?: 'article' | 'page'
+): Promise<{ id: string; translation_group_id: string | null; slug: string; locale: string; type: 'article' | 'page' } | null> {
     const siteFilter = siteId ? 'site_id = ? AND ' : '';
     const artBind = siteId ? [siteId, nodeIdOrSlug, nodeIdOrSlug] : [nodeIdOrSlug, nodeIdOrSlug];
     const pageBind = siteId ? [siteId, nodeIdOrSlug, nodeIdOrSlug] : [nodeIdOrSlug, nodeIdOrSlug];
+    if (entityType === 'article') {
+        return await db.prepare(
+            `SELECT id, translation_group_id, slug, locale, 'article' as type FROM articles WHERE ${siteFilter}(id = ? OR slug = ?) AND deleted_at IS NULL ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END ASC LIMIT 1`
+        ).bind(...artBind, nodeIdOrSlug).first<any>();
+    }
+    if (entityType === 'page') {
+        return await db.prepare(
+            `SELECT id, translation_group_id, slug, locale, 'page' as type FROM pages WHERE ${siteFilter}(id = ? OR slug = ?) AND deleted_at IS NULL ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END ASC LIMIT 1`
+        ).bind(...pageBind, nodeIdOrSlug).first<any>();
+    }
     return await db.prepare(
-        `SELECT id, translation_group_id, slug, locale FROM (
-            SELECT id, translation_group_id, slug, locale FROM articles WHERE ${siteFilter}(id = ? OR slug = ?) AND deleted_at IS NULL
+        `SELECT id, translation_group_id, slug, locale, type FROM (
+            SELECT id, translation_group_id, slug, locale, 'article' as type FROM articles WHERE ${siteFilter}(id = ? OR slug = ?) AND deleted_at IS NULL
             UNION ALL
-            SELECT id, translation_group_id, slug, locale FROM pages WHERE ${siteFilter}(id = ? OR slug = ?) AND deleted_at IS NULL
+            SELECT id, translation_group_id, slug, locale, 'page' as type FROM pages WHERE ${siteFilter}(id = ? OR slug = ?) AND deleted_at IS NULL
          )
          ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END ASC
          LIMIT 1`
@@ -363,12 +414,13 @@ export async function getPeerTranslationLinks(
     targetNodeIdOrSlug: string,
     _primaryDomain?: string,
     siteDefaultLocale: string = 'zh-CN',
-    currentRequestLocale?: string
+    currentRequestLocale?: string,
+    entityType?: 'article' | 'page'
 ): Promise<Array<{ slug: string; locale: string; url: string; isCurrent: boolean }>> {
-    const node = await findNodeTranslationInfo(db, targetNodeIdOrSlug, siteId);
+    const node = await findNodeTranslationInfo(db, targetNodeIdOrSlug, siteId, entityType);
     if (!node || !node.translation_group_id) return [];
 
-    const peers = await findPeerTranslationNodes(db, siteId, node.translation_group_id);
+    const peers = await findPeerTranslationNodes(db, siteId, node.translation_group_id, entityType || node.type);
     const reqLocNorm = currentRequestLocale ? normalizeLocaleCode(currentRequestLocale).toLowerCase() : '';
     return peers.map((p) => {
         const url = buildLocalizedRoutePath(p.slug, p.locale, siteDefaultLocale);
@@ -384,17 +436,23 @@ export async function getPeerTranslationLinks(
     });
 }
 
-export function extractCustomTranslationGroupNames(settings: unknown): Record<string, string> {
+export function extractCustomTranslationGroupNames(settings: unknown, entityType?: 'article' | 'page'): Record<string, string> {
     const parsed = (settings && typeof settings === 'object' && !Array.isArray(settings))
         ? (settings as Record<string, any>)
         : parseJson<Record<string, any>>(settings, {});
     const raw = parsed?.translation_group_names;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     const result: Record<string, string> = {};
-    for (const [id, name] of Object.entries(raw)) {
-        const key = String(id || '').trim();
-        const val = typeof name === 'string' ? name.trim() : '';
-        if (key && val) result[key] = val;
+    const types: Array<'article' | 'page'> = entityType ? [entityType] : ['article', 'page'];
+    for (const t of types) {
+        const scoped = raw[t];
+        if (scoped && typeof scoped === 'object' && !Array.isArray(scoped)) {
+            for (const [id, name] of Object.entries(scoped)) {
+                const key = String(id || '').trim();
+                const val = typeof name === 'string' ? name.trim() : '';
+                if (key && val) result[key] = val;
+            }
+        }
     }
     return result;
 }
@@ -428,43 +486,52 @@ export function mergeTranslationGroupRows(
 
 export async function findTranslationGroups(
     db: D1Database,
-    siteId: string
+    siteId: string,
+    entityType?: 'article' | 'page'
 ): Promise<Array<{ id: string; name: string; locales: string[]; isCustomName?: boolean }>> {
+    const sourceSql = entityType === 'article'
+        ? `SELECT site_id, translation_group_id as tg_id, locale, title FROM articles WHERE site_id = ? AND deleted_at IS NULL`
+        : entityType === 'page'
+            ? `SELECT site_id, translation_group_id as tg_id, locale, title FROM pages WHERE site_id = ? AND deleted_at IS NULL`
+            : `SELECT site_id, translation_group_id as tg_id, locale, title FROM articles WHERE site_id = ? AND deleted_at IS NULL
+               UNION ALL
+               SELECT site_id, translation_group_id as tg_id, locale, title FROM pages WHERE site_id = ? AND deleted_at IS NULL`;
+    const binds = entityType ? [siteId] : [siteId, siteId];
     const [groupsRes, siteRes] = await db.batch([
         db.prepare(`
             SELECT tg_id as id,
                    COALESCE(MAX(CASE WHEN LOWER(locale) = LOWER(s.default_locale) THEN title END), MAX(title), tg_id) as name,
                    GROUP_CONCAT(DISTINCT locale) as locales_csv
-            FROM (
-                SELECT site_id, translation_group_id as tg_id, locale, title
-                FROM articles WHERE site_id = ? AND deleted_at IS NULL
-                UNION ALL
-                SELECT site_id, translation_group_id as tg_id, locale, title
-                FROM pages WHERE site_id = ? AND deleted_at IS NULL
-            ) g
+            FROM (${sourceSql}) g
             LEFT JOIN sites s ON s.id = g.site_id
             WHERE g.tg_id IS NOT NULL AND g.tg_id != ''
             GROUP BY g.tg_id
             ORDER BY g.tg_id ASC
-        `).bind(siteId, siteId),
+        `).bind(...binds),
         db.prepare(`SELECT settings FROM sites WHERE id = ? LIMIT 1`).bind(siteId)
     ]);
     const rows = (groupsRes?.results || []) as Array<{ id: string; name: string; locales_csv?: string | null }>;
     const siteRow = siteRes?.results?.[0] as { settings?: string } | undefined;
-    return mergeTranslationGroupRows(rows, extractCustomTranslationGroupNames(siteRow?.settings));
+    return mergeTranslationGroupRows(rows, extractCustomTranslationGroupNames(siteRow?.settings, entityType));
 }
 
-export const getTranslationGroupsData = (db: D1Database, siteId: string) => findTranslationGroups(db, siteId);
+export const getTranslationGroupsData = (db: D1Database, siteId: string, entityType?: 'article' | 'page') =>
+    findTranslationGroups(db, siteId, entityType);
 
 export function buildDeleteTranslationGroupStatements(
     db: D1Database,
     groupId: string,
-    siteId: string
+    siteId: string,
+    entityType?: 'article' | 'page'
 ): D1PreparedStatement[] {
-    return [
-        db.prepare(`UPDATE articles SET translation_group_id = NULL, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id') WHERE translation_group_id = ? AND site_id = ?`).bind(groupId, siteId),
-        db.prepare(`UPDATE pages SET translation_group_id = NULL, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id') WHERE translation_group_id = ? AND site_id = ?`).bind(groupId, siteId)
-    ];
+    const stmts: D1PreparedStatement[] = [];
+    if (!entityType || entityType === 'article') {
+        stmts.push(db.prepare(`UPDATE articles SET translation_group_id = NULL, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id') WHERE translation_group_id = ? AND site_id = ?`).bind(groupId, siteId));
+    }
+    if (!entityType || entityType === 'page') {
+        stmts.push(db.prepare(`UPDATE pages SET translation_group_id = NULL, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id') WHERE translation_group_id = ? AND site_id = ?`).bind(groupId, siteId));
+    }
+    return stmts;
 }
 
 export function buildJoinTranslationGroupStatements(
@@ -475,12 +542,12 @@ export function buildJoinTranslationGroupStatements(
 ): D1PreparedStatement[] {
     return siteId
         ? [
-            db.prepare(`UPDATE articles SET translation_group_id = ?, metadata = json_set(COALESCE(metadata, '{}'), '$.translation_group_id', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ? AND site_id = ?`).bind(groupId, groupId, nodeId, siteId),
-            db.prepare(`UPDATE pages SET translation_group_id = ?, metadata = json_set(COALESCE(metadata, '{}'), '$.translation_group_id', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ? AND site_id = ?`).bind(groupId, groupId, nodeId, siteId)
+            db.prepare(`UPDATE articles SET translation_group_id = ?, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id'), updated_at = CURRENT_TIMESTAMP WHERE id = ? AND site_id = ?`).bind(groupId, nodeId, siteId),
+            db.prepare(`UPDATE pages SET translation_group_id = ?, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id'), updated_at = CURRENT_TIMESTAMP WHERE id = ? AND site_id = ?`).bind(groupId, nodeId, siteId)
         ]
         : [
-            db.prepare(`UPDATE articles SET translation_group_id = ?, metadata = json_set(COALESCE(metadata, '{}'), '$.translation_group_id', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(groupId, groupId, nodeId),
-            db.prepare(`UPDATE pages SET translation_group_id = ?, metadata = json_set(COALESCE(metadata, '{}'), '$.translation_group_id', ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(groupId, groupId, nodeId)
+            db.prepare(`UPDATE articles SET translation_group_id = ?, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id'), updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(groupId, nodeId),
+            db.prepare(`UPDATE pages SET translation_group_id = ?, metadata = json_remove(COALESCE(metadata, '{}'), '$.translation_group_id'), updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(groupId, nodeId)
         ];
 }
 
@@ -544,10 +611,7 @@ export async function findWikiTargetsBatch(
 
     const lookupInMap = (map: Map<string, string>, rawKey: string, allowPathNorm: boolean): string | undefined => {
         const noSlash = rawKey === '/' ? '/' : rawKey.replace(/^\/+/, '');
-        const cleanCand = noSlash
-            .toLowerCase()
-            .replace(/[^a-zA-Z0-9_\u4e00-\u9fa5/-]+/g, '-')
-            .replace(/^-+|-+$/g, '');
+        const cleanCand = noSlash === '/' ? '/' : normalizeContentSlug(noSlash, 'article');
         return map.get(rawKey)
             || map.get(noSlash)
             || (allowPathNorm ? map.get(noSlash.toLowerCase()) : undefined)
@@ -636,13 +700,14 @@ export async function resolveWikiLinkTargetsMap(
         const cleanCand = keyStr === '/' ? '/' : keyStr.replace(/^\/+/, '');
         const lowerCand = cleanCand.toLowerCase();
         const lowerTitle = keyStr.trim().toLowerCase();
+        const normCand = cleanCand === '/' ? '/' : normalizeContentSlug(cleanCand, 'article');
 
         let hit: { slug: string; locale: string } | undefined;
         if (!parsed?.targetType || parsed.targetType === 'article') {
-            hit = artIdx.bySlug.get(lowerCand) || artIdx.byTitle.get(lowerTitle);
+            hit = artIdx.bySlug.get(lowerCand) || artIdx.byTitle.get(lowerTitle) || (normCand ? artIdx.bySlug.get(normCand) : undefined);
         }
         if (!hit && (!parsed?.targetType || parsed.targetType === 'page')) {
-            hit = pageIdx.bySlug.get(lowerCand) || pageIdx.byTitle.get(lowerTitle);
+            hit = pageIdx.bySlug.get(lowerCand) || pageIdx.byTitle.get(lowerTitle) || (normCand ? pageIdx.bySlug.get(normCand) : undefined);
         }
 
         if (hit) {
@@ -663,7 +728,7 @@ export async function findInboundRelationSourcePaths(
 ): Promise<string[]> {
     const cleanCands = Array.from(new Set(slugCandidates.flatMap(s => {
         const clean = String(s || '').trim().toLowerCase();
-        return clean ? [clean, `article:${clean}`, `page:${clean}`] : [];
+        return clean ? [clean, `article:${clean}`, `page:${clean}`, `micro:${clean}`] : [];
     })));
     const ph = cleanCands.length > 0 ? cleanCands.map(() => '?').join(', ') : `'__none__'`;
     const { results } = await db.prepare(`
@@ -719,20 +784,28 @@ export function buildInsertContentRelationStatement(
     );
 }
 
+export function resolveTopologyEntityMergeKey(type: string, slug?: string | null, fallbackId?: string): string {
+    if (type !== 'page' && type !== 'article') return String(fallbackId || slug || '');
+    const raw = String(slug || '').trim();
+    const norm = raw === '/' ? '/' : raw.replace(/^\/+|\/+$/g, '').toLowerCase();
+    return norm ? `${type}:${norm}` : String(fallbackId || '');
+}
+
 export interface ImpactGraphNode {
     id: string;
     slug: string;
     title: string;
-    type: 'route' | 'page' | 'article' | 'micro' | 'dataset' | 'topic' | string;
-    layer: 'route' | 'content' | 'data' | 'concept' | string;
+    type: 'route' | 'page' | 'article' | 'micro' | 'dataset' | string;
+    layer: 'route' | 'content' | 'data' | string;
     level: number;
     path?: string;
     status?: string;
-    maturity?: string | null;
+    progress?: string | null;
     summary?: string | null;
     heat?: number;
     is_dirty?: boolean;
     translation_group_id?: string | null;
+    locales?: string[];
     entity_type?: string | null;
     entity_id?: string | null;
     created_at?: string | null;
@@ -754,22 +827,30 @@ export async function findSiteImpactAnalysisGraph(
     db: D1Database,
     siteId: string
 ): Promise<{ nodes: ImpactGraphNode[]; relations: ImpactGraphRelation[] }> {
-    const [routesBatch, entityBatch, relBatch] = await db.batch([
-        db.prepare(`SELECT id, path, entity_type, entity_id, title, status_code, is_dirty, created_at FROM site_routes WHERE site_id = ? AND entity_type != 'sitemap' ORDER BY priority DESC, path ASC`).bind(siteId),
-        db.prepare(`SELECT id, slug, title, 'page' as type, 'page' as layer, 1 as level, status, metadata, NULL as maturity, translation_group_id, NULL as schema_slug, created_at FROM pages WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, title, 'article', 'article', 1, status, metadata, maturity, translation_group_id, NULL as schema_slug, created_at FROM articles WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, title, 'micro', 'micro', 2, status, metadata, progress as maturity, NULL as translation_group_id, NULL as schema_slug, created_at FROM micros WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, title, 'dataset', 'dataset', 2, status, metadata, NULL, NULL as translation_group_id, schema_slug, created_at FROM datasets WHERE site_id = ? AND deleted_at IS NULL`).bind(siteId, siteId, siteId, siteId),
-        db.prepare(`SELECT source_id, source_type, target_id, target_type, target_slug, relation_type FROM content_relations WHERE site_id = ? ORDER BY created_at DESC`).bind(siteId)
+    const [routesBatch, entityBatch, relBatch, siteBatch] = await db.batch([
+        db.prepare(`SELECT id, path, entity_type, entity_id, title, status_code, is_dirty, created_at FROM site_routes WHERE site_id = ? AND entity_type IN ('home', 'page', 'article', 'redirect') ORDER BY priority DESC, path ASC`).bind(siteId),
+        db.prepare(`SELECT p.id, p.slug, p.locale, p.title, 'page' as type, 'page' as layer, 1 as level, p.status, p.metadata, pv.content_raw as content_raw, NULL as progress, p.translation_group_id, NULL as schema_slug, p.created_at FROM pages p LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page' WHERE p.site_id = ? AND p.deleted_at IS NULL UNION ALL SELECT id, slug, locale, title, 'article', 'article', 1, status, metadata, NULL as content_raw, progress, translation_group_id, NULL as schema_slug, created_at FROM articles WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, NULL as locale, title, 'micro', 'micro', 2, status, metadata, NULL as content_raw, progress, NULL as translation_group_id, NULL as schema_slug, created_at FROM micros WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, NULL as locale, title, 'dataset', 'dataset', 2, status, metadata, NULL as content_raw, NULL, NULL as translation_group_id, schema_slug, created_at FROM datasets WHERE site_id = ? AND deleted_at IS NULL`).bind(siteId, siteId, siteId, siteId),
+        db.prepare(`SELECT source_id, source_type, target_id, target_type, target_slug, relation_type FROM content_relations WHERE site_id = ? ORDER BY created_at DESC`).bind(siteId),
+        db.prepare(`SELECT default_locale FROM sites WHERE id = ? LIMIT 1`).bind(siteId)
     ]);
     const routesRes = { results: (routesBatch.results || []) as any[] };
     const entityRes = { results: (entityBatch.results || []) as any[] };
     const relRes = { results: (relBatch.results || []) as any[] };
+    const defaultLocale = normalizeLocaleCode((siteBatch.results?.[0] as { default_locale?: string } | undefined)?.default_locale || 'zh-CN');
+    const defaultLocaleLower = defaultLocale.toLowerCase();
 
     const nodes: ImpactGraphNode[] = [], relations: ImpactGraphRelation[] = [], nodeMap = new Map<string, ImpactGraphNode>();
+    const seenRelations = new Set<string>();
     const indexNode = (n: ImpactGraphNode) => {
         nodes.push(n);
         nodeMap.set(n.id, n);
         if (n.slug) { nodeMap.set(n.slug, n); nodeMap.set(n.slug.toLowerCase(), n); }
     };
     const addRel = (srcId: string, srcTitle: string, srcSlug: string, srcType: string, tgt: { id: string; title: string; slug: string; type: string }, relType: string) => {
+        if (!srcId || !tgt.id || srcId === tgt.id) return;
+        const edgeKey = `${srcId}::${tgt.id}::${relType}`;
+        if (seenRelations.has(edgeKey)) return;
+        seenRelations.add(edgeKey);
         relations.push({ source_id: srcId, source_title: srcTitle, source_slug: srcSlug, source_type: srcType, target_id: tgt.id, target_title: tgt.title, target_slug: tgt.slug, target_type: tgt.type, relation_type: relType });
     };
 
@@ -792,9 +873,10 @@ export async function findSiteImpactAnalysisGraph(
         });
     }
     const datasetHubs = new Map<string, { schemaSlug: string; count: number }>();
-    const microHubs = new Map<string, { folder: string; count: number; firstId: string }>();
+    const microHubs = new Map<string, { category: string; count: number; firstId: string }>();
     let totalMicroCount = 0;
 
+    const contentBuckets = new Map<string, Array<{ item: any; parsedMeta: any }>>();
     for (const item of entityRes.results || []) {
         const type = item.type;
         let parsedMeta: any = {};
@@ -810,30 +892,75 @@ export async function findSiteImpactAnalysisGraph(
         }
         if (type === 'micro') {
             totalMicroCount++;
-            const folder = String(parsedMeta.folder || 'default').trim() || 'default';
-            const cur = microHubs.get(folder) || { folder, count: 0, firstId: item.id };
+            const rawCategory = String(parsedMeta.category || 'default').trim() || 'default';
+            const catKey = normalizeTaxonomySlug(rawCategory) || 'default';
+            const cur = microHubs.get(catKey) || { category: rawCategory, count: 0, firstId: item.id };
             cur.count++;
-            microHubs.set(folder, cur);
+            microHubs.set(catKey, cur);
             continue;
         }
-        const heatVal = Number(parsedMeta.heat || parsedMeta.views || parsedMeta.visits || 0);
-        const isDirty = item.status === 'draft' || item.status === 'dirty' || item.status === 'pending';
-        indexNode({
-            id: item.id,
-            slug: item.slug,
-            title: item.title || item.slug,
-            type,
-            layer: item.layer,
-            level: item.level,
-            path: item.type === 'article' ? `/${item.slug}` : item.slug,
-            status: item.status || 'published',
-            maturity: item.maturity,
-            summary: typeof parsedMeta.summary === 'string' ? parsedMeta.summary : '',
-            heat: heatVal,
-            is_dirty: isDirty,
-            translation_group_id: item.translation_group_id || null,
-            created_at: item.created_at || null
+        // Collapse localized or differently-grouped translations sharing the same (type, slug) into one node.
+        const mergeKey = resolveTopologyEntityMergeKey(type, item.slug, item.id);
+        const list = contentBuckets.get(mergeKey);
+        if (list) list.push({ item, parsedMeta });
+        else contentBuckets.set(mergeKey, [{ item, parsedMeta }]);
+    }
+
+    for (const group of contentBuckets.values()) {
+        group.sort((a, b) => {
+            const aDef = normalizeLocaleCode(a.item.locale || defaultLocale).toLowerCase() === defaultLocaleLower ? 0 : 1;
+            const bDef = normalizeLocaleCode(b.item.locale || defaultLocale).toLowerCase() === defaultLocaleLower ? 0 : 1;
+            if (aDef !== bDef) return aDef - bDef;
+            const aPub = a.item.status === 'published' ? 0 : 1;
+            const bPub = b.item.status === 'published' ? 0 : 1;
+            if (aPub !== bPub) return aPub - bPub;
+            const cmpCreated = String(a.item.created_at || '').localeCompare(String(b.item.created_at || ''));
+            if (cmpCreated !== 0) return cmpCreated;
+            return String(a.item.id || '').localeCompare(String(b.item.id || ''));
         });
+        const primary = group[0];
+        const primaryItem = primary.item;
+        const type = primaryItem.type;
+        let totalHeat = 0;
+        let anyDirty = false;
+        let anyPublished = false;
+        const localeSet = new Set<string>();
+        let mergedSummary = typeof primary.parsedMeta.summary === 'string' ? primary.parsedMeta.summary : '';
+        let mergedTgId = primaryItem.translation_group_id || null;
+        for (const entry of group) {
+            totalHeat += Number(entry.parsedMeta.heat || entry.parsedMeta.views || entry.parsedMeta.visits || 0);
+            const st = entry.item.status;
+            if (st === 'draft' || st === 'dirty' || st === 'pending') anyDirty = true;
+            if (st === 'published') anyPublished = true;
+            if (entry.item.locale) localeSet.add(normalizeLocaleCode(entry.item.locale));
+            if (!mergedSummary && typeof entry.parsedMeta.summary === 'string' && entry.parsedMeta.summary) {
+                mergedSummary = entry.parsedMeta.summary;
+            }
+            if (!mergedTgId && entry.item.translation_group_id) {
+                mergedTgId = entry.item.translation_group_id;
+            }
+        }
+        const canonicalNode: ImpactGraphNode = {
+            id: primaryItem.id,
+            slug: primaryItem.slug,
+            title: primaryItem.title || primaryItem.slug,
+            type,
+            layer: primaryItem.layer,
+            level: primaryItem.level,
+            path: type === 'article' ? `/${primaryItem.slug}` : primaryItem.slug,
+            status: anyPublished ? 'published' : (primaryItem.status || 'published'),
+            progress: primaryItem.progress,
+            summary: mergedSummary,
+            heat: totalHeat,
+            is_dirty: anyDirty,
+            translation_group_id: mergedTgId,
+            locales: localeSet.size > 0 ? Array.from(localeSet) : undefined,
+            created_at: primaryItem.created_at || null
+        };
+        indexNode(canonicalNode);
+        for (const entry of group) {
+            nodeMap.set(entry.item.id, canonicalNode);
+        }
     }
 
     for (const { schemaSlug, count } of datasetHubs.values()) {
@@ -849,15 +976,15 @@ export async function findSiteImpactAnalysisGraph(
             heat: count
         });
     }
-    for (const { folder, count, firstId } of microHubs.values()) {
+    for (const [catKey, { category, count, firstId }] of microHubs.entries()) {
         indexNode({
-            id: `hub_micro_${folder}`,
-            slug: folder,
-            title: `🗂️ ${folder} (${count})`,
+            id: `hub_micro_${catKey}`,
+            slug: catKey,
+            title: `🗂️ ${category} (${count})`,
             type: 'micro',
             layer: 'micro',
             level: 2,
-            path: count === 1 ? `/admin/micros/edit/${encodeURIComponent(firstId)}` : `/admin/micros?folder=${encodeURIComponent(folder)}`,
+            path: count === 1 ? `/admin/micros/edit/${encodeURIComponent(firstId)}` : `/admin/micros?category=${encodeURIComponent(category)}`,
             status: 'published',
             heat: count,
             entity_type: count === 1 ? 'micro' : null,
@@ -886,18 +1013,21 @@ export async function findSiteImpactAnalysisGraph(
     }
     for (const r of relRes.results || []) {
         const s = nodeMap.get(r.source_id);
-        let t = (r.target_id ? nodeMap.get(r.target_id) : undefined) || (r.target_slug ? (nodeMap.get(r.target_slug) || nodeMap.get(r.target_slug.toLowerCase())) : undefined);
-        if (!t && r.target_slug) {
-            t = { id: `concept_${r.target_slug}`, slug: r.target_slug, title: r.target_slug, type: 'topic', layer: 'concept', level: 3 };
-            indexNode(t);
-        }
-        if (t) addRel(r.source_id, s?.title || r.source_id, s?.slug || r.source_id, r.source_type, t, r.relation_type || 'wiki_link');
+        const t = (r.target_id ? nodeMap.get(r.target_id) : undefined) || (r.target_slug ? (nodeMap.get(r.target_slug) || nodeMap.get(r.target_slug.toLowerCase())) : undefined);
+        if (t) addRel(s?.id || r.source_id, s?.title || r.source_id, s?.slug || r.source_id, s?.type || r.source_type, t, r.relation_type || 'wiki_link');
     }
 
     const tgMap = new Map<string, ImpactGraphNode[]>();
     for (const it of entityRes.results || []) {
         const n = it.translation_group_id && nodeMap.get(it.id);
-        if (n) tgMap.set(it.translation_group_id, [...(tgMap.get(it.translation_group_id) || []), n]);
+        if (n) {
+            const scopedKey = `${it.type}:${it.translation_group_id}`;
+            const list = tgMap.get(scopedKey) || [];
+            if (!list.includes(n)) {
+                list.push(n);
+                tgMap.set(scopedKey, list);
+            }
+        }
     }
     for (const g of tgMap.values()) {
         for (let i = 0; i < g.length; i++)
@@ -906,27 +1036,15 @@ export async function findSiteImpactAnalysisGraph(
     }
 
     for (const it of entityRes.results || []) {
-        if (it.type !== 'page' || !it.metadata) continue;
-        const mStr = typeof it.metadata === 'string' ? it.metadata : JSON.stringify(it.metadata);
-        const linkedHubs = new Set<string>();
-        for (const m of mStr.match(/@api:(?:dataset|datasets):([^\s"'\\]+)/g) || []) {
-            const raw = m.replace(/^@api:(?:dataset|datasets):/, '').split('?')[0];
-            const sch = raw.match(/schema=([a-zA-Z0-9_-]+)/)?.[1] || raw.match(/id=([a-zA-Z0-9_-]+)/)?.[1] || raw;
-            const hub = nodeMap.get(`hub_dataset_${sch}`) || nodeMap.get(sch);
-            if (hub && !linkedHubs.has(hub.id)) {
-                linkedHubs.add(hub.id);
-                addRel(it.id, it.title, it.slug, 'page', hub, 'data_source');
-            }
-        }
-        for (const m of mStr.match(/@api:micros?:([^\s"'\\]*)/g) || []) {
-            const rawFolder = m.match(/folder=([^&\s"'\\]+)/)?.[1];
-            const folderMatch = rawFolder ? decodeURIComponent(rawFolder) : '';
-            if (folderMatch) {
-                const hub = nodeMap.get(`hub_micro_${folderMatch}`);
-                if (hub && !linkedHubs.has(hub.id)) {
-                    linkedHubs.add(hub.id);
-                    addRel(it.id, it.title, it.slug, 'page', hub, 'data_source');
-                }
+        if (it.type !== 'page' || (!it.metadata && !it.content_raw)) continue;
+        const pageNode = nodeMap.get(it.id);
+        if (!pageNode) continue;
+        const mStr = `${typeof it.content_raw === 'string' ? it.content_raw : ''}\n${typeof it.metadata === 'string' ? it.metadata : JSON.stringify(it.metadata || {})}`;
+        const linkMicroHub = (rawCat: string) => {
+            const catNorm = rawCat ? normalizeTaxonomySlug(rawCat) : '';
+            if (catNorm) {
+                const hub = nodeMap.get(`hub_micro_${catNorm}`);
+                if (hub) addRel(pageNode.id, pageNode.title, pageNode.slug, pageNode.type, hub, 'data_source');
             } else if (totalMicroCount > 0) {
                 let allHub = nodeMap.get('hub_micro_all');
                 if (!allHub) {
@@ -943,9 +1061,20 @@ export async function findSiteImpactAnalysisGraph(
                     };
                     indexNode(allHub);
                 }
-                if (!linkedHubs.has(allHub.id)) {
-                    linkedHubs.add(allHub.id);
-                    addRel(it.id, it.title, it.slug, 'page', allHub, 'data_source');
+                addRel(pageNode.id, pageNode.title, pageNode.slug, pageNode.type, allHub, 'data_source');
+            }
+        };
+        for (const ref of extractApiProtocolReferences(mStr)) {
+            for (const sch of ref.datasetTargets) {
+                const hub = nodeMap.get(`hub_dataset_${sch}`) || nodeMap.get(sch);
+                if (hub) addRel(pageNode.id, pageNode.title, pageNode.slug, pageNode.type, hub, 'data_source');
+            }
+            if (ref.kind === 'micro') {
+                linkMicroHub((ref.params.get('category') || '').trim());
+            } else if (ref.kind === 'feed') {
+                const typesVal = (ref.params.get('types') || '').toLowerCase();
+                if (!typesVal || typesVal.includes('micro')) {
+                    linkMicroHub((ref.params.get('category') || '').trim());
                 }
             }
         }

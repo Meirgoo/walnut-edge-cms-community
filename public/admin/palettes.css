@@ -5,6 +5,7 @@
   --admin-canvas: #FCFBF8;
   --admin-surface: #FFFFFF;
   --admin-surface-hover: #EFECE4;
+  --admin-hover: rgba(0, 0, 0, 0.045);
   --admin-border: #E6E2D8;
   --admin-text: #1C1917;
   --admin-text-muted: #78716C;
@@ -23,6 +24,7 @@ html.dark[data-palette="walnut"] {
   --admin-canvas: #111110;
   --admin-surface: #201E1C;
   --admin-surface-hover: #2A2724;
+  --admin-hover: rgba(255, 255, 255, 0.06);
   --admin-border: rgba(245, 240, 232, 0.085);
   --admin-text: #EDEAE4;
   --admin-text-muted: #8E8880;
@@ -40,6 +42,7 @@ html.dark[data-palette="walnut"] {
   --admin-canvas: #FFFFFF;
   --admin-surface: #FFFFFF;
   --admin-surface-hover: #F3F4F6;
+  --admin-hover: rgba(0, 0, 0, 0.045);
   --admin-border: #D0D7DE;
   --admin-text: #1F2328;
   --admin-text-muted: #656D76;
@@ -57,6 +60,7 @@ html.dark[data-palette="monochrome"] {
   --admin-canvas: #0D1117;
   --admin-surface: #161B22;
   --admin-surface-hover: #21262D;
+  --admin-hover: rgba(255, 255, 255, 0.06);
   --admin-border: #30363D;
   --admin-text: #E6EDF3;
   --admin-text-muted: #8B949E;
@@ -74,6 +78,7 @@ html.dark[data-palette="monochrome"] {
   --admin-canvas: #F8FAFE;
   --admin-surface: #FFFFFF;
   --admin-surface-hover: #E6ECF7;
+  --admin-hover: rgba(0, 0, 0, 0.045);
   --admin-border: rgba(38, 52, 96, 0.11);
   --admin-text: #141A29;
   --admin-text-muted: #5C6880;
@@ -93,6 +98,7 @@ html.dark[data-palette="cosmic"] {
   --admin-canvas: #090C14;
   --admin-surface: #151C2E;
   --admin-surface-hover: #1D263D;
+  --admin-hover: rgba(255, 255, 255, 0.06);
   --admin-border: rgba(182, 204, 255, 0.11);
   --admin-text: #EDF2FC;
   --admin-text-muted: #8E9CB8;

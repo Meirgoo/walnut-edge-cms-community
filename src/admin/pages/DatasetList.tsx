@@ -48,15 +48,15 @@ export const DatasetListPage = async (props: {
             const itemCount = Number(col.item_count || 0);
             const updatedTs = formatRelativeOrShortTime(col.latest_updated_at || col.updated_at || col.created_at, locale, timezone);
             const createdTs = formatRelativeOrShortTime(col.created_at, locale, timezone);
-            const safeName = escapeHtmlAttr(col.name || col.slug);
+            const rawName = col.name || col.slug;
 
             return renderTemplate(datasetRowTemplate, {
-                id: escapeHtmlAttr(col.id),
-                collection_slug: escapeHtmlAttr(col.slug),
-                schema_slug: escapeHtmlAttr(col.schema_key),
-                collection_name: safeName,
-                collection_name_js: safeName,
-                schema_title: escapeHtmlAttr(schemaTitle),
+                id: col.id,
+                collection_slug: col.slug,
+                schema_slug: col.schema_key,
+                collection_name: rawName,
+                collection_name_js: rawName,
+                schema_title: schemaTitle,
                 item_count: String(itemCount),
                 item_count_label: i18n.format(i18n.items_count_label, { count: itemCount }),
                 ref_pages_count: String(props.refPagesByKey?.[col.slug] ?? props.refPagesByKey?.[col.schema_key] ?? 0),
@@ -137,7 +137,7 @@ export const DatasetListPage = async (props: {
         <AdminLayout
             title={i18n.title}
             {...props}
-            clientI18nSections={['datasets', 'schemas', 'editor', 'content_transfer']}
+            clientI18nSections={['datasets', 'schemas', 'editor', 'articles', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

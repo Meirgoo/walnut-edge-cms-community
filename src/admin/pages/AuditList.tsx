@@ -11,12 +11,12 @@ import {
     isFeatureEnabled,
     escapeHtmlAttr
 } from '../../engine';
-import { renderFolderChips } from '../routes/common';
 import {
     BADGE_OK,
     BADGE_WARN,
     pillBadge,
     buildHourlyAggregatedLogsHtml,
+    buildSchedulerHealthBadgeHtml,
     buildUserRowsHtml,
     buildTaskRowsHtml,
     buildLogRowsHtml,
@@ -70,8 +70,6 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         fetchAsset('/admin/snippets/task-row.html')
     ]);
 
-    const distinctUserFolders = Array.from(new Set(props.users.map(u => u.folder || u.global_role || 'member'))).filter(Boolean);
-    const userFolderChipsHtml = renderFolderChips(distinctUserFolders, 'users-table', 'users-folder-chips');
     const usersTableBodyHtml = buildUserRowsHtml(props.users, i18n, locale, props.currentUser, userRowTemplate, timezone);
 
     const userModalHtml = renderTemplate(userModalTemplate, {}, i18n);
@@ -79,7 +77,6 @@ export const AuditListPage = async (props: AuditListPageProps) => {
 
     const usersTabContentHtml = renderTemplate(usersTabTemplate, {
         new_user_btn_class: '',
-        folder_chips_html: userFolderChipsHtml,
         total_records_text: i18n.format(i18n.total_records, { count: props.users.length }),
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         users_table_body: usersTableBodyHtml,
@@ -106,15 +103,13 @@ export const AuditListPage = async (props: AuditListPageProps) => {
     }
 
     const tasksList = props.tasks || [];
-    const distinctTaskFolders = Array.from(new Set(tasksList.map(t => t.task_type || 'default'))).filter(Boolean);
-    const taskFolderChipsHtml = renderFolderChips(distinctTaskFolders, 'tasks-table', 'tasks-folder-chips');
     const tasksTableBodyHtml = buildTaskRowsHtml(tasksList, i18n, locale, timezone, taskRowTemplate);
     const taskModalHtml = renderTemplate(taskModalTemplate, {
         site_id: props.currentSiteId,
         slot_commercial_task_types: filteredCommercialTaskTypes.trim()
     }, i18n);
     const tasksTabContentHtml = renderTemplate(tasksTabTemplate, {
-        folder_chips_html: taskFolderChipsHtml,
+        scheduler_health_badge_html: buildSchedulerHealthBadgeHtml(props.schedulerHealth, locale, timezone),
         total_records_text: i18n.format(i18n.total_records, { count: tasksList.length }),
         tasks_table_body: tasksTableBodyHtml,
         task_modal: taskModalHtml
@@ -251,8 +246,8 @@ export const AuditListPage = async (props: AuditListPageProps) => {
                 status_403: String(statusMap['403'] ?? 0),
                 status_404: String(statusMap['404'] ?? 0),
                 status_500: String(statusMap['500'] ?? 0),
-                zone_plan_text: escapeHtmlAttr(String(trafficData?.zonePlan || '-')),
-                workers_tier_text: escapeHtmlAttr(String(trafficData?.workersTier || '-')),
+                zone_plan_text: String(trafficData?.zonePlan || '-'),
+                workers_tier_text: String(trafficData?.workersTier || '-'),
                 worker_cpu_text: String(trafficData?.workerCpuTimeMsEstimate ?? 0),
                 d1_rows_text: `${trafficData?.storageQuota?.d1RowsCount ?? 0} ${i18n.audit.traffic_rows_unit}`,
                 bandwidth_text: `${((trafficData?.bytesServed ?? 0) / 1048576).toFixed(2)} MB`,

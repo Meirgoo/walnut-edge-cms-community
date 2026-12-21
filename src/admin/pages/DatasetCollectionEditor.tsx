@@ -37,6 +37,7 @@ export const DatasetCollectionEditorPage = async (props: {
         return {
             id: d.id,
             slug: d.slug || '',
+            status: d.status || 'draft',
             title: d.title,
             summary: d.summary || '',
             sort_order: Number(d.sort_order) || 0,
@@ -45,11 +46,11 @@ export const DatasetCollectionEditorPage = async (props: {
     });
 
     const pageHtml = renderTemplate(template, {
-        collection_id: escapeHtmlAttr(collectionId),
-        collection_slug: escapeHtmlAttr(collectionSlug),
-        schema_slug: escapeHtmlAttr(props.schemaSlug),
-        schema_label: escapeHtmlAttr(schemaLabel),
-        collection_title: escapeHtmlAttr(collectionTitle),
+        collection_id: collectionId,
+        collection_slug: collectionSlug,
+        schema_slug: props.schemaSlug,
+        schema_label: schemaLabel,
+        collection_title: collectionTitle,
         collection_subtitle: i18n.collection_subtitle,
         breadcrumb_root: i18n.breadcrumb_root,
         btn_add_row: i18n.btn_add_row,
@@ -72,7 +73,7 @@ export const DatasetCollectionEditorPage = async (props: {
         <AdminLayout
             title={`${collectionTitle} - ${i18n.title}`}
             {...props}
-            clientI18nSections={['datasets', 'content_transfer']}
+            clientI18nSections={['datasets', 'content_transfer', 'common']}
             locale={locale}
         >
             {raw(pageHtml)}

@@ -28,22 +28,6 @@ async function deriveTokenHkdfKey(sessionSecret: string): Promise<CryptoKey> {
     );
 }
 
-export async function deriveTokenAesKey(sessionSecret: string): Promise<CryptoKey> {
-    const enc = new TextEncoder();
-    const normalizedSecret = String(sessionSecret || '').trim();
-    if (!normalizedSecret) {
-        throw new Error('SESSION_SECRET_MISSING');
-    }
-    const keyMaterial = await crypto.subtle.digest('SHA-256', enc.encode(normalizedSecret));
-    return await crypto.subtle.importKey(
-        'raw',
-        keyMaterial,
-        { name: 'AES-GCM' },
-        false,
-        ['encrypt', 'decrypt']
-    );
-}
-
 export async function encryptRepoToken(
     token: string,
     sessionSecret: string
@@ -74,9 +58,11 @@ export async function decryptRepoToken(
     if (!encryptedToken || !tokenIv) {
         throw new Error('TOKEN_CIPHER_PARAM_MISSING');
     }
-    const isHkdf = encryptedToken.startsWith('hkdf:v1:');
-    const payload = isHkdf ? encryptedToken.slice('hkdf:v1:'.length) : encryptedToken;
-    const key = isHkdf ? await deriveTokenHkdfKey(sessionSecret) : await deriveTokenAesKey(sessionSecret);
+    if (!encryptedToken.startsWith('hkdf:v1:')) {
+        throw new Error('TOKEN_DECRYPT_FAILED');
+    }
+    const payload = encryptedToken.slice('hkdf:v1:'.length);
+    const key = await deriveTokenHkdfKey(sessionSecret);
     const iv = base64ToBytes(tokenIv);
     const ciphertextBytes = base64ToBytes(payload);
 

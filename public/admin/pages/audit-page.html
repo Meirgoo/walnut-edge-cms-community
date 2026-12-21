@@ -9,7 +9,7 @@
 
     <div class="flex items-center justify-between gap-4 border-b border-[var(--admin-border)] text-xs font-semibold shrink-0 overflow-x-auto no-scrollbar">
         <div class="flex space-x-2">
-            {{slot_commercial_audit_tab_buttons}}
+            {{{slot_commercial_audit_tab_buttons}}}
             <button type="button" onclick="switchAuditSubTab('tab-tasks')" id="btn-tab-tasks" class="{{tab_tasks_btn_class}}">
                 <span class="material-symbols-outlined text-[18px]">schedule</span>
                 <span>{{tab_tasks_label}}</span>
@@ -19,39 +19,39 @@
                 <span>{{tab_users_label}}</span>
             </button>
         </div>
-        {{slot_traffic_sync_controls}}
+        {{{slot_traffic_sync_controls}}}
     </div>
 
     <div id="tab-logs" style="{{tab_logs_style}}" class="space-y-4">
-        {{slot_audit_logs_content}}
+        {{{slot_audit_logs_content}}}
     </div>
 
     <div id="tab-tasks" style="{{tab_tasks_style}}" class="space-y-4">
-        {{tasks_tab_content}}
+        {{{tasks_tab_content}}}
     </div>
 
     <div id="tab-webhooks" style="{{tab_webhooks_style}}" class="space-y-4">
-        {{slot_audit_webhooks_content}}
+        {{{slot_audit_webhooks_content}}}
     </div>
 
     <div id="tab-backups" style="{{tab_backups_style}}" class="space-y-4">
-        {{slot_audit_backups_content}}
+        {{{slot_audit_backups_content}}}
     </div>
 
     <div id="tab-blocklist" style="{{tab_blocklist_style}}" class="space-y-4">
-        {{slot_audit_blocklist_content}}
+        {{{slot_audit_blocklist_content}}}
     </div>
 
     <div id="tab-traffic" style="{{tab_traffic_style}}" class="space-y-4">
-        {{slot_audit_traffic_content}}
+        {{{slot_audit_traffic_content}}}
     </div>
 
     <div id="tab-workers" style="{{tab_workers_style}}" class="space-y-4">
-        {{slot_audit_workers_content}}
+        {{{slot_audit_workers_content}}}
     </div>
 
     <div id="tab-users" style="{{tab_users_style}}" class="space-y-4">
-        {{users_tab_content}}
+        {{{users_tab_content}}}
     </div>
 </div>
 <script src="/admin/js/admin-tables.js?v={{engine_version}}" defer></script>

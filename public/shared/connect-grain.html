@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="robots" content="noindex, nofollow" />
+<meta name="referrer" content="no-referrer" />
+<title>{{title}} - {{site_name}}</title>
+<link rel="stylesheet" href="/shared/material-symbols.css?v={{engine_version}}-12655409" />
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--bg:#FCFBF8;--surface:#FFFFFF;--canvas:#F7F5EE;--border:#E6E2D8;--text:#1C1917;--muted:#78716C;--accent:#D97706;--accent-hover:#B45309;--badge-bg:#FEF3C7;--badge-fg:#B45309;--err-bg:#FEF2F2;--err-bd:#FECACA;--err-fg:#B91C1C}
+@media (prefers-color-scheme:dark){:root{--bg:#121110;--surface:#1C1917;--canvas:#161412;--border:#2E2A26;--text:#F5F5F4;--muted:#A8A29E;--accent:#F59E0B;--accent-hover:#D97706;--badge-bg:rgba(245,158,11,.16);--badge-fg:#FBBF24;--err-bg:rgba(220,38,38,.12);--err-bd:rgba(220,38,38,.35);--err-fg:#FCA5A5}}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+.card{width:100%;max-width:420px;background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:26px 22px;box-shadow:0 12px 32px rgba(0,0,0,.08)}
+.badge{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:12px;background:var(--badge-bg);color:var(--badge-fg);margin-bottom:14px}
+h1{margin:0 0 8px;font-size:19px;font-weight:800;line-height:1.3}
+p.desc{margin:0 0 18px;font-size:13px;line-height:1.65;color:var(--muted)}
+.cta-btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;height:44px;border:0;border-radius:12px;background:var(--accent);color:#fff;font-size:14px;font-weight:800;text-decoration:none;cursor:pointer;transition:background .15s ease}
+.cta-btn:hover{background:var(--accent-hover)}
+.fallback-link{display:block;margin-top:10px;text-align:center;font-size:12px;font-weight:600;color:var(--muted);text-decoration:underline;word-break:break-all}
+.meta-box{margin-top:18px;padding:12px;border-radius:12px;background:var(--canvas);border:1px solid var(--border);display:flex;flex-direction:column;gap:10px}
+.meta-label{font-size:11px;font-weight:700;color:var(--muted);margin-bottom:4px}
+.code-row{display:flex;align-items:center;gap:8px}
+code{display:block;flex:1;min-width:0;padding:8px 10px;border-radius:8px;background:var(--surface);border:1px solid var(--border);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--text);word-break:break-all;user-select:all}
+.copy-btn{height:34px;padding:0 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:12px;font-weight:700;cursor:pointer;flex-shrink:0;display:inline-flex;align-items:center;gap:4px}
+.copy-btn:hover{border-color:var(--accent)}
+.hidden{display:none!important}
+.err-box{padding:12px 14px;border-radius:12px;background:var(--err-bg);border:1px solid var(--err-bd);color:var(--err-fg);font-size:13px;line-height:1.55}
+</style>
+</head>
+<body>
+<main id="grain-handoff-root" class="card" data-valid="{{is_valid}}" data-grain-url="{{grain_url}}" data-intent-url="{{intent_url}}" data-copied-text="{{copy_done_label}}">
+  <div class="badge" aria-hidden="true">
+    <span class="material-symbols-outlined">menu_book</span>
+  </div>
+  <h1>{{heading}}</h1>
+  <p class="desc">{{description}}</p>
+
+  <div class="{{valid_section_class}}">
+    <a id="grain-open-app-btn" href="{{grain_url}}" class="cta-btn">
+      <span class="material-symbols-outlined" style="font-size:18px">open_in_new</span>
+      <span>{{open_btn_label}}</span>
+    </a>
+    <a id="grain-scheme-fallback-link" href="{{grain_url}}" class="fallback-link hidden">{{scheme_fallback_label}}</a>
+
+    <div class="meta-box">
+      <div>
+        <div class="meta-label">{{origin_label}}</div>
+        <code id="grain-handoff-origin">{{display_origin}}</code>
+      </div>
+      <div>
+        <div class="meta-label">{{code_label}}</div>
+        <div class="code-row">
+          <code id="grain-handoff-code">{{display_code}}</code>
+          <button type="button" id="grain-copy-code-btn" class="copy-btn">
+            <span class="material-symbols-outlined" style="font-size:15px">content_copy</span>
+            <span id="grain-copy-code-label">{{copy_btn_label}}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="grain-handoff-invalid" class="err-box {{invalid_section_class}}">
+    {{invalid_desc}}
+  </div>
+</main>
+<script src="/shared/connect-grain.js?v={{engine_version}}"></script>
+</body>
+</html>

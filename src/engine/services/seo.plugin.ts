@@ -1,6 +1,6 @@
 import type { WalnutPlugin, IPluginEngine, Site } from '../types';
 import { buildAbsoluteUrl, buildCanonicalUrl, normalizeHostKey, resolveEffectiveDomain } from '../core/url';
-import { parseJson, escapeHtml } from '../core/utils';
+import { parseJson, escapeHtml, resolveMostRestrictiveRobots } from '../core/utils';
 import { buildLocalizedRoutePath } from '../core/i18n';
 import { resolveSitePublicName } from '../core/dal/sites.dal';
 import { safeJsonStringify } from '../render/markdown-parser';
@@ -12,7 +12,7 @@ export function resolveValidAnalyticsId(settingsInput: unknown): string {
     const settings = typeof settingsInput === 'string'
         ? parseJson<Record<string, any>>(settingsInput, {})
         : ((settingsInput && typeof settingsInput === 'object') ? settingsInput as Record<string, any> : {});
-    const raw = String(settings?.seo?.ga_id || settings?.google_analytics_id || '').trim().toUpperCase();
+    const raw = String(settings?.seo?.ga_id || '').trim().toUpperCase();
     return SAFE_GA_ID_RE.test(raw) ? raw : '';
 }
 
@@ -125,25 +125,7 @@ function parseMeta(node?: Partial<SeoTargetEntity> | null): Record<string, any> 
 }
 
 // Merge robots directives conservatively: noindex/nofollow at any layer overrides permissive defaults.
-export function resolveMostRestrictiveRobots(...robotsList: Array<string | undefined>): string {
-    let noindex = false;
-    let nofollow = false;
-    const additionalFlags = new Set<string>();
-
-    for (const r of robotsList) {
-        if (!r || typeof r !== 'string') continue;
-        const lower = r.toLowerCase();
-        if (lower.includes('noindex')) noindex = true;
-        if (lower.includes('nofollow')) nofollow = true;
-        if (lower.includes('noarchive')) additionalFlags.add('noarchive');
-        if (lower.includes('nosnippet')) additionalFlags.add('nosnippet');
-    }
-
-    const indexPart = noindex ? 'noindex' : 'index';
-    const followPart = nofollow ? 'nofollow' : 'follow';
-    const resultParts = [indexPart, followPart, ...Array.from(additionalFlags)];
-    return resultParts.join(', ');
-}
+export { resolveMostRestrictiveRobots };
 
 function extractFirstImageUrl(rawContent?: string): string {
     if (!rawContent || typeof rawContent !== 'string') return '';
@@ -256,11 +238,13 @@ export class SeoPlugin {
         };
 
         const contentKws = parseKeywords(contentMeta.meta_keywords || contentMeta.keywords);
+        const contentTagKws = parseKeywords(contentMeta.tags);
         const pageKws = isTemplatePageNode ? [] : parseKeywords(pageMeta.meta_keywords || pageMeta.keywords);
         const autoKws = autoExtracted.extractedKeywords || [];
         const siteKws = parseKeywords(siteSeo.keywords);
 
         if (contentKws.length > 0) keywords = contentKws;
+        else if (contentTagKws.length > 0) keywords = contentTagKws;
         else if (autoKws.length > 0) keywords = autoKws;
         else if (pageKws.length > 0) keywords = pageKws;
         else if (siteKws.length > 0) keywords = siteKws;
@@ -268,7 +252,7 @@ export class SeoPlugin {
 
         const contentRobots = contentMeta.robots || contentMeta.meta_robots;
         const pageRobots = isTemplatePageNode ? undefined : (pageMeta.robots || pageMeta.meta_robots);
-        const siteRobots = siteSeo.robots || site.settings?.robots_control;
+        const siteRobots = siteSeo.robots;
         const robots = resolveMostRestrictiveRobots(contentRobots, pageRobots, siteRobots);
 
         let currentUrlHost: string | undefined;

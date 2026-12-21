@@ -6,180 +6,48 @@
         return typeof fn === 'function' ? fn(k, params) : k;
     };
 
-    const ARTICLE_TG_KEY_RE = /^[a-z0-9_-]{1,64}$/;
+    const tgCtrl = (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.createTransGroupController === 'function')
+        ? window.__WALNUT_UTILS__.createTransGroupController({
+            wrapId: 'article-tg-combobox-wrap',
+            menuId: 'dropdown-menu-article-tg',
+            inputId: 'form-translation-group-id',
+            comboboxId: 'trans-group-combobox',
+            leaveBtnId: 'btn-leave-trans-group',
+            createRowId: 'article-tg-create-row',
+            createKeyId: 'article-tg-create-key',
+            invalidHintId: 'article-tg-invalid-hint',
+            itemPrefix: 'trans-group-item-',
+            slugInputId: 'slug-input',
+            outsideFlag: '__walnutArticleTgOutsideBound',
+            toastOnCommit: true,
+            toastOnSelect: true,
+            toastOnSlugFill: true
+        })
+        : { KEY_RE: /^[a-z0-9_-]{1,64}$/, syncUi: function() {}, openMenu: function() {}, closeMenu: function() {}, onInput: function() {}, commitCombobox: function() {}, selectGroup: function() {}, deleteGroup: function() {}, leave: function() {}, fillFromSlug: function() {} };
 
-    function syncArticleTransGroupUi(groupId) {
-        const cleanId = String(groupId || '').trim().toLowerCase();
-        const input = document.getElementById('form-translation-group-id');
-        const combobox = document.getElementById('trans-group-combobox');
-        const leaveBtn = document.getElementById('btn-leave-trans-group');
-        const invalidHint = document.getElementById('article-tg-invalid-hint');
-        if (input) input.value = cleanId;
-        if (combobox) combobox.value = cleanId;
-        if (leaveBtn) leaveBtn.classList.toggle('hidden', !cleanId);
-        if (invalidHint) invalidHint.classList.add('hidden');
-    }
+    window.openTransGroupMenu = tgCtrl.openMenu;
+    window.closeTransGroupMenu = tgCtrl.closeMenu;
+    window.onTransGroupComboboxInput = tgCtrl.onInput;
+    window.commitTransGroupCombobox = tgCtrl.commitCombobox;
+    window.selectTransGroup = tgCtrl.selectGroup;
+    window.deleteTransGroup = tgCtrl.deleteGroup;
+    window.leaveTransGroup = tgCtrl.leave;
+    window.fillTransGroupFromSlug = function() { tgCtrl.fillFromSlug(); };
 
-    function filterArticleTransGroupMenu(rawQuery) {
-        const menu = document.getElementById('dropdown-menu-article-tg');
-        const createRow = document.getElementById('article-tg-create-row');
-        const createKeyEl = document.getElementById('article-tg-create-key');
-        const invalidHint = document.getElementById('article-tg-invalid-hint');
-        if (!menu) return;
-        const norm = String(rawQuery || '').trim().toLowerCase();
-        const isInvalid = Boolean(norm) && !ARTICLE_TG_KEY_RE.test(norm);
-        if (invalidHint) invalidHint.classList.toggle('hidden', !isInvalid);
-
-        let exactMatch = false;
-        menu.querySelectorAll('[data-value]').forEach(function(row) {
-            const val = (row.getAttribute('data-value') || '').toLowerCase();
-            if (!val) {
-                row.classList.toggle('hidden', Boolean(norm));
-                return;
-            }
-            if (val === norm) exactMatch = true;
-            const hay = (row.getAttribute('data-search') || val).toLowerCase();
-            row.classList.toggle('hidden', Boolean(norm) && !hay.includes(norm));
-        });
-
-        if (createRow && createKeyEl) {
-            const canOfferCreate = Boolean(norm) && !isInvalid && !exactMatch;
-            createKeyEl.textContent = norm;
-            createRow.classList.toggle('hidden', !canOfferCreate);
-        }
-    }
-
-    window.openTransGroupMenu = function() {
-        const menu = document.getElementById('dropdown-menu-article-tg');
-        const combobox = document.getElementById('trans-group-combobox');
-        if (!menu) return;
-        menu.classList.remove('hidden');
-        if (combobox) combobox.setAttribute('aria-expanded', 'true');
-        filterArticleTransGroupMenu('');
-    };
-
-    window.closeTransGroupMenu = function() {
-        const menu = document.getElementById('dropdown-menu-article-tg');
-        const combobox = document.getElementById('trans-group-combobox');
-        if (menu) menu.classList.add('hidden');
-        if (combobox) combobox.setAttribute('aria-expanded', 'false');
-    };
-
-    window.onTransGroupComboboxInput = function(rawVal) {
-        const menu = document.getElementById('dropdown-menu-article-tg');
-        const combobox = document.getElementById('trans-group-combobox');
-        const input = document.getElementById('form-translation-group-id');
-        const leaveBtn = document.getElementById('btn-leave-trans-group');
-        if (menu) menu.classList.remove('hidden');
-        if (combobox) combobox.setAttribute('aria-expanded', 'true');
-        const norm = String(rawVal || '').trim().toLowerCase();
-        if (!norm) {
-            if (input) input.value = '';
-            if (leaveBtn) leaveBtn.classList.add('hidden');
-        } else if (ARTICLE_TG_KEY_RE.test(norm)) {
-            if (input) input.value = norm;
-            if (leaveBtn) leaveBtn.classList.remove('hidden');
-        }
-        filterArticleTransGroupMenu(norm);
-    };
-
-    window.commitTransGroupCombobox = function() {
-        const combobox = document.getElementById('trans-group-combobox');
-        const norm = combobox ? combobox.value.trim().toLowerCase() : '';
-        if (!norm) {
-            syncArticleTransGroupUi('');
-            window.closeTransGroupMenu();
-            return;
-        }
-        if (!ARTICLE_TG_KEY_RE.test(norm)) {
-            const invalidHint = document.getElementById('article-tg-invalid-hint');
-            if (invalidHint) invalidHint.classList.remove('hidden');
-            if (window.showToast) window.showToast(t('editor.trans_group_key_invalid_hint'), 'warning');
-            return;
-        }
-        syncArticleTransGroupUi(norm);
-        window.closeTransGroupMenu();
-        if (window.showToast) window.showToast(t('articles.col_trans_group') + ': ' + norm, 'info');
-    };
-
-    if (!document.__walnutArticleTgOutsideBound) {
-        document.__walnutArticleTgOutsideBound = true;
-        document.addEventListener('click', function(e) {
-            const wrap = document.getElementById('article-tg-combobox-wrap');
-            if (wrap && !wrap.contains(e.target)) {
-                window.closeTransGroupMenu();
-            }
-        });
-    }
-
-    window.selectTransGroup = function(groupId) {
-        syncArticleTransGroupUi(groupId);
-        window.closeTransGroupMenu();
-        const label = groupId ? String(groupId).trim().toLowerCase() : t('editor.trans_group_not_joined');
-        if (window.showToast) window.showToast(t('articles.col_trans_group') + ': ' + label, 'info');
-    };
-
-    window.deleteTransGroup = async function(groupId) {
-        const doDelete = async function() {
-            try {
-                const res = await fetch('/admin/articles/api/translation-groups/delete/' + encodeURIComponent(groupId), { method: 'DELETE' });
-                const data = await res.json().catch(function() { return {}; });
-                if (!res.ok || data.success === false) {
-                    if (window.showToast) window.showToast((data && data.error) || t('common.error'), 'error');
-                    return;
-                }
-                const input = document.getElementById('form-translation-group-id');
-                if (input && input.value === groupId) {
-                    syncArticleTransGroupUi('');
-                }
-                const item = document.getElementById('trans-group-item-' + groupId);
-                if (item) item.remove();
-                if (window.showToast) window.showToast(t('common.success'), 'success');
-            } catch (e) {
-                if (window.showToast) window.showToast(t('common.network_error'), 'error');
-            }
-        };
-        if (window.showConfirmDialog) {
-            window.showConfirmDialog({ title: t('editor.delete_trans_group'), message: t('common.prompt_confirm'), onConfirm: doDelete });
-        } else {
-            doDelete();
-        }
-    };
-
-    window.leaveTransGroup = function() {
-        syncArticleTransGroupUi('');
-        window.closeTransGroupMenu();
-    };
-
-    window.fillTransGroupFromSlug = function() {
-        const slugInput = document.getElementById('slug-input');
-        const rawSlug = slugInput ? slugInput.value : '';
-        const key = typeof window.extractSlugLastSegmentForTransGroup === 'function'
-            ? window.extractSlugLastSegmentForTransGroup(rawSlug)
-            : '';
-        if (!key || !ARTICLE_TG_KEY_RE.test(key)) {
-            if (window.showToast) window.showToast(t('editor.trans_group_from_slug_empty'), 'warning');
-            return;
-        }
-        syncArticleTransGroupUi(key);
-        window.closeTransGroupMenu();
-        if (window.showToast) window.showToast(t('articles.col_trans_group') + ': ' + key, 'info');
-    };
-
-    function getFolderComboboxEls() {
-        const input = document.getElementById('article-folder-input') || document.getElementById('micro-folder-input');
+    function getCategoryComboboxEls() {
+        const input = document.getElementById('article-category-input') || document.getElementById('micro-category-input');
         return {
-            wrap: document.getElementById('folder-combobox-wrap'),
+            wrap: document.getElementById('category-combobox-wrap'),
             input,
-            menu: document.getElementById('dropdown-menu-folder'),
-            clearBtn: document.getElementById('btn-clear-folder'),
-            createRow: document.getElementById('folder-create-row'),
-            createLabel: document.getElementById('folder-create-label')
+            menu: document.getElementById('dropdown-menu-category'),
+            clearBtn: document.getElementById('btn-clear-category'),
+            createRow: document.getElementById('category-create-row'),
+            createLabel: document.getElementById('category-create-label')
         };
     }
 
-    function syncFolderOptionActiveState(val) {
-        const { menu, clearBtn } = getFolderComboboxEls();
+    function syncCategoryOptionActiveState(val) {
+        const { menu, clearBtn } = getCategoryComboboxEls();
         const cleanVal = String(val || '').trim();
         if (clearBtn) clearBtn.classList.toggle('hidden', !cleanVal);
         if (!menu) return;
@@ -191,13 +59,13 @@
             row.classList.toggle('font-semibold', active);
             row.classList.toggle('text-[var(--admin-text)]', !active);
             row.classList.toggle('font-medium', !active);
-            const check = row.querySelector('[data-folder-check]');
+            const check = row.querySelector('[data-category-check]');
             if (check) check.classList.toggle('hidden', !active);
         });
     }
 
-    function filterFolderMenu(rawQuery) {
-        const { menu, createRow, createLabel } = getFolderComboboxEls();
+    function filterCategoryMenu(rawQuery) {
+        const { menu, createRow, createLabel } = getCategoryComboboxEls();
         if (!menu) return false;
         const query = String(rawQuery || '').trim();
         const norm = query.toLowerCase();
@@ -222,66 +90,94 @@
         return visibleCount > 0;
     }
 
-    window.openFolderMenu = function() {
-        const { input, menu } = getFolderComboboxEls();
+    window.openCategoryMenu = function() {
+        const { input, menu } = getCategoryComboboxEls();
         if (!menu) return;
-        const hasVisible = filterFolderMenu('');
+        const hasVisible = filterCategoryMenu('');
         menu.classList.toggle('hidden', !hasVisible);
         if (input) input.setAttribute('aria-expanded', hasVisible ? 'true' : 'false');
     };
 
-    window.closeFolderMenu = function() {
-        const { input, menu } = getFolderComboboxEls();
+    window.closeCategoryMenu = function() {
+        const { input, menu } = getCategoryComboboxEls();
         if (menu) menu.classList.add('hidden');
         if (input) input.setAttribute('aria-expanded', 'false');
     };
 
-    window.toggleFolderMenu = function() {
-        const { menu } = getFolderComboboxEls();
+    window.toggleCategoryMenu = function() {
+        const { menu } = getCategoryComboboxEls();
         if (!menu) return;
         if (menu.classList.contains('hidden')) {
-            window.openFolderMenu();
+            window.openCategoryMenu();
         } else {
-            window.closeFolderMenu();
+            window.closeCategoryMenu();
         }
     };
 
-    window.onFolderComboboxInput = function(rawVal) {
-        const { input, menu } = getFolderComboboxEls();
-        syncFolderOptionActiveState(rawVal);
-        const hasVisible = filterFolderMenu(rawVal);
+    window.onCategoryComboboxInput = function(rawVal) {
+        const { input, menu } = getCategoryComboboxEls();
+        syncCategoryOptionActiveState(rawVal);
+        const hasVisible = filterCategoryMenu(rawVal);
         if (menu && input && document.activeElement === input) {
             menu.classList.toggle('hidden', !hasVisible);
             input.setAttribute('aria-expanded', hasVisible ? 'true' : 'false');
         }
     };
 
-    window.selectArticleFolder = function(folderVal) {
-        const { input } = getFolderComboboxEls();
-        const cleanVal = String(folderVal || '').trim();
+    window.selectArticleCategory = function(catVal) {
+        const { input } = getCategoryComboboxEls();
+        const cleanVal = String(catVal || '').trim();
         if (input) input.value = cleanVal;
-        syncFolderOptionActiveState(cleanVal);
-        window.closeFolderMenu();
+        syncCategoryOptionActiveState(cleanVal);
+        window.closeCategoryMenu();
     };
 
-    window.commitFolderCombobox = function() {
-        const { input } = getFolderComboboxEls();
-        window.selectArticleFolder(input ? input.value : '');
+    window.commitCategoryCombobox = function() {
+        const { input } = getCategoryComboboxEls();
+        window.selectArticleCategory(input ? input.value : '');
     };
 
-    if (!document.__walnutFolderOutsideBound) {
-        document.__walnutFolderOutsideBound = true;
+    if (!document.__walnutCategoryOutsideBound) {
+        document.__walnutCategoryOutsideBound = true;
         document.addEventListener('click', function(e) {
-            const { wrap } = getFolderComboboxEls();
+            const { wrap } = getCategoryComboboxEls();
             if (wrap && !wrap.contains(e.target)) {
-                window.closeFolderMenu();
+                window.closeCategoryMenu();
             }
         });
     }
 
     window.inspectVersionById = function(versionId, vNum) {
-        if (window.setEditorViewMode) window.setEditorViewMode('split');
         const content = window.__EDGE_RUNTIME__?.vcsVersionsMap ? window.__EDGE_RUNTIME__?.vcsVersionsMap[versionId] : '';
+        if (typeof window.openReadableRevisionModal === 'function') {
+            const editor = document.getElementById('editor-core');
+            const titleInput = document.querySelector('input[name="title"]');
+            const summaryInput = document.querySelector('textarea[name="summary"]');
+            const slugInput = document.querySelector('input[name="slug"]');
+            const statusInput = document.getElementById('form-status-input');
+            const visInput = document.getElementById('form-visibility-input');
+            const catInput = document.querySelector('input[name="meta_category"]');
+            const tagsInput = document.getElementById('form-tags-input');
+            window.openReadableRevisionModal({
+                entityType: document.getElementById('form-type-input')?.value || 'article',
+                versionId: versionId,
+                vNum: vNum,
+                snapshotRaw: content || '',
+                currentRaw: editor ? editor.value : '',
+                currentMeta: {
+                    title: titleInput ? titleInput.value : '',
+                    summary: summaryInput ? summaryInput.value : '',
+                    slug: slugInput ? slugInput.value : '',
+                    status: statusInput ? statusInput.value : '',
+                    visibility: visInput ? visInput.value : '',
+                    category: catInput ? catInput.value : '',
+                    tags: tagsInput && tagsInput.value ? tagsInput.value.split(',').map(function(s) { return s.trim(); }).filter(Boolean) : []
+                },
+                onRollback: window.rollbackToVersionById
+            });
+            return;
+        }
+        if (window.setEditorViewMode) window.setEditorViewMode('split');
         const preview = document.getElementById('preview-core');
         const diffBanner = document.getElementById('vcs-diff-banner');
         const diffLabel = document.getElementById('vcs-diff-label');
@@ -328,8 +224,8 @@
             message: 'v' + vNum,
             icon: 'delete',
             onConfirm: async function() {
-                const nodeId = document.getElementById('form-node-id')?.value || '';
-                const r = await window.walnutFetchJson('/admin/articles/api/version/' + encodeURIComponent(vId) + '?node_id=' + encodeURIComponent(nodeId), { method: 'DELETE' }, t('common.error'));
+                const entityId = document.getElementById('form-node-id')?.value || '';
+                const r = await window.walnutFetchJson('/admin/articles/api/version/' + encodeURIComponent(vId) + '?id=' + encodeURIComponent(entityId), { method: 'DELETE' }, t('common.error'));
                 if (r.ok) {
                     document.getElementById('version-card-' + vId)?.remove();
                     window.showToast('✔️ ' + t('common.success'), 'success');
@@ -348,9 +244,9 @@
             message: isMicro ? t('micro.confirm_delete') : t('articles.confirm_delete'),
             icon: 'delete',
             onConfirm: async function() {
-                const nodeId = document.getElementById('form-node-id')?.value || '';
+                const entityId = document.getElementById('form-node-id')?.value || '';
                 const delBase = isMicro ? '/admin/micros/api/delete/' : '/admin/articles/api/delete/';
-                const r = await window.walnutFetchJson(delBase + encodeURIComponent(nodeId), { method: 'DELETE' }, t('common.error'));
+                const r = await window.walnutFetchJson(delBase + encodeURIComponent(entityId), { method: 'DELETE' }, t('common.error'));
                 if (r.ok) {
                     window.location.href = isMicro ? '/admin/micros' : '/admin/articles';
                 } else if (window.showToast) {
@@ -456,10 +352,11 @@
                         title: payload.title,
                         slug: payload.slug,
                         summary: payload.summary,
+                        coverImageUrl: payload.coverImageUrl,
                         locale: payload.locale,
                         status: payload.status,
                         visibility: payload.visibility,
-                        maturity: payload.maturity,
+                        progress: payload.progress,
                         publishedAt: payload.publishedAt,
                         translationGroupId: payload.translationGroupId,
                         metadata: payload.metadata
@@ -501,30 +398,34 @@
 
     window.walnutBuildChunkedArticlePayload = function(fd, rawContent, statusValue) {
         const chunkMeta = {};
-        const tagsRaw = String(fd.get('meta_tags') || fd.get('meta_keywords') || '').trim();
+        const tagsRaw = String(fd.get('meta_tags') || '').trim();
         if (tagsRaw) {
-            chunkMeta.tags = chunkMeta.keywords = Array.from(new Set(tagsRaw.split(/[,，]+/).map(function(s) { return s.trim(); }).filter(Boolean)));
+            chunkMeta.tags = Array.from(new Set(tagsRaw.split(/[,，]+/).map(function(s) { return s.trim(); }).filter(Boolean)));
         }
+        const keywordsRaw = String(fd.get('meta_keywords') || '').trim();
+        if (keywordsRaw) {
+            chunkMeta.keywords = Array.from(new Set(keywordsRaw.split(/[,，]+/).map(function(s) { return s.trim(); }).filter(Boolean)));
+        }
+        const covImg = String(fd.get('cover_image_url') || fd.get('meta_cover_image_url') || '').trim();
         const ogImg = String(fd.get('meta_og_image') || '').trim();
         if (ogImg) chunkMeta.og_image = ogImg;
         if (fd.get('meta_og_use_first_image') === '1' || fd.get('meta_og_use_first_image') === 'true') {
             chunkMeta.og_use_first_image = true;
         }
-        const tplId = String(fd.get('meta_template_id') || fd.get('meta_template_page_id') || '').trim();
+        const tplId = String(fd.get('meta_template_page_id') || '').trim();
         if (tplId) {
-            chunkMeta.template_id = tplId;
             chunkMeta.template_page_id = tplId;
         }
-        const tplSlug = String(fd.get('meta_template_slug') || '').trim();
-        if (tplSlug) chunkMeta.template_slug = tplSlug;
         const accessPw = String(fd.get('meta_access_password') || '').trim();
         if (accessPw) chunkMeta.access_password = accessPw;
         const aliasesRaw = String(fd.get('meta_aliases') || '').trim();
         if (aliasesRaw) {
             chunkMeta.aliases = aliasesRaw.split(/[\r\n,]+/).map(function(s) { return s.trim(); }).filter(Boolean);
         }
-        const schedAtRaw = String(fd.get('meta_scheduled_at') || '').trim();
-        if (schedAtRaw) chunkMeta.scheduled_at = schedAtRaw;
+        const rawSortOrder = String(fd.get('meta_sort_order') || '').trim();
+        if (rawSortOrder && Number.isFinite(Number(rawSortOrder))) {
+            chunkMeta.sort_order = Math.trunc(Number(rawSortOrder));
+        }
         const schemaType = String(fd.get('meta_schema_type') || '').trim();
         if (schemaType) chunkMeta.schema_type = schemaType;
         const rawFieldsJson = String(fd.get('metadata_fields_json') || '').trim();
@@ -535,25 +436,24 @@
             const k = pair[0];
             if (!k || !k.startsWith('meta_')) continue;
             const bare = k.slice(5);
-            if (!bare || bare === 'tags' || bare === 'keywords' || bare === 'og_use_first_image' || bare === 'aliases') continue;
+            if (!bare || bare === 'tags' || bare === 'keywords' || bare === 'og_use_first_image' || bare === 'aliases' || bare === 'sort_order' || bare === 'cover_image_url') continue;
             if (chunkMeta[bare] === undefined) {
                 const v = String(pair[1] || '').trim();
                 if (v) chunkMeta[bare] = v;
             }
         }
-        const statusVal = statusValue || String(fd.get('status') || 'published');
-        const pubAtRaw = (statusVal === 'scheduled' && schedAtRaw)
-            ? schedAtRaw
-            : String(fd.get('published_at') || '').trim();
+        const statusVal = statusValue || String(fd.get('status') || 'draft');
+        const pubAtRaw = String(fd.get('published_at') || '').trim();
         return {
             id: String(fd.get('id') || ''),
             title: String(fd.get('title') || ''),
             slug: String(fd.get('slug') || ''),
             summary: String(fd.get('summary') || ''),
+            coverImageUrl: covImg,
             locale: String(fd.get('locale') || 'zh-CN'),
             status: statusVal,
             visibility: String(fd.get('visibility') || 'public').trim(),
-            maturity: String(fd.get('progress') || fd.get('maturity') || 'none'),
+            progress: String(fd.get('progress') || 'none'),
             publishedAt: pubAtRaw || undefined,
             translationGroupId: String(fd.get('translation_group_id') || '') || null,
             metadata: chunkMeta,

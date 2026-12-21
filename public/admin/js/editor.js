@@ -191,14 +191,12 @@
         }
     };
 
-    window.selectTemplateOption = function(id, slug, label) {
-        const hiddenIdInput = document.getElementById('form-template-id-input');
-        const hiddenSlugInput = document.getElementById('form-template-slug-input');
+    window.selectTemplateOption = function(id, label) {
+        const hiddenIdInput = document.getElementById('form-template-page-id-input');
         const labelElem = document.getElementById('template-selected-label');
 
         if (hiddenIdInput) hiddenIdInput.value = id || '';
-        if (hiddenSlugInput) hiddenSlugInput.value = slug || '';
-        if (labelElem) labelElem.innerText = label;
+        if (labelElem) labelElem.innerText = label || '';
 
         const menu = document.getElementById('dropdown-menu-template');
         if (menu) menu.classList.add('hidden');
@@ -284,223 +282,62 @@
         return trailing;
     }
 
-    let localDraftBaseline = null;
-    let localDraftReady = false;
-    let localDraftDirty = false;
-    let localDraftTimer = null;
+    let articleDraftMgr = null;
 
-    function getLocalDraftKey() {
-        const form = document.getElementById('article-edit-form');
-        const siteId = form?.querySelector('input[name="site_id"]')?.value || 'site_default';
-        const nodeType = document.getElementById('form-type-input')?.value || 'article';
-        const nodeId = document.getElementById('form-node-id')?.value || 'new';
-        return 'walnut_editor_local_draft:' + siteId + ':' + nodeType + ':' + nodeId;
-    }
-
-    function captureEditorDraftSnapshot() {
-        const form = document.getElementById('article-edit-form');
-        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.captureFormDraftFields === 'function') {
-            return window.__WALNUT_UTILS__.captureFormDraftFields(form);
-        }
-        const titleEl = document.getElementById('article-title-input');
-        const editorEl = document.getElementById('editor-core');
-        const summaryEl = document.getElementById('summary-input');
-        const slugEl = document.getElementById('slug-input');
-        const tagsEl = document.getElementById('form-tags-input');
-        return {
-            title: titleEl ? titleEl.value : '',
-            content_raw: editorEl ? editorEl.value : '',
-            summary: summaryEl ? summaryEl.value : '',
-            slug: slugEl ? slugEl.value : '',
-            meta_tags: tagsEl ? tagsEl.value : ''
-        };
-    }
-
-    function snapshotsEqual(a, b) {
-        if (!a || !b) return false;
-        const keys = Array.from(new Set([...Object.keys(a), ...Object.keys(b)]));
-        for (let i = 0; i < keys.length; i++) {
-            const k = keys[i];
-            if (a[k] !== b[k]) return false;
-        }
-        return true;
-    }
-
-    function formatDraftTime(ts) {
-        try {
-            return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        } catch {
-            return '';
-        }
-    }
-
-    function updateLocalDraftStatusUi(savedAtTs) {
-        const statusEl = document.getElementById('editor-local-draft-status');
-        if (!statusEl) return;
-        if (savedAtTs && localDraftDirty) {
-            statusEl.textContent = t('editor.local_draft_saved', { time: formatDraftTime(savedAtTs) });
-            statusEl.classList.remove('hidden');
-        } else {
-            statusEl.textContent = '';
-            statusEl.classList.add('hidden');
-        }
-    }
-
-    function clearStoredLocalDraft() {
-        try {
-            localStorage.removeItem(getLocalDraftKey());
-        } catch {}
-    }
-
-    function flushLocalDraftToStorage() {
-        if (!localDraftReady) return;
-        const form = document.getElementById('article-edit-form');
-        if (!form) return;
-        const current = captureEditorDraftSnapshot();
-        if (localDraftBaseline && snapshotsEqual(current, localDraftBaseline)) {
-            localDraftDirty = false;
-            clearStoredLocalDraft();
-            updateLocalDraftStatusUi(0);
-            return;
-        }
-        const now = Date.now();
-        localDraftDirty = true;
-        try {
-            localStorage.setItem(getLocalDraftKey(), JSON.stringify(Object.assign({
-                v: 2,
-                savedAt: now,
-                fields: current
-            }, current)));
-        } catch {}
-        updateLocalDraftStatusUi(now);
-    }
-
-    function scheduleLocalDraftSave() {
-        if (!localDraftReady) return;
-        const current = captureEditorDraftSnapshot();
-        localDraftDirty = !(localDraftBaseline && snapshotsEqual(current, localDraftBaseline));
-        if (localDraftTimer) clearTimeout(localDraftTimer);
-        localDraftTimer = setTimeout(flushLocalDraftToStorage, 450);
-    }
-
-    function markEditorLocalDraftClean() {
-        if (localDraftTimer) {
-            clearTimeout(localDraftTimer);
-            localDraftTimer = null;
-        }
-        clearStoredLocalDraft();
-        const form = document.getElementById('article-edit-form');
-        const siteId = form?.querySelector('input[name="site_id"]')?.value || 'site_default';
-        const nodeType = document.getElementById('form-type-input')?.value || 'article';
-        try { localStorage.removeItem('walnut_editor_local_draft:' + siteId + ':' + nodeType + ':new'); } catch {}
-        localDraftBaseline = captureEditorDraftSnapshot();
-        localDraftDirty = false;
-        document.getElementById('editor-local-draft-banner')?.classList.add('hidden');
-        updateLocalDraftStatusUi(0);
-    }
-
-    window.restoreEditorLocalDraft = function() {
-        let parsed = null;
-        try {
-            const raw = localStorage.getItem(getLocalDraftKey());
-            if (raw) parsed = JSON.parse(raw);
-        } catch {}
-        if (!parsed || typeof parsed !== 'object') {
-            document.getElementById('editor-local-draft-banner')?.classList.add('hidden');
-            return;
-        }
-        const form = document.getElementById('article-edit-form');
-        const savedFields = (parsed.fields && typeof parsed.fields === 'object') ? parsed.fields : parsed;
-        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.applyFormDraftFields === 'function') {
-            window.__WALNUT_UTILS__.applyFormDraftFields(form, savedFields);
-        }
-        const slugEl = document.getElementById('slug-input');
-        const previewSlugText = document.getElementById('preview-slug-text');
-        if (slugEl && typeof savedFields.slug === 'string') {
-            slugEl.value = savedFields.slug;
-            updateArticleSlugHint(savedFields.slug);
-            if (previewSlugText) previewSlugText.innerText = savedFields.slug === '/' ? '' : (savedFields.slug || 'slug');
-        }
-        if (typeof savedFields.meta_tags === 'string') {
-            currentTags = savedFields.meta_tags.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
-            if (typeof window.renderTagChips === 'function') window.renderTagChips();
-        }
-        localDraftDirty = !(localDraftBaseline && snapshotsEqual(captureEditorDraftSnapshot(), localDraftBaseline));
-        updateLocalDraftStatusUi(parsed.savedAt || Date.now());
-        document.getElementById('editor-local-draft-banner')?.classList.add('hidden');
-        schedulePreview();
-        if (window.showToast) window.showToast(t('editor.local_draft_restored'), 'success');
-    };
-
-    window.discardEditorLocalDraft = function() {
-        clearStoredLocalDraft();
-        document.getElementById('editor-local-draft-banner')?.classList.add('hidden');
-        const current = captureEditorDraftSnapshot();
-        localDraftDirty = !(localDraftBaseline && snapshotsEqual(current, localDraftBaseline));
-        if (!localDraftDirty) updateLocalDraftStatusUi(0);
-    };
-
-    function initLocalDraftCache() {
-        const form = document.getElementById('article-edit-form');
-        if (!form || form.dataset.localDraftBound === '1') return;
-        form.dataset.localDraftBound = '1';
-
-        localDraftBaseline = captureEditorDraftSnapshot();
-        localDraftDirty = false;
-        localDraftReady = true;
-
-        let saved = null;
-        try {
-            const raw = localStorage.getItem(getLocalDraftKey());
-            if (raw) saved = JSON.parse(raw);
-        } catch {}
-
-        if (saved && typeof saved === 'object') {
-            const savedFields = (saved.fields && typeof saved.fields === 'object')
-                ? saved.fields
-                : {
-                    title: String(saved.title || ''),
-                    content_raw: String(saved.content_raw || ''),
-                    summary: String(saved.summary || ''),
-                    slug: String(saved.slug || ''),
-                    meta_tags: String(saved.meta_tags || '')
-                };
-            const hasDiff = !snapshotsEqual(savedFields, localDraftBaseline);
-            if (hasDiff) {
-                const banner = document.getElementById('editor-local-draft-banner');
-                const bannerText = document.getElementById('editor-local-draft-banner-text');
-                if (banner && bannerText) {
-                    bannerText.textContent = t('editor.local_draft_found', { time: formatDraftTime(saved.savedAt || Date.now()) });
-                    banner.classList.remove('hidden');
-                }
-            } else {
-                clearStoredLocalDraft();
-            }
-        }
-
-        const onFormChange = function() { scheduleLocalDraftSave(); };
-        form.addEventListener('input', onFormChange);
-        form.addEventListener('change', onFormChange);
-
-        if (window.__walnutEditorBeforeUnload) {
-            window.removeEventListener('beforeunload', window.__walnutEditorBeforeUnload);
-        }
-        window.__walnutEditorBeforeUnload = function(e) {
-            if (!document.getElementById('article-edit-form')) return;
-            if (!localDraftDirty) return;
-            flushLocalDraftToStorage();
-            e.preventDefault();
-            e.returnValue = '';
-        };
-        window.addEventListener('beforeunload', window.__walnutEditorBeforeUnload);
-        if (!window.__walnutEditorHtmxFlushBound && typeof document.addEventListener === 'function') {
-            window.__walnutEditorHtmxFlushBound = true;
-            document.addEventListener('htmx:beforeRequest', function() {
-                if (document.getElementById('article-edit-form') && localDraftDirty) {
-                    flushLocalDraftToStorage();
+    function ensureArticleDraftMgr() {
+        if (!articleDraftMgr && window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.createLocalDraftManager === 'function') {
+            articleDraftMgr = window.__WALNUT_UTILS__.createLocalDraftManager({
+                formId: 'article-edit-form',
+                getKey: function() {
+                    const form = document.getElementById('article-edit-form');
+                    const siteId = form?.querySelector('input[name="site_id"]')?.value || 'site_default';
+                    const entityType = document.getElementById('form-type-input')?.value || 'article';
+                    const entityId = document.getElementById('form-node-id')?.value || 'new';
+                    return 'walnut_editor_local_draft:' + siteId + ':' + entityType + ':' + entityId;
+                },
+                getNewKey: function() {
+                    const form = document.getElementById('article-edit-form');
+                    const siteId = form?.querySelector('input[name="site_id"]')?.value || 'site_default';
+                    const entityType = document.getElementById('form-type-input')?.value || 'article';
+                    return 'walnut_editor_local_draft:' + siteId + ':' + entityType + ':new';
+                },
+                afterApply: function(savedFields) {
+                    const slugEl = document.getElementById('slug-input');
+                    const previewSlugText = document.getElementById('preview-slug-text');
+                    if (slugEl && typeof savedFields.slug === 'string') {
+                        slugEl.value = savedFields.slug;
+                        updateArticleSlugHint(savedFields.slug);
+                        if (previewSlugText) previewSlugText.innerText = savedFields.slug === '/' ? '' : (savedFields.slug || 'slug');
+                    }
+                    if (typeof savedFields.meta_tags === 'string') {
+                        currentTags = savedFields.meta_tags.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+                        if (typeof window.renderTagChips === 'function') window.renderTagChips();
+                    }
+                    const restoredEditor = document.getElementById('editor-core');
+                    if (restoredEditor && window.__walnutEditorApi && typeof window.__walnutEditorApi.pushHistory === 'function') {
+                        window.__walnutEditorApi.pushHistory(restoredEditor, 'command');
+                    }
+                    schedulePreview();
                 }
             });
         }
+        return articleDraftMgr;
+    }
+
+    function scheduleLocalDraftSave() {
+        const mgr = ensureArticleDraftMgr();
+        if (mgr) mgr.schedule();
+    }
+
+    function markEditorLocalDraftClean() {
+        const mgr = ensureArticleDraftMgr();
+        if (mgr) mgr.markClean();
+    }
+
+    function initLocalDraftCache() {
+        articleDraftMgr = null;
+        const mgr = ensureArticleDraftMgr();
+        if (mgr) mgr.init();
     }
 
     window.handleTagInputKey = function(e) {
@@ -666,7 +503,7 @@
     function escText(str) {
         return window.WalnutMdCore?.escapeHtmlText
             ? window.WalnutMdCore.escapeHtmlText(str)
-            : String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            : window.escapeAdminHtml(str);
     }
 
     function renderCustomMarkdownPreview(rawMd) {
@@ -828,23 +665,23 @@
         }, { once: true });
     }
 
-    function applySavedEntityIdsToForm(form, nodeId, versionId) {
+    function applySavedEntityIdsToForm(form, entityId, versionId) {
         if (!form) return;
-        const nodeIdIn = document.getElementById('form-node-id');
-        if (nodeIdIn && nodeId) nodeIdIn.value = nodeId;
+        const entityIdIn = document.getElementById('form-node-id');
+        if (entityIdIn && entityId) entityIdIn.value = entityId;
         const isEditIn = form.querySelector('input[name="is_edit"]');
-        if (isEditIn && nodeId) isEditIn.value = 'true';
+        if (isEditIn && entityId) isEditIn.value = 'true';
         const expVerIn = document.getElementById('form-expected-version-id');
         if (expVerIn && versionId) expVerIn.value = versionId;
-        if (nodeId && typeof window.history?.replaceState === 'function') {
-            window.history.replaceState(null, '', '/admin/articles/edit/' + encodeURIComponent(nodeId));
+        if (entityId && typeof window.history?.replaceState === 'function') {
+            window.history.replaceState(null, '', '/admin/articles/edit/' + encodeURIComponent(entityId));
         }
     }
 
     window.submitWithStatus = async function(statusValue, options) {
         const opts = options && typeof options === 'object' ? options : {};
         const statusInput = document.getElementById('form-status-input');
-        statusValue = statusValue || (statusInput ? statusInput.value : '') || 'published';
+        statusValue = statusValue || (statusInput ? statusInput.value : '') || 'draft';
         const form = document.getElementById('article-edit-form');
         if (!form) return { ok: false };
 
@@ -885,7 +722,7 @@
             if (!titleVal && titleInput) {
                 const lines = contentVal.split('\n');
                 const firstLine = lines.length > 0 ? lines[0].replace(/#/g, '').replace(/\*/g, '').trim() : '';
-                titleInput.value = firstLine.slice(0, 20) || t('editor.type_note');
+                titleInput.value = firstLine.slice(0, 20) || t('micro.title');
             }
         }
 
@@ -914,7 +751,7 @@
                         locale: String(fd.get('locale') || 'zh-CN'),
                         status: statusValue,
                         visibility: String(fd.get('visibility') || 'public').trim(),
-                        maturity: String(fd.get('progress') || fd.get('maturity') || 'none'),
+                        progress: String(fd.get('progress') || 'none'),
                         translationGroupId: String(fd.get('translation_group_id') || '') || null,
                         metadata: {},
                         contentRaw: rawContent
@@ -953,12 +790,12 @@
                         window.showToast('ℹ️ ' + t('editor.no_changes_detected'), 'warning');
                     }
                 } else if (data.isNew) {
-                    if (opts.stayInEditor && data.nodeId) {
-                        applySavedEntityIdsToForm(form, data.nodeId, data.versionId);
+                    if (opts.stayInEditor && data.id) {
+                        applySavedEntityIdsToForm(form, data.id, data.versionId);
                         if (window.showToast) {
                             window.showToast(t('articles.save_success_version', { version: data.versionNumber || '1' }), 'success');
                         }
-                        if (window.refreshVcsPanel) window.refreshVcsPanel('/admin/' + (selectedType === 'micro' ? 'micros' : 'articles') + '/edit/' + data.nodeId);
+                        if (window.refreshVcsPanel) window.refreshVcsPanel('/admin/' + (selectedType === 'micro' ? 'micros' : 'articles') + '/edit/' + data.id);
                     } else {
                         window.showToast(t('articles.save_success_redirect'), 'success');
                         setTimeout(function() {
@@ -1002,12 +839,13 @@
         const rawSlug = String(fd.get('slug') || document.getElementById('slug-input')?.value || '').trim();
         const contentRaw = editorEl ? String(editorEl.value || '') : String(fd.get('content_raw') || '');
         const rawTags = String(fd.get('meta_tags') || '').split(/[,，]+/).map(function(s) { return s.trim(); }).filter(Boolean);
+        const rawKeywords = String(fd.get('meta_keywords') || '').split(/[,，]+/).map(function(s) { return s.trim(); }).filter(Boolean);
+        const coverImageUrl = String(fd.get('cover_image_url') || fd.get('meta_cover_image_url') || '').trim();
         const meta = {
-            folder: String(fd.get('meta_folder') || '').trim(),
             category: String(fd.get('meta_category') || '').trim(),
             tags: rawTags,
-            template_id: String(fd.get('meta_template_id') || '').trim(),
-            template_slug: String(fd.get('meta_template_slug') || '').trim(),
+            keywords: rawKeywords,
+            template_page_id: String(fd.get('meta_template_page_id') || '').trim(),
             og_image: String(fd.get('meta_og_image') || '').trim(),
             canonical_url: String(fd.get('meta_canonical_url') || '').trim(),
             robots: String(fd.get('meta_robots') || '').trim(),
@@ -1023,6 +861,7 @@
             status: String(fd.get('status') || 'draft'),
             visibility: String(fd.get('visibility') || 'public'),
             summary: String(fd.get('summary') || ''),
+            cover_image_url: coverImageUrl,
             content_raw: contentRaw,
             translation_group_id: String(fd.get('translation_group_id') || '').trim() || undefined,
             metadata: meta
@@ -1049,6 +888,80 @@
     };
     window.saveAndOpenSandboxedPreview = window.previewArticleInMemory;
 
+    const EDITOR_HISTORY_MAX = 200;
+
+    function makeEditorSnapshot(editor, kind, overrideScrollTop, overrideScrollLeft) {
+        const val = String((editor && editor.value) || '');
+        const selStart = editor && typeof editor.selectionStart === 'number' ? Math.max(0, Math.min(editor.selectionStart, val.length)) : val.length;
+        const selEnd = editor && typeof editor.selectionEnd === 'number' ? Math.max(selStart, Math.min(editor.selectionEnd, val.length)) : selStart;
+        return {
+            value: val,
+            selectionStart: selStart,
+            selectionEnd: selEnd,
+            scrollTop: typeof overrideScrollTop === 'number' ? overrideScrollTop : ((editor && editor.scrollTop) || 0),
+            scrollLeft: typeof overrideScrollLeft === 'number' ? overrideScrollLeft : ((editor && editor.scrollLeft) || 0),
+            at: Date.now(),
+            kind: kind || 'command'
+        };
+    }
+
+    function ensureEditorHistory(editor) {
+        if (!editor) return null;
+        if (!editor.__walnutHistory) {
+            editor.__walnutHistory = {
+                stack: [makeEditorSnapshot(editor, 'init')],
+                index: 0,
+                applying: false
+            };
+        }
+        return editor.__walnutHistory;
+    }
+
+    function pushEditorSnapshot(editor, snapshot, allowMerge) {
+        const hist = ensureEditorHistory(editor);
+        if (!hist || hist.applying) return;
+        if (hist.index < hist.stack.length - 1) {
+            hist.stack.length = hist.index + 1;
+        }
+        const current = hist.stack[hist.index];
+        if (current && current.value === snapshot.value && current.selectionStart === snapshot.selectionStart && current.selectionEnd === snapshot.selectionEnd) {
+            return;
+        }
+        if (allowMerge && hist.index > 0 && current && current.kind === 'input' && (snapshot.at - current.at) < 800) {
+            hist.stack[hist.index] = snapshot;
+            return;
+        }
+        hist.stack.push(snapshot);
+        if (hist.stack.length > EDITOR_HISTORY_MAX) {
+            hist.stack.shift();
+        }
+        hist.index = hist.stack.length - 1;
+    }
+
+    function syncExternalEditorValueToHistory(editor) {
+        const hist = ensureEditorHistory(editor);
+        if (!hist || hist.applying) return;
+        const curVal = String(editor.value || '');
+        const top = hist.stack[hist.index];
+        if (top && top.value !== curVal) {
+            pushEditorSnapshot(editor, makeEditorSnapshot(editor, 'input'), false);
+        }
+    }
+
+    function recordEditorInputHistory(editor, inputEvent) {
+        const hist = ensureEditorHistory(editor);
+        if (!hist || hist.applying) return;
+        const curVal = String(editor.value || '');
+        const top = hist.stack[hist.index];
+        if (top && top.value === curVal) return;
+        const delta = top ? (curVal.length - top.value.length) : 0;
+        const inserted = inputEvent && typeof inputEvent.data === 'string' ? inputEvent.data : '';
+        const inputType = inputEvent && inputEvent.inputType ? String(inputEvent.inputType) : '';
+        const isBreak = inserted === ' ' || inserted === '\n' || inputType.indexOf('LineBreak') !== -1 || inputType.indexOf('Paste') !== -1 || inputType.indexOf('Drop') !== -1;
+        const allowMerge = !isBreak && Math.abs(delta) <= 2;
+        pushEditorSnapshot(editor, makeEditorSnapshot(editor, 'input'), allowMerge);
+    }
+
     function focusEditorPreserveScroll(editor) {
         if (!editor || typeof editor.focus !== 'function') return;
         try {
@@ -1058,23 +971,7 @@
         }
     }
 
-    function replaceEditorRangePreserveScroll(editor, start, end, replacement, caretStart, caretEnd) {
-        if (!editor) return;
-        const val = String(editor.value || '');
-        const safeStart = Math.max(0, Math.min(start, val.length));
-        const safeEnd = Math.max(safeStart, Math.min(end, val.length));
-        const prevScrollTop = editor.scrollTop || 0;
-        const prevScrollLeft = editor.scrollLeft || 0;
-
-        editor.value = val.substring(0, safeStart) + replacement + val.substring(safeEnd);
-
-        const cStart = typeof caretStart === 'number' ? caretStart : (safeStart + replacement.length);
-        const cEnd = typeof caretEnd === 'number' ? caretEnd : cStart;
-        if (typeof editor.setSelectionRange === 'function') {
-            editor.setSelectionRange(cStart, cEnd);
-        }
-        focusEditorPreserveScroll(editor);
-        // Restore scroll position immediately and on next frame because browsers may jump textarea scrollTop when value or focus changes.
+    function restoreEditorScrollAndSync(editor, prevScrollTop, prevScrollLeft) {
         const restore = function() {
             editor.scrollTop = prevScrollTop;
             editor.scrollLeft = prevScrollLeft;
@@ -1088,13 +985,190 @@
         if (typeof requestAnimationFrame === 'function') {
             requestAnimationFrame(restore);
         }
+        syncEditorAltHighlights();
         schedulePreview();
+    }
+
+    function applyHistorySnapshot(editor, snap) {
+        const hist = ensureEditorHistory(editor);
+        if (!hist || !snap) return;
+        hist.applying = true;
+        try {
+            editor.value = snap.value;
+            if (typeof editor.setSelectionRange === 'function') {
+                editor.setSelectionRange(snap.selectionStart, snap.selectionEnd);
+            }
+            focusEditorPreserveScroll(editor);
+            restoreEditorScrollAndSync(editor, snap.scrollTop || 0, snap.scrollLeft || 0);
+            scheduleLocalDraftSave();
+        } finally {
+            hist.applying = false;
+        }
+    }
+
+    function performEditorHistoryStep(editor, direction) {
+        if (!editor) return false;
+        const hist = ensureEditorHistory(editor);
+        if (!hist) return false;
+        if (direction < 0) {
+            syncExternalEditorValueToHistory(editor);
+            if (hist.index <= 0) return false;
+            hist.index -= 1;
+            applyHistorySnapshot(editor, hist.stack[hist.index]);
+            return true;
+        }
+        if (hist.index >= hist.stack.length - 1) return false;
+        hist.index += 1;
+        applyHistorySnapshot(editor, hist.stack[hist.index]);
+        return true;
+    }
+
+    function handleEditorUndoRedoKeydown(e, editor) {
+        if (!e || e.__walnutUndoHandled || e.altKey || !editor) return false;
+        const keyLower = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+        const isUndo = (e.metaKey || e.ctrlKey) && !e.shiftKey && keyLower === 'z';
+        const isRedo = ((e.metaKey || e.ctrlKey) && e.shiftKey && keyLower === 'z')
+            || (e.ctrlKey && !e.metaKey && !e.shiftKey && keyLower === 'y');
+        if (!isUndo && !isRedo) return false;
+        e.__walnutUndoHandled = true;
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        performEditorHistoryStep(editor, isRedo ? 1 : -1);
+        return true;
+    }
+
+    window.editorUndo = function() {
+        return performEditorHistoryStep(document.getElementById('editor-core'), -1);
+    };
+
+    window.editorRedo = function() {
+        return performEditorHistoryStep(document.getElementById('editor-core'), 1);
+    };
+
+    function replaceEditorRangePreserveScroll(editor, start, end, replacement, caretStart, caretEnd) {
+        if (!editor) return;
+        const val = String(editor.value || '');
+        const safeStart = Math.max(0, Math.min(start, val.length));
+        const safeEnd = Math.max(safeStart, Math.min(end, val.length));
+        const prevScrollTop = editor.scrollTop || 0;
+        const prevScrollLeft = editor.scrollLeft || 0;
+        const hist = ensureEditorHistory(editor);
+        syncExternalEditorValueToHistory(editor);
+        if (hist && hist.stack[hist.index] && hist.stack[hist.index].value === val) {
+            hist.stack[hist.index].selectionStart = typeof editor.selectionStart === 'number' ? editor.selectionStart : safeStart;
+            hist.stack[hist.index].selectionEnd = typeof editor.selectionEnd === 'number' ? editor.selectionEnd : safeEnd;
+            hist.stack[hist.index].scrollTop = prevScrollTop;
+            hist.stack[hist.index].scrollLeft = prevScrollLeft;
+        }
+
+        const cStart = typeof caretStart === 'number' ? caretStart : (safeStart + replacement.length);
+        const cEnd = typeof caretEnd === 'number' ? caretEnd : cStart;
+        if (hist) hist.applying = true;
+        try {
+            editor.value = val.substring(0, safeStart) + replacement + val.substring(safeEnd);
+            if (typeof editor.setSelectionRange === 'function') {
+                editor.setSelectionRange(cStart, cEnd);
+            }
+            focusEditorPreserveScroll(editor);
+            restoreEditorScrollAndSync(editor, prevScrollTop, prevScrollLeft);
+        } finally {
+            if (hist) hist.applying = false;
+        }
+        pushEditorSnapshot(editor, makeEditorSnapshot(editor, 'command', prevScrollTop, prevScrollLeft), false);
+        scheduleLocalDraftSave();
+    }
+
+    function applyBlockLineFormat(editor, prefix) {
+        if (!editor) return;
+        const val = String(editor.value || '');
+        const rawStart = typeof editor.selectionStart === 'number' ? editor.selectionStart : val.length;
+        const rawEnd = typeof editor.selectionEnd === 'number' ? editor.selectionEnd : rawStart;
+        const selStart = Math.max(0, Math.min(Math.min(rawStart, rawEnd), val.length));
+        const selEnd = Math.max(selStart, Math.min(Math.max(rawStart, rawEnd), val.length));
+
+        const blockStart = selStart === 0 ? 0 : (val.lastIndexOf('\n', selStart - 1) + 1);
+        const effectiveEnd = (selEnd > selStart && val[selEnd - 1] === '\n') ? selEnd - 1 : selEnd;
+        const nextNl = val.indexOf('\n', effectiveEnd);
+        const blockEnd = nextNl === -1 ? val.length : nextNl;
+
+        const blockText = val.slice(blockStart, blockEnd);
+        const lines = blockText.split('\n');
+        const nonEmpty = lines.filter(function(line) { return line.trim().length > 0; });
+        const singleLine = lines.length === 1;
+        const stripAnyListPrefix = function(body) {
+            return body.replace(/^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/, '');
+        };
+
+        let newLines;
+        if (prefix === '> ') {
+            const allQuoted = nonEmpty.length > 0 && nonEmpty.every(function(line) { return /^\s*>/.test(line); });
+            newLines = lines.map(function(line) {
+                if (allQuoted) return line.replace(/^(\s*)>\s?/, '$1');
+                return (singleLine || line.trim().length > 0) ? ('> ' + line) : line;
+            });
+        } else if (/^#{1,6}\s+$/.test(prefix)) {
+            const allSameHeading = nonEmpty.length > 0 && nonEmpty.every(function(line) { return line.indexOf(prefix) === 0; });
+            newLines = lines.map(function(line) {
+                if (allSameHeading) return line.indexOf(prefix) === 0 ? line.slice(prefix.length) : line;
+                return (singleLine || line.trim().length > 0) ? (prefix + line.replace(/^#{1,6}\s+/, '')) : line;
+            });
+        } else if (prefix === '- [ ] ') {
+            const allTasks = nonEmpty.length > 0 && nonEmpty.every(function(line) { return /^\s*[-*+]\s+\[[ xX]\]\s+/.test(line); });
+            newLines = lines.map(function(line) {
+                if (allTasks) return line.replace(/^(\s*)[-*+]\s+\[[ xX]\]\s+/, '$1');
+                if (!singleLine && line.trim().length === 0) return line;
+                const m = line.match(/^(\s*)(.*)$/);
+                return (m ? m[1] : '') + '- [ ] ' + stripAnyListPrefix(m ? m[2] : line);
+            });
+        } else if (prefix === '- ') {
+            const allUl = nonEmpty.length > 0 && nonEmpty.every(function(line) { return /^\s*[-*+]\s+(?!\[[ xX]\])/.test(line); });
+            newLines = lines.map(function(line) {
+                if (allUl) return line.replace(/^(\s*)[-*+]\s+/, '$1');
+                if (!singleLine && line.trim().length === 0) return line;
+                const m = line.match(/^(\s*)(.*)$/);
+                return (m ? m[1] : '') + '- ' + stripAnyListPrefix(m ? m[2] : line);
+            });
+        } else if (prefix === '1. ') {
+            const allOl = nonEmpty.length > 0 && nonEmpty.every(function(line) { return /^\s*\d+\.\s+/.test(line); });
+            let seq = 1;
+            newLines = lines.map(function(line) {
+                if (allOl) return line.replace(/^(\s*)\d+\.\s+/, '$1');
+                if (!singleLine && line.trim().length === 0) return line;
+                const m = line.match(/^(\s*)(.*)$/);
+                return (m ? m[1] : '') + (seq++) + '. ' + stripAnyListPrefix(m ? m[2] : line);
+            });
+        } else {
+            newLines = lines.map(function(line) {
+                return (singleLine || line.trim().length > 0) ? (prefix + line) : line;
+            });
+        }
+
+        const replacement = newLines.join('\n');
+        let cStart;
+        let cEnd;
+        if (singleLine) {
+            const delta = replacement.length - blockText.length;
+            if (selStart === selEnd) {
+                cStart = cEnd = Math.max(blockStart, Math.min(blockStart + replacement.length, selStart + delta));
+            } else {
+                cStart = Math.max(blockStart, selStart + delta);
+                cEnd = Math.max(cStart, Math.min(blockStart + replacement.length, selEnd + delta));
+            }
+        } else {
+            cStart = blockStart;
+            cEnd = blockStart + replacement.length;
+        }
+        replaceEditorRangePreserveScroll(editor, blockStart, blockEnd, replacement, cStart, cEnd);
     }
 
     window.insertFormat = function(startTag, endTag) {
         const editor = document.getElementById('editor-core');
         if (!editor) return;
         const end = endTag || '';
+        if (startTag === '> ' && !end) {
+            applyBlockLineFormat(editor, '> ');
+            return;
+        }
         const val = String(editor.value || '');
         const start = typeof editor.selectionStart === 'number' ? editor.selectionStart : val.length;
         const endPos = typeof editor.selectionEnd === 'number' ? editor.selectionEnd : start;
@@ -1106,9 +1180,7 @@
     window.insertHeading = function(prefix) {
         const editor = document.getElementById('editor-core');
         if (!editor) return;
-        const val = String(editor.value || '');
-        const start = typeof editor.selectionStart === 'number' ? editor.selectionStart : val.length;
-        replaceEditorRangePreserveScroll(editor, start, start, prefix, start + prefix.length, start + prefix.length);
+        applyBlockLineFormat(editor, prefix);
     };
 
     window.insertTable = function() {
@@ -1293,7 +1365,13 @@
         scheduleDraft: scheduleLocalDraftSave,
         markDraftClean: markEditorLocalDraftClean,
         flushTags: flushPendingTagInput,
-        replaceRange: replaceEditorRangePreserveScroll
+        replaceRange: replaceEditorRangePreserveScroll,
+        pushHistory: function(editor, kind) {
+            if (!editor) return;
+            pushEditorSnapshot(editor, makeEditorSnapshot(editor, kind || 'command'), false);
+        },
+        undo: function() { return window.editorUndo(); },
+        redo: function() { return window.editorRedo(); }
     };
 
     function initArticleEditor() {
@@ -1408,8 +1486,22 @@
         }
 
         if (editor) {
+            ensureEditorHistory(editor);
+            const toolbarEl = document.getElementById('editor-format-toolbar');
+            if (toolbarEl && !toolbarEl.__walnutMousedownBound && typeof toolbarEl.addEventListener === 'function') {
+                toolbarEl.__walnutMousedownBound = '1';
+                // Keep #editor-core selection and scroll untouched when clicking formatting buttons.
+                toolbarEl.addEventListener('mousedown', function(e) {
+                    const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+                    if (btn) e.preventDefault();
+                });
+            }
             if (typeof editor.addEventListener === 'function') {
-                editor.addEventListener('input', function() {
+                editor.addEventListener('keydown', function(e) {
+                    handleEditorUndoRedoKeydown(e, editor);
+                });
+                editor.addEventListener('input', function(e) {
+                    recordEditorInputHistory(editor, e);
                     schedulePreview();
                 });
                 editor.addEventListener('scroll', function() {
@@ -1511,13 +1603,26 @@
                 return;
             }
             const imgModal = document.getElementById('editor-image-modal');
-            if (!imgModal || imgModal.classList.contains('hidden')) return;
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                window.closeEditorImageModal();
-            } else if (e.key === 'Enter' && (e.target && (e.target.id === 'editor-image-ext-url' || e.target.id === 'editor-image-ext-alt'))) {
-                e.preventDefault();
-                window.insertExternalImageFromModal();
+            if (imgModal && !imgModal.classList.contains('hidden')) {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    window.closeEditorImageModal();
+                } else if (e.key === 'Enter' && (e.target && (e.target.id === 'editor-image-ext-url' || e.target.id === 'editor-image-ext-alt'))) {
+                    e.preventDefault();
+                    window.insertExternalImageFromModal();
+                }
+                return;
+            }
+            const editorEl = document.getElementById('editor-core');
+            const toolbarEl = document.getElementById('editor-format-toolbar');
+            const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+            const inEditorOrToolbar = editorEl && (
+                e.target === editorEl
+                || activeEl === editorEl
+                || (toolbarEl && ((e.target && toolbarEl.contains && toolbarEl.contains(e.target)) || (activeEl && toolbarEl.contains && toolbarEl.contains(activeEl))))
+            );
+            if (inEditorOrToolbar) {
+                handleEditorUndoRedoKeydown(e, editorEl);
             }
         });
     }
@@ -1527,7 +1632,8 @@
     } else {
         initArticleEditor();
     }
-    if (typeof document.addEventListener === 'function') {
+    if (typeof document.addEventListener === 'function' && !window.__walnutArticleEditorAfterSettleBound) {
+        window.__walnutArticleEditorAfterSettleBound = true;
         document.addEventListener('htmx:afterSettle', initArticleEditor);
     }
 })();

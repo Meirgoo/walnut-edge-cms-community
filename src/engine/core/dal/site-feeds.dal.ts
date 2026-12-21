@@ -40,16 +40,15 @@ function collectApiQueriesFromValue(val: unknown, out: Set<string>): void {
     }
 }
 
-function extractPageBlocksList(contentRaw?: string | null, meta?: Record<string, any>): any[] {
-    if (typeof contentRaw === 'string' && contentRaw.trim().startsWith('[')) {
+function extractPageBlocksList(contentRaw?: string | null): any[] {
+    const trimmed = typeof contentRaw === 'string' ? contentRaw.trim() : '';
+    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
         try {
-            const parsed = JSON.parse(contentRaw.trim());
+            const parsed = JSON.parse(trimmed);
             if (Array.isArray(parsed)) return parsed;
             if (parsed && Array.isArray(parsed.blocks)) return parsed.blocks;
         } catch {}
     }
-    if (meta && Array.isArray(meta.blocks)) return meta.blocks;
-    if (meta?.content && Array.isArray(meta.content.blocks)) return meta.content.blocks;
     return [];
 }
 
@@ -79,7 +78,7 @@ async function enrichSitemapIndexLastmods(
 
     const [artRes, pageRes, microRes, dsRes, themeRes, mediaRes, routeDepRes] = await db.batch([
         db.prepare(`
-            SELECT id, slug, locale, maturity, visibility, metadata, updated_at, published_at, created_at
+            SELECT id, slug, locale, progress, visibility, metadata, updated_at, published_at, created_at
             FROM articles
             WHERE site_id = ? AND status = 'published'
               AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)
@@ -129,8 +128,8 @@ async function enrichSitemapIndexLastmods(
         id: string;
         slug: string;
         locale: string;
-        folder: string;
-        maturity: string;
+        category: string;
+        progress: string;
         tags: Set<string>;
         updatedAt: string;
     }> = [];
@@ -138,14 +137,14 @@ async function enrichSitemapIndexLastmods(
         const ts = String(r.updated_at || r.published_at || r.created_at || '');
         if (r.id && ts) articleById.set(r.id, ts);
         const meta = parseJson<Record<string, any>>(r.metadata, {});
-        const vis = normalizeContentVisibility(r.visibility, meta.access_permission);
-        if (vis !== 'public' || isRestrictedAccess(r.visibility, meta)) continue;
+        const vis = normalizeContentVisibility(r.visibility);
+        if (vis !== 'public' || isRestrictedAccess(r.visibility)) continue;
         publicArticles.push({
             id: String(r.id || ''),
             slug: String(r.slug || '').replace(/^\/+/, '').toLowerCase(),
             locale: normalizeLocaleCode(r.locale || defaultLocale),
-            folder: normalizeTaxonomySlug(String(meta.folder || meta.category || '')),
-            maturity: String(r.maturity || '').trim().toLowerCase(),
+            category: normalizeTaxonomySlug(String(meta.category || '')),
+            progress: String(r.progress || '').trim().toLowerCase(),
             tags: normalizeTagSet(meta.tags),
             updatedAt: ts
         });
@@ -155,20 +154,20 @@ async function enrichSitemapIndexLastmods(
         id: string;
         slug: string;
         locale: string;
-        folder: string;
+        category: string;
         progress: string;
         tags: Set<string>;
         updatedAt: string;
     }> = [];
     for (const r of (microRes.results || []) as any[]) {
         const meta = parseJson<Record<string, any>>(r.metadata, {});
-        const vis = normalizeContentVisibility(r.visibility, meta.access_permission);
-        if (vis !== 'public' || isRestrictedAccess(r.visibility, meta)) continue;
+        const vis = normalizeContentVisibility(r.visibility);
+        if (vis !== 'public' || isRestrictedAccess(r.visibility)) continue;
         publicMicros.push({
             id: String(r.id || ''),
             slug: String(r.slug || '').replace(/^\/+/, '').toLowerCase(),
             locale: normalizeLocaleCode(r.locale || defaultLocale),
-            folder: normalizeTaxonomySlug(String(meta.folder || meta.category || '')),
+            category: normalizeTaxonomySlug(String(meta.category || '')),
             progress: String(r.progress || '').trim().toLowerCase(),
             tags: normalizeTagSet(meta.tags),
             updatedAt: String(r.updated_at || r.published_at || r.created_at || '')
@@ -195,7 +194,7 @@ async function enrichSitemapIndexLastmods(
         slug: string;
         collectionSlug: string;
         schemaSlug: string;
-        folder: string;
+        category: string;
         updatedAt: string;
     }> = [];
     for (const r of (dsRes.results || []) as any[]) {
@@ -208,7 +207,7 @@ async function enrichSitemapIndexLastmods(
             slug: String(r.slug || '').trim().toLowerCase(),
             collectionSlug: String(r.collection_slug || '').trim().toLowerCase(),
             schemaSlug,
-            folder: String(fields.folder || meta.folder || '').trim().toLowerCase(),
+            category: String(fields.category || meta.category || '').trim().toLowerCase(),
             updatedAt: String(r.updated_at || r.created_at || '')
         });
     }
@@ -242,34 +241,34 @@ async function enrichSitemapIndexLastmods(
             _meta: meta,
             _localeNorm: normalizeLocaleCode(r.locale || defaultLocale),
             _updatedAt: String(r.updated_at || r.published_at || r.created_at || ''),
-            _blocks: extractPageBlocksList(r.content_raw, meta)
+            _blocks: extractPageBlocksList(r.content_raw)
         };
         if (r.id) pageById.set(r.id, rec);
         const slugKey = normalizeRoutePath(r.slug || '/').toLowerCase();
         pagesBySlug.set(slugKey, [...(pagesBySlug.get(slugKey) || []), rec]);
     }
 
-    const maxArticlesTs = (opts: { locale?: string; allLocales?: boolean; folder?: string; tag?: string; maturity?: string; idOrSlug?: string }): string | undefined => {
+    const maxArticlesTs = (opts: { locale?: string; allLocales?: boolean; category?: string; tag?: string; progress?: string; idOrSlug?: string }): string | undefined => {
         const targetLoc = opts.locale ? normalizeLocaleCode(opts.locale) : '';
         let best: string | undefined;
         for (const a of publicArticles) {
             if (!opts.allLocales && targetLoc && a.locale !== targetLoc) continue;
             if (opts.idOrSlug && a.id !== opts.idOrSlug && a.slug !== opts.idOrSlug.toLowerCase()) continue;
-            if (opts.folder && a.folder !== normalizeTaxonomySlug(opts.folder)) continue;
-            if (opts.maturity && a.maturity !== opts.maturity.toLowerCase()) continue;
+            if (opts.category && a.category !== normalizeTaxonomySlug(opts.category)) continue;
+            if (opts.progress && a.progress !== opts.progress.toLowerCase()) continue;
             if (opts.tag && !a.tags.has(normalizeTaxonomySlug(opts.tag))) continue;
             best = pickMaxTimestamp(best, a.updatedAt);
         }
         return best;
     };
 
-    const maxMicrosTs = (opts: { locale?: string; allLocales?: boolean; folder?: string; tag?: string; progress?: string; idOrSlug?: string }): string | undefined => {
+    const maxMicrosTs = (opts: { locale?: string; allLocales?: boolean; category?: string; tag?: string; progress?: string; idOrSlug?: string }): string | undefined => {
         const targetLoc = opts.locale ? normalizeLocaleCode(opts.locale) : '';
         let best: string | undefined;
         for (const m of publicMicros) {
             if (!opts.allLocales && targetLoc && m.locale !== targetLoc) continue;
             if (opts.idOrSlug && m.id !== opts.idOrSlug && m.slug !== opts.idOrSlug.toLowerCase()) continue;
-            if (opts.folder && m.folder !== normalizeTaxonomySlug(opts.folder)) continue;
+            if (opts.category && m.category !== normalizeTaxonomySlug(opts.category)) continue;
             if (opts.progress && m.progress !== opts.progress.toLowerCase()) continue;
             if (opts.tag && !m.tags.has(normalizeTaxonomySlug(opts.tag))) continue;
             best = pickMaxTimestamp(best, m.updatedAt);
@@ -277,13 +276,13 @@ async function enrichSitemapIndexLastmods(
         return best;
     };
 
-    const maxDatasetsTs = (targetSlug?: string, folder?: string): string | undefined => {
+    const maxDatasetsTs = (targetSlug?: string, category?: string): string | undefined => {
         const cleanSlug = (targetSlug || '').trim().toLowerCase();
-        const cleanFolder = (folder || '').trim().toLowerCase();
+        const cleanCategory = (category || '').trim().toLowerCase();
         let best: string | undefined;
         for (const d of publicDatasets) {
             if (cleanSlug && d.collectionSlug !== cleanSlug && d.schemaSlug !== cleanSlug && d.id !== cleanSlug && d.slug !== cleanSlug) continue;
-            if (cleanFolder && d.folder !== cleanFolder) continue;
+            if (cleanCategory && d.category !== cleanCategory) continue;
             best = pickMaxTimestamp(best, d.updatedAt);
         }
         return best;
@@ -307,20 +306,21 @@ async function enrichSitemapIndexLastmods(
         const rawLoc = (params.get('locale') || '').trim();
         const allLocales = rawLoc === 'all';
         const effLoc = allLocales ? '' : (rawLoc && rawLoc !== 'auto' ? rawLoc : pageLocale);
+        const category = params.get('category') || undefined;
         const folder = params.get('folder') || undefined;
         const tag = params.get('tag') || undefined;
         const idOrSlug = (params.get('id') || params.get('slug') || (hasBareValue ? rawRest : '') || '').replace(/^\/+/, '') || undefined;
-        const maturity = params.get('progress') || params.get('maturity') || undefined;
+        const progress = params.get('progress') || undefined;
 
         if (kind === 'article' || kind === 'related' || kind === 'prev' || kind === 'next' || kind === 'prev_next' || kind === 'backlinks') {
-            return maxArticlesTs({ locale: effLoc, allLocales, folder, tag, maturity, idOrSlug });
+            return maxArticlesTs({ locale: effLoc, allLocales, category, tag, progress, idOrSlug });
         }
         if (kind === 'micro') {
-            return maxMicrosTs({ locale: effLoc, allLocales, folder, tag, progress: maturity, idOrSlug });
+            return maxMicrosTs({ locale: effLoc, allLocales, category, tag, progress, idOrSlug });
         }
         if (kind === 'dataset') {
             const targetSlug = params.get('collection') || params.get('collection_slug') || params.get('schema') || params.get('schema_slug') || (hasBareValue ? rawRest : undefined);
-            return maxDatasetsTs(targetSlug, folder);
+            return maxDatasetsTs(targetSlug, category);
         }
         if (kind === 'media') {
             return maxMediaTs({ id: params.get('id') || undefined, folder });
@@ -337,17 +337,17 @@ async function enrichSitemapIndexLastmods(
             for (const tok of tokens) {
                 const lower = tok.toLowerCase();
                 if (lower === 'article' || lower === 'articles') {
-                    feedMax = pickMaxTimestamp(feedMax, maxArticlesTs({ locale: effLoc, allLocales, folder, tag }));
+                    feedMax = pickMaxTimestamp(feedMax, maxArticlesTs({ locale: effLoc, allLocales, category, tag }));
                 } else if (lower === 'micro' || lower === 'micros') {
-                    feedMax = pickMaxTimestamp(feedMax, maxMicrosTs({ locale: effLoc, allLocales, folder, tag }));
+                    feedMax = pickMaxTimestamp(feedMax, maxMicrosTs({ locale: effLoc, allLocales, category, tag }));
                 } else if (lower.startsWith('dataset:')) {
-                    feedMax = pickMaxTimestamp(feedMax, maxDatasetsTs(tok.slice('dataset:'.length).trim(), folder));
+                    feedMax = pickMaxTimestamp(feedMax, maxDatasetsTs(tok.slice('dataset:'.length).trim(), category));
                 } else if (lower === 'dataset' || lower === 'datasets') {
-                    feedMax = pickMaxTimestamp(feedMax, maxDatasetsTs(undefined, folder));
+                    feedMax = pickMaxTimestamp(feedMax, maxDatasetsTs(undefined, category));
                 }
             }
             for (const dsSlug of extraDatasets) {
-                feedMax = pickMaxTimestamp(feedMax, maxDatasetsTs(dsSlug, folder));
+                feedMax = pickMaxTimestamp(feedMax, maxDatasetsTs(dsSlug, category));
             }
             return feedMax;
         }
@@ -356,7 +356,7 @@ async function enrichSitemapIndexLastmods(
 
     const resolveBoundTemplatePage = (pageRec: any): any | null => {
         const meta = pageRec._meta || {};
-        const ref = String(meta.template_page_id || meta.template_id || meta.template_slug || siteSettings?.default_template_page_id || '').trim();
+        const ref = String(meta.template_page_id || siteSettings?.default_template_page_id || '').trim();
         if (!ref) return null;
         let tpl = pageById.get(ref) || null;
         if (!tpl) {
@@ -364,10 +364,10 @@ async function enrichSitemapIndexLastmods(
             const candidates = (pagesBySlug.get(slugKey) || []).filter(p => p._meta?.page_type === 'template');
             tpl = candidates.find(p => p._localeNorm === pageRec._localeNorm) || candidates[0] || null;
         } else if (tpl._localeNorm !== pageRec._localeNorm) {
-            const tgId = tpl.translation_group_id || tpl._meta?.translation_group_id;
+            const tgId = tpl.translation_group_id;
             if (tgId) {
                 for (const cand of pageById.values()) {
-                    if (cand._meta?.page_type === 'template' && (cand.translation_group_id || cand._meta?.translation_group_id) === tgId && cand._localeNorm === pageRec._localeNorm) {
+                    if (cand._meta?.page_type === 'template' && cand.translation_group_id === tgId && cand._localeNorm === pageRec._localeNorm) {
                         tpl = cand;
                         break;
                     }
@@ -380,9 +380,9 @@ async function enrichSitemapIndexLastmods(
     const collectBlockApiQueries = (blocks: any[], out: Set<string>) => {
         for (const blk of blocks) {
             if (!blk || typeof blk !== 'object') continue;
-            const rawProps = (blk.props && typeof blk.props === 'object') ? blk.props : (blk.data && typeof blk.data === 'object' ? blk.data : {});
+            const rawProps = (blk.props && typeof blk.props === 'object') ? blk.props : {};
             collectApiQueriesFromValue(rawProps, out);
-            const compSlug = String(blk.component || blk.componentSlug || blk.componentType || blk.type || '').trim().toLowerCase();
+            const compSlug = String(blk.component || '').trim().toLowerCase();
             const defProps = compDefaultPropsBySlug.get(compSlug);
             if (defProps) {
                 for (const [k, v] of Object.entries(defProps)) {
@@ -396,12 +396,12 @@ async function enrichSitemapIndexLastmods(
 
     const updatedIndex: SiteCacheIndex = {};
     for (const [k, entry] of entries) {
-        if (entry.type === 'article' && entry.node_id && articleById.has(entry.node_id)) {
-            updatedIndex[k] = { ...entry, updated_at: articleById.get(entry.node_id)! };
+        if (entry.type === 'article' && entry.entity_id && articleById.has(entry.entity_id)) {
+            updatedIndex[k] = { ...entry, updated_at: articleById.get(entry.entity_id)! };
             continue;
         }
-        if (entry.type === 'page' && entry.node_id && pageById.has(entry.node_id)) {
-            const pageRec = pageById.get(entry.node_id);
+        if (entry.type === 'page' && entry.entity_id && pageById.has(entry.entity_id)) {
+            const pageRec = pageById.get(entry.entity_id);
             let bestTs = pageRec._updatedAt || entry.updated_at;
             const apiExprs = new Set<string>();
             collectBlockApiQueries(pageRec._blocks, apiExprs);
@@ -415,7 +415,7 @@ async function enrichSitemapIndexLastmods(
                     bestTs = pickMaxTimestamp(bestTs, evalApiExpr(expr, pageRec._localeNorm)) || bestTs;
                 }
             } else {
-                const recordedDeps = depsByEntityId.get(entry.node_id) || [];
+                const recordedDeps = depsByEntityId.get(entry.entity_id) || [];
                 for (const dep of recordedDeps) {
                     if (dep === 'article:*') {
                         bestTs = pickMaxTimestamp(bestTs, maxArticlesTs({ locale: pageRec._localeNorm })) || bestTs;
@@ -450,7 +450,8 @@ async function filterIndexForSitemap(
     site: Site,
     index: SiteCacheIndex
 ): Promise<SiteCacheIndex> {
-    const siteRobots = String(site.settings?.seo?.robots || site.settings?.robots_control || '').toLowerCase();
+    const siteSettings = parseJson<Record<string, any>>(site.settings, {});
+    const siteRobots = String(siteSettings?.seo?.robots || '').toLowerCase();
     if (siteRobots.includes('noindex')) return {};
 
     // Query only candidates containing 'noindex' in metadata JSON so sitemap excludes non-indexable entities without dropping their public 200 routes.
@@ -472,7 +473,7 @@ async function filterIndexForSitemap(
 
     const excludedPaths = new Set<string>();
     for (const [pathKey, item] of Object.entries(index)) {
-        if (item.node_id && noindexIds.has(item.node_id)) {
+        if (item.entity_id && noindexIds.has(item.entity_id)) {
             excludedPaths.add(normalizeRoutePath(item.path || pathKey));
         }
     }
@@ -633,29 +634,34 @@ export async function rebuildSiteFeedRoute(
 
     const items = (results || []).filter((it) => {
         const meta = parseJson<Record<string, any>>(it.metadata, {});
-        if (normalizeContentVisibility(it.visibility, meta.access_permission) !== 'public') return false;
-        if (isRestrictedAccess(it.visibility, meta)) return false;
+        if (normalizeContentVisibility(it.visibility) !== 'public') return false;
+        if (isRestrictedAccess(it.visibility)) return false;
         return !String(meta.robots || meta.meta_robots || '').toLowerCase().includes('noindex');
     });
-    const renderItemHtml = async (it: typeof items[number]) => {
+    const combinedRawMd = items
+        .filter((it) => !it.content_rendered && it.content_raw)
+        .map((it) => it.content_raw as string)
+        .join('\n\n');
+    const sharedWikiMap = combinedRawMd
+        ? await resolveWikiTargetsForMarkdown(db, site.id, combinedRawMd, feedLocale, defaultLocale)
+        : {};
+    const renderedBodies = items.map((it) => {
         if (it.content_rendered) return it.content_rendered;
         if (it.content_raw) {
-            const wikiMap = await resolveWikiTargetsForMarkdown(db, site.id, it.content_raw, feedLocale, defaultLocale);
             return feedTheme?.metadata
                 ? processThemeMarkdownComponents(it.content_raw, feedTheme.metadata, {
                     currentLocale: feedLocale,
                     defaultLocale,
-                    targetPathMap: wikiMap
+                    targetPathMap: sharedWikiMap
                 })
                 : renderMarkdownToHtml(it.content_raw, {
                     currentLocale: feedLocale,
                     defaultLocale,
-                    targetPathMap: wikiMap
+                    targetPathMap: sharedWikiMap
                 });
         }
         return it.summary || '';
-    };
-    const renderedBodies = await Promise.all(items.map((it) => renderItemHtml(it)));
+    });
     let body = '';
     const publicSiteName = resolveSitePublicName(site);
     if (format === 'json') {
@@ -689,7 +695,8 @@ export async function rebuildSiteFeedRoute(
                 '</item>'
             ].join('');
         }).join('');
-        const siteDesc = (site as any)?.settings?.site_description || (site as any)?.settings?.description || '';
+        const siteSettingsObj = parseJson<Record<string, any>>(site.settings, {});
+        const siteDesc = siteSettingsObj?.site_description || siteSettingsObj?.description || '';
         body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>${escapeXml(publicSiteName)}</title><link>${escapeXml(siteUrl)}</link><description>${escapeXml(siteDesc)}</description><language>${escapeXml(feedLocale)}</language><lastBuildDate>${new Date().toUTCString()}</lastBuildDate><atom:link href="${escapeXml(feedUrl)}" rel="self" type="application/rss+xml" />${rssItems}</channel></rss>`;
     }
 
@@ -728,6 +735,8 @@ export async function rebuildSiteLlmTxtRoute(
             FROM pages
             WHERE site_id = ? AND status = 'published' AND ${buildPublicAccessSqlPredicate('', true)}
               AND ${buildPageTypeNotInSqlPredicate('', ['template', 'redirect'])}
+              AND ${buildRobotsIndexableSqlPredicate('')}
+              AND (slug IS NULL OR slug NOT LIKE '%:%')
               AND LOWER(TRIM(slug, '/')) NOT IN ('404', '500', '503', 'maintenance')
               AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
             ORDER BY COALESCE(published_at, created_at) DESC, created_at DESC
@@ -737,13 +746,15 @@ export async function rebuildSiteLlmTxtRoute(
             SELECT id, slug, locale, visibility, title, summary, metadata
             FROM articles
             WHERE site_id = ? AND status = 'published' AND ${buildPublicAccessSqlPredicate('', true)}
+              AND ${buildRobotsIndexableSqlPredicate('')}
               AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL
             ORDER BY COALESCE(published_at, created_at) DESC, created_at DESC
             LIMIT 50
         `).bind(site.id, nowIso)
     ]);
 
-    const siteRobots = String(site.settings?.seo?.robots || site.settings?.robots_control || '').toLowerCase();
+    const siteSettingsObj = parseJson<Record<string, any>>(site.settings, {});
+    const siteRobots = String(siteSettingsObj?.seo?.robots || '').toLowerCase();
     const isSiteNoindex = siteRobots.includes('noindex');
     const isEntityNoindex = (metaObj: Record<string, any>) =>
         String(metaObj?.robots || metaObj?.meta_robots || '').toLowerCase().includes('noindex');
@@ -754,16 +765,16 @@ export async function rebuildSiteLlmTxtRoute(
             .filter((p) => {
                 const pMeta = parseJson<Record<string, any>>(p.metadata, {});
                 const pType = pMeta.page_type;
-                return pType !== 'template' && pType !== 'redirect' && !isRestrictedAccess(p.visibility, pMeta) && !isEntityNoindex(pMeta);
+                return pType !== 'template' && pType !== 'redirect' && !isRestrictedAccess(p.visibility) && !isEntityNoindex(pMeta);
             });
     const articles = isSiteNoindex
         ? []
         : ((articlesRes?.results || []) as Array<{ slug: string; locale?: string | null; visibility?: string | null; title: string; summary?: string; metadata?: string }>)
             .filter((a) => {
                 const aMeta = parseJson<Record<string, any>>(a.metadata, {});
-                return !isRestrictedAccess(a.visibility, aMeta) && !isEntityNoindex(aMeta);
+                return !isRestrictedAccess(a.visibility) && !isEntityNoindex(aMeta);
             });
-    const siteDesc = (site as any)?.settings?.site_description || (site as any)?.settings?.description || '';
+    const siteDesc = siteSettingsObj?.seo?.description || siteSettingsObj?.subtitle || '';
 
     const lines: string[] = [`# ${resolveSitePublicName(site)}`];
     if (siteDesc) lines.push('', `> ${String(siteDesc).replace(/\r?\n/g, ' ').trim()}`);
@@ -826,10 +837,10 @@ export interface SearchIndexItem {
 export async function collectPublicSearchableNodes(
     db: D1Database,
     site: Site,
-    opts?: { q?: string; type?: 'article' | 'page' | 'all'; locale?: string; limit?: number }
+    opts?: { q?: string; type?: 'article' | 'page' | 'all'; locale?: string; limit?: number; allowApiOnly?: boolean }
 ): Promise<SearchIndexItem[]> {
     const siteSettings = parseJson<Record<string, any>>(site.settings, {});
-    const siteRobots = String(siteSettings?.seo?.robots || siteSettings?.robots_control || '').toLowerCase();
+    const siteRobots = String(siteSettings?.seo?.robots || '').toLowerCase();
     if (siteRobots.includes('noindex')) return [];
 
     const nowIso = new Date().toISOString();
@@ -853,7 +864,7 @@ export async function collectPublicSearchableNodes(
                 : ` AND LOWER(REPLACE(COALESCE(locale, ''), '_', '-')) = ?`)
             : '';
         const pageFilterSql = type === 'page'
-            ? ` AND ${buildPageTypeNotInSqlPredicate('', ['template', 'redirect'])} AND LOWER(TRIM(slug, '/')) NOT IN ('404', '500', '503', 'maintenance')`
+            ? ` AND ${buildPageTypeNotInSqlPredicate('', ['template', 'redirect'])} AND (slug IS NULL OR slug NOT LIKE '%:%') AND LOWER(TRIM(slug, '/')) NOT IN ('404', '500', '503', 'maintenance')`
             : '';
         const binds: any[] = [site.id, nowIso];
         if (normLoc) binds.push(normLoc);
@@ -865,11 +876,11 @@ export async function collectPublicSearchableNodes(
             const { results } = await db.prepare(`
                 SELECT id, slug, locale, title, summary,
                        CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.tags') ELSE NULL END as tags_raw,
-                       CASE WHEN json_valid(metadata) THEN COALESCE(NULLIF(TRIM(json_extract(metadata, '$.category')), ''), NULLIF(TRIM(json_extract(metadata, '$.folder')), ''), '') ELSE '' END as category_val,
+                       CASE WHEN json_valid(metadata) THEN COALESCE(NULLIF(TRIM(json_extract(metadata, '$.category')), ''), '') ELSE '' END as category_val,
                        published_at, created_at, updated_at
                 FROM ${table}
                 WHERE site_id = ? AND status = 'published'
-                  AND ${buildPublicAccessSqlPredicate('', true)}
+                  AND ${buildPublicAccessSqlPredicate('', !opts?.allowApiOnly)}
                   AND ${buildRobotsIndexableSqlPredicate('')}
                   AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)
                   AND deleted_at IS NULL${pageFilterSql}${localeFilterSql}${extraLike}
@@ -960,7 +971,7 @@ export async function searchPublicPublishedContent(
     db: D1Database,
     site: Site,
     query: string,
-    opts: { type?: 'article' | 'page' | 'all'; locale?: string; page?: number; limit?: number } = {}
+    opts: { type?: 'article' | 'page' | 'all'; locale?: string; page?: number; limit?: number; allowApiOnly?: boolean } = {}
 ): Promise<{ items: SearchIndexItem[]; total: number }> {
     const cleanQ = String(query || '').trim();
     if (!cleanQ) return { items: [], total: 0 };
@@ -968,6 +979,7 @@ export async function searchPublicPublishedContent(
         q: cleanQ,
         type: opts.type || 'all',
         locale: opts.locale,
+        allowApiOnly: opts.allowApiOnly,
         limit: 200
     });
     const limit = Math.max(1, Math.min(50, Number(opts.limit) || 20));

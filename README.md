@@ -14,19 +14,19 @@
 
 </div>
 
-> **Beta Notice (`v0.9.0-beta.4`)**: Walnut CMS Community Edition is currently in public beta. The core engine, multi-site architecture, and official `Univers` theme are running stably in production, while documentation and UX details continue to be refined. Feedback and issue reports are welcome.
+> **Beta Notice (`v0.9.0-beta.4`)**: Walnut Edge CMS Community Edition is currently in public beta. The core engine, multi-site architecture, and official `Univers` theme are running stably in production, while documentation and UX details continue to be refined. Feedback and issue reports are welcome.
 >
-> **Upgrade Notice (`beta.3` → `beta.4` / Schema `0.9.4`)**: Instances on `beta.3` (`0.9.3`) can upgrade in place using `node deploy.mjs` (**Upgrade** mode, which runs `0004_upgrade_and_backfill.sql`). Upgrading directly from `beta.2` or earlier still requires a fresh install (export data, fresh install, re-import).
+> **Upgrade Notice (`beta.3` / `beta.4` → Current `0.9.4`)**: Instances on `beta.3` or earlier `beta.4` builds can upgrade in place using `node deploy.mjs` (**Upgrade** mode, which runs `deploy.mjs` schema reconciliation—such as `articles.maturity -> progress`—and seeds; `scripts/upgrade-beta4-to-current.sql` is also provided as a manual SQL fallback). Upgrading directly from `beta.2` or earlier still requires a fresh install (export data, fresh install, re-import).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
   <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
-  <img alt="Walnut CMS Preview" src="./repo_static/exmaple.png">
+  <img alt="Walnut Edge CMS Preview" src="./repo_static/preview.png">
 </picture>
 
 ---
 
-## What is Walnut CMS?
+## What is Walnut Edge CMS?
 
 `walnut-edge-cms-community` is an edge site-building tool deployed on Cloudflare Workers. Designed from the ground up for the Cloudflare edge ecosystem, it offers:
 
@@ -70,7 +70,7 @@ node deploy.mjs          # Auto-detects system language (zh / en)
 node deploy.mjs --lang=en
 ```
 
-The wizard supports both **Fresh Install** and **Upgrade** modes (upgrading from `beta.3` automatically applies `0004_upgrade_and_backfill.sql` to `0.9.4`), automatically verifying authentication, creating or reusing D1/R2 resources, preserving existing secrets, applying incremental database migrations, and syncing theme static assets. *(Upgrading from `beta.2` or earlier still requires a fresh install.)*
+The wizard supports both **Fresh Install** and **Upgrade** modes (upgrading from `beta.3` / earlier `beta.4` builds automatically reconciles schema changes to `0.9.4`), automatically verifying authentication, creating or reusing D1/R2 resources, preserving existing secrets, applying incremental database migrations, and syncing theme static assets. *(Upgrading from `beta.2` or earlier still requires a fresh install.)*
 
 #### Option 2: Local Development from Source
 

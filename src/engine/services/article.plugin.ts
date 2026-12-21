@@ -1,7 +1,7 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
-import type { WalnutPlugin, HookContext, ArticleMaturity, ArticleStatus } from '../types';
+import type { WalnutPlugin, HookContext, MicroProgress, ArticleStatus } from '../types';
 import { nanoId } from '../kernel';
-import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone } from '../core/i18n';
+import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone, isFutureUtcTimestamp } from '../core/i18n';
 import {
     normalizeRoutePath,
     removeEntityFromSiteRoutes,
@@ -9,30 +9,27 @@ import {
     rebuildSiteSitemapRoute,
     assertSiteRouteUnique,
     assertAliasRoutesAvailable,
-    buildUpsertSiteRouteStatement,
-    buildDeleteOtherSiteRoutesStatement,
+    buildEntitySiteRouteSyncStatementsInDb,
     buildDeleteEntitySiteRoutesStatement,
-    buildMarkHomeAndSitemapRoutesDirtyStatement,
     buildMarkAllNonRedirectSiteRoutesDirtyStatement,
-    buildTouchSiteUpdatedAtStatement,
     markSiteRoutesDirty,
     markRoutesDirtyByDependency,
     purgeEdgeAndZoneCache,
     buildSiteFeedAndSystemPaths,
     invalidateSiteMemoryCache,
     findNodeSiteAndSlug,
-    findNodeById,
+    findContentEntityById,
     findEntityVersionById,
     findLatestArticleVersion,
     findActiveTemplateDependents,
     findInboundRelationSourcePaths,
-    isRestrictedAccess,
     normalizeContentVisibility,
     findMaxEntityVersionNumber,
     buildSoftDeleteNodeStatements,
     buildPurgeTrashedBySlugStatements,
     findArticleForVcs,
     buildUpdateArticleMetadataOnlyStatement,
+    buildUpdateEntityVersionSnapshotStatement,
     buildInsertArticleVersionStatement,
     buildUpdateArticleWithVersionStatement,
     buildInsertArticleStatement,
@@ -43,9 +40,12 @@ import {
     resolveActiveSiteId,
     assertSiteAdmin,
     normalizeEntitySlug,
-    normalizePublishedAtInput,
-    resolveNormalizedPublishState,
-    isExplicitPublishedAtNull,
+    resolveEntityPersistPublishState,
+    preserveUntouchedCategoryMeta,
+    extractEntityTaxonomyTerms,
+    collectTaxonomyParamPurgePaths,
+    extractExplicitTranslationGroupInput,
+    parseJsonContractEnvelope,
     assertExpectedVersionMatch,
     resolveNodeLocalizedRoutePath,
     normalizeAliasesList,
@@ -54,14 +54,15 @@ import {
     resolveAndValidateEntityTranslationGroup,
     resolveTemplateRefFromJsonContract,
     pruneEmptyOptionalMetaFields,
+    normalizeMetaForDiff,
     denyCrossSite,
     assertPresent,
     SaveEntityPayload,
-    SaveEntityResult,
-    SaveNodePayload,
-    SaveNodeResult
+    SaveEntityResult
 } from './common.helper';
 import { parseJson } from '../core/utils';
+import { normalizeOptionalSortOrder } from '../../shared/content-rules';
+import { extractLegacyCoverImageInput, stripLegacyCoverImageField } from '../../shared/legacy-adapters';
 import { registerArticleVcsAndChunkServices } from './article-vcs-chunks';
 import { registerArticleBatchAndTrashServices } from './article-batch-trash';
 
@@ -79,15 +80,23 @@ export async function persistArticleWithVcs(
     const locale = assertLocaleSupportedForSite(siteRow, data.locale);
     const timeZone = String(data.timezone || '').trim() || getUserTimezone(user, siteRow);
     const nowIso = new Date().toISOString();
-    const maturity: ArticleMaturity = data.maturity || 'none';
+    const progress: MicroProgress = data.progress || 'none';
     const explicitStatus = typeof data.status === 'string' && data.status.trim() ? (data.status.trim() as ArticleStatus) : undefined;
-    const visibility = normalizeContentVisibility(data.visibility, data.metadata?.access_permission);
+    const visibility = normalizeContentVisibility(data.visibility);
     const summary = data.summary || '';
     const contentRaw = data.contentRaw || '';
     const commitMessage = (data.commitMessage || '').trim();
     const rawMetaObj: Record<string, any> = { ...(data.metadata || {}) };
-    if ((data as any).folder !== undefined && rawMetaObj.folder === undefined) {
-        rawMetaObj.folder = (data as any).folder;
+    const covInput = extractLegacyCoverImageInput({
+        coverImageUrl: data.coverImageUrl,
+        cover_image_url: (data as any).cover_image_url,
+        metadata: data.metadata
+    });
+    const hasExplicitCoverInput = covInput.hasExplicitInput;
+    const explicitCoverImageUrl = covInput.value || null;
+    stripLegacyCoverImageField(rawMetaObj);
+    if ((data as any).category !== undefined && rawMetaObj.category === undefined) {
+        rawMetaObj.category = (data as any).category;
     }
     if (visibility === 'password' && !String(rawMetaObj.access_password || '').trim()) {
         rawMetaObj.access_password = String(Math.floor(100000 + Math.random() * 900000));
@@ -111,60 +120,28 @@ export async function persistArticleWithVcs(
 
     const articleMeta = rawMetaObj;
 
-    const buildArticleRouteStmts = (targetTgId: string | null, effectiveStatus: ArticleStatus, effectivePublishedAt?: string | null): D1PreparedStatement[] => {
-        const isFutureScheduled = Boolean(effectivePublishedAt && String(effectivePublishedAt).replace(' ', 'T') > nowIso);
-        const isWebRoutable = effectiveStatus === 'published' && visibility !== 'api_only' && !isFutureScheduled;
-        const keepPaths = isWebRoutable ? [localizedPath, ...normalizedAliases] : [localizedPath];
-        const stmts: D1PreparedStatement[] = [
-            buildDeleteOtherSiteRoutesStatement(dal.db, siteId, articleId, keepPaths)
-        ];
-        if (isWebRoutable) {
-            stmts.push(
-                buildUpsertSiteRouteStatement(dal.db, {
-                    siteId,
-                    path: localizedPath,
-                    entityType: 'article',
-                    entityId: articleId,
-                    locale,
-                    translationGroupId: targetTgId,
-                    title,
-                    renderedHtml: null,
-                    statusCode: 200,
-                    visibility,
-                    isDirty: 1,
-                    changefreq: 'weekly',
-                    priority: 0.8
-                })
-            );
-            for (const aliasPath of normalizedAliases) {
-                stmts.push(
-                    buildUpsertSiteRouteStatement(dal.db, {
-                        siteId,
-                        path: aliasPath,
-                        entityType: 'redirect',
-                        entityId: articleId,
-                        locale,
-                        translationGroupId: targetTgId,
-                        title,
-                        renderedHtml: null,
-                        statusCode: 301,
-                        visibility,
-                        redirectTarget: localizedPath,
-                        isDirty: 0
-                    })
-                );
-            }
-        } else {
-            stmts.push(
-                buildDeleteEntitySiteRoutesStatement(dal.db, siteId, articleId)
-            );
-        }
-        stmts.push(
-            buildMarkHomeAndSitemapRoutesDirtyStatement(dal.db, siteId, nowIso),
-            buildTouchSiteUpdatedAtStatement(dal.db, siteId, nowIso)
-        );
-        return stmts;
-    };
+    const buildArticleRouteStmts = (targetTgId: string | null, effectiveStatus: ArticleStatus, effectivePublishedAt?: string | null): D1PreparedStatement[] =>
+        buildEntitySiteRouteSyncStatementsInDb(dal.db, {
+            siteId,
+            entityId: articleId,
+            entityType: 'article',
+            localizedPath,
+            barePath: routePath,
+            locale,
+            translationGroupId: targetTgId,
+            title,
+            visibility,
+            status: effectiveStatus,
+            publishedAt: effectivePublishedAt,
+            meta: articleMeta,
+            normalizedAliases,
+            purgeOtherRoutes: true,
+            changefreq: 'weekly',
+            priority: 0.8,
+            dirtyMode: 'home_sitemap',
+            touchSiteUpdatedAt: true,
+            nowIso
+        }).statements;
 
     const makeResult = (
         verId: string,
@@ -180,7 +157,6 @@ export async function persistArticleWithVcs(
         }
     ): SaveEntityResult => ({
         id: articleId,
-        nodeId: articleId,
         versionId: verId,
         versionNumber: verNum,
         isEdit: isEditMode,
@@ -216,37 +192,29 @@ export async function persistArticleWithVcs(
         }
 
         if (existing && latestVer) {
-            assertExpectedVersionMatch(existing, data.expectedVersionId ?? data.expected_version_id);
-            const clearPub = isExplicitPublishedAtNull(data);
-            const explicitPublishedAt = clearPub ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, existing.published_at, timeZone);
-            const pubState = resolveNormalizedPublishState({
-                requestedStatus: explicitStatus || existing.status || 'draft',
-                explicitPublishedAt,
-                clearPublishedAt: clearPub,
+            assertExpectedVersionMatch(
+                existing,
+                data.expectedVersionId ?? data.expected_version_id,
+                data.expectedUpdatedAt ?? data.expected_updated_at ?? data._rev
+            );
+            const pubState = resolveEntityPersistPublishState({
+                data,
+                explicitStatus,
+                existingStatus: existing.status,
                 existingPublishedAt: existing.published_at,
-                nowIso
+                timeZone,
+                nowIso,
+                metaObj: rawMetaObj
             });
             status = pubState.status;
             const resolvedPublishedAt = pubState.publishedAt;
-            const resolvedClearPub = resolvedPublishedAt === null;
-            if (status === 'scheduled' && resolvedPublishedAt) {
-                rawMetaObj.scheduled_at = resolvedPublishedAt;
-            }
+            const resolvedClearPub = pubState.clearPublishedAt;
             const existingMetaStr = typeof existing.metadata === 'string' ? existing.metadata : JSON.stringify(existing.metadata || {});
             const existingMetaObj = parseJson<Record<string, any>>(existingMetaStr, {});
-            const hasExplicitTgField = data.translationGroupId !== undefined
-                || rawMetaObj.translation_group !== undefined
-                || rawMetaObj.translation_group_id !== undefined;
-            const rawExplicitTg = data.translationGroupId !== undefined
-                ? data.translationGroupId
-                : (rawMetaObj.translation_group !== undefined ? rawMetaObj.translation_group : rawMetaObj.translation_group_id);
-            delete rawMetaObj.translation_group;
-            delete rawMetaObj.translation_group_id;
-            if (data.metadata?.folder === undefined && (data as any).folder === undefined && typeof existingMetaObj.folder === 'string' && existingMetaObj.folder.trim() && existingMetaObj.folder.trim() !== '/') {
-                rawMetaObj.folder = existingMetaObj.folder.trim();
-            }
+            const { hasExplicitTgField, rawExplicitTg } = extractExplicitTranslationGroupInput(data, rawMetaObj);
+            preserveUntouchedCategoryMeta(data, existingMetaObj, rawMetaObj);
             finalMetadataStr = JSON.stringify(rawMetaObj);
-            const oldTgId = existing.translation_group_id || existingMetaObj.translation_group_id || null;
+            const oldTgId = existing.translation_group_id || null;
             const targetTgId = await resolveAndValidateEntityTranslationGroup(dal, {
                 siteId,
                 entityType: 'article',
@@ -257,19 +225,21 @@ export async function persistArticleWithVcs(
                 existingTgId: oldTgId,
                 locale
             });
+            const resolvedCoverImageUrl = hasExplicitCoverInput ? explicitCoverImageUrl : (existing.cover_image_url || null);
             const isContentUnchanged = (latestVer.content_raw || '') === contentRaw;
             const isTitleUnchanged = existing.title === title;
             const isSlugUnchanged = existing.slug === slug;
             const isLocaleUnchanged = (existing.locale || 'zh-CN') === locale;
             const isSummaryUnchanged = (existing.summary || '') === summary;
-            const isMaturityUnchanged = (existing.maturity || 'none') === maturity;
-            const isMetaUnchanged = existingMetaStr === finalMetadataStr;
+            const isCoverUnchanged = (existing.cover_image_url || null) === resolvedCoverImageUrl;
+            const isProgressUnchanged = (existing.progress || 'none') === progress;
+            const isMetaUnchanged = normalizeMetaForDiff(existingMetaObj) === normalizeMetaForDiff(rawMetaObj);
             const isStatusUnchanged = existing.status === status;
             const isVisibilityUnchanged = (existing.visibility || 'public') === visibility;
             const isTgUnchanged = (existing.translation_group_id || null) === targetTgId;
             const isPublishedAtUnchanged = (existing.published_at || null) === resolvedPublishedAt;
 
-            if (isContentUnchanged && isTitleUnchanged && isSlugUnchanged && isLocaleUnchanged && isSummaryUnchanged && isMaturityUnchanged && isMetaUnchanged && isStatusUnchanged && isVisibilityUnchanged && isTgUnchanged && isPublishedAtUnchanged) {
+            if (isContentUnchanged && isTitleUnchanged && isSlugUnchanged && isLocaleUnchanged && isSummaryUnchanged && isCoverUnchanged && isProgressUnchanged && isMetaUnchanged && isStatusUnchanged && isVisibilityUnchanged && isTgUnchanged && isPublishedAtUnchanged) {
                 return makeResult(latestVer.id, latestVer.version_number, true, true);
             }
             const slugDupPurge = (!isSlugUnchanged || !isLocaleUnchanged)
@@ -284,6 +254,15 @@ export async function persistArticleWithVcs(
                     : (status !== 'published' || visibility !== 'public' ? [oldLocalizedPath] : [])),
                 ...changedAliasPaths
             ]));
+            const oldTerms = extractEntityTaxonomyTerms(existingMetaObj);
+            const newTerms = extractEntityTaxonomyTerms(rawMetaObj);
+            const paramPurgePaths = await collectTaxonomyParamPurgePaths(
+                dal.db,
+                siteId,
+                [...oldTerms.tags, ...newTerms.tags],
+                [oldTerms.category, newTerms.category]
+            );
+            const mergedPurgePaths = Array.from(new Set([...changedSelfPath, ...paramPurgePaths]));
 
             if (isContentUnchanged) {
                 await dal.batch([
@@ -293,15 +272,22 @@ export async function persistArticleWithVcs(
                         slug,
                         locale,
                         translationGroupId: targetTgId,
-                        maturity,
+                        progress,
                         status,
                         visibility,
                         summary,
+                        coverImageUrl: resolvedCoverImageUrl,
                         metadataStr: finalMetadataStr,
                         publishedAt: resolvedPublishedAt,
                         clearPublishedAt: resolvedClearPub,
                         articleId,
                         siteId
+                    }),
+                    buildUpdateEntityVersionSnapshotStatement(dal.db, {
+                        versionId: latestVer.id,
+                        title,
+                        summary,
+                        metadataSnapshot: finalMetadataStr
                     }),
                     ...buildArticleRouteStmts(targetTgId, status, pubState.routePublishedAt)
                 ]);
@@ -314,7 +300,7 @@ export async function persistArticleWithVcs(
                     : undefined;
                 return makeResult(latestVer.id, latestVer.version_number, false, true, {
                     extraDirtyPaths: inboundDirtyPaths,
-                    extraPurgePaths: changedSelfPath,
+                    extraPurgePaths: mergedPurgePaths,
                     oldTranslationGroupId: oldTgId,
                     translationGroupId: targetTgId,
                     publishedAt: resolvedPublishedAt
@@ -345,10 +331,11 @@ export async function persistArticleWithVcs(
                     slug,
                     locale,
                     translationGroupId: targetTgId,
-                    maturity,
+                    progress,
                     status,
                     visibility,
                     summary,
+                    coverImageUrl: resolvedCoverImageUrl,
                     metadataStr: finalMetadataStr,
                     publishedAt: resolvedPublishedAt,
                     clearPublishedAt: resolvedClearPub,
@@ -367,7 +354,7 @@ export async function persistArticleWithVcs(
 
             return makeResult(newVersionId, nextVersionNumber, false, true, {
                 extraDirtyPaths: inboundDirtyPaths,
-                extraPurgePaths: changedSelfPath,
+                extraPurgePaths: mergedPurgePaths,
                 oldTranslationGroupId: oldTgId,
                 translationGroupId: targetTgId,
                 publishedAt: resolvedPublishedAt
@@ -376,28 +363,16 @@ export async function persistArticleWithVcs(
     }
 
     const newVersionId = nanoId('ver');
-    const clearPubNew = isExplicitPublishedAtNull(data);
-    const explicitPublishedAt = clearPubNew ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, undefined, timeZone);
-    const pubStateNew = resolveNormalizedPublishState({
-        requestedStatus: explicitStatus || 'draft',
-        explicitPublishedAt,
-        clearPublishedAt: clearPubNew,
-        existingPublishedAt: null,
-        nowIso
+    const pubStateNew = resolveEntityPersistPublishState({
+        data,
+        explicitStatus,
+        timeZone,
+        nowIso,
+        metaObj: rawMetaObj
     });
     status = pubStateNew.status;
     const publishedAt = pubStateNew.publishedAt;
-    if (status === 'scheduled' && publishedAt) {
-        rawMetaObj.scheduled_at = publishedAt;
-    }
-    const hasExplicitTgField = data.translationGroupId !== undefined
-        || rawMetaObj.translation_group !== undefined
-        || rawMetaObj.translation_group_id !== undefined;
-    const rawExplicitTg = data.translationGroupId !== undefined
-        ? data.translationGroupId
-        : (rawMetaObj.translation_group !== undefined ? rawMetaObj.translation_group : rawMetaObj.translation_group_id);
-    delete rawMetaObj.translation_group;
-    delete rawMetaObj.translation_group_id;
+    const { hasExplicitTgField, rawExplicitTg } = extractExplicitTranslationGroupInput(data, rawMetaObj);
     finalMetadataStr = JSON.stringify(rawMetaObj);
     const initialTgId = await resolveAndValidateEntityTranslationGroup(dal, {
         siteId,
@@ -417,11 +392,12 @@ export async function persistArticleWithVcs(
             slug,
             locale,
             translationGroupId: initialTgId,
-            maturity,
+            progress,
             status,
             visibility,
             title,
             summary,
+            coverImageUrl: explicitCoverImageUrl,
             metadataStr: finalMetadataStr,
             currentVersionId: newVersionId,
             curatorId: authorId,
@@ -468,35 +444,16 @@ export interface CreateArticleFromJsonResult extends SaveEntityResult {
     editUrl: string;
 }
 
-function normalizeArticleGrantDomains(raw?: string[] | Record<string, boolean>): { meta: boolean; seo: boolean; content: boolean } {
-    if (!raw) return { meta: true, seo: true, content: true };
-    if (Array.isArray(raw)) {
-        const set = new Set(raw.map(v => String(v || '').trim().toLowerCase()));
-        return {
-            meta: set.has('meta'),
-            seo: set.has('seo'),
-            content: set.has('content')
-        };
-    }
-    return {
-        meta: Boolean(raw.meta),
-        seo: Boolean(raw.seo),
-        content: Boolean(raw.content)
-    };
-}
-
 export const articlePlugin: WalnutPlugin = {
     name: 'article',
     setup(engine) {
-        for (const action of ['ARTICLE_SAVE', 'NODE_SAVE'] as const) {
-            engine.registerService<SaveNodePayload, SaveNodeResult>(action, async (ctx) => {
-                return await persistArticleWithVcs(ctx);
-            });
+        engine.registerService<SaveEntityPayload, SaveEntityResult>('ARTICLE_SAVE', async (ctx) => {
+            return await persistArticleWithVcs(ctx);
+        });
 
-            engine.tapAfter<SaveNodePayload, SaveNodeResult>(action, async (ctx) => {
-                await syncSavedEntityCacheAfterHook(ctx);
-            });
-        }
+        engine.tapAfter<SaveEntityPayload, SaveEntityResult>('ARTICLE_SAVE', async (ctx) => {
+            await syncSavedEntityCacheAfterHook(ctx);
+        });
 
         engine.registerService<CreateArticleFromJsonPayload, CreateArticleFromJsonResult>(
             'ARTICLE_CREATE_FROM_JSON',
@@ -507,34 +464,21 @@ export const articlePlugin: WalnutPlugin = {
 
                 const siteRow = await dal.findSiteById(siteId);
                 const siteDefaultLocale = siteRow?.default_locale || 'zh-CN';
-                const grants = normalizeArticleGrantDomains(data.grantedDomains);
-                const raw = (data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) ? data.payload : {};
-                const rawMeta = (raw.meta && typeof raw.meta === 'object' && !Array.isArray(raw.meta)) ? raw.meta : {};
-                const rawSeo = (raw.seo && typeof raw.seo === 'object' && !Array.isArray(raw.seo)) ? raw.seo : {};
-                const rawLegacyMeta = (raw.metadata && typeof raw.metadata === 'object' && !Array.isArray(raw.metadata)) ? raw.metadata : {};
-
-                const title = grants.meta
-                    ? (String(rawMeta.title ?? raw.title ?? '').trim() || 'Untitled Article')
-                    : 'Untitled Article';
-                const rawSlug = grants.meta
-                    ? String(rawMeta.slug ?? raw.slug ?? '').trim()
-                    : '';
-                const slug = rawSlug || ('article-' + Date.now().toString(36));
-                const rawInputLocale = grants.meta
-                    ? String(rawMeta.locale ?? raw.locale ?? '').trim()
-                    : '';
-                const locale = assertLocaleSupportedForSite(siteRow, rawInputLocale);
-                const folder = grants.meta
-                    ? String(rawMeta.folder ?? rawLegacyMeta.folder ?? '').trim()
-                    : '';
-                const category = grants.meta
-                    ? String(rawMeta.category ?? rawLegacyMeta.category ?? '').trim()
-                    : '';
+                const env = parseJsonContractEnvelope({
+                    rawPayload: data.payload,
+                    grantedDomains: data.grantedDomains,
+                    thirdDomainKey: 'content',
+                    siteRow,
+                    fallbackTitle: 'Untitled Article',
+                    slugPrefix: 'article'
+                });
+                const { grants, raw, rawMeta, rawSeo, rawLegacyMeta, title, slug, locale, category, summary, seoTitle, ogImage, canonicalUrl, aliases } = env;
+                let resolvedTranslationGroup = env.resolvedTranslationGroup;
                 const authorName = grants.meta
                     ? String(rawMeta.author ?? rawLegacyMeta.author ?? '').trim()
                     : '';
                 const progress = grants.meta
-                    ? String(rawMeta.progress ?? rawMeta.maturity ?? raw.progress ?? raw.maturity ?? '').trim()
+                    ? String(rawMeta.progress ?? raw.progress ?? '').trim()
                     : '';
                 const publishedAtRaw = grants.meta
                     ? (rawMeta.published_at ?? raw.published_at ?? rawLegacyMeta.published_at)
@@ -550,62 +494,43 @@ export const articlePlugin: WalnutPlugin = {
                         : []);
 
                 let resolvedTemplatePageId = '';
-                let resolvedTemplateSlug = '';
-                let resolvedTranslationGroup = '';
 
                 if (grants.meta) {
-                    const rawTgRef = rawMeta.translation_group ?? rawMeta.translationGroup ?? rawMeta.translation_group_id ?? raw.translation_group ?? rawLegacyMeta.translation_group ?? rawLegacyMeta.translation_group_id;
-                    if (rawTgRef !== undefined && String(rawTgRef).trim() !== '') {
-                        resolvedTranslationGroup = String(rawTgRef).trim();
-                    }
                     const tplRef = await resolveTemplateRefFromJsonContract(dal.db, siteId, locale, rawMeta, raw, rawLegacyMeta);
                     resolvedTemplatePageId = tplRef.id;
-                    resolvedTemplateSlug = tplRef.slug;
                 }
 
-                const summary = grants.seo
-                    ? String(rawSeo.description ?? rawSeo.summary ?? raw.summary ?? rawLegacyMeta.seo_description ?? '').trim()
-                    : '';
-                const seoTitle = grants.seo
-                    ? String(rawSeo.title ?? rawSeo.seo_title ?? rawLegacyMeta.seo_title ?? '').trim()
-                    : '';
                 const rawKwSource = grants.seo
-                    ? (rawSeo.keywords ?? rawLegacyMeta.keywords)
+                    ? (rawSeo.keywords ?? rawSeo.meta_keywords ?? rawLegacyMeta.keywords)
                     : undefined;
                 const seoKeywords = Array.isArray(rawKwSource)
                     ? Array.from(new Set(rawKwSource.map(v => String(v || '').trim()).filter(Boolean)))
                     : (typeof rawKwSource === 'string'
-                        ? Array.from(new Set(rawKwSource.split(',').map(v => v.trim()).filter(Boolean)))
+                        ? Array.from(new Set(rawKwSource.split(/[,，]+/).map(v => v.trim()).filter(Boolean)))
                         : []);
-                const ogImage = grants.seo
-                    ? String(rawSeo.og_image ?? rawSeo.ogImage ?? rawLegacyMeta.og_image ?? '').trim()
-                    : '';
                 const coverImageUrl = grants.meta
-                    ? String(rawMeta.cover_image_url ?? raw.cover_image_url ?? rawLegacyMeta.cover_image_url ?? '').trim()
+                    ? extractLegacyCoverImageInput({
+                        cover_image_url: raw.cover_image_url,
+                        metadata: rawMeta,
+                        legacyMetadata: rawLegacyMeta
+                    }).value
                     : '';
-                const canonicalUrl = grants.seo
-                    ? String(rawSeo.canonical_url ?? rawSeo.canonical ?? rawLegacyMeta.canonical_url ?? '').trim()
-                    : '';
-                const aliases = grants.seo
-                    ? (Array.isArray(rawSeo.aliases) ? rawSeo.aliases : (Array.isArray(rawLegacyMeta.aliases) ? rawLegacyMeta.aliases : undefined))
+                const sortOrder = grants.meta
+                    ? normalizeOptionalSortOrder(rawMeta.sort_order ?? raw.sort_order ?? rawLegacyMeta.sort_order)
                     : undefined;
 
                 const contentRaw = grants.content
                     ? String(raw.content_markdown ?? raw.content_raw ?? raw.content ?? raw.markdown ?? '')
                     : '';
 
-                const mergedKeywords = Array.from(new Set([...tags, ...seoKeywords]));
-
-                // Hard-lock security-sensitive fields so AI JSON payloads cannot publish or bypass site/visibility/robots guardrails.
+                // Keep content taxonomy tags and SEO keywords completely independent when persisting metadata.
                 const metadata: Record<string, any> = {
-                    ...(folder ? { folder } : {}),
                     ...(category ? { category } : {}),
                     ...(authorName ? { author: authorName } : {}),
+                    ...(sortOrder !== undefined ? { sort_order: sortOrder } : {}),
                     ...(tags.length > 0 ? { tags } : {}),
-                    ...(mergedKeywords.length > 0 ? { keywords: mergedKeywords } : {}),
-                    ...(coverImageUrl ? { cover_image_url: coverImageUrl } : {}),
-                    ...(resolvedTemplatePageId ? { template_page_id: resolvedTemplatePageId, template_id: resolvedTemplatePageId } : {}),
-                    ...(resolvedTemplateSlug ? { template_slug: resolvedTemplateSlug } : {}),
+                    ...(seoKeywords.length > 0 ? { keywords: seoKeywords } : {}),
+                    ...(resolvedTemplatePageId ? { template_page_id: resolvedTemplatePageId } : {}),
                     ...(seoTitle ? { seo_title: seoTitle } : {}),
                     ...(summary ? { seo_description: summary } : {}),
                     ...(canonicalUrl ? { canonical_url: canonicalUrl } : {}),
@@ -624,8 +549,9 @@ export const articlePlugin: WalnutPlugin = {
                         title,
                         slug,
                         summary,
+                        ...(coverImageUrl ? { coverImageUrl } : {}),
                         locale,
-                        maturity: (progress || 'none') as ArticleMaturity,
+                        progress: (progress || 'none') as MicroProgress,
                         status: 'draft',
                         visibility: 'public',
                         publishedAt: publishedAtRaw,
@@ -650,72 +576,74 @@ export const articlePlugin: WalnutPlugin = {
             await syncSavedEntityCacheAfterHook(ctx as any);
         });
 
-        for (const action of ['CONTENT_DELETE', 'NODE_DELETE'] as const) {
-            engine.registerService<{ id: string; siteId?: string }, { success: boolean; siteId?: string; slug?: string; type?: string; localizedPath?: string; translationGroupId?: string | null; isTemplate?: boolean }>(
-                action,
-                async (ctx) => {
-                    const nodeId = ctx.data.id;
-                    const scopeSiteId = await requireScopedSiteAdmin(ctx);
-                    const isSuper = ctx.user?.global_role === 'superadmin';
-                    const node = assertPresent(await findNodeSiteAndSlug(ctx.dal.db, nodeId, isSuper ? undefined : scopeSiteId));
-                    const entityType = node.type || 'article';
-                    const existingNode = await findNodeById(ctx.dal.db, nodeId, entityType, node.site_id);
-                    const nodeMeta = parseJson<Record<string, any>>(existingNode?.metadata, {});
-                    const isTemplate = entityType === 'page' && nodeMeta.page_type === 'template';
-                    if (isTemplate) {
-                        const deps = await findActiveTemplateDependents(ctx.dal.db, node.site_id, nodeId, node.slug);
-                        if (deps.isDefaultTemplate || deps.referencingPageCount > 0) {
-                            throw new Error('TEMPLATE_IN_USE_CANNOT_DELETE');
-                        }
-                    }
-                    const localizedPath = await resolveNodeLocalizedRoutePath(ctx.dal, node.site_id, entityType, node.slug, existingNode?.locale);
-                    const translationGroupId = existingNode?.translation_group_id || nodeMeta.translation_group_id || null;
-                    await ctx.dal.batch([
-                        ...buildSoftDeleteNodeStatements(ctx.dal.db, nodeId, entityType, node.site_id),
-                        ...(entityType === 'article' || entityType === 'page'
-                            ? [buildDeleteEntitySiteRoutesStatement(ctx.dal.db, node.site_id, nodeId)]
-                            : [])
-                    ]);
-
-                    return {
-                        success: true,
-                        siteId: node.site_id,
-                        slug: node.slug,
-                        type: entityType,
-                        localizedPath,
-                        translationGroupId,
-                        isTemplate
-                    };
-                }
-            );
-
-            engine.tapAfter<{ id: string }, { success: boolean; siteId?: string; slug?: string; type?: string; localizedPath?: string; translationGroupId?: string | null; isTemplate?: boolean }>(
-                action,
-                async (ctx) => {
-                    if (ctx.result?.siteId) {
-                        const sId = ctx.result.siteId;
-                        const site = await ctx.dal.findSiteById(sId);
-                        const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, sId, ctx.data.id, ctx.result.translationGroupId);
-                        const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, sId, ctx.data.id, ctx.result.slug ? [ctx.result.slug] : [], site?.default_locale || 'zh-CN');
-                        await removeEntityFromSiteRoutes(ctx.dal.db, sId, ctx.data.id);
-                        const depKey = ctx.result.type === 'micro' ? 'micro:*' : 'article:*';
-                        const sysPaths = buildSiteFeedAndSystemPaths(site);
-                        await markRoutesDirtyByDependency(ctx.dal.db, sId, [depKey], sysPaths);
-                        if (inboundPaths.length > 0) {
-                            await markSiteRoutesDirty(ctx.dal.db, sId, inboundPaths);
-                        }
-                        if (ctx.result.isTemplate) {
-                            await buildMarkAllNonRedirectSiteRoutesDirtyStatement(ctx.dal.db, sId).run();
-                        }
-                        const normSlugPath = ctx.result.localizedPath || (ctx.result.slug !== undefined ? normalizeRoutePath(ctx.result.slug) : '/');
-                        await purgeEdgeAndZoneCache(ctx.dal.db, sId, [normSlugPath, ...peerPaths, ...inboundPaths, ...sysPaths], { purgeEverything: Boolean(ctx.result.isTemplate) });
-                        if (site) {
-                            await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
-                        }
+        engine.registerService<{ id: string; siteId?: string }, { success: boolean; siteId?: string; slug?: string; type?: string; localizedPath?: string; translationGroupId?: string | null; isTemplate?: boolean }>(
+            'CONTENT_DELETE',
+            async (ctx) => {
+                const nodeId = ctx.data.id;
+                const scopeSiteId = await requireScopedSiteAdmin(ctx);
+                const isSuper = ctx.user?.global_role === 'superadmin';
+                const node = assertPresent(await findNodeSiteAndSlug(ctx.dal.db, nodeId, isSuper ? undefined : scopeSiteId));
+                const entityType = node.type || 'article';
+                const existingNode = await findContentEntityById(ctx.dal.db, nodeId, entityType, node.site_id);
+                const nodeMeta = parseJson<Record<string, any>>(existingNode?.metadata, {});
+                const isTemplate = entityType === 'page' && nodeMeta.page_type === 'template';
+                if (isTemplate) {
+                    const deps = await findActiveTemplateDependents(ctx.dal.db, node.site_id, nodeId, node.slug);
+                    if (deps.isDefaultTemplate || deps.referencingPageCount > 0) {
+                        throw new Error('TEMPLATE_IN_USE_CANNOT_DELETE');
                     }
                 }
-            );
-        }
+                const localizedPath = await resolveNodeLocalizedRoutePath(ctx.dal, node.site_id, entityType, node.slug, existingNode?.locale);
+                const translationGroupId = existingNode?.translation_group_id || null;
+                const delTerms = extractEntityTaxonomyTerms(nodeMeta);
+                await ctx.dal.batch([
+                    ...buildSoftDeleteNodeStatements(ctx.dal.db, nodeId, entityType, node.site_id),
+                    ...(entityType === 'article' || entityType === 'page'
+                        ? [buildDeleteEntitySiteRoutesStatement(ctx.dal.db, node.site_id, nodeId)]
+                        : [])
+                ]);
+
+                return {
+                    success: true,
+                    siteId: node.site_id,
+                    slug: node.slug,
+                    type: entityType,
+                    localizedPath,
+                    translationGroupId,
+                    isTemplate,
+                    deletedTags: delTerms.tags,
+                    deletedCategory: delTerms.category
+                };
+            }
+        );
+
+        engine.tapAfter<{ id: string }, { success: boolean; siteId?: string; slug?: string; type?: string; localizedPath?: string; translationGroupId?: string | null; isTemplate?: boolean; deletedTags?: string[]; deletedCategory?: string }>(
+            'CONTENT_DELETE',
+            async (ctx) => {
+                if (ctx.result?.siteId) {
+                    const sId = ctx.result.siteId;
+                    const site = await ctx.dal.findSiteById(sId);
+                    const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, sId, ctx.data.id, ctx.result.translationGroupId, ctx.result.type === 'page' ? 'page' : (ctx.result.type === 'article' ? 'article' : undefined));
+                    const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, sId, ctx.data.id, ctx.result.slug ? [ctx.result.slug] : [], site?.default_locale || 'zh-CN');
+                    await removeEntityFromSiteRoutes(ctx.dal.db, sId, ctx.data.id);
+                    const depKey = ctx.result.type === 'micro' ? 'micro:*' : 'article:*';
+                    const sysPaths = buildSiteFeedAndSystemPaths(site);
+                    await markRoutesDirtyByDependency(ctx.dal.db, sId, [depKey], sysPaths);
+                    if (inboundPaths.length > 0) {
+                        await markSiteRoutesDirty(ctx.dal.db, sId, inboundPaths);
+                    }
+                    if (ctx.result.isTemplate) {
+                        await buildMarkAllNonRedirectSiteRoutesDirtyStatement(ctx.dal.db, sId).run();
+                    }
+                    const paramPurge = await collectTaxonomyParamPurgePaths(ctx.dal.db, sId, ctx.result.deletedTags || [], ctx.result.deletedCategory ? [ctx.result.deletedCategory] : []);
+                    const normSlugPath = ctx.result.localizedPath || (ctx.result.slug !== undefined ? normalizeRoutePath(ctx.result.slug) : '/');
+                    await purgeEdgeAndZoneCache(ctx.dal.db, sId, [normSlugPath, ...peerPaths, ...inboundPaths, ...sysPaths, ...paramPurge], { purgeEverything: Boolean(ctx.result.isTemplate) });
+                    if (site) {
+                        await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
+                    }
+                }
+            }
+        );
 
         registerArticleBatchAndTrashServices(engine);
         registerArticleVcsAndChunkServices(engine);

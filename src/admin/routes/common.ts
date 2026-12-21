@@ -1,5 +1,5 @@
-import type { Context } from 'hono';
-import type { AppHonoEnv, SaveNodeResult } from '../../engine';
+import type { Context, Hono } from 'hono';
+import type { AppHonoEnv, SaveEntityResult } from '../../engine';
 import {
     createHookContext,
     findActiveSites,
@@ -9,10 +9,14 @@ import {
     parseDateTimeLocalInZoneToUtcIso,
     isSystemInstalled,
     getSharedPluginEngine,
+    isLicenseFeatureGranted,
+    getTranslationGroupsData,
     t,
     DEFAULT_DEV_HOST,
     normalizeRoutePath,
     normalizeContentSlug,
+    normalizeEntitySlug,
+    normalizeOptionalSortOrder,
     inspectSpecialRoute,
     normalizeContentVisibility,
     escapeHtml,
@@ -64,12 +68,7 @@ export function hasCommercialFeature(c: Context<AppHonoEnv>, feature: string = '
         ? licenseResult.features
         : (Array.isArray(licenseResult.payload?.limits?.features) ? licenseResult.payload.limits.features : []);
 
-    if (features.includes('*')) return true;
-    if (!feature || feature === 'cms:*') {
-        return features.includes('cms:*') || features.some(f => f.startsWith('cms:'));
-    }
-    const [domain] = feature.split(':');
-    return features.includes(feature) || Boolean(domain && features.includes(`${domain}:*`));
+    return isLicenseFeatureGranted(features, feature);
 }
 
 export function initAdminPluginEngine(c: Context<AppHonoEnv>) {
@@ -124,12 +123,12 @@ export async function getAdminRouteContext(c: Context<AppHonoEnv>, preloadedSite
 
 export const parseNodeMetadata = (metadata: unknown): Record<string, any> => parseJson<Record<string, any>>(metadata, {});
 
-export function extractNodeFolder(metaObj: Record<string, any>, _slug = '', fallback = ''): string {
-    const raw = metaObj && typeof metaObj.folder === 'string' ? metaObj.folder.trim() : '';
+export function extractNodeCategory(metaObj: Record<string, any>, fallback = ''): string {
+    const raw = metaObj && typeof metaObj.category === 'string' ? metaObj.category.trim() : '';
     return (raw && raw !== '/') ? raw : fallback;
 }
 
-export function parseNodeIds(input: unknown): string[] {
+export function parseEntityIds(input: unknown): string[] {
     if (Array.isArray(input)) return input;
     if (typeof input === 'string') {
         try {
@@ -142,10 +141,10 @@ export function parseNodeIds(input: unknown): string[] {
     return [];
 }
 
-export async function extractReqNodeIds(c: Context<any>): Promise<string[]> {
+export async function extractReqEntityIds(c: Context<any>): Promise<string[]> {
     const isJson = Boolean(c.req.header('content-type')?.includes('application/json'));
     const body = isJson ? await c.req.json().catch(() => ({})) : await c.req.parseBody().catch(() => ({}));
-    return parseNodeIds((body as any).node_ids || (body as any).ids);
+    return parseEntityIds((body as any).ids);
 }
 
 export async function runAdminPipeline<TData = any, TResult = any>(
@@ -159,7 +158,7 @@ export async function runAdminPipeline<TData = any, TResult = any>(
     return pluginEngine.runPipeline(txContext);
 }
 
-export async function handleSaveNode(c: Context<AppHonoEnv>) {
+export async function handleSaveEntity(c: Context<AppHonoEnv>) {
     const formData = await c.req.parseBody();
     const locale = getAdminLocale(c);
     const ctx = await getAdminRouteContext(c);
@@ -188,19 +187,18 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
     // pages.parent_id is deprecated; explicit multi-segment slugs define URL paths.
     const parentId = null;
     const nodeLocale = ((formData.locale as string) || '').trim() || siteDefaultLocale;
-    const rawProgress = formData.progress !== undefined ? formData.progress : formData.maturity;
-    const maturity = rawProgress !== undefined && rawProgress !== null ? String(rawProgress).trim() : '';
+    const progress = formData.progress !== undefined && formData.progress !== null ? String(formData.progress).trim() : '';
     const status = typeof formData.status === 'string' && formData.status.trim() ? (formData.status.trim() as any) : undefined;
     const summary = ((formData.summary as string) || '').trim();
     const contentRaw = (formData.content_raw as string) || '';
     const commitMessage = (formData.commit_message as string || '').trim();
 
     const metadata: Record<string, any> = {};
-    const hasFolderField = Object.prototype.hasOwnProperty.call(formData, 'meta_folder')
-        || Object.prototype.hasOwnProperty.call(formData, 'folder');
-    if (hasFolderField) {
-        const rawFolder = (formData.meta_folder !== undefined ? String(formData.meta_folder) : String(formData.folder)).trim();
-        metadata.folder = rawFolder === '/' ? '' : rawFolder;
+    const hasCategoryField = Object.prototype.hasOwnProperty.call(formData, 'meta_category')
+        || Object.prototype.hasOwnProperty.call(formData, 'category');
+    if (hasCategoryField && type !== 'page') {
+        const rawCat = (formData.meta_category !== undefined ? String(formData.meta_category) : String(formData.category)).trim();
+        metadata.category = rawCat === '/' ? '' : rawCat;
     }
     const srcUrl = formData.meta_source_url !== undefined
         ? formData.meta_source_url
@@ -215,13 +213,11 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
         const cleanTplId = String(formData.meta_template_page_id || '').trim();
         if (cleanTplId) {
             metadata.template_page_id = cleanTplId;
-            metadata.template_id = cleanTplId;
         } else {
             delete metadata.template_page_id;
-            delete metadata.template_id;
         }
     }
-    const metaDirectFields = ['redirect_url', 'redirect_code', 'canonical_url', 'robots', 'og_image', 'access_permission', 'scheduled_at', 'template_id', 'template_slug'];
+    const metaDirectFields = ['redirect_url', 'redirect_code', 'canonical_url', 'robots', 'og_image'];
     for (const f of metaDirectFields) {
         if (formData[`meta_${f}`] !== undefined) {
             const val = typeof formData[`meta_${f}`] === 'string' ? String(formData[`meta_${f}`]).trim() : formData[`meta_${f}`];
@@ -229,32 +225,28 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
             else delete metadata[f];
         }
     }
+    const hasCoverField = Object.prototype.hasOwnProperty.call(formData, 'cover_image_url')
+        || Object.prototype.hasOwnProperty.call(formData, 'meta_cover_image_url');
+    const rawCoverVal = formData.cover_image_url !== undefined ? formData.cover_image_url : formData.meta_cover_image_url;
+    const coverImageUrl = hasCoverField ? String(rawCoverVal || '').trim() : undefined;
     if (formData.meta_og_use_first_image === '1' || formData.meta_og_use_first_image === 'true') {
         metadata.og_use_first_image = true;
     } else if (type === 'article') {
         delete metadata.og_use_first_image;
     }
-
-    if (type === 'page') {
-        try {
-            const parsedBlocks = JSON.parse(contentRaw || '[]');
-            if (Array.isArray(parsedBlocks)) {
-                metadata.blocks = parsedBlocks;
-            } else if (parsedBlocks && Array.isArray(parsedBlocks.blocks)) {
-                metadata.blocks = parsedBlocks.blocks;
-            }
-        } catch {
-            metadata.blocks = [];
-        }
-    }
-    const hasTagsField = formData.meta_tags !== undefined || formData.meta_keywords !== undefined;
-    const rawTags = (formData.meta_tags !== undefined ? formData.meta_tags : formData.meta_keywords) as string | undefined;
-    if (hasTagsField) {
-        const parsedTags = String(rawTags || '').split(/[,，]+/).map(t => t.trim()).filter(Boolean);
+    if (formData.meta_tags !== undefined) {
+        const parsedTags = String(formData.meta_tags || '').split(/[,，]+/).map(t => t.trim()).filter(Boolean);
         if (parsedTags.length > 0) {
-            metadata.tags = metadata.keywords = Array.from(new Set(parsedTags));
+            metadata.tags = Array.from(new Set(parsedTags));
         } else {
             delete metadata.tags;
+        }
+    }
+    if (formData.meta_keywords !== undefined) {
+        const parsedKeywords = String(formData.meta_keywords || '').split(/[,，]+/).map(k => k.trim()).filter(Boolean);
+        if (parsedKeywords.length > 0) {
+            metadata.keywords = Array.from(new Set(parsedKeywords));
+        } else {
             delete metadata.keywords;
         }
     }
@@ -266,6 +258,11 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
             delete metadata.aliases;
         }
     }
+    if (formData.meta_sort_order !== undefined) {
+        const parsedSortOrder = normalizeOptionalSortOrder(formData.meta_sort_order);
+        if (parsedSortOrder !== undefined) metadata.sort_order = parsedSortOrder;
+        else delete metadata.sort_order;
+    }
     if (formData.meta_schema_type) metadata.schema_type = formData.meta_schema_type;
     if (formData.metadata_fields_json) {
         try {
@@ -274,7 +271,7 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
                 : formData.metadata_fields_json;
         } catch {}
     }
-    const explicitlyClearedMetaKeys = new Set(['folder', 'source_url', 'tags', 'keywords', 'aliases', 'template_page_id', ...metaDirectFields]);
+    const explicitlyClearedMetaKeys = new Set(['category', 'source_url', 'tags', 'keywords', 'aliases', 'sort_order', 'template_page_id', 'cover_image_url', ...metaDirectFields]);
     Object.keys(formData).forEach(key => {
         if (!key.startsWith('meta_')) return;
         const cleanKey = key.replace('meta_', '');
@@ -286,12 +283,11 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
 
     let finalTitle = title;
     let finalSlug = cleanSlug;
-    let finalMaturity = maturity;
+    const finalProgress = progress;
     let finalType = type;
 
     if (type === 'micro') {
         finalType = 'micro';
-        finalMaturity = maturity;
         if (!contentRaw.trim() && !finalTitle.trim()) {
             const isHtmx = Boolean(c.req.header('HX-Request'));
             const acceptsJson = !isHtmx || Boolean(c.req.header('accept')?.includes('application/json'));
@@ -310,10 +306,10 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
             }
         }
         if (!finalSlug) {
-            finalSlug = `micro-${Date.now().toString(36)}`;
+            finalSlug = normalizeEntitySlug('', 'micro');
         }
     } else if (type === 'page' && !finalSlug) {
-        finalSlug = `page-${Date.now().toString(36)}`;
+        finalSlug = normalizeEntitySlug('', 'page');
     }
 
     const pipelineAction =
@@ -330,23 +326,12 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
         acceptsJson ? c.json(jsonObj, status as any) : c.html(await renderStatusBadge(badgeMsg, cardCls + badgeClass), status as any);
 
     try {
-        const timeZone = getUserTimezone(c.get('user'), c.get('activeSite'));
-        const rawTgInput = formData.translation_group ?? formData.translation_group_id ?? formData.meta_translation_group ?? formData.meta_translation_group_id;
-        const rawScheduledAt = String(formData.meta_scheduled_at || '').trim();
-        const hasPubInput = formData.published_at !== undefined || formData.meta_published_at !== undefined;
-        const rawPublishedAt = formData.published_at !== undefined
-            ? String(formData.published_at).trim()
-            : (formData.meta_published_at !== undefined ? String(formData.meta_published_at).trim() : '');
-        // Forms always include published_at; prioritize non-empty meta_scheduled_at when scheduled, and pass null when explicitly cleared.
-        const resolvedPublishedAt = (status === 'scheduled' && rawScheduledAt)
-            ? rawScheduledAt
-            : (rawPublishedAt || (hasPubInput ? null : undefined));
-        const rawSchedCandidate = rawScheduledAt || (status === 'scheduled' ? rawPublishedAt : '');
-        if (rawSchedCandidate) {
-            const utcSchedIso = parseDateTimeLocalInZoneToUtcIso(rawSchedCandidate, timeZone);
-            if (utcSchedIso) metadata.scheduled_at = utcSchedIso;
-        }
-        const result = await runAdminPipeline<any, SaveNodeResult>(c, pipelineAction, {
+        const timeZone = getUserTimezone(c.get('user'), c.get('site'));
+        const rawTgInput = formData.translation_group_id;
+        const hasPubInput = formData.published_at !== undefined;
+        const rawPublishedAt = hasPubInput ? String(formData.published_at).trim() : '';
+        const resolvedPublishedAt = rawPublishedAt || (hasPubInput ? null : undefined);
+        const result = await runAdminPipeline<any, SaveEntityResult>(c, pipelineAction, {
             id,
             siteId,
             slug: finalSlug,
@@ -356,14 +341,15 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
             locale: nodeLocale,
             title: finalTitle,
             summary,
+            ...(coverImageUrl !== undefined ? { coverImageUrl } : {}),
             contentRaw,
-            progress: finalMaturity,
-            maturity: finalMaturity,
+            progress: finalProgress,
             status,
-            visibility: normalizeContentVisibility(formData.visibility, formData.meta_access_permission),
+            visibility: normalizeContentVisibility(formData.visibility),
             publishedAt: resolvedPublishedAt,
             timezone: timeZone,
             expectedVersionId: formData.expected_version_id !== undefined ? String(formData.expected_version_id || '').trim() || undefined : undefined,
+            expectedUpdatedAt: formData.expected_updated_at !== undefined ? String(formData.expected_updated_at || '').trim() || undefined : undefined,
             commitMessage,
             metadata,
             isEdit
@@ -372,15 +358,15 @@ export async function handleSaveNode(c: Context<AppHonoEnv>) {
         if (isEdit) {
             if (result.unchanged) {
                 const msg = t(locale, 'editor.no_changes_detected');
-                return respond({ success: true, unchanged: true, message: msg, versionNumber: result.versionNumber, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, nodeId: result.id }, `ℹ️ ${msg}`, 'text-amber-600 bg-amber-50 border-amber-200');
+                return respond({ success: true, unchanged: true, message: msg, versionNumber: result.versionNumber, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, id: result.id }, `ℹ️ ${msg}`, 'text-amber-600 bg-amber-50 border-amber-200');
             }
             const msg = t(locale, 'articles.save_success_version', { version: result.versionNumber });
-            return respond({ success: true, unchanged: false, message: msg, versionNumber: result.versionNumber, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, nodeId: result.id }, msg, okCls);
+            return respond({ success: true, unchanged: false, message: msg, versionNumber: result.versionNumber, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, id: result.id }, msg, okCls);
         } else {
             const redirectTarget = type === 'page' ? '/admin/pages' : (type === 'micro' ? '/admin/micros' : '/admin/articles');
             c.header('HX-Redirect', redirectTarget);
             const msg = t(locale, 'articles.save_success_redirect');
-            return respond({ success: true, isNew: true, redirectUrl: redirectTarget, message: msg, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, nodeId: result.nodeId }, msg, okCls);
+            return respond({ success: true, isNew: true, redirectUrl: redirectTarget, message: msg, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, id: result.id }, msg, okCls);
         }
     } catch (err: any) {
         console.error('Save node action error:', err);
@@ -396,7 +382,7 @@ export function resolveAdminErrorStatus(err: unknown): 400 | 403 | 404 | 409 | 5
     if (/FORBIDDEN|UNAUTHORIZED|LICENSE_/i.test(msg)) return 403;
     if (/NOT_FOUND/i.test(msg)) return 404;
     if (/CONFLICT|occupied|exists|VERSION_CONFLICT/i.test(msg)) return 409;
-    if (/INVALID|REQUIRED|EXCEEDED|EMPTY|CANNOT_|VALIDATION|CONTRACT_VIOLATION|JSON|SyntaxError|BAD_REQUEST|UNSUPPORTED_LOCALE/i.test(msg) || (err instanceof SyntaxError)) return 400;
+    if (/INVALID|REQUIRED|EXCEEDED|EMPTY|CANNOT_|VALIDATION|CONTRACT_VIOLATION|JSON|SyntaxError|BAD_REQUEST|UNSUPPORTED_LOCALE|REDIRECT_LOOP/i.test(msg) || (err instanceof SyntaxError)) return 400;
     return 500;
 }
 
@@ -413,34 +399,35 @@ export const createDeleteRouteHandler = (action: string) => async (c: Context<Ap
 };
 
 export const createBatchSoftDeleteHandler = () => async (c: Context<AppHonoEnv>) => {
-    const nodeIds = await extractReqNodeIds(c);
-    if (!nodeIds.length) {
-        return c.json({ success: false, error: t(getAdminLocale(c), 'common.no_nodes_selected') }, 400);
+    const ids = await extractReqEntityIds(c);
+    if (!ids.length) {
+        return c.json({ success: false, error: t(getAdminLocale(c), 'common.no_items_selected') }, 400);
     }
-    if (nodeIds.length > 45) {
+    if (ids.length > 45) {
         return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 45 items per batch' }, 422);
     }
     try {
-        await runAdminPipeline(c, 'NODE_BATCH_SOFT_DELETE', { nodeIds });
-        return c.json({ success: true, count: nodeIds.length });
+        await runAdminPipeline(c, 'CONTENT_BATCH_SOFT_DELETE', { ids });
+        return c.json({ success: true, count: ids.length });
     } catch (err: any) {
         return c.json({ error: err.message }, resolveAdminErrorStatus(err));
     }
 };
 
-export const createBatchFolderHandler = () => async (c: Context<AppHonoEnv>) => {
+export const createBatchCategoryHandler = () => async (c: Context<AppHonoEnv>) => {
     const formData = await c.req.parseBody();
-    const folder = ((formData.folder as string) || '').trim() || '/';
-    const nodeIds = parseNodeIds(formData.node_ids);
-    if (!nodeIds.length) {
-        return c.json({ success: false, error: t(getAdminLocale(c), 'common.no_nodes_selected') }, 400);
+    const rawCategory = formData.category !== undefined ? String(formData.category) : '';
+    const category = rawCategory.trim() === '/' ? '' : rawCategory.trim();
+    const ids = parseEntityIds(formData.ids);
+    if (!ids.length) {
+        return c.json({ success: false, error: t(getAdminLocale(c), 'common.no_items_selected') }, 400);
     }
-    if (nodeIds.length > 45) {
+    if (ids.length > 45) {
         return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 45 items per batch' }, 422);
     }
     try {
-        await runAdminPipeline(c, 'NODE_BATCH_MOVE_FOLDER', { nodeIds, folder });
-        return c.json({ success: true, count: nodeIds.length, folder });
+        await runAdminPipeline(c, 'NODE_BATCH_SET_CATEGORY', { ids, category });
+        return c.json({ success: true, count: ids.length, category });
     } catch (err: any) {
         return c.json({ error: err.message }, resolveAdminErrorStatus(err));
     }
@@ -452,11 +439,11 @@ export const createBatchPrefixReplaceHandler = () => async (c: Context<AppHonoEn
     const toPrefix = String(formData.to_prefix ?? formData.toPrefix ?? '').trim();
     const preserveRaw = String(formData.preserve_aliases ?? formData.preserveAliases ?? 'true').trim().toLowerCase();
     const preserveAliases = preserveRaw !== 'false' && preserveRaw !== '0' && preserveRaw !== 'off';
-    const nodeIds = parseNodeIds(formData.node_ids);
-    if (!nodeIds.length) {
-        return c.json({ success: false, error: t(getAdminLocale(c), 'common.no_nodes_selected') }, 400);
+    const ids = parseEntityIds(formData.ids);
+    if (!ids.length) {
+        return c.json({ success: false, error: t(getAdminLocale(c), 'common.no_items_selected') }, 400);
     }
-    if (nodeIds.length > 20) {
+    if (ids.length > 20) {
         return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 20 items per batch' }, 422);
     }
     if (!fromPrefix.replace(/^\/+|\/+$/g, '') && !toPrefix.replace(/^\/+|\/+$/g, '')) {
@@ -466,7 +453,7 @@ export const createBatchPrefixReplaceHandler = () => async (c: Context<AppHonoEn
         const res = await runAdminPipeline<any, { updatedCount: number; skippedCount: number }>(
             c,
             'NODE_BATCH_REPLACE_PREFIX',
-            { nodeIds, fromPrefix, toPrefix, preserveAliases }
+            { ids, fromPrefix, toPrefix, preserveAliases }
         );
         return c.json({ success: true, updatedCount: res.updatedCount, skippedCount: res.skippedCount });
     } catch (err: any) {
@@ -529,3 +516,86 @@ export const createBatchImportHandler = (defaultType: string) => async (c: Conte
         return c.json({ success: false, error: err?.message || 'Import failed' }, status);
     }
 };
+
+export async function handleCreateFromJsonRequest(
+    c: Context<AppHonoEnv>,
+    entityLabel: 'article' | 'page',
+    invalidJsonKey: string,
+    executePipeline: (siteId: string, payload: Record<string, any>, grantedDomains: unknown) => Promise<Record<string, any>>
+) {
+    const siteId = c.get('siteId') || '';
+    const locale = getAdminLocale(c);
+    try {
+        const body = await c.req.json();
+        const requestedSiteId = body?.expected_site_id || body?.expectedSiteId;
+        if (requestedSiteId && String(requestedSiteId) !== siteId) {
+            return c.json({ success: false, error: t(locale, 'common.site_context_mismatch') || 'Site context mismatch' }, 409);
+        }
+        const payload = (body && typeof body.payload === 'object' && body.payload !== null && !Array.isArray(body.payload))
+            ? body.payload
+            : body;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return c.json({ success: false, error: t(locale, invalidJsonKey) }, 400);
+        }
+        const grantedDomains = body?.grantedDomains ?? body?.granted_domains;
+        const result = await executePipeline(siteId, payload, grantedDomains);
+        return c.json(result);
+    } catch (err: any) {
+        const msg = String(err?.message || `Failed to create ${entityLabel} from JSON`);
+        const status = (msg.includes('UNAUTHORIZED') || msg.includes('FORBIDDEN'))
+            ? 403
+            : (/conflict|occupied|exists/i.test(msg) ? 409 : 400);
+        return c.json({ success: false, error: msg }, status);
+    }
+}
+
+export function mountTranslationGroupRoutes(router: Hono<AppHonoEnv>, entityType: 'article' | 'page'): void {
+    router.get('/api/translation-groups', async (c) =>
+        c.json({ groups: await getTranslationGroupsData(getRequestDb(c, 'first-primary') ?? c.env.DB, c.get('siteId') || '', entityType) })
+    );
+
+    router.post('/api/translation-groups/create', async (c) => {
+        const siteId = c.get('siteId') || '';
+        const name = String((await c.req.parseBody()).name || '').trim();
+        if (!name) return c.json({ success: false, error: t(getAdminLocale(c), 'editor.group_name_required') }, 400);
+        try {
+            const { id } = await runAdminPipeline<any, { id: string }>(c, 'TRANSLATION_GROUP_CREATE', { siteId, name, entityType });
+            return c.json({ success: true, group: { id, name } });
+        } catch (err: any) {
+            return c.json({ success: false, error: err?.message || 'Error' }, resolveAdminErrorStatus(err));
+        }
+    });
+
+    router.delete('/api/translation-groups/delete/:id', async (c) => {
+        try {
+            await runAdminPipeline(c, 'TRANSLATION_GROUP_DELETE', { siteId: c.get('siteId') || '', groupId: c.req.param('id'), entityType });
+            return c.json({ success: true });
+        } catch (err: any) {
+            return c.json({ success: false, error: err?.message || 'Error' }, resolveAdminErrorStatus(err));
+        }
+    });
+
+    router.post('/api/translation-groups/join', async (c) => {
+        const body = await c.req.parseBody();
+        if (!body.id || !body.group_id) return c.json({ success: false, error: t(getAdminLocale(c), 'common.missing_params') }, 400);
+        try {
+            await runAdminPipeline(c, 'TRANSLATION_GROUP_JOIN', { id: body.id, groupId: body.group_id });
+            return c.json({ success: true });
+        } catch (err: any) {
+            const msg = String(err?.message || 'Failed to join translation group');
+            const status = /conflict|occupied|exists|TRANSLATION_GROUP_LOCALE_CONFLICT/i.test(msg) ? 409 : 400;
+            return c.json({ success: false, error: msg }, status);
+        }
+    });
+
+    router.post('/api/translation-groups/leave', async (c) => {
+        const body = await c.req.parseBody();
+        if (!body.id) return c.json({ success: false, error: t(getAdminLocale(c), 'common.missing_params') }, 400);
+        try {
+            await runAdminPipeline(c, 'TRANSLATION_GROUP_LEAVE', { id: body.id });
+            return c.json({ success: true });
+        } catch (err: any) {
+            return c.json({ success: false, error: err?.message || 'Error' }, resolveAdminErrorStatus(err));
+        }
+    });
+}

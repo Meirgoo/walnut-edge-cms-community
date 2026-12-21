@@ -48,7 +48,7 @@
                 schemaFields.forEach(f => {
                     emptyFields[f.key] = f.default !== undefined ? f.default : (f.type === 'boolean' ? false : '');
                 });
-                rows.push({ id: '', title: '', summary: '', sort_order: 0, fields: emptyFields });
+                rows.push({ id: '', title: '', summary: '', sort_order: 0, status: 'draft', fields: emptyFields });
                 renderBody();
             });
         }
@@ -58,90 +58,13 @@
             saveBtn.addEventListener('click', saveCollection);
         }
 
-        const aiCleanBtn = document.getElementById('btn-copy-ai-clean-context');
-        const openExportBtn = document.getElementById('btn-open-collection-export');
-        const openImportBtn = document.getElementById('btn-open-collection-import');
-        const closeImportBtn = document.getElementById('btn-close-collection-import');
-        const cancelImportBtn = document.getElementById('btn-cancel-collection-import');
-        const importModal = document.getElementById('collection-import-modal');
-        const importFile = document.getElementById('collection-import-file');
-        const importText = document.getElementById('collection-import-textarea');
-        const confirmImportBtn = document.getElementById('btn-confirm-collection-import');
-
-        const closeImport = () => {
-            if (typeof window.closeContentTransferModal === 'function') window.closeContentTransferModal();
-            else importModal && importModal.classList.add('hidden');
-        };
-        window.closeCollectionContractModal = closeImport;
-        if (closeImportBtn) closeImportBtn.addEventListener('click', closeImport);
-        if (cancelImportBtn) cancelImportBtn.addEventListener('click', closeImport);
-
-        const openModalTab = (tab) => {
-            if (document.getElementById('content-transfer-modal') && typeof window.openContentTransferModal === 'function') {
-                window.openContentTransferModal('dataset', 'editor', tab);
-                return;
-            }
-            if (!importModal) return;
-            if (tab === 'import') {
-                if (importFile) importFile.value = '';
-                if (importText) importText.value = '';
-                parsedImportItems = null;
-                updateImportState(null);
-            }
-            window.switchCollectionModalTab(tab);
-            importModal.classList.remove('hidden');
-        };
-
-        if (aiCleanBtn) aiCleanBtn.addEventListener('click', () => openModalTab('ai'));
-        if (openExportBtn) openExportBtn.addEventListener('click', () => openModalTab('export'));
-        if (openImportBtn) openImportBtn.addEventListener('click', () => openModalTab('import'));
-
         const transferOpenBtn = document.getElementById('btn-open-collection-transfer');
-        if (transferOpenBtn) transferOpenBtn.addEventListener('click', () => openModalTab('import'));
-
-        const aiCopyBtn = document.getElementById('btn-col-ai-copy');
-        const aiDlBtn = document.getElementById('btn-col-ai-download');
-        const expCopyBtn = document.getElementById('btn-col-export-copy');
-        const expDlBtn = document.getElementById('btn-col-export-download');
-        if (aiCopyBtn) aiCopyBtn.addEventListener('click', copyAiCleanContext);
-        if (aiDlBtn) {
-            aiDlBtn.addEventListener('click', () => {
-                const colSlug = (document.getElementById('collection-slug')?.value) || schemaSlug || 'collection';
-                window.walnutDownloadFile && window.walnutDownloadFile(colSlug + '-ai-cleaning.md', window.buildCollectionAiCleanContext(), 'text/markdown;charset=utf-8');
+        if (transferOpenBtn) {
+            transferOpenBtn.addEventListener('click', () => {
+                if (typeof window.openContentTransferModal === 'function') {
+                    window.openContentTransferModal('dataset', 'editor', 'import');
+                }
             });
-        }
-        if (expCopyBtn) {
-            expCopyBtn.addEventListener('click', () => {
-                const jsonStr = document.getElementById('collection-export-json-preview')?.value || buildCollectionExportJson();
-                window.walnutCopyText && window.walnutCopyText(jsonStr, t('common.copy_clipboard_success'), t('common.error'));
-            });
-        }
-        if (expDlBtn) {
-            expDlBtn.addEventListener('click', () => {
-                const colSlug = (document.getElementById('collection-slug')?.value) || schemaSlug || 'collection';
-                const jsonStr = document.getElementById('collection-export-json-preview')?.value || buildCollectionExportJson();
-                window.walnutDownloadFile && window.walnutDownloadFile(colSlug + '.json', jsonStr, 'application/json');
-            });
-        }
-
-        if (importFile) {
-            importFile.addEventListener('change', () => {
-                const file = importFile.files && importFile.files[0];
-                if (!file) return;
-                const reader = new FileReader();
-                reader.onload = (ev) => {
-                    const text = String(ev.target?.result || '');
-                    if (importText) importText.value = text;
-                    validateCollectionImportJson(text);
-                };
-                reader.readAsText(file);
-            });
-        }
-        if (importText) {
-            importText.addEventListener('input', () => validateCollectionImportJson(importText.value));
-        }
-        if (confirmImportBtn) {
-            confirmImportBtn.addEventListener('click', submitCollectionJsonImport);
         }
     }
 
@@ -152,11 +75,17 @@
         'created_at', 'updated_at', 'deleted_at', 'current_version_id', 'curator_id', 'status'
     ]);
 
+    const SELF_EXPLANATORY_KEYS = new Set([
+        'id', 'title', 'name', 'slug', 'url', 'link', 'href', 'image', 'image_url',
+        'cover', 'avatar', 'icon', 'badge', 'tag', 'tags', 'category', 'description',
+        'summary', 'content', 'markdown', 'text', 'label', 'email', 'date', 'time', 'sort_order'
+    ]);
+
     function truncateSampleVal(val) {
         if (typeof val === 'string') {
-            return val.length > 200 ? val.slice(0, 200) + '...' : val;
+            return val.length > 100 ? val.slice(0, 100) + '...' : val;
         }
-        if (Array.isArray(val)) return val.slice(0, 5);
+        if (Array.isArray(val)) return val.slice(0, 2);
         return val;
     }
 
@@ -176,25 +105,6 @@
         }, null, 2);
     }
 
-    window.switchCollectionModalTab = function(tab) {
-        const tabs = ['ai', 'export', 'import'];
-        const activeCls = 'px-4 py-2.5 border-b-2 border-[var(--admin-accent)] text-[var(--admin-text)] cursor-pointer transition flex items-center space-x-1.5';
-        const idleCls = 'px-4 py-2.5 border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition flex items-center space-x-1.5';
-        tabs.forEach(k => {
-            const btn = document.getElementById('btn-col-modal-tab-' + k);
-            const pane = document.getElementById('col-modal-pane-' + k);
-            if (btn) btn.className = k === tab ? activeCls : idleCls;
-            if (pane) pane.classList.toggle('hidden', k !== tab);
-        });
-        if (tab === 'ai') {
-            const aiEl = document.getElementById('collection-ai-clean-preview');
-            if (aiEl) aiEl.value = window.buildCollectionAiCleanContext();
-        } else if (tab === 'export') {
-            const expEl = document.getElementById('collection-export-json-preview');
-            if (expEl) expEl.value = buildCollectionExportJson();
-        }
-    };
-
     window.buildCollectionAiCleanContext = function() {
         const colSlugEl = document.getElementById('collection-slug');
         const colSlug = (colSlugEl && colSlugEl.value) || schemaSlug;
@@ -202,18 +112,19 @@
         const fieldsDesc = schemaFields.map(f => {
             const val = f.type === 'number' ? 1 : (f.type === 'boolean' ? false : ('<' + f.key + '>'));
             if (f.key !== 'title') exampleItem[f.key] = val;
-            return {
-                key: f.key,
-                label: f.label || f.key,
-                type: f.type || 'text',
-                required: Boolean(f.required),
-                ...(Array.isArray(f.options) && f.options.length > 0 ? { options: f.options } : {})
-            };
+            const out = { key: f.key, type: f.type || 'text' };
+            const lbl = f.label !== undefined ? String(f.label).trim() : '';
+            if (lbl && lbl !== f.key && !SELF_EXPLANATORY_KEYS.has(f.key)) {
+                out.label = lbl.length > 40 ? lbl.slice(0, 40) : lbl;
+            }
+            if (f.required === true) out.required = true;
+            if (Array.isArray(f.options) && f.options.length > 0) out.options = f.options;
+            return out;
         });
         const payload = {
-            collection_slug: colSlug,
             schema_slug: schemaSlug,
-            fields: fieldsDesc
+            fields: fieldsDesc,
+            collection_slug: colSlug
         };
         const validSamples = (Array.isArray(rows) ? rows : []).filter(r =>
             r && (r.id || r.title || Object.values(r.fields || {}).some(v => v !== '' && v !== undefined && v !== null))
@@ -237,57 +148,16 @@
             payload.example_output = [exampleItem];
         }
         const rules = [
-            'Output ONLY a valid JSON array matching the schema below.',
-            '`title` (required) plus optional `slug` and `summary` are built-in top-level item fields; `fields[]` lists only extra custom fields—never duplicate `title` inside custom schema fields.',
-            'Include `title`, all `required: true` custom fields, and an optional unique kebab-case `slug` on every output item.'
+            'Output ONLY a valid JSON array matching the schema (`title` required; `slug`/`summary` optional built-in; custom properties map to `fields[].key`; do not duplicate `title` in custom fields).'
         ];
         if (payload.reference_items) {
-            rules.push('Match the exact field format, value conventions, and language style shown in `reference_items`.');
+            rules.push('Match format, conventions, and language of `reference_items`.');
         }
         return '# Walnut Dataset AI Cleaning Context\n\n' +
             '## Output Rules\n' +
             rules.map(r => '- ' + r).join('\n') + '\n\n' +
-            '```json\n' + JSON.stringify(payload, null, 2) + '\n```\n';
+            '```json\n' + JSON.stringify(payload) + '\n```\n';
     };
-
-    async function copyAiCleanContext() {
-        const text = window.buildCollectionAiCleanContext();
-        if (window.walnutCopyText) {
-            await window.walnutCopyText(text, t('datasets.ai_clean_context_copied'), t('common.error'));
-        }
-    }
-
-    function updateImportState(result) {
-        const feedback = document.getElementById('collection-import-feedback');
-        const btn = document.getElementById('btn-confirm-collection-import');
-        const disabledCls = 'h-8 bg-[var(--admin-border)] text-[var(--admin-text-muted)] px-4 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 cursor-not-allowed opacity-70';
-        const activeCls = 'h-8 bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-4 rounded-lg text-xs font-semibold shadow-sm transition flex items-center space-x-1.5 cursor-pointer';
-        if (!result) {
-            if (feedback) feedback.innerHTML = '';
-            if (btn) {
-                btn.disabled = true;
-                btn.className = disabledCls;
-            }
-            return;
-        }
-        if (result.errorHtml) {
-            if (feedback) feedback.innerHTML = result.errorHtml;
-            if (btn) {
-                btn.disabled = true;
-                btn.className = disabledCls;
-            }
-            parsedImportItems = null;
-            return;
-        }
-        if (feedback) {
-            feedback.innerHTML = `<span class="text-[var(--admin-accent-text)] font-bold">${t('datasets.import_validation_success', { count: result.items.length })}</span>`;
-        }
-        if (btn) {
-            btn.disabled = false;
-            btn.className = activeCls;
-        }
-        parsedImportItems = result.items;
-    }
 
     window.unwrapCollectionImportPayload = function(parsed) {
         if (Array.isArray(parsed)) return parsed;
@@ -295,75 +165,32 @@
         return null;
     };
 
-    function validateCollectionImportJson(rawText) {
-        if (!String(rawText || '').trim()) {
-            updateImportState(null);
-            return;
-        }
-        const escColHtml = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
-        try {
-            const parsed = JSON.parse(rawText);
-            const items = window.unwrapCollectionImportPayload(parsed);
-            if (!Array.isArray(items) || items.length === 0) {
-                throw new Error(t('datasets.import_empty_or_not_array'));
-            }
-            const errors = [];
-            items.forEach((item, idx) => {
-                if (!item || typeof item !== 'object' || Array.isArray(item)) {
-                    errors.push(`#${idx + 1}: invalid object`);
-                    return;
-                }
-                const fields = item.fields || item.data || item;
-                if (!item.title && !item.name && !fields.title && !fields.name) {
-                    errors.push(t('datasets.import_err_missing_title', { row: idx + 1 }));
-                }
-                schemaFields.forEach(f => {
-                    const resolvedVal = fields[f.key] !== undefined ? fields[f.key] : item[f.key];
-                    if (f.required && (resolvedVal === undefined || resolvedVal === null || resolvedVal === '')) {
-                        errors.push(t('datasets.import_err_missing_field', { row: idx + 1, field: f.label || f.key }));
-                    }
-                });
-            });
-            if (errors.length > 0) {
-                const errList = errors.map(e => `<div>&bull; ${escColHtml(e)}</div>`).join('');
-                updateImportState({ errorHtml: `<div class="text-red-500 font-bold mb-1">${t('datasets.import_validation_failed', { errors: errors.length })}</div><div class="max-h-24 overflow-y-auto text-red-400 space-y-0.5">${errList}</div>` });
-            } else {
-                updateImportState({ items });
-            }
-        } catch (err) {
-            const safeMsg = escColHtml(err.message || t('datasets.import_invalid_json'));
-            updateImportState({ errorHtml: `<span class="text-red-500 font-bold">${safeMsg}</span>` });
-        }
-    }
-
-    async function submitCollectionJsonImport() {
-        if (!Array.isArray(parsedImportItems) || parsedImportItems.length === 0) return;
-        const btn = document.getElementById('btn-confirm-collection-import');
-        const skipEl = document.getElementById('transfer-import-skip-conflicts') || document.getElementById('collection-import-skip-conflicts');
-        const feedback = document.getElementById('transfer-import-feedback') || document.getElementById('collection-import-feedback');
-        const onConflict = (skipEl && skipEl.checked) ? 'skip' : 'error';
+    async function executeCollectionBatchImport(opts) {
+        const items = opts.items;
+        if (!Array.isArray(items) || items.length === 0) return;
+        const btn = opts.btn || null;
+        const feedback = opts.feedback || null;
         if (btn) btn.disabled = true;
 
         try {
             let totalImported = 0;
             let totalSkipped = 0;
-            const isOverwrite = typeof window.getContentTransferWriteMode === 'function' && window.getContentTransferWriteMode() === 'overwrite';
-            for (let i = 0; i < parsedImportItems.length; i += 10) {
-                const slice = parsedImportItems.slice(i, i + 10);
+            for (let i = 0; i < items.length; i += 10) {
+                const slice = items.slice(i, i + 10);
                 const r = await window.walnutFetchJson('/admin/datasets/api/batch-import', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         collection_id: collectionId || undefined,
                         schema_slug: schemaSlug,
-                        on_conflict: onConflict,
-                        clear_existing: Boolean(isOverwrite && i === 0),
+                        on_conflict: opts.onConflict,
+                        clear_existing: Boolean(opts.isOverwrite && i === 0),
                         items: slice
                     })
                 }, t('datasets.import_failed'));
                 if (!r.ok) {
                     const errMsg = r.error || t('datasets.import_failed');
-                    if (feedback) feedback.innerHTML = `<span class="text-red-500 font-bold">${String(errMsg).replace(/</g, '&lt;')}</span>`;
+                    if (feedback) feedback.innerHTML = `<span class="text-red-500 font-bold">${window.escapeAdminHtml(errMsg)}</span>`;
                     if (window.showToast) window.showToast(errMsg, 'error');
                     if (btn) btn.disabled = false;
                     return;
@@ -374,9 +201,10 @@
             const okMsg = totalSkipped > 0
                 ? t('datasets.import_success_with_skipped', { count: totalImported, skipped: totalSkipped })
                 : t('datasets.import_success', { count: totalImported });
+            if (typeof opts.onSuccess === 'function') opts.onSuccess();
             if (window.showToast) window.showToast(okMsg, 'success');
             setTimeout(() => window.location.reload(), 500);
-        } catch (err) {
+        } catch {
             if (window.showToast) window.showToast(t('common.network_error'), 'error');
             if (btn) btn.disabled = false;
         }
@@ -399,6 +227,7 @@
             if (f.key === 'title') return;
             headTr.appendChild(makeTh('px-4 py-3 min-w-[140px]', f.label || f.key));
         });
+        headTr.appendChild(makeTh('w-24 px-3 py-3 text-center', t('common.col_status') || 'Status'));
         headTr.appendChild(makeTh('w-16 px-3 py-3 text-center', t('datasets.col_actions') || 'Actions'));
     }
 
@@ -409,7 +238,7 @@
 
         if (rows.length === 0) {
             const emptyTr = document.createElement('tr');
-            const colSpan = 4 + schemaFields.filter(f => f.key !== 'title').length;
+            const colSpan = 5 + schemaFields.filter(f => f.key !== 'title').length;
             emptyTr.innerHTML = `<td colspan="${colSpan}" class="px-6 py-10 text-center text-stone-400 text-xs">${t('datasets.empty') || 'No items'}</td>`;
             tbody.appendChild(emptyTr);
             return;
@@ -501,6 +330,23 @@
                 tr.appendChild(td);
             });
 
+            const tdStatus = document.createElement('td');
+            tdStatus.className = 'px-3 py-1.5 text-center';
+            const curStatus = row.status === 'published' ? 'published' : 'draft';
+            rows[idx].status = curStatus;
+            const statusBtn = document.createElement('button');
+            statusBtn.type = 'button';
+            statusBtn.className = (curStatus === 'published' ? 'list-pill list-pill-published' : 'list-pill list-pill-draft') + ' cursor-pointer';
+            statusBtn.textContent = curStatus === 'published'
+                ? (t('common.status_published') || 'Published')
+                : (t('common.status_draft') || 'Draft');
+            statusBtn.addEventListener('click', () => {
+                rows[idx].status = rows[idx].status === 'published' ? 'draft' : 'published';
+                renderBody();
+            });
+            tdStatus.appendChild(statusBtn);
+            tr.appendChild(tdStatus);
+
             const tdAct = document.createElement('td');
             tdAct.className = 'px-3 py-2 text-center';
             const delBtn = document.createElement('button');
@@ -583,7 +429,7 @@
                 });
             });
             if (errors.length > 0) {
-                const errList = errors.map(e => `<div>&bull; ${String(e).replace(/</g, '&lt;')}</div>`).join('');
+                const errList = errors.map(e => `<div>&bull; ${window.escapeAdminHtml(e)}</div>`).join('');
                 return {
                     items: [],
                     errorHtml: `<div class="text-red-500 font-bold mb-1">${t('datasets.import_validation_failed', { errors: errors.length })}</div><div class="max-h-24 overflow-y-auto text-red-400 space-y-0.5">${errList}</div>`
@@ -591,7 +437,7 @@
             }
             return { items: items, errorHtml: '' };
         } catch (err) {
-            const safeMsg = String(err.message || t('datasets.import_invalid_json')).replace(/</g, '&lt;');
+            const safeMsg = window.escapeAdminHtml(err.message || t('datasets.import_invalid_json'));
             return { items: [], errorHtml: `<span class="text-red-500 font-bold">${safeMsg}</span>` };
         }
     }
@@ -621,42 +467,15 @@
             }
             parsedImportItems = validation.items;
             const skipEl = document.getElementById('transfer-import-skip-conflicts');
-            const onConflict = (skipEl && skipEl.checked) ? 'skip' : 'error';
-            const isOverwrite = writeMode === 'overwrite';
-            try {
-                let totalImported = 0;
-                let totalSkipped = 0;
-                for (let i = 0; i < parsedImportItems.length; i += 10) {
-                    const slice = parsedImportItems.slice(i, i + 10);
-                    const r = await window.walnutFetchJson('/admin/datasets/api/batch-import', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            collection_id: collectionId || undefined,
-                            schema_slug: schemaSlug,
-                            on_conflict: onConflict,
-                            clear_existing: Boolean(isOverwrite && i === 0),
-                            items: slice
-                        })
-                    }, t('datasets.import_failed'));
-                    if (!r.ok) {
-                        const errMsg = r.error || t('datasets.import_failed');
-                        if (feedback) feedback.innerHTML = `<span class="text-red-500 font-bold">${String(errMsg).replace(/</g, '&lt;')}</span>`;
-                        if (window.showToast) window.showToast(errMsg, 'error');
-                        return;
-                    }
-                    totalImported += Number(r.data.count || 0);
-                    totalSkipped += Number(r.data.skippedCount || 0);
+            await executeCollectionBatchImport({
+                items: parsedImportItems,
+                onConflict: (skipEl && skipEl.checked) ? 'skip' : 'error',
+                isOverwrite: writeMode === 'overwrite',
+                feedback,
+                onSuccess: function() {
+                    if (window.closeContentTransferModal) window.closeContentTransferModal();
                 }
-                const okMsg = totalSkipped > 0
-                    ? t('datasets.import_success_with_skipped', { count: totalImported, skipped: totalSkipped })
-                    : t('datasets.import_success', { count: totalImported });
-                if (window.closeContentTransferModal) window.closeContentTransferModal();
-                if (window.showToast) window.showToast(okMsg, 'success');
-                setTimeout(() => window.location.reload(), 500);
-            } catch {
-                if (window.showToast) window.showToast(t('common.network_error'), 'error');
-            }
+            });
         }
     };
 

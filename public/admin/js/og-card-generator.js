@@ -38,7 +38,7 @@
                             </div>
                             <div>
                                 <label class="block font-bold text-stone-700 dark:text-stone-300 mb-1">${t('editor.og_field_site')}</label>
-                                <input type="text" id="og-modal-site" value="WALNUT CMS" class="w-full bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-900 dark:text-white outline-none focus:border-amber-500" />
+                                <input type="text" id="og-modal-site" value="WALNUT EDGE CMS" class="w-full bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-900 dark:text-white outline-none focus:border-amber-500" />
                             </div>
                         </div>
 
@@ -177,7 +177,7 @@
         const w = 1200;
         const h = 630;
         const title = (document.getElementById('og-modal-title')?.value || 'Walnut Digital Garden').trim();
-        const site = (document.getElementById('og-modal-site')?.value || 'WALNUT CMS').trim();
+        const site = (document.getElementById('og-modal-site')?.value || 'WALNUT EDGE CMS').trim();
         const desc = (document.getElementById('og-modal-desc')?.value || '').trim();
         const theme = document.getElementById('og-modal-theme')?.value || 'dark_slate';
 
@@ -290,7 +290,7 @@
 
         ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
         ctx.font = '600 18px monospace';
-        ctx.fillText('POWERED BY WALNUT CMS', 890, 570);
+        ctx.fillText('POWERED BY WALNUT EDGE CMS', 835, 570);
     }
 
     window.openOgCardGeneratorModal = function(options) {
@@ -404,7 +404,7 @@
         const baseOf = u.folderBaseName || function(p) { const n = normFolder(p); const i = n.lastIndexOf('/'); return i === -1 ? n : n.slice(i + 1); };
 
         try {
-            const escHtml = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+            const escHtml = window.escapeAdminHtml;
             const r = await window.walnutFetchJson('/admin/media/api/list', undefined, t('common.error'));
             if (!r.ok) {
                 grid.innerHTML = '<div class="col-span-full py-8 text-center text-red-500 text-xs">' + escHtml(r.error || t('common.error')) + '</div>';
@@ -504,7 +504,7 @@
                     return;
                 }
 
-                const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+                const esc = window.escapeAdminHtml;
                 childFolders.forEach(function(fPath) {
                     const fEl = document.createElement('button');
                     fEl.type = 'button';

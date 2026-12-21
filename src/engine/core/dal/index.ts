@@ -21,7 +21,10 @@ export * from './d1-session';
 const MAX_RATE_LIMIT_ENTRIES = 2000;
 const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
 
-export function checkQueryRateLimit(clientIdentifier: string, maxPerMinute = 60): boolean {
+export function checkQueryRateLimitWithRetry(
+    clientIdentifier: string,
+    maxPerMinute = 60
+): { allowed: boolean; retryAfterSeconds: number } {
     const now = Date.now();
     const windowMs = 60 * 1000;
     const record = rateLimitStore.get(clientIdentifier);
@@ -37,15 +40,20 @@ export function checkQueryRateLimit(clientIdentifier: string, maxPerMinute = 60)
             }
         }
         rateLimitStore.set(clientIdentifier, { count: 1, resetAt: now + windowMs });
-        return true;
+        return { allowed: true, retryAfterSeconds: 0 };
     }
 
     if (record.count >= maxPerMinute) {
-        return false;
+        const retryAfterSeconds = Math.max(1, Math.ceil((record.resetAt - now) / 1000));
+        return { allowed: false, retryAfterSeconds };
     }
 
     record.count++;
-    return true;
+    return { allowed: true, retryAfterSeconds: 0 };
+}
+
+export function checkQueryRateLimit(clientIdentifier: string, maxPerMinute = 60): boolean {
+    return checkQueryRateLimitWithRetry(clientIdentifier, maxPerMinute).allowed;
 }
 
 // Bounded in-memory query cache to protect against cache-busting OOM attacks.

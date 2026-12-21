@@ -4,6 +4,7 @@ import {
     querySiteUsers,
     queryAuditLogsWithUsers,
     findTasksBySite,
+    getSchedulerHealth,
     findWebhooksBySite,
     getAdminLocale,
     t,
@@ -35,9 +36,10 @@ auditRouter.get('/', async (c) => {
 
     let users: UserRow[] = [];
     let tasks: ScheduledTask[] = [];
-    const [usersRes, tasksAlwaysRes] = await Promise.all([
+    const [usersRes, tasksAlwaysRes, schedulerHealth] = await Promise.all([
         querySiteUsers(ctx.db, activeSiteId).catch(() => []),
-        findTasksBySite(ctx.db, activeSiteId, ctx.isSuperAdmin).catch(() => [])
+        findTasksBySite(ctx.db, activeSiteId, ctx.isSuperAdmin).catch(() => []),
+        getSchedulerHealth(ctx.db).catch(() => ({ status: 'unknown' as const, lastCompletedAt: null }))
     ]);
     users = usersRes as UserRow[];
     tasks = tasksAlwaysRes;
@@ -52,7 +54,7 @@ auditRouter.get('/', async (c) => {
     let traffic: any = null;
     const isCfAccess = await hasAdminRootSession(c);
 
-    const trafficEnabled = isFeatureEnabled('trafficAnalytics', c.env);
+    const trafficEnabled = isFeatureEnabled('trafficAnalytics', c.env) && Boolean(ctx.canUseFeature?.('cms:traffic_analytics'));
 
     if (isCommercial) {
         const [dbWebhooks, logsRes, whLogsRes, listRes, blRes, trRes] = await Promise.all([
@@ -107,6 +109,7 @@ auditRouter.get('/', async (c) => {
             backups={backups}
             blocklist={blocklist}
             traffic={traffic}
+            schedulerHealth={schedulerHealth}
             isCfAccess={isCfAccess}
             {...ctx}
         />
@@ -145,8 +148,8 @@ auditRouter.post('/api/blocklist/remove/:id', async (c) => {
 });
 
 auditRouter.post('/api/traffic/sync', async (c) => {
-    if (!isFeatureEnabled('trafficAnalytics', c.env)) return c.notFound();
     const ctx = await getAdminRouteContext(c);
+    if (!isFeatureEnabled('trafficAnalytics', c.env) || !ctx.canUseFeature?.('cms:traffic_analytics')) return c.notFound();
     const activeSiteId = ctx.activeSite?.id || ctx.siteId || '';
     try {
         await runAdminPipeline(c, 'TRAFFIC_SYNC', { siteId: activeSiteId });

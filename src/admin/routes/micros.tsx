@@ -3,7 +3,7 @@ import type { AppHonoEnv } from '../../engine';
 import {
     getMicrosListData,
     createHookContext,
-    findNodeById,
+    findContentEntityById,
     findLatestActiveVersion,
     getContentEditorInitData,
     findNewArticleEditorDependencies,
@@ -16,11 +16,12 @@ import { ContentEditorPage } from '../pages/ContentEditor';
 import {
     getAdminRouteContext,
     parseNodeMetadata,
-    extractNodeFolder,
-    handleSaveNode,
+    extractNodeCategory,
+    handleSaveEntity,
     resolveAdminListPagination,
     createDeleteRouteHandler,
     createBatchSoftDeleteHandler,
+    createBatchCategoryHandler,
     createExportSelectedHandler,
     createBatchImportHandler
 } from './common';
@@ -32,7 +33,7 @@ microsRouter.get('/', async (c) => {
     const activeType = c.req.query('type') || 'all';
     const paging = resolveAdminListPagination(c, ctx.currentUser, 200);
 
-    const [{ nodes, trashCount, totalCount }, theme, deps] = await Promise.all([
+    const [{ items: nodes, trashCount, totalCount }, theme, deps] = await Promise.all([
         getMicrosListData(ctx.db, ctx.activeSiteId, paging),
         findPublishedTheme(ctx.db, ctx.activeSiteId),
         findNewArticleEditorDependencies(ctx.db, ctx.activeSiteId)
@@ -44,7 +45,7 @@ microsRouter.get('/', async (c) => {
         return {
             ...n,
             summary: n.summary || '',
-            folder: extractNodeFolder(metaObj, n.slug, '')
+            category: extractNodeCategory(metaObj)
         };
     });
 
@@ -86,27 +87,33 @@ microsRouter.get('/edit/:id', async (c) => {
     const id = c.req.param('id');
     const ctx = await getAdminRouteContext(c);
 
-    const node = await findNodeById(ctx.db, id, 'micro', ctx.activeSiteId);
+    const node = await findContentEntityById(ctx.db, id, 'micro', ctx.activeSiteId);
     if (!node) return c.redirect('/admin/micros');
 
-    const deps = await getContentEditorInitData(ctx.db, ctx.activeSiteId, node);
+    const [deps, theme] = await Promise.all([
+        getContentEditorInitData(ctx.db, ctx.activeSiteId, node),
+        findPublishedTheme(ctx.db, ctx.activeSiteId)
+    ]);
+    const themeMeta = parseJson<Record<string, any>>(theme?.metadata, {});
 
     return c.html(
         <ContentEditorPage
             type="micro"
             node={node}
             isEdit={true}
+            mdComponents={themeMeta.md_components || {}}
             {...deps}
             {...ctx}
         />
     );
 });
 
-microsRouter.post('/api/save', handleSaveNode);
+microsRouter.post('/api/save', handleSaveEntity);
 
 microsRouter.delete('/api/delete/:id', createDeleteRouteHandler('MICRO_DELETE'));
 
 microsRouter.post('/api/batch-delete', createBatchSoftDeleteHandler());
+microsRouter.post('/api/batch-category', createBatchCategoryHandler());
 
 microsRouter.post('/api/convert-to-article/:id', async (c) => {
     const id = c.req.param('id');
@@ -114,7 +121,7 @@ microsRouter.post('/api/convert-to-article/:id', async (c) => {
     const pluginEngine = c.get('pluginEngine');
 
     try {
-        const node = await findNodeById(ctx.db, id, 'micro', ctx.activeSiteId);
+        const node = await findContentEntityById(ctx.db, id, 'micro', ctx.activeSiteId);
         if (!node) {
             return c.json({ success: false, error: t(ctx.locale, 'articles.node_not_found') }, 404);
         }
@@ -123,7 +130,7 @@ microsRouter.post('/api/convert-to-article/:id', async (c) => {
         const contentRaw = latestVersion?.content_raw || (node as any).content_raw || '';
 
         const metaObj = parseNodeMetadata(node.metadata);
-        const folder = extractNodeFolder(metaObj, node.slug, 'article');
+        const category = extractNodeCategory(metaObj);
         const siteDefaultLocale = ctx.activeSite?.default_locale || 'zh-CN';
 
         const newSlug = `article-${Date.now().toString(36)}`;
@@ -137,10 +144,8 @@ microsRouter.post('/api/convert-to-article/:id', async (c) => {
                 title: node.title || t(ctx.locale, 'common.untitled'),
                 summary: '',
                 contentRaw: contentRaw,
-                progress: node.progress || node.maturity || '',
-                maturity: node.progress || node.maturity || '',
                 status: 'draft',
-                folder,
+                category,
                 metadata: metaObj,
                 commitMessage: 'Converted from micro to article draft',
                 isEdit: false
@@ -161,10 +166,9 @@ microsRouter.post('/api/convert-to-article/:id', async (c) => {
                 locale: node.locale || siteDefaultLocale,
                 title: node.title,
                 contentRaw: contentRaw,
-                progress: node.progress || node.maturity || '',
-                maturity: (node.progress || node.maturity || '') as any,
+                progress: node.progress || '',
                 status: 'archived',
-                folder,
+                category,
                 metadata: metaObj,
                 commitMessage: 'Converted to article draft, original micro archived',
                 isEdit: true

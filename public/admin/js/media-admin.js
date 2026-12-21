@@ -22,31 +22,37 @@
     };
 
     function normalizeFolderPath(raw) {
-        const cleaned = String(raw || '')
-            .replace(/\\/g, '/')
-            .replace(/[\x00-\x1f<>"]/g, '')
-            .trim();
-        if (!cleaned || cleaned === '/') return '';
-        return cleaned
-            .split('/')
-            .map(function(s) { return s.trim(); })
-            .filter(function(s) { return s && s !== '.' && s !== '..'; })
-            .slice(0, 10)
-            .join('/');
+        return window.__WALNUT_UTILS__.normalizeFolderPath(raw);
     }
 
     function getParentFolder(folderPath) {
-        const norm = normalizeFolderPath(folderPath);
-        if (!norm) return '';
-        const idx = norm.lastIndexOf('/');
-        return idx === -1 ? '' : norm.slice(0, idx);
+        return window.__WALNUT_UTILS__.parentFolderPath(folderPath);
     }
 
     function getFolderName(folderPath) {
-        const norm = normalizeFolderPath(folderPath);
-        if (!norm) return '';
-        const idx = norm.lastIndexOf('/');
-        return idx === -1 ? norm : norm.slice(idx + 1);
+        return window.__WALNUT_UTILS__.folderBaseName(folderPath);
+    }
+
+    function confirmDeleteMediaAsset(asset, onDeleted) {
+        window.showConfirmDialog({
+            title: t('media.btn_delete_file'),
+            message: t('media.confirm_delete_named', { name: asset.file_name }),
+            icon: 'delete',
+            onConfirm: async function() {
+                try {
+                    const res = await fetch('/admin/media/api/delete/' + encodeURIComponent(asset.id), { method: 'DELETE' });
+                    const data = await res.json().catch(function() { return {}; });
+                    if (!res.ok || data.success === false) {
+                        window.showToast && window.showToast((data && data.error) || t('common.error'), 'error');
+                        return;
+                    }
+                    if (typeof onDeleted === 'function') onDeleted();
+                    await refreshMediaData();
+                } catch (e) {
+                    window.showToast && window.showToast((e && e.message) || t('common.network_error'), 'error');
+                }
+            }
+        });
     }
 
     function extractAssetFolder(asset) {
@@ -478,24 +484,7 @@
             });
             tr.querySelector('.row-del-btn')?.addEventListener('click', function(ev) {
                 ev.stopPropagation();
-                window.showConfirmDialog({
-                    title: t('media.btn_delete_file'),
-                    message: t('media.confirm_delete_named', { name: asset.file_name }),
-                    icon: 'delete',
-                    onConfirm: async function() {
-                        try {
-                            const res = await fetch('/admin/media/api/delete/' + encodeURIComponent(asset.id), { method: 'DELETE' });
-                            const data = await res.json().catch(function() { return {}; });
-                            if (!res.ok || data.success === false) {
-                                window.showToast && window.showToast((data && data.error) || t('common.error'), 'error');
-                                return;
-                            }
-                            await refreshMediaData();
-                        } catch (e) {
-                            window.showToast && window.showToast((e && e.message) || t('common.network_error'), 'error');
-                        }
-                    }
-                });
+                confirmDeleteMediaAsset(asset);
             });
             tr.addEventListener('dragstart', function(ev) { startMediaDrag(ev, asset.id); });
             tr.onclick = function() { window.openMediaModal(asset); };
@@ -784,7 +773,7 @@
             ? explicitIds
             : Array.from(document.querySelectorAll('.media-select-box:checked')).map(function(cb) { return cb.getAttribute('data-id'); }).filter(Boolean);
         if (ids.length === 0) {
-            window.showToast && window.showToast(t('common.no_nodes_selected'), 'warning');
+            window.showToast && window.showToast(t('common.no_items_selected'), 'warning');
             return;
         }
         state.moveTargetIds = ids;
@@ -950,25 +939,7 @@
         const deleteBtn = document.getElementById('modal-delete-btn');
         if (deleteBtn) {
             deleteBtn.onclick = function() {
-                window.showConfirmDialog({
-                    title: t('media.btn_delete_file'),
-                    message: t('media.confirm_delete_named', { name: asset.file_name }),
-                    icon: 'delete',
-                    onConfirm: async function() {
-                        try {
-                            const res = await fetch('/admin/media/api/delete/' + encodeURIComponent(asset.id), { method: 'DELETE' });
-                            const data = await res.json().catch(function() { return {}; });
-                            if (!res.ok || data.success === false) {
-                                window.showToast && window.showToast((data && data.error) || t('common.error'), 'error');
-                                return;
-                            }
-                            window.closeMediaModal();
-                            await refreshMediaData();
-                        } catch (e) {
-                            window.showToast && window.showToast((e && e.message) || t('common.network_error'), 'error');
-                        }
-                    }
-                });
+                confirmDeleteMediaAsset(asset, window.closeMediaModal);
             };
         }
 
@@ -1042,7 +1013,7 @@
     window.openBatchRenameModal = function() {
         const selected = Array.from(document.querySelectorAll('.media-select-box:checked'));
         if (selected.length === 0) {
-            window.showToast && window.showToast(t('common.no_nodes_selected'), 'warning');
+            window.showToast && window.showToast(t('common.no_items_selected'), 'warning');
             return;
         }
         const modal = document.getElementById('media-batch-rename-modal');

@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import type { AppHonoEnv, ScheduledTask, TaskType } from '../../engine';
-import { findTasksBySite, getAdminLocale, getAdminI18nSlice, getUserTimezone, parseDateTimeLocalInZoneToUtcIso } from '../../engine';
+import { findTasksBySite, getSchedulerHealth, getAdminLocale, getAdminI18nSlice, getUserTimezone, parseDateTimeLocalInZoneToUtcIso } from '../../engine';
 import { getAdminRouteContext, runAdminPipeline, renderStatusMessage, resolveAdminErrorStatus, asciiSafeJson } from './common';
 import { TasksListPage } from '../pages/TasksList';
 
@@ -24,16 +24,15 @@ tasksRouter.get('/', async (c) => {
     const ctx = await getAdminRouteContext(c);
     const activeSiteId = ctx.activeSite?.id || ctx.siteId || '';
 
-    let tasks: ScheduledTask[];
-    try {
-        tasks = await findTasksBySite(ctx.db, activeSiteId);
-    } catch {
-        tasks = [];
-    }
+    const [tasks, schedulerHealth] = await Promise.all([
+        findTasksBySite(ctx.db, activeSiteId).catch(() => [] as ScheduledTask[]),
+        getSchedulerHealth(ctx.db).catch(() => ({ status: 'unknown' as const, lastCompletedAt: null }))
+    ]);
 
     return c.html(
         <TasksListPage
             tasks={tasks}
+            schedulerHealth={schedulerHealth}
             {...ctx}
         />
     );
@@ -55,13 +54,13 @@ tasksRouter.post('/api/save', async (c) => {
     const intervalPreset = (formData.interval_preset as string) || 'custom';
     const cronIntervalMinutes = parseInt((formData.cron_interval_minutes as string) || '5', 10);
     const rawRunAt = ((formData.next_run_at as string) || '').trim();
-    const userTz = getUserTimezone(c.get('user'), c.get('activeSite'));
+    const userTz = getUserTimezone(c.get('user'), c.get('site'));
     const nextRunAt = rawRunAt ? (parseDateTimeLocalInZoneToUtcIso(rawRunAt, userTz) || new Date(rawRunAt).toISOString()) : undefined;
     const effectiveSiteId = siteId || c.get('siteId') || undefined;
 
     const payload: Record<string, any> = {};
-    const targetNodeId = ((formData.target_node_id as string) || '').trim();
-    if (targetNodeId) payload.node_id = targetNodeId;
+    const targetEntityId = ((formData.target_id as string) || '').trim();
+    if (targetEntityId) payload.entity_id = targetEntityId;
     if (formData.retention_days !== undefined && formData.retention_days !== '') {
         const days = parseInt(formData.retention_days as string, 10);
         if (!Number.isNaN(days) && days > 0) payload.retention_days = days;

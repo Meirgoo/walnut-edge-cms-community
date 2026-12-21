@@ -58,12 +58,12 @@
     </div>
 </div>
 
-{{content_transfer_modal}}
+{{{content_transfer_modal}}}
 
-<script type="application/json" id="collection-schema-data">{{schema_fields_json}}</script>
-<script type="application/json" id="collection-rows-data">{{rows_json}}</script>
+<script type="application/json" id="collection-schema-data">{{{schema_fields_json}}}</script>
+<script type="application/json" id="collection-rows-data">{{{rows_json}}}</script>
 <input type="hidden" id="collection-id" value="{{collection_id}}" />
 <input type="hidden" id="collection-slug" value="{{collection_slug}}" />
 <input type="hidden" id="collection-schema-slug" value="{{schema_slug}}" />
-<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}" defer></script>
 <script src="/admin/js/dataset-collection-editor.js?v={{engine_version}}" defer></script>

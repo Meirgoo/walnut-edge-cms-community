@@ -18,7 +18,7 @@ import {
     countActiveThemesBySite,
     isThemeActiveOnAnySite,
     findSiteIdsUsingTheme,
-    purgeEdgeAndZoneCache,
+    invalidateSiteCache,
     buildSoftDeleteThemeStatement,
     buildRestoreThemeStatement,
     buildPurgeThemeStatements,
@@ -26,9 +26,11 @@ import {
     findThemeVersionByIdOrNumber,
     findThemeRawById,
     checkThemeSlugExists,
-    markSiteRoutesDirty
+    markSiteRoutesDirty,
+    invalidateSiteMemoryCache,
+    invalidateQueryCache,
+    findSiteById
 } from '../core/dal';
-import { findSiteById } from '../core/dal';
 import {
     encryptRepoToken,
     decryptRepoToken,
@@ -65,7 +67,7 @@ export const themePlugin: WalnutPlugin = {
     setup(engine) {
         [
             'THEME_IMPORT', 'THEME_CHUNK_INIT', 'THEME_CHUNK_ASSET', 'THEME_CHUNK_BLOCKS', 'THEME_CHUNK_FINISH',
-            'THEME_REPO_IMPORT', 'THEME_UPDATE', 'THEME_ROLLBACK', 'THEME_ACTIVATE', 'THEME_SWITCH',
+            'THEME_REPO_IMPORT', 'THEME_UPDATE', 'THEME_ROLLBACK', 'THEME_ACTIVATE',
             'THEME_DELETE', 'THEME_RESTORE', 'THEME_PURGE', 'TEMPLATE_DELETE', 'COMPONENT_DELETE',
             'THEME_CREATE', 'THEME_FORK', 'THEME_UPDATE_METADATA', 'THEME_COMPONENT_CREATE', 'THEME_COMPONENT_UPDATE',
             'THEME_COMPONENT_ACCEPT_UPSTREAM', 'THEME_COMPONENT_DISMISS_CONFLICT'
@@ -112,7 +114,16 @@ export const themePlugin: WalnutPlugin = {
                     { id: versionId, versionTag: String(pkg.version || '1.0.0'), metadataSnapshot: metadataStr, authorId }
                 ));
 
-                await markSiteRoutesDirty(ctx.dal.db, siteId);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId,
+                    invalidateQuery: true,
+                    invalidateAssetCache: true,
+                    markAllNonRedirectDirty: true,
+                    includeSystemFeeds: true,
+                    purgeEverything: true,
+                    env: ctx.env,
+                    host: ctx.host
+                });
 
                 return { themeNodeId: themeId, success: true };
             }
@@ -243,7 +254,13 @@ export const themePlugin: WalnutPlugin = {
             const siteIds = matchingSites.length > 0 ? matchingSites : [await resolveActiveSiteId(ctx.dal, ctx.siteId)];
             const assetPath = ctx.result.r2Key.startsWith('/') ? ctx.result.r2Key : `/${ctx.result.r2Key}`;
             for (const sId of siteIds) {
-                await purgeEdgeAndZoneCache(ctx.dal.db, sId, [assetPath]);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId: sId,
+                    invalidateSiteMemory: true,
+                    invalidateAssetCache: true,
+                    purgePaths: [assetPath],
+                    env: ctx.env
+                });
             }
         });
 
@@ -291,7 +308,7 @@ export const themePlugin: WalnutPlugin = {
                 };
 
                 if (params.components?.length) {
-                    meta.components = upsertItems(meta.components || meta.componentNodes || [], params.components, c => c.slug || c.type, c => {
+                    meta.components = upsertItems(meta.components || [], params.components, c => c.slug || c.type, c => {
                         const parsed = ThemeComponentManifestZod.safeParse(c);
                         if (!parsed.success) return null;
                         const tpl = parsed.data.template_html || (parsed.data as any).template || '';
@@ -300,14 +317,14 @@ export const themePlugin: WalnutPlugin = {
                     });
                 }
                 if (params.templates?.length) {
-                    meta.templates = upsertItems(meta.templates || meta.templateNodes || [], params.templates, t => t.slug || t.key || '', t => {
+                    meta.templates = upsertItems(meta.templates || [], params.templates, t => t.slug || t.key || '', t => {
                         if (t?.templateHtml) assertThemeSafe(String(t.templateHtml), `Template [${t.slug || t.key || ''}]`);
                         if (t?.template_html) assertThemeSafe(String(t.template_html), `Template [${t.slug || t.key || ''}]`);
                         return t;
                     });
                 }
                 if (params.schemas?.length) {
-                    meta.schemas = upsertItems(meta.schemas || meta.schemaNodes || [], params.schemas, s => s.slug || s.type || '');
+                    meta.schemas = upsertItems(meta.schemas || [], params.schemas, s => s.slug || s.type || '');
                 }
 
                 await ctx.dal.batch([
@@ -341,7 +358,16 @@ export const themePlugin: WalnutPlugin = {
             if (statements.length > 0) {
                 await ctx.dal.batch(statements);
             }
-            await markSiteRoutesDirty(ctx.dal.db, siteId);
+            await invalidateSiteCache(ctx.dal.db, {
+                siteId,
+                invalidateQuery: true,
+                invalidateAssetCache: true,
+                markAllNonRedirectDirty: true,
+                includeSystemFeeds: true,
+                purgeEverything: true,
+                env: ctx.env,
+                host: ctx.host
+            });
             return { success: true };
         });
 
@@ -426,7 +452,16 @@ export const themePlugin: WalnutPlugin = {
 
             await ctx.dal.batch(statements);
             if (ctx.data.activate) {
-                await markSiteRoutesDirty(ctx.dal.db, siteId);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId,
+                    invalidateQuery: true,
+                    invalidateAssetCache: true,
+                    markAllNonRedirectDirty: true,
+                    includeSystemFeeds: true,
+                    purgeEverything: true,
+                    env: ctx.env,
+                    host: ctx.host
+                });
             }
 
             return {
@@ -607,18 +642,22 @@ export const themePlugin: WalnutPlugin = {
 
             // Switch only the active theme pointer/flag; leave content, routes, and user settings untouched.
             await ctx.dal.batch(buildActivateThemeStatements(ctx.dal.db, siteId, theme.id));
-            await markSiteRoutesDirty(ctx.dal.db, siteId);
+            await invalidateSiteCache(ctx.dal.db, {
+                siteId,
+                invalidateQuery: true,
+                invalidateAssetCache: true,
+                markAllNonRedirectDirty: true,
+                includeSystemFeeds: true,
+                purgeEverything: true,
+                env: ctx.env,
+                host: ctx.host
+            });
 
             return { success: true, themeNodeId: theme.id };
         };
 
         engine.registerService<{ themeId: string }, { success: boolean; themeNodeId: string }>(
             'THEME_ACTIVATE',
-            handleThemeSwitch
-        );
-
-        engine.registerService<{ themeId: string }, { success: boolean; themeNodeId: string }>(
-            'THEME_SWITCH',
             handleThemeSwitch
         );
 
@@ -660,22 +699,28 @@ export const themePlugin: WalnutPlugin = {
             }
         );
 
+        const resolveAuthorizedThemeForTrashOp = async (ctx: any, requireTrashed: boolean) => {
+            const siteId = await resolveThemeSiteId(ctx);
+            const themeId = ctx.data.themeId;
+            const ownerScope = ctx.user?.global_role === 'superadmin' ? undefined : siteId;
+            const row = await findThemeRawById(ctx.dal.db, themeId);
+            if (!row) {
+                throw new Error('THEME_NOT_FOUND');
+            }
+            await assertThemeOwnershipForMutation(ctx, row, siteId);
+            if (requireTrashed && !row.deleted_at) {
+                throw new Error('PURGE_ONLY_IN_TRASH');
+            }
+            return { siteId, themeId, ownerScope, row };
+        };
+
         engine.registerService<{ siteId?: string; themeId: string }, { success: boolean; themeId: string }>(
             'THEME_RESTORE',
             async (ctx) => {
-                const siteId = await resolveThemeSiteId(ctx);
-                const themeId = ctx.data.themeId;
-                const ownerScope = ctx.user?.global_role === 'superadmin' ? undefined : siteId;
-                const row = await findThemeRawById(ctx.dal.db, themeId);
-                if (!row) {
-                    throw new Error('THEME_NOT_FOUND');
-                }
-                await assertThemeOwnershipForMutation(ctx, row, siteId);
-
+                const { themeId, ownerScope } = await resolveAuthorizedThemeForTrashOp(ctx, false);
                 await ctx.dal.batch([
                     buildRestoreThemeStatement(ctx.dal.db, themeId, ownerScope)
                 ]);
-
                 return { success: true, themeId };
             }
         );
@@ -683,25 +728,11 @@ export const themePlugin: WalnutPlugin = {
         engine.registerService<{ siteId?: string; themeId: string }, { success: boolean; themeId: string }>(
             'THEME_PURGE',
             async (ctx) => {
-                const siteId = await resolveThemeSiteId(ctx);
-                const themeId = ctx.data.themeId;
-                const ownerScope = ctx.user?.global_role === 'superadmin' ? undefined : siteId;
-
-                const row = await findThemeRawById(ctx.dal.db, themeId);
-
-                if (!row) {
-                    throw new Error('THEME_NOT_FOUND');
-                }
-                await assertThemeOwnershipForMutation(ctx, row, siteId);
-                if (!row.deleted_at) {
-                    throw new Error('PURGE_ONLY_IN_TRASH');
-                }
+                const { themeId, ownerScope, row } = await resolveAuthorizedThemeForTrashOp(ctx, true);
                 if (await isThemeActiveOnAnySite(ctx.dal.db, row.id, row.slug)) {
                     throw new Error('CANNOT_DELETE_ACTIVE_THEME');
                 }
-
                 await ctx.dal.batch(buildPurgeThemeStatements(ctx.dal.db, themeId, ownerScope));
-
                 return { success: true, themeId };
             }
         );
@@ -713,7 +744,7 @@ export const themePlugin: WalnutPlugin = {
                 await assertThemeOwnershipForMutation(ctx, theme, siteId);
                 const meta = typeof theme.metadata === 'string' ? JSON.parse(theme.metadata) : (theme.metadata || {});
                 const primaryKey = keys[0];
-                const list = (meta[primaryKey] || meta[keys[1]] || []).filter(
+                const list = (meta[primaryKey] || []).filter(
                     (x: any) => !keys.some(k => x[k] === targetId || x.id === targetId || x.slug === targetId)
                 );
                 meta[primaryKey] = list;
@@ -722,8 +753,8 @@ export const themePlugin: WalnutPlugin = {
             }
             return { success: true };
         };
-        engine.registerService<{ siteId: string; templateId: string }, { success: boolean }>('TEMPLATE_DELETE', (ctx) => deleteThemeMetaItem(ctx, ['templates', 'templateNodes', 'key'], ctx.data.templateId));
-        engine.registerService<{ siteId: string; componentId: string }, { success: boolean }>('COMPONENT_DELETE', (ctx) => deleteThemeMetaItem(ctx, ['components', 'componentNodes', 'type'], ctx.data.componentId));
+        engine.registerService<{ siteId: string; templateId: string }, { success: boolean }>('TEMPLATE_DELETE', (ctx) => deleteThemeMetaItem(ctx, ['templates', 'key'], ctx.data.templateId));
+        engine.registerService<{ siteId: string; componentId: string }, { success: boolean }>('COMPONENT_DELETE', (ctx) => deleteThemeMetaItem(ctx, ['components', 'type'], ctx.data.componentId));
 
         registerThemeStudioServices(engine);
     }

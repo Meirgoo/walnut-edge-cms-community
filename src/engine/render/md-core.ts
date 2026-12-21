@@ -13,6 +13,9 @@ export interface MarkdownRenderOptions {
     externalLinkTarget?: 'external' | 'all' | 'none';
     /** Returns empty string for JSON array payloads (e.g. Page Blocks stored in content_raw). Default: false. */
     skipJsonArray?: boolean;
+    /** Pre-escaped inline scalar tokens injected after HTML sanitization/escaping to block HTML tag injection without double-encoding. */
+    preEscapedTokenPrefix?: string;
+    preEscapedTokens?: string[];
 }
 
 export interface MarkdownComponentRenderOptions extends MarkdownRenderOptions {
@@ -61,8 +64,8 @@ export function decodeHtmlEntitiesOnce(raw: string): string {
     });
 }
 
-// Reject dangerous URI schemes (including control-char/entity obfuscation) and HTML attribute breakout characters.
-export function sanitizeUrlAttr(rawUrl: string): string {
+// Validate URL safety without HTML-escaping so template.ts {{...}} remains the single escaping boundary.
+export function sanitizeSafeUrlRaw(rawUrl: string): string {
     if (!rawUrl || typeof rawUrl !== 'string') return '#blocked';
     const trimmed = rawUrl.trim();
     const decoded = decodeHtmlEntitiesOnce(trimmed);
@@ -73,7 +76,13 @@ export function sanitizeUrlAttr(rawUrl: string): string {
     if (/["'<>]|\bon[a-z]+\s*=/i.test(trimmed) || /["'<>]/.test(decoded)) {
         return '#blocked';
     }
-    return escapeHtmlAttr(trimmed);
+    return trimmed;
+}
+
+// Reject dangerous URI schemes (including control-char/entity obfuscation) and HTML attribute breakout characters.
+export function sanitizeUrlAttr(rawUrl: string): string {
+    const safe = sanitizeSafeUrlRaw(rawUrl);
+    return safe === '#blocked' ? safe : escapeHtmlAttr(safe);
 }
 
 const ALLOWED_HTML_TAGS = new Set([
@@ -306,7 +315,7 @@ function tryScanTagAt(
     return null;
 }
 
-function sanitizeHtmlFragment(fragment: string, stripDisallowed = false): string {
+export function sanitizeHtmlFragment(fragment: string, stripDisallowed = false): string {
     let out = '';
     let i = 0;
     const len = fragment.length;
@@ -585,7 +594,7 @@ const stripOptionalMdTitle = (rawHref: string): string => {
     return titleMatch ? titleMatch[1] : trimmedHref;
 };
 
-function defaultWikiLinkResolver(rawSlug: string): string {
+export function defaultWikiLinkResolver(rawSlug: string): string {
     const clean = String(rawSlug || '')
         .trim()
         .replace(/^(?:article|page|micro)\s*[:：]\s*/i, '')
@@ -623,7 +632,7 @@ export function parseWikiReference(rawTarget: string, rawLabel?: string): Parsed
     };
 }
 
-function shieldCodeBeforeSyntaxScan(rawInput: string): {
+export function shieldCodeBeforeSyntaxScan(rawInput: string): {
     masked: string;
     restore: (s: string) => string;
 } {
@@ -775,6 +784,18 @@ function maskMarkdownEscapes(src: string, escTokens: string[]): string {
     return out;
 }
 
+function restorePreEscapedTokens(text: string, opts?: MarkdownRenderOptions): string {
+    const prefix = opts?.preEscapedTokenPrefix;
+    const tokens = opts?.preEscapedTokens;
+    if (!prefix || !tokens || tokens.length === 0 || !text.includes(prefix)) return text;
+    const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`${escapedPrefix}(\\d+)_END`, 'g');
+    return text.replace(re, (m, idxStr) => {
+        const idx = Number(idxStr);
+        return Number.isInteger(idx) && idx >= 0 && idx < tokens.length ? tokens[idx] : m;
+    });
+}
+
 function renderInlineInternal(
     text: string,
     opts: MarkdownRenderOptions,
@@ -784,7 +805,7 @@ function renderInlineInternal(
     let src = String(text || '');
     const codeTokens = preInlineCodeTokens ? preInlineCodeTokens.slice() : [];
     if (!preInlineCodeTokens) {
-        src = escapeHtmlText(extractInlineCodeSpans(src, codeTokens));
+        src = restorePreEscapedTokens(escapeHtmlText(extractInlineCodeSpans(src, codeTokens)), opts);
     }
 
     const escTokens: string[] = [];
@@ -1088,7 +1109,8 @@ function renderMarkdownInternal(
     const withCodeExtracted = extractInlineCodeSpans(withFencesExtracted, preInlineCodeTokens);
 
     const { text: htmlMasked, blockTokens: htmlBlockTokens, inlineTokens: htmlInlineTokens } = extractAndSanitizeHtmlTokens(withCodeExtracted);
-    const escaped = escapeHtmlText(htmlMasked);
+    // Restore already-escaped external scalars right after HTML extraction/escaping so allowed tags cannot be smuggled in and entities are not double-encoded.
+    const escaped = restorePreEscapedTokens(escapeHtmlText(htmlMasked), opts);
     const parseInline = (lineText: string) => renderInlineInternal(lineText, opts, preInlineCodeTokens, htmlInlineTokens);
 
     return renderBlockLines(escaped.split('\n'), parseInline, codeBlockTokens, htmlBlockTokens, 0, usedHeadingIds);
@@ -1176,7 +1198,7 @@ export function processMarkdownComponentsCore(
         const tpl = getCompTpl(tag);
         if (!tpl) return null;
         const plainRawText = restoreShieldedCode(rawInner).trim();
-        const rawContent = escapeHtmlText(plainRawText);
+        const rawContent = restorePreEscapedTokens(escapeHtmlText(plainRawText), opts);
         // Skip Markdown compilation when template consumes raw_content only (e.g. :::math / KaTeX) so \\, *, and { stay intact.
         const needsCompiled = /\{\{\{?\s*content\s*\}?\}\}|\{\{#if\s+content\s*\}\}/i.test(tpl);
         const innerHtml = needsCompiled

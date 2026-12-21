@@ -108,6 +108,62 @@ export function assertThemeSafe(content: string, label: string, mode: ThemeCodeS
     }
 }
 
+export interface ThemeTemplateLintReport {
+    errors: string[];
+    warnings: string[];
+}
+
+// Flag raw HTML slots written with double braces ({{...}} escapes HTML) or unsupported nested #each blocks.
+export function inspectThemeTemplateWarnings(meta: Record<string, any> | null | undefined): ThemeTemplateLintReport {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    if (!meta || typeof meta !== 'object') return { errors, warnings };
+
+    const checkTemplate = (tpl: string, label: string, isMdComponent = false) => {
+        if (!tpl) return;
+        const htmlSlotPat = isMdComponent
+            ? /(?<!\{)\{\{(?!\{)\s*(content|raw_content)\s*\}\}(?!\})/g
+            : /(?<!\{)\{\{(?!\{)\s*(content_html|page\.content|raw_content)\s*\}\}(?!\})/g;
+        for (const m of tpl.matchAll(htmlSlotPat)) {
+            errors.push(`${label} uses double braces {{${m[1]}}} for raw HTML slot; use {{{${m[1]}}}} instead`);
+        }
+        for (const m of tpl.matchAll(/(?<!\{)\{\{(?!\{)\s*(edge_head|edge_foot)\s*\}\}(?!\})/g)) {
+            warnings.push(`${label} uses {{${m[1]}}}; prefer {{{${m[1]}}}} for raw document anchors`);
+        }
+        // Detect unsupported nested {{#each}} blocks before {{#each}} closes.
+        let eachDepth = 0;
+        for (const tok of tpl.matchAll(/\{\{\s*(#each\b|\/each)\b/g)) {
+            if (tok[1] === '#each') {
+                eachDepth += 1;
+                if (eachDepth > 1) {
+                    warnings.push(`${label} contains nested {{#each}} blocks, which the template engine does not support`);
+                    break;
+                }
+            } else {
+                eachDepth = Math.max(0, eachDepth - 1);
+            }
+        }
+    };
+
+    if (meta.layout_html) checkTemplate(String(meta.layout_html), 'Theme layout_html');
+    if (meta.layoutHtml) checkTemplate(String(meta.layoutHtml), 'Theme layout_html');
+    if (meta.md_components && typeof meta.md_components === 'object') {
+        for (const [k, tpl] of Object.entries(meta.md_components)) {
+            if (typeof tpl === 'string' && tpl) checkTemplate(tpl, `Markdown component [${k}]`, true);
+        }
+    }
+    for (const tpl of (Array.isArray(meta.templates) ? meta.templates : [])) {
+        const html = tpl?.template_html || tpl?.templateHtml || '';
+        if (html) checkTemplate(String(html), `Template [${tpl?.slug || tpl?.key || 'unknown'}]`);
+    }
+    for (const comp of (Array.isArray(meta.components) ? meta.components : [])) {
+        const html = comp?.template_html || comp?.template || '';
+        if (html) checkTemplate(String(html), `Component [${comp?.slug || comp?.name || 'unknown'}]`);
+    }
+
+    return { errors, warnings };
+}
+
 export function assertThemeManifestSafe(meta: Record<string, any> | null | undefined): void {
     if (!meta || typeof meta !== 'object') return;
     if (meta.layout_html) assertThemeSafe(String(meta.layout_html), 'Theme layout_html', 'html');
@@ -133,6 +189,10 @@ export function assertThemeManifestSafe(meta: Record<string, any> | null | undef
         if (typeof defaultJs === 'string' && defaultJs) {
             assertThemeSafe(defaultJs, `Component [${comp?.slug || comp?.name || 'unknown'}] custom_js`, 'js');
         }
+    }
+    const lint = inspectThemeTemplateWarnings(meta);
+    if (lint.errors.length > 0) {
+        throw new Error(`THEME_TEMPLATE_LINT_ERROR: ${lint.errors[0]}`);
     }
 }
 

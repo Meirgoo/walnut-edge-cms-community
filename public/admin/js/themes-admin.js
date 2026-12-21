@@ -6,19 +6,7 @@
         return typeof fn === 'function' ? fn(k, params) : k;
     };
 
-    const walnutSafeFetchJson = async function(url, options, fallbackErr) {
-        if (typeof window.walnutFetchJson === 'function') return window.walnutFetchJson(url, options, fallbackErr);
-        try {
-            const res = await fetch(url, options);
-            const raw = await res.text();
-            let data = null;
-            if (raw) { try { data = JSON.parse(raw); } catch {} }
-            const ok = res.ok && (!data || data.success !== false);
-            return { ok, status: res.status, data: data || {}, error: (data && data.error) || (!res.ok ? res.statusText : '') || fallbackErr || '' };
-        } catch (err) {
-            return { ok: false, status: 0, data: {}, error: (err && err.message) || fallbackErr || 'Network error' };
-        }
-    };
+    const walnutSafeFetchJson = window.walnutFetchJson;
 
     window.switchThemeSubTab = function(tabId) {
         if (!tabId) return;
@@ -282,7 +270,7 @@
                 const themeId = initData.themeId || manifestObj.id;
 
                 const components = [];
-                const rawManifestComps = manifestObj.components || manifestObj.componentNodes || [];
+                const rawManifestComps = manifestObj.components || [];
                 const manifestComps = Array.isArray(rawManifestComps) ? rawManifestComps : [];
                 for (const p in unzippedFiles) {
                     if (p.includes('__MACOSX')) continue;
@@ -304,7 +292,7 @@
                 }
 
                 const templates = [];
-                const rawManifestTemplates = manifestObj.templates || manifestObj.templateNodes || [];
+                const rawManifestTemplates = manifestObj.templates || [];
                 const manifestTemplates = Array.isArray(rawManifestTemplates) ? rawManifestTemplates : [];
                 const layoutPathNorm = (manifestObj.layout_file || manifestObj.skeleton_file || '').replace(/^\/+/, '').toLowerCase();
                 for (const p in unzippedFiles) {
@@ -415,7 +403,7 @@
             }
         } catch (err) {
             console.error('[ThemeImport]', err);
-            const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+            const esc = window.escapeAdminHtml;
             if (msgBox) {
                 msgBox.innerHTML = '<span class="text-red-500 font-bold">' + esc((err && err.message) || t('themes.import_failed')) + '</span>';
                 msgBox.classList.remove('hidden');
@@ -543,7 +531,7 @@
         const activate = activateEl ? !!activateEl.checked : true;
         const btn = document.getElementById('theme-repo-import-btn');
         const msg = document.getElementById('repo-import-msg');
-        const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+        const esc = window.escapeAdminHtml;
 
         if (!repoUrl) return;
         if (btn) {
@@ -606,7 +594,7 @@
                 return;
             }
 
-            const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+            const esc = window.escapeAdminHtml;
             listEl.innerHTML = versions.map(function(v, i) {
                 const isCurrent = (currentTheme.current_version_id === v.id) || (v.version_number === 1 && !currentTheme.current_version_id && i === 0);
                 const tag = isCurrent

@@ -1,7 +1,7 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import { bytesToHex } from '../auth/crypto';
 
-export type ApiTokenType = 'ecosystem' | 'ecosystem_epub' | 'commercial_pat';
+export type ApiTokenType = 'ecosystem' | 'commercial_pat';
 
 export interface ApiTokenRow {
     id: string;
@@ -54,14 +54,53 @@ export async function listApiTokensBySite(
     return res.results || [];
 }
 
-// Only one active ecosystem pairing token is permitted per site; rotating revokes prior tokens.
+export const MAX_ECOSYSTEM_TOKENS_PER_SITE = 5;
+
+export async function listSiteEcosystemTokens(
+    db: D1Database,
+    siteId: string
+): Promise<Omit<ApiTokenRow, 'token_hash'>[]> {
+    const res = await db
+        .prepare(
+            `SELECT id, site_id, name, token_type, scopes, created_by, expires_at, last_used_at, created_at
+             FROM api_tokens
+             WHERE site_id = ? AND token_type = 'ecosystem'
+             ORDER BY created_at DESC, rowid DESC`
+        )
+        .bind(siteId)
+        .all<Omit<ApiTokenRow, 'token_hash'>>();
+    return res.results || [];
+}
+
+export async function findExcessEcosystemTokenIds(
+    db: D1Database,
+    siteId: string,
+    keepCount: number = MAX_ECOSYSTEM_TOKENS_PER_SITE - 1
+): Promise<string[]> {
+    const safeKeep = Math.max(0, Math.floor(keepCount));
+    const res = await db
+        .prepare(
+            `SELECT id FROM api_tokens
+             WHERE site_id = ? AND token_type = 'ecosystem'
+             ORDER BY COALESCE(last_used_at, created_at) DESC, created_at DESC, rowid DESC`
+        )
+        .bind(siteId)
+        .all<{ id: string }>();
+    const rows = res.results || [];
+    return rows.slice(safeKeep).map(r => r.id).filter(Boolean);
+}
+
+// Keep up to MAX_ECOSYSTEM_TOKENS_PER_SITE (5) active Grain/ecosystem tokens per site, pruning oldest excess if needed.
 export function buildRotateEcosystemTokenStatements(
     db: D1Database,
-    params: { id: string; siteId: string; name: string; tokenHash: string; createdBy: string }
+    params: { id: string; siteId: string; name: string; tokenHash: string; createdBy: string; pruneTokenIds?: string[] }
 ): D1PreparedStatement[] {
+    const pruneStmts = (params.pruneTokenIds || []).map(tokenId =>
+        db.prepare(`DELETE FROM api_tokens WHERE id = ? AND site_id = ? AND token_type = 'ecosystem'`)
+            .bind(tokenId, params.siteId)
+    );
     return [
-        db.prepare(`DELETE FROM api_tokens WHERE site_id = ? AND token_type IN ('ecosystem', 'ecosystem_epub')`)
-            .bind(params.siteId),
+        ...pruneStmts,
         db.prepare(
             `INSERT INTO api_tokens (id, site_id, name, token_hash, token_type, scopes, created_by, created_at)
              VALUES (?, ?, ?, ?, 'ecosystem', '["ecosystem:sync"]', ?, CURRENT_TIMESTAMP)`
@@ -69,25 +108,54 @@ export function buildRotateEcosystemTokenStatements(
     ];
 }
 
-export async function findRecentEcosystemContentBySourceId(
+export function buildDeleteEcosystemTokenStatement(
+    db: D1Database,
+    siteId: string,
+    tokenId: string
+): D1PreparedStatement {
+    return db
+        .prepare(`DELETE FROM api_tokens WHERE id = ? AND site_id = ? AND token_type = 'ecosystem'`)
+        .bind(tokenId, siteId);
+}
+
+export async function findEcosystemContentBySourceId(
     db: D1Database,
     siteId: string,
     mode: 'micro' | 'article',
     sourceId: string
-): Promise<{ id: string; slug: string } | null> {
+): Promise<{ id: string; slug: string; status?: string; visibility?: string } | null> {
     const table = mode === 'article' ? 'articles' : 'micros';
     const row = await db
         .prepare(
-            `SELECT id, slug FROM ${table}
+            `SELECT id, slug, status, visibility FROM ${table}
              WHERE site_id = ? AND deleted_at IS NULL
                AND json_extract(metadata, '$.eco_source_id') = ?
-               AND created_at >= datetime('now', '-24 hours')
              ORDER BY created_at DESC LIMIT 1`
         )
         .bind(siteId, sourceId)
-        .first<{ id: string; slug: string }>();
+        .first<{ id: string; slug: string; status?: string; visibility?: string }>();
     return row || null;
 }
+
+export async function findEcosystemDatasetBySourceId(
+    db: D1Database,
+    siteId: string,
+    schemaSlug: string,
+    sourceId: string
+): Promise<{ id: string; slug: string; title: string; metadata: string | null } | null> {
+    const row = await db
+        .prepare(
+            `SELECT id, slug, title, metadata FROM datasets
+             WHERE site_id = ? AND schema_slug = ? AND deleted_at IS NULL
+               AND (json_extract(metadata, '$.fields.eco_source_id') = ? OR json_extract(metadata, '$.fields.hash') = ? OR slug = ?)
+             ORDER BY created_at DESC LIMIT 1`
+        )
+        .bind(siteId, schemaSlug, sourceId, sourceId, sourceId)
+        .first<{ id: string; slug: string; title: string; metadata: string | null }>();
+    return row || null;
+}
+
+export const findRecentEcosystemContentBySourceId = findEcosystemContentBySourceId;
 
 export async function touchApiTokenLastUsed(db: D1Database, tokenId: string): Promise<void> {
     await db.prepare(`UPDATE api_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(tokenId).run();

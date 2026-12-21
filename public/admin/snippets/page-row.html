@@ -1,40 +1,42 @@
-<tr id="page-row-{{id}}" data-folder="{{folder}}" data-slug="{{slug}}" data-page-path="{{bare_path}}" data-parent-path="{{parent_path}}" data-path-group="{{self_group_attr}}" data-depth="{{tree_depth}}" data-search-text="{{search_text}}" class="h-11 hover:bg-stone-50/60 dark:hover:bg-stone-700/30 transition-colors duration-75 ease-out">
+<tr id="page-row-{{id}}" data-slug="{{slug}}" data-page-path="{{bare_path}}" data-parent-path="{{parent_path}}" data-path-group="{{self_group_attr}}" data-depth="{{tree_depth}}" data-search-text="{{search_text}}" class="h-11 transition-colors duration-75 ease-out">
     <td class="w-12 px-4 py-2 text-center">
         <input
             type="checkbox"
-            class="row-select-box w-4 h-4 rounded border-stone-300 dark:border-stone-600 bg-[var(--admin-surface)] text-amber-600 focus:ring-amber-500 cursor-pointer accent-amber-600 dark:accent-amber-500"
+            class="row-select-box w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]"
             data-id="{{id}}"
             onchange="window.updateTableBatchState('pages-table')"
         />
     </td>
     <td class="px-6 py-2 text-left" data-col="title" data-sort-val="{{title}}">
         <div class="flex items-center space-x-2 min-w-0" style="{{tree_indent_style}}">
-            {{tree_toggle_html}}
-            <a href="/admin/pages/edit/{{id}}" class="font-bold text-stone-900 dark:text-white hover:text-amber-700 dark:hover:text-amber-400 truncate">{{title}}</a>
-            {{route_path_html}}
+            {{{tree_toggle_html}}}
+            <a href="/admin/pages/edit/{{id}}" class="font-bold text-[var(--admin-text)] hover:text-[var(--admin-accent-text)] truncate">{{title}}</a>
+            {{{route_path_html}}}
+        </div>
+        <div class="walnut-row-meta items-center gap-1.5 text-[11px] font-mono text-[var(--admin-text-muted)] mt-1 flex-wrap">
+            <span class="truncate max-w-[140px]">{{template_name}}</span>
+            <span>·</span>
+            <span class="tabular-nums">{{updated_at_formatted}}</span>
         </div>
     </td>
-    <td class="px-6 py-2 text-center col-folder hidden whitespace-nowrap" data-col="folder">
-        {{folder_badge_html}}
-    </td>
-    <td class="px-6 py-2 text-center col-template max-w-[160px] truncate" data-col="template" title="{{template_name}}">
-        <span class="font-mono text-xs px-2.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-300 font-medium inline-block max-w-[140px] truncate align-middle">
+    <td class="px-6 py-2 text-center col-template max-w-[160px] truncate" data-col="template" data-priority="secondary" title="{{template_name}}">
+        <span class="font-mono text-xs px-2.5 py-0.5 rounded-full bg-[var(--admin-chrome)] border border-[var(--admin-border)] text-[var(--admin-text-muted)] font-medium inline-block max-w-[140px] truncate align-middle">
             {{template_name}}
         </span>
     </td>
-    <td class="px-6 py-2 text-center font-mono text-xs text-stone-500 dark:text-stone-400 col-locale whitespace-nowrap" data-col="locale">
-        {{translation_pills_html}}
+    <td class="px-6 py-2 text-center font-mono text-xs text-[var(--admin-text-muted)] col-locale whitespace-nowrap" data-col="locale" data-priority="secondary">
+        {{{translation_pills_html}}}
     </td>
     <td class="px-6 py-2 text-center col-status whitespace-nowrap" data-col="status">
         <span class="{{status_badge_class}}">
             {{status_text}}
         </span>
     </td>
-    <td class="px-6 py-2 text-center text-xs text-[var(--admin-text-muted)] col-updated whitespace-nowrap" data-col="updated" data-sort-val="{{updated_at}}" title="{{updated_at_full}}">
+    <td class="px-6 py-2 text-center text-xs text-[var(--admin-text-muted)] col-updated whitespace-nowrap tabular-nums" data-col="updated" data-priority="secondary" data-sort-val="{{updated_at}}" title="{{updated_at_full}}">
         {{updated_at_formatted}}
     </td>
     <td class="px-6 py-2 text-center space-x-2 col-actions whitespace-nowrap" data-col="actions">
-        {{preview_html}}
+        {{{preview_html}}}
         <a href="/admin/pages/edit/{{id}}" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition">
             {{edit}}
         </a>

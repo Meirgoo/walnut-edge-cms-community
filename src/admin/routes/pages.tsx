@@ -4,7 +4,7 @@ import {
     getPagesListData,
     findPagesListBundle,
     getPageEditorInitData,
-    findNodeById,
+    findContentEntityById,
     findLatestActiveVersion,
     findEntityVersions,
     getTranslationGroupsData,
@@ -23,16 +23,17 @@ import {
     getAdminRouteContext,
     hasCommercialFeature,
     parseNodeMetadata,
-    extractNodeFolder,
     runAdminPipeline,
-    handleSaveNode,
+    handleSaveEntity,
     resolveAdminListPagination,
     createDeleteRouteHandler,
     createBatchSoftDeleteHandler,
     createBatchPrefixReplaceHandler,
     createExportSelectedHandler,
     createBatchImportHandler,
-    resolveAdminErrorStatus
+    handleCreateFromJsonRequest,
+    resolveAdminErrorStatus,
+    mountTranslationGroupRoutes
 } from './common';
 
 export const pagesRouter = new Hono<AppHonoEnv>();
@@ -72,7 +73,7 @@ pagesRouter.get('/', async (c) => {
 
     const pageRows: PageRow[] = pages.map(p => {
         const metaObj = parseNodeMetadata(p.metadata);
-        const tplId = metaObj.template_page_id || metaObj.template_id || metaObj.template_slug || '';
+        const tplId = metaObj.template_page_id || '';
         const tplNode = templates.find(t => t.id === tplId || t.slug === tplId)
             || pages.find(tp => tp.id === tplId || tp.slug === tplId);
         const tplLabel = tplNode ? tplNode.title : '-';
@@ -92,8 +93,7 @@ pagesRouter.get('/', async (c) => {
             template_title: tplLabel,
             locale: pageLocale,
             status: p.status,
-            folder: extractNodeFolder(metaObj, p.slug),
-            translation_group_id: p.translation_group_id || metaObj.translation_group_id || undefined,
+            translation_group_id: p.translation_group_id || undefined,
             updated_at: p.updated_at
         };
     });
@@ -136,26 +136,26 @@ pagesRouter.get('/new', async (c) => {
     const sourceId = c.req.query('source_id') || '';
     const targetLocale = c.req.query('locale') || '';
 
-    const sourceNode = sourceId ? await findNodeById(ctx.db, sourceId, undefined, ctx.activeSiteId) : null;
+    const sourceNode = sourceId ? await findContentEntityById(ctx.db, sourceId, undefined, ctx.activeSiteId) : null;
     const [initData, translationGroups, sourceVer] = await Promise.all([
         getPageEditorInitData(ctx.db, ctx.activeSiteId),
-        getTranslationGroupsData(ctx.db, ctx.activeSiteId),
+        getTranslationGroupsData(ctx.db, ctx.activeSiteId, 'page'),
         (sourceId && sourceNode) ? findLatestActiveVersion(ctx.db, sourceId, ctx.activeSiteId) : Promise.resolve(null)
     ]);
 
     const srcMeta = sourceNode ? parseNodeMetadata(sourceNode.metadata) : {};
-    const sourceTgId = sourceNode ? String((sourceNode as any).translation_group_id || srcMeta.translation_group_id || '').trim() : '';
+    const sourceTgId = sourceNode ? String((sourceNode as any).translation_group_id || '').trim() : '';
     const effectiveTgId = tgId || sourceTgId;
     const initialMeta: Record<string, any> = {
         ...(srcMeta.template_page_id ? { template_page_id: srcMeta.template_page_id } : {}),
         ...(srcMeta.page_type ? { page_type: srcMeta.page_type } : {}),
         ...(effectiveTgId ? { translation_group_id: effectiveTgId } : {})
     };
-    const initialContentRaw = sourceVer?.content_raw || (Array.isArray(srcMeta.blocks) ? JSON.stringify(srcMeta.blocks) : '[]');
+    const initialContentRaw = sourceVer?.content_raw || '[]';
     const siteDefaultLocale = ctx.activeSite?.default_locale || 'zh-CN';
     const peerTranslations = effectiveTgId
         ? initData.existingPages
-            .filter((p: any) => (p.translation_group_id || parseNodeMetadata(p.metadata).translation_group_id) === effectiveTgId)
+            .filter((p: any) => p.translation_group_id === effectiveTgId)
             .map((p: any) => ({ id: p.id, title: p.title, slug: p.slug, locale: p.locale || siteDefaultLocale }))
         : [];
 
@@ -182,21 +182,20 @@ pagesRouter.get('/edit/:id', async (c) => {
     const id = c.req.param('id');
     const ctx = await getAdminRouteContext(c);
 
-    const pageNode = await findNodeById(ctx.db, id, undefined, ctx.activeSiteId);
+    const pageNode = await findContentEntityById(ctx.db, id, undefined, ctx.activeSiteId);
     if (!pageNode) return c.redirect('/admin/pages');
     const [latestVer, versions, initData, translationGroups] = await Promise.all([
         findLatestActiveVersion(ctx.db, id),
         findEntityVersions(ctx.db, 'page', id),
         getPageEditorInitData(ctx.db, ctx.activeSiteId, id),
-        getTranslationGroupsData(ctx.db, ctx.activeSiteId)
+        getTranslationGroupsData(ctx.db, ctx.activeSiteId, 'page')
     ]);
 
-    const curMeta = parseNodeMetadata(pageNode.metadata);
-    const tgId = (pageNode as any).translation_group_id || curMeta.translation_group_id || '';
+    const tgId = (pageNode as any).translation_group_id || '';
     const siteDefaultLocale = ctx.activeSite?.default_locale || 'zh-CN';
     const peerTranslations = tgId
         ? initData.existingPages
-            .filter((p: any) => p.id !== id && (p.translation_group_id || parseNodeMetadata(p.metadata).translation_group_id) === tgId)
+            .filter((p: any) => p.id !== id && p.translation_group_id === tgId)
             .map((p: any) => ({ id: p.id, title: p.title, slug: p.slug, locale: p.locale || siteDefaultLocale }))
         : [];
 
@@ -215,7 +214,7 @@ pagesRouter.get('/edit/:id', async (c) => {
     );
 });
 
-pagesRouter.post('/api/save', handleSaveNode);
+pagesRouter.post('/api/save', handleSaveEntity);
 
 pagesRouter.post('/api/set-default-template', async (c) => {
     const formData = await c.req.parseBody();
@@ -225,14 +224,13 @@ pagesRouter.post('/api/set-default-template', async (c) => {
         return c.json({ success: false, error: 'FORBIDDEN_CROSS_SITE_ACCESS' }, 403);
     }
     const siteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (sessionSiteId || submittedSiteId);
-    const templateId = (formData.template_id as string) || '';
-    const templateSlug = (formData.template_slug as string) || '';
+    const templateId = (formData.template_page_id as string) || '';
     const locale = getAdminLocale(c);
 
     if (!siteId) return c.json({ success: false, error: t(locale, 'common.missing_site_id') }, 400);
 
     try {
-        await runAdminPipeline(c, 'PAGE_SET_DEFAULT_TEMPLATE', { siteId, templateId, templateSlug });
+        await runAdminPipeline(c, 'PAGE_SET_DEFAULT_TEMPLATE', { siteId, templateId });
         return c.json({ success: true, message: t(locale, 'pages.default_template_set') });
     } catch (err: any) {
         return c.json({ success: false, error: err?.message || 'Error' }, resolveAdminErrorStatus(err));
@@ -257,8 +255,8 @@ pagesRouter.get('/api/bulk-landing-options', async (c) => {
     for (const p of pages) {
         const meta = parseNodeMetadata(p.metadata);
         if (meta.page_type !== 'template') continue;
-        const blks = Array.isArray(meta.blocks) ? meta.blocks : parseJson<any[]>((p as any).content_raw, []);
-        const hasSlot = Array.isArray(blks) && blks.some((b: any) => b && (b.component === '@slot:page_content' || b.component === 'slot:page_content' || b.id === '@slot:page_content'));
+        const blks = parseJson<any[]>((p as any).content_raw, []);
+        const hasSlot = Array.isArray(blks) && blks.some((b: any) => b && b.component === '@slot:page_content');
         const item = { id: p.id, title: p.title, slug: p.slug };
         if (hasSlot) masters.push(item);
         else blueprints.push(item);
@@ -278,6 +276,9 @@ pagesRouter.get('/api/bulk-landing-options', async (c) => {
 
 pagesRouter.post('/api/bulk-landing', async (c) => {
     if (!isFeatureEnabled('bulkLanding', c.env)) return c.notFound();
+    if (!hasCommercialFeature(c, 'cms:bulk_landing')) {
+        return c.json({ success: false, error: 'LICENSE_REQUIRED' }, 403);
+    }
     const siteId = c.get('siteId') || '';
 
     try {
@@ -288,7 +289,6 @@ pagesRouter.post('/api/bulk-landing', async (c) => {
             masterTemplateId: body.masterTemplateId || body.master_template_id,
             blueprintPageId: body.blueprintPageId || body.blueprint_page_id,
             datasetSchemaSlug: body.datasetSchemaSlug || body.dataset_schema_slug,
-            folder: body.folder,
             parentId: null,
             locale: body.locale,
             status: body.status || 'published',
@@ -309,35 +309,11 @@ pagesRouter.post('/api/bulk-landing', async (c) => {
 });
 
 pagesRouter.post('/api/batch-replace-prefix', createBatchPrefixReplaceHandler());
+mountTranslationGroupRoutes(pagesRouter, 'page');
 pagesRouter.get('/api/export-selected', createExportSelectedHandler('page'));
 pagesRouter.post('/api/batch-import', createBatchImportHandler('page'));
-pagesRouter.post('/api/create-from-json', async (c) => {
-    const siteId = c.get('siteId') || '';
-    const locale = getAdminLocale(c);
-    try {
-        const body = await c.req.json();
-        const requestedSiteId = body?.expected_site_id || body?.expectedSiteId;
-        if (requestedSiteId && String(requestedSiteId) !== siteId) {
-            return c.json({ success: false, error: t(locale, 'common.site_context_mismatch') || 'Site context mismatch' }, 409);
-        }
-        const payload = (body && typeof body.payload === 'object' && body.payload !== null && !Array.isArray(body.payload))
-            ? body.payload
-            : body;
-        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-            return c.json({ success: false, error: t(locale, 'pages.import_invalid_json') }, 400);
-        }
-        const grantedDomains = body?.grantedDomains ?? body?.granted_domains;
-        const result = await runAdminPipeline<any, { success: boolean; pageId: string; id: string; slug: string; title: string; status: string; editUrl: string }>(
-            c,
-            'PAGE_CREATE_FROM_JSON',
-            { siteId, payload, grantedDomains }
-        );
-        return c.json(result);
-    } catch (err: any) {
-        const msg = String(err?.message || 'Failed to create page from JSON');
-        const status = (msg.includes('UNAUTHORIZED') || msg.includes('FORBIDDEN'))
-            ? 403
-            : (/conflict|occupied|exists/i.test(msg) ? 409 : 400);
-        return c.json({ success: false, error: msg }, status);
-    }
-});
+pagesRouter.post('/api/create-from-json', (c) =>
+    handleCreateFromJsonRequest(c, 'page', 'pages.import_invalid_json', (siteId, payload, grantedDomains) =>
+        runAdminPipeline(c, 'PAGE_CREATE_FROM_JSON', { siteId, payload, grantedDomains })
+    )
+);

@@ -5,7 +5,7 @@ import {
     t
 } from '../../engine';
 import { profileRouter } from './profile';
-import { runAdminPipeline, parseNodeIds, renderStatusMessage, resolveAdminErrorStatus } from './common';
+import { runAdminPipeline, parseEntityIds, renderStatusMessage, resolveAdminErrorStatus } from './common';
 
 const usersRouter = new Hono<AppHonoEnv>();
 
@@ -171,10 +171,10 @@ usersRouter.post('/api/batch-delete', async (c) => {
         const contentType = c.req.header('content-type') || '';
         if (contentType.includes('application/json')) {
             const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
-            userIds = parseNodeIds(body.user_ids || body.ids);
+            userIds = parseEntityIds(body.user_ids || body.ids);
         } else {
             const formData = (await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
-            userIds = parseNodeIds(formData.user_ids || formData.ids);
+            userIds = parseEntityIds(formData.user_ids || formData.ids);
         }
         const currentUser = c.get('user');
         const validIds = userIds.filter(id => id && (!currentUser || id !== currentUser.id));

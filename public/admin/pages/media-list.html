@@ -94,7 +94,7 @@
 
         <div class="flex items-center flex-wrap gap-1.5">
             <button type="button" onclick="window.openMediaMoveFolderModal && window.openMediaMoveFolderModal()" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
-                <span class="material-symbols-outlined text-[14px] text-amber-500">drive_file_move</span>
+                <span class="material-symbols-outlined text-[14px] text-[var(--admin-accent-text)]">drive_file_move</span>
                 <span>{{btn_batch_move}}</span>
             </button>
             <button type="button" onclick="openBatchRenameModal()" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition {{btn_batch_rename_class}}">
@@ -116,21 +116,21 @@
         </div>
     </div>
 
-    <div id="upload-status" class="hidden p-3 bg-blue-50 dark:bg-blue-950 border border-blue-200 dark:border-blue-800 rounded-xl text-xs font-bold text-blue-800 dark:text-blue-300 shrink-0"></div>
+    <div id="upload-status" class="hidden p-3 bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] rounded-xl text-xs font-bold text-[var(--admin-accent-text)] shrink-0"></div>
 
     <div id="media-dropzone-area" class="flex-1 overflow-y-auto min-h-0 rounded-xl transition-colors relative">
-        <div id="media-explorer-host">{{media_grid_content}}</div>
-        <div id="media-empty-state" class="hidden p-12 text-center text-stone-400 text-xs">
+        <div id="media-explorer-host">{{{media_grid_content}}}</div>
+        <div id="media-empty-state" class="hidden p-12 text-center text-[var(--admin-text-muted)] text-xs">
             {{no_matching_records}}
         </div>
     </div>
 </div>
 
 <div id="media-detail-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-5xl w-full h-[90vh] sm:h-[80vh] flex flex-col md:flex-row overflow-hidden shadow-2xl border border-stone-700">
-        <div class="flex-1 min-h-[12rem] bg-stone-950 flex items-center justify-center p-4 sm:p-6 relative overflow-hidden">
-            <img id="modal-img-preview" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" class="hidden max-h-full max-w-full object-contain rounded-lg shadow-lg" />
-            <div id="modal-doc-preview" class="hidden flex flex-col items-center justify-center text-stone-400 space-y-2">
+    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-5xl w-full h-[90vh] sm:h-[80vh] flex flex-col md:flex-row overflow-hidden shadow-2xl border border-[var(--admin-border)]">
+        <div class="flex-1 min-h-[12rem] walnut-media-grid-bg flex items-center justify-center p-4 sm:p-6 relative overflow-hidden">
+            <img id="modal-img-preview" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" class="hidden max-h-full max-w-full object-contain rounded-lg shadow-lg walnut-img-edge" />
+            <div id="modal-doc-preview" class="hidden flex flex-col items-center justify-center text-[var(--admin-text-muted)] space-y-2">
                 <span class="material-symbols-outlined text-[64px]">draft</span>
                 <span class="text-sm font-bold">{{modal_doc_preview}}</span>
             </div>
@@ -139,24 +139,24 @@
         <div class="w-full md:w-80 max-h-[55%] md:max-h-none border-t md:border-t-0 md:border-l border-[var(--admin-border)] p-4 sm:p-5 pb-6 flex flex-col justify-between overflow-y-auto thin-scrollbar bg-[var(--admin-canvas)] text-xs">
             <div class="space-y-4">
                 <div class="flex justify-between items-start">
-                    <h3 id="modal-file-name" class="font-bold text-stone-900 dark:text-white text-sm break-all"></h3>
-                    <button type="button" onclick="closeMediaModal()" class="text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer ml-2">
+                    <h3 id="modal-file-name" class="font-bold text-[var(--admin-text)] text-sm break-all"></h3>
+                    <button type="button" onclick="closeMediaModal()" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer ml-2">
                         <span class="material-symbols-outlined text-[20px]">close</span>
                     </button>
                 </div>
 
                 <div class="space-y-2.5 pt-2 border-t border-[var(--admin-border)]">
                     <div>
-                        <label class="block font-bold text-stone-700 dark:text-stone-300 mb-1">{{field_meta_title}}</label>
-                        <input type="text" id="modal-meta-title" placeholder="{{placeholder_meta_title}}" class="w-full bg-white dark:bg-stone-950 border border-[var(--admin-border)] rounded-lg px-2.5 py-1.5 text-stone-800 dark:text-stone-200 text-xs outline-none focus:border-amber-500" />
+                        <label class="block font-bold text-[var(--admin-text)] mb-1">{{field_meta_title}}</label>
+                        <input type="text" id="modal-meta-title" placeholder="{{placeholder_meta_title}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 py-1.5 text-[var(--admin-text)] text-xs outline-none focus:border-[var(--admin-accent)]" />
                     </div>
                     <div>
-                        <label class="block font-bold text-stone-700 dark:text-stone-300 mb-1">{{field_meta_alt}}</label>
-                        <input type="text" id="modal-meta-alt" placeholder="{{placeholder_meta_alt}}" class="w-full bg-white dark:bg-stone-950 border border-[var(--admin-border)] rounded-lg px-2.5 py-1.5 text-stone-800 dark:text-stone-200 text-xs outline-none focus:border-amber-500" />
+                        <label class="block font-bold text-[var(--admin-text)] mb-1">{{field_meta_alt}}</label>
+                        <input type="text" id="modal-meta-alt" placeholder="{{placeholder_meta_alt}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 py-1.5 text-[var(--admin-text)] text-xs outline-none focus:border-[var(--admin-accent)]" />
                     </div>
                     <div>
-                        <label class="block font-bold text-stone-700 dark:text-stone-300 mb-1">{{field_file_name}}</label>
-                        <input type="text" id="modal-edit-filename" class="w-full bg-white dark:bg-stone-950 border border-[var(--admin-border)] rounded-lg px-2.5 py-1.5 text-stone-800 dark:text-stone-200 font-mono text-[11px] outline-none focus:border-amber-500" />
+                        <label class="block font-bold text-[var(--admin-text)] mb-1">{{field_file_name}}</label>
+                        <input type="text" id="modal-edit-filename" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 py-1.5 text-[var(--admin-text)] font-mono text-[11px] outline-none focus:border-[var(--admin-accent)]" />
                     </div>
                     <div class="space-y-1.5">
                         <label class="block font-bold text-stone-700 dark:text-stone-300">{{field_folder}}</label>
@@ -281,7 +281,7 @@
     </div>
 </div>
 
-{{batch_rename_modal}}
-<script id="media-explorer-state" type="application/json">{{explorer_state_json}}</script>
+{{{batch_rename_modal}}}
+<script id="media-explorer-state" type="application/json">{{{explorer_state_json}}}</script>
 <script src="/admin/js/admin-tables.js?v={{engine_version}}" defer></script>
 <script src="/admin/js/media-admin.js?v={{engine_version}}" defer></script>

@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import type { AppHonoEnv, Site } from '../types';
 import { resolveCurrentUser, getSessionCookiePayload, isLocalDevCFAccessBypassEnabled, isCFAccessBuildEnabled } from '../core/auth';
-import { createHookContext, FEATURE_FLAGS, isFeatureEnabled } from '../kernel';
-import { resolveSiteWithMemoryCache, findSiteById, resolveSiteBrandInfo, resolveEffectiveSiteLicenseKey, resolveMasterSiteId, getRequestDb } from '../core/dal';
+import { createHookContext, FEATURE_FLAGS, isFeatureEnabled, isLicenseFeatureGranted } from '../kernel';
+import { resolveSiteWithMemoryCache, findSiteById, resolveSiteBrandInfo, resolveEffectiveSiteLicenseKey, resolveMasterSiteId, getRequestDb, getRequestEnv } from '../core/dal';
 import { findSiteMemberRole } from '../core/dal';
 import { searchQuickActionNodes, markSiteRoutesDirty, recompileDirtySiteRoutes, countFailedTasks, findQuickActionStateBatch } from '../core/dal';
 import { t as translateLocale, loadAdminLocales, getAdminI18nSlice } from '../core/i18n';
@@ -179,16 +179,23 @@ quickActionsRouter.get('/state', async (c) => {
     }
     const isLicensed = hasCommercialExt && Boolean(verifiedLicense ? verifiedLicense.valid : false);
     const licenseTier = isLicensed ? (verifiedLicense?.tier || 'community') : 'community';
+    const grantedFeatures: string[] = isLicensed
+        ? (Array.isArray(verifiedLicense?.features)
+            ? verifiedLicense.features
+            : (Array.isArray(verifiedLicense?.payload?.limits?.features) ? verifiedLicense.payload.limits.features : []))
+        : [];
+    const hasCap = (req: string) => isLicensed && isLicenseFeatureGranted(grantedFeatures, req);
     const rawCommercialCommands = (isLicensed && pluginEngine) ? pluginEngine.getQuickActions(licenseTier) : [];
     const isSuperAdmin = user.global_role === 'superadmin';
     const isCfAccess = user.auth_provider === 'cf_access';
-    const canBulkLanding = isLicensed && isFeatureEnabled('bulkLanding', c.env);
-    const canBackup = isLicensed && isSuperAdmin && (!isCFAccessBuildEnabled() || isCfAccess);
+    const canBulkLanding = isFeatureEnabled('bulkLanding', c.env) && hasCap('cms:bulk_landing');
+    const canBackup = hasCap('cms:d1_snapshot') && isSuperAdmin && (!isCFAccessBuildEnabled() || isCfAccess);
     const commercialCommands = rawCommercialCommands.filter((cmd: any) => {
         const key = String(cmd.id || cmd.cmd || '').replace(/^\//, '');
         if (key === 'bulk-landing' && !canBulkLanding) return false;
-        if (key === 'topology' && !isFeatureEnabled('topology', c.env)) return false;
-        if ((key === 'traffic-analytics' || key === 'analytics') && !isFeatureEnabled('trafficAnalytics', c.env)) return false;
+        if (key === 'topology' && (!isFeatureEnabled('topology', c.env) || !hasCap('cms:topology'))) return false;
+        if ((key === 'traffic-analytics' || key === 'analytics') && (!isFeatureEnabled('trafficAnalytics', c.env) || !hasCap('cms:traffic_analytics'))) return false;
+        if (key === 'clone-site' && !hasCap('cms:site_cloner')) return false;
         if (key === 'backup' && !canBackup) return false;
         return true;
     });
@@ -209,7 +216,6 @@ quickActionsRouter.get('/state', async (c) => {
 
     return c.json({
         authenticated: true,
-        isCommercial: isLicensed,
         capabilities: {
             bulkLanding: canBulkLanding,
             backup: canBackup,
@@ -267,7 +273,7 @@ quickActionsRouter.post('/purge-cache', async (c) => {
         try {
             const dirtyPaths = body.path && body.path !== 'all' ? [body.path] : undefined;
             await markSiteRoutesDirty(db, siteId, dirtyPaths);
-            const res = await recompileDirtySiteRoutes(db, siteId, 30);
+            const res = await recompileDirtySiteRoutes(db, siteId, 30, getRequestEnv(c));
             compiledCount = res.compiledCount || 0;
         } catch {
             // ignore non-fatal recompile errors
@@ -316,8 +322,7 @@ quickActionsRouter.post('/micro', async (c) => {
     }
 
     const title = (body.title || '').trim() || contentRaw.slice(0, 30).split('\n')[0] || 'Flash Memo';
-    const rawProg = body.progress !== undefined ? body.progress : body.maturity;
-    const progress = typeof rawProg === 'string' ? (rawProg.trim() === 'none' ? '' : rawProg.trim()) : '';
+    const progress = typeof body.progress === 'string' ? (body.progress.trim() === 'none' ? '' : body.progress.trim()) : '';
     const siteId = await resolveScopedSiteId(c, user, body.siteId);
     if (!siteId) {
         return c.json({ error: 'Forbidden' }, 403);
@@ -326,10 +331,9 @@ quickActionsRouter.post('/micro', async (c) => {
         title,
         contentRaw,
         progress,
-        maturity: progress as any,
         visibility: body.visibility || 'public',
         type: 'micro',
-        status: 'published',
+        status: body.status === 'published' ? 'published' : 'draft',
         siteId,
         commitMessage: 'Quick action flash memo'
     }, 'Micro content memo persisted with VCS version snapshot');

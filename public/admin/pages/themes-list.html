@@ -26,7 +26,7 @@
         </div>
     </div>
 
-    {{broken_blocks_banner_html}}
+    {{{broken_blocks_banner_html}}}
 
     <div class="flex space-x-2 border-b border-[var(--admin-border)] text-xs font-semibold shrink-0 overflow-x-auto no-scrollbar">
         <button type="button" onclick="switchThemeSubTab('tab-themes')" id="btn-tab-themes" class="px-4 py-2.5 border-b-2 border-[var(--admin-accent)] text-[var(--admin-text)] transition flex items-center space-x-1.5 cursor-pointer whitespace-nowrap">
@@ -57,28 +57,28 @@
 
     <div id="tab-themes" class="space-y-6">
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {{all_themes_grid}}
+            {{{all_themes_grid}}}
         </div>
     </div>
 
     <div id="tab-templates" style="display: none;" class="space-y-4">
-        {{template_nodes_content}}
+        {{{templates_content}}}
     </div>
 
     <div id="tab-components" style="display: none;" class="space-y-4">
-        {{component_nodes_content}}
+        {{{components_content}}}
     </div>
 
     <div id="tab-md-components" style="display: none;" class="space-y-4">
-        {{md_components_content}}
+        {{{md_components_content}}}
     </div>
 
     <div id="tab-dataset-schemas" style="display: none;" class="space-y-4">
-        {{dataset_schemas_content}}
+        {{{dataset_schemas_content}}}
     </div>
 
     <div id="tab-themes-trash" style="display: none;" class="space-y-4">
-        {{themes_trash_content}}
+        {{{themes_trash_content}}}
     </div>
 </div>
 
@@ -212,6 +212,6 @@
     </div>
 </div>
 
-{{import_theme_modal}}
-{{clone_template_page_modal}}
+{{{import_theme_modal}}}
+{{{clone_template_page_modal}}}
 <script src="/admin/js/themes-admin.js?v={{engine_version}}" defer></script>

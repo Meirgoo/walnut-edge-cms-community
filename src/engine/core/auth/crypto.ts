@@ -113,7 +113,7 @@ export function parsePasswordHashMeta(storedHash: string): ParsedPasswordHashMet
 export function needsPasswordRehash(storedHash: string): boolean {
     const meta = parsePasswordHashMeta(storedHash);
     if (!meta) return true;
-    return meta.iterations < ITERATIONS;
+    return meta.format !== 'colon' || meta.iterations < ITERATIONS;
 }
 
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {

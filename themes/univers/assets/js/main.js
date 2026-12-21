@@ -67,7 +67,6 @@
           const html = document.documentElement;
           const nextMode = html.classList.contains('dark') ? 'light' : 'dark';
           html.classList.toggle('dark', nextMode === 'dark');
-          localStorage.setItem('theme', nextMode);
           localStorage.setItem('edge_theme_mode', nextMode);
           html.setAttribute('data-theme-mode', nextMode);
         });
@@ -89,8 +88,39 @@
     customElements.define('univers-navbar', UniversNavbar);
   }
 
+  function normalizePathname(rawHref) {
+    try {
+      const u = new URL(rawHref || '', window.location.origin);
+      if (u.origin !== window.location.origin) return '';
+      return (u.pathname || '/').replace(/\/+$/, '') || '/';
+    } catch {
+      return '';
+    }
+  }
+
+  function hydrateCardFeatures(root) {
+    const lists = root.querySelectorAll('.univers-card-features[data-features]');
+    lists.forEach((ul) => {
+      if (ul.dataset.hydrated === '1') return;
+      ul.dataset.hydrated = '1';
+      const raw = ul.getAttribute('data-features') || '';
+      const lines = raw.split(/\r?\n/).map(s => s.replace(/^\s*(?:[-*•✓✔]|\[[xX\s]?\])\s*/, '').trim()).filter(Boolean);
+      if (lines.length === 0) {
+        ul.remove();
+        return;
+      }
+      ul.replaceChildren();
+      lines.forEach((line) => {
+        const li = document.createElement('li');
+        li.textContent = line;
+        ul.appendChild(li);
+      });
+    });
+  }
+
   class UniversCardsSlider extends HTMLElement {
     connectedCallback() {
+      hydrateCardFeatures(this);
       const track = this.querySelector('.univers-carousel-track');
       const prevBtn = this.querySelector('.univers-carousel-prev');
       const nextBtn = this.querySelector('.univers-carousel-next');
@@ -179,10 +209,6 @@
   }
   if (!customElements.get('univers-cards-slider')) {
     customElements.define('univers-cards-slider', UniversCardsSlider);
-  }
-  if (!customElements.get('univers-cards')) {
-    class UniversCards extends UniversCardsSlider {}
-    customElements.define('univers-cards', UniversCards);
   }
 
   class UniversConvertBlock extends HTMLElement {
@@ -284,10 +310,6 @@
   if (!customElements.get('univers-convert-block')) {
     customElements.define('univers-convert-block', UniversConvertBlock);
   }
-  if (!customElements.get('univers-lead-form')) {
-    class UniversLeadForm extends UniversConvertBlock {}
-    customElements.define('univers-lead-form', UniversLeadForm);
-  }
 
   class UniversStreamBlock extends HTMLElement {
     connectedCallback() {
@@ -302,7 +324,7 @@
 
       const categoriesSet = new Set();
       cards.forEach(card => {
-        const cat = (card.getAttribute('data-category') || card.getAttribute('data-folder') || card.getAttribute('data-progress') || '').trim();
+        const cat = (card.getAttribute('data-category') || card.getAttribute('data-progress') || '').trim();
         if (cat && cat !== 'all' && cat !== '全部') {
           categoriesSet.add(cat);
         }
@@ -356,10 +378,9 @@
               card.style.display = '';
               return;
             }
-            const cardCat = (card.getAttribute('data-category') || card.getAttribute('data-folder') || card.getAttribute('data-progress') || '').trim();
-            const cardFolder = (card.getAttribute('data-folder') || '').trim();
+            const cardCat = (card.getAttribute('data-category') || card.getAttribute('data-progress') || '').trim();
             const cardProg = (card.getAttribute('data-progress') || '').trim();
-            const isMatch = cardCat === activeFilter || cardFolder === activeFilter || cardProg === activeFilter;
+            const isMatch = cardCat === activeFilter || cardProg === activeFilter;
             card.style.display = isMatch ? '' : 'none';
           });
         });
@@ -369,19 +390,36 @@
   if (!customElements.get('univers-stream-block')) {
     customElements.define('univers-stream-block', UniversStreamBlock);
   }
-  if (!customElements.get('univers-content-feed')) {
-    class UniversContentFeed extends UniversStreamBlock {}
-    customElements.define('univers-content-feed', UniversContentFeed);
+
+  function syncArchiveActiveItems() {
+    if (typeof window === 'undefined') return;
+    const currentPath = normalizePathname(window.location.href);
+    if (!currentPath) return;
+    document.querySelectorAll('univers-article-archive .univers-archive-item').forEach((item) => {
+      const itemPath = normalizePathname(item.getAttribute('href') || '');
+      const isMatch = Boolean(itemPath && itemPath === currentPath);
+      item.classList.toggle('is-current', isMatch);
+      if (isMatch) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    });
   }
 
   class UniversArticleArchive extends HTMLElement {
     connectedCallback() {
+      syncArchiveActiveItems();
       if (this._initDone) return;
       this._initDone = true;
       const items = Array.from(this.querySelectorAll('.univers-archive-item'));
       const filterBar = this.querySelector('.univers-archive-filters');
       const pager = this.querySelector('.univers-archive-pager');
+      const hasServerPager = Boolean(this.querySelector('.univers-server-pager'));
       const pageSize = Math.max(1, parseInt(this.getAttribute('data-page-size') || '12', 10) || 12);
+
+      if (hasServerPager) {
+        if (filterBar) filterBar.style.display = 'none';
+        if (pager) pager.style.display = 'none';
+        return;
+      }
 
       if (items.length === 0) {
         if (filterBar) filterBar.style.display = 'none';
@@ -389,17 +427,17 @@
         return;
       }
 
-      let activeFolder = 'all';
+      let activeCategory = 'all';
       let currentPage = 1;
 
-      const folders = Array.from(new Set(
-          items.map(el => (el.getAttribute('data-folder') || '').trim()).filter(Boolean)
+      const categories = Array.from(new Set(
+          items.map(el => (el.getAttribute('data-category') || '').trim()).filter(Boolean)
       ));
 
       const render = () => {
         const matched = items.filter(el => {
-          if (activeFolder === 'all') return true;
-          return (el.getAttribute('data-folder') || '').trim() === activeFolder;
+          if (activeCategory === 'all') return true;
+          return (el.getAttribute('data-category') || '').trim() === activeCategory;
         });
 
         const totalPages = Math.max(1, Math.ceil(matched.length / pageSize));
@@ -453,7 +491,7 @@
 
       if (filterBar) {
         filterBar.replaceChildren();
-        if (folders.length >= 2) {
+        if (categories.length >= 2) {
           filterBar.style.display = 'flex';
           const btns = [];
           const buildFilterBtn = (label, value, isActive) => {
@@ -466,10 +504,10 @@
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
             }`;
             btn.addEventListener('click', () => {
-              activeFolder = value;
+              activeCategory = value;
               currentPage = 1;
               btns.forEach(b => {
-                const active = b.dataset.val === activeFolder;
+                const active = b.dataset.val === activeCategory;
                 b.className = `px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                     active
                         ? 'univers-pill-active'
@@ -484,7 +522,7 @@
           };
 
           filterBar.appendChild(buildFilterBtn(isZhLocale() ? '全部' : 'All', 'all', true));
-          folders.forEach(f => filterBar.appendChild(buildFilterBtn(f, f, false)));
+          categories.forEach(c => filterBar.appendChild(buildFilterBtn(c, c, false)));
         } else {
           filterBar.style.display = 'none';
         }
@@ -542,7 +580,7 @@
         const indentClass = level <= 2 ? 'font-semibold' : 'pl-3.5 text-slate-500';
         const anchor = document.createElement('a');
         anchor.setAttribute('href', `#${id}`);
-        anchor.className = `univers-link-accent block py-1 text-xs text-slate-600 dark:text-slate-400 truncate transition ${indentClass}`;
+        anchor.className = `univers-link-accent block py-1 text-xs text-slate-600 dark:text-slate-400 transition ${indentClass}`;
         anchor.textContent = (h.textContent || '').trim();
         anchor.addEventListener('click', (e) => {
           e.preventDefault();
@@ -581,6 +619,18 @@
 
       headings.forEach(h => activeTocObserver.observe(h));
     }
+  }
+
+  function syncNavbarActiveLinks() {
+    const curPath = normalizePathname(window.location.pathname);
+    document.querySelectorAll('univers-navbar .univers-desktop-nav a[href], univers-navbar .univers-drawer-content nav a[href]').forEach((a) => {
+      const target = normalizePathname(a.getAttribute('href') || '');
+      if (target && target === curPath) {
+        a.setAttribute('aria-current', 'page');
+      } else {
+        a.removeAttribute('aria-current');
+      }
+    });
   }
 
   function enhanceExternalLinks() {
@@ -653,12 +703,102 @@
       document.documentElement.lang = loc;
     }
   };
+  function syncLeftSidebarDrawer() {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('.univers-sidebar-left').forEach((aside) => {
+      const hasDocNav = Boolean(aside.querySelector('.univers-archive, univers-toc-sidebar')) ||
+        Boolean(aside.children.length > 0 && document.querySelector('[data-slot="main"] univers-article-view'));
+      if (!hasDocNav) {
+        aside.classList.remove('univers-has-mobile-drawer', 'is-mobile-open');
+        aside.querySelector('.univers-left-drawer-toggle')?.remove();
+        return;
+      }
+      aside.classList.add('univers-has-mobile-drawer');
+      let toggle = aside.querySelector('.univers-left-drawer-toggle');
+      if (!toggle) {
+        const headingText = (aside.querySelector('.univers-archive h2, .univers-toc-summary span')?.textContent || '').trim() ||
+          (isZhLocale() ? '文档目录' : 'Documentation Menu');
+        toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'univers-left-drawer-toggle';
+        toggle.setAttribute('aria-expanded', 'false');
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = headingText;
+        const iconSpan = document.createElement('span');
+        iconSpan.textContent = '▾';
+        iconSpan.setAttribute('aria-hidden', 'true');
+        toggle.append(labelSpan, iconSpan);
+        toggle.addEventListener('click', () => {
+          const open = aside.classList.toggle('is-mobile-open');
+          toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+          iconSpan.textContent = open ? '▴' : '▾';
+        });
+        aside.prepend(toggle);
+        aside.addEventListener('click', (e) => {
+          if (e.target && typeof e.target.closest === 'function' && e.target.closest('a[href]')) {
+            aside.classList.remove('is-mobile-open');
+            toggle.setAttribute('aria-expanded', 'false');
+            iconSpan.textContent = '▾';
+          }
+        });
+      }
+    });
+  }
+
+  function enhanceCodeCopyButtons() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    const isZh = String((document.documentElement && document.documentElement.lang) || '').toLowerCase().startsWith('zh');
+    const copyText = isZh ? '复制' : 'Copy';
+    const copiedText = isZh ? '已复制' : 'Copied';
+    const blocks = document.querySelectorAll('.walnut-article-content pre:not(.mermaid), univers-text-block pre:not(.mermaid)');
+    blocks.forEach((pre) => {
+      if (!pre || !pre.parentNode) return;
+      if (pre.dataset && pre.dataset.copyBound === '1') return;
+      if (pre.parentElement && pre.parentElement.classList && pre.parentElement.classList.contains('univers-code-wrap')) return;
+      if (pre.querySelector && pre.querySelector('code.language-mermaid')) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'univers-code-wrap';
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'univers-code-copy';
+      btn.textContent = copyText;
+      btn.setAttribute('aria-label', copyText);
+      let resetTimer = null;
+      btn.addEventListener('click', async () => {
+        const codeEl = pre.querySelector ? pre.querySelector('code') : null;
+        const raw = ((codeEl ? codeEl.textContent : pre.textContent) || '').replace(/\u00a0/g, ' ');
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(raw);
+          }
+          btn.dataset.copied = '1';
+          btn.textContent = copiedText;
+          if (resetTimer) clearTimeout(resetTimer);
+          resetTimer = setTimeout(() => {
+            delete btn.dataset.copied;
+            btn.textContent = copyText;
+          }, 1800);
+        } catch {
+          // Ignore clipboard permission errors in restricted contexts.
+        }
+      });
+      wrap.appendChild(btn);
+      if (pre.dataset) pre.dataset.copyBound = '1';
+    });
+  }
+
   let enhancerRaf = null;
   const runPageEnhancers = () => {
     syncDocLangFromEdge();
+    syncNavbarActiveLinks();
     if (typeof requestAnimationFrame !== 'function') {
       syncAllUniversTocs();
+      syncArchiveActiveItems();
+      syncLeftSidebarDrawer();
       enhanceExternalLinks();
+      enhanceCodeCopyButtons();
       formatUniversDates();
       return;
     }
@@ -666,8 +806,12 @@
     enhancerRaf = requestAnimationFrame(() => {
       enhancerRaf = null;
       syncDocLangFromEdge();
+      syncNavbarActiveLinks();
       syncAllUniversTocs();
+      syncArchiveActiveItems();
+      syncLeftSidebarDrawer();
       enhanceExternalLinks();
+      enhanceCodeCopyButtons();
       formatUniversDates();
     });
   };
@@ -690,7 +834,30 @@
   // Register passive layout containers so :not(:defined) cloak styles lift immediately.
   class UniversHero extends HTMLElement {}
   class UniversGrid extends HTMLElement {}
-  class UniversFooter extends HTMLElement {}
+  class UniversFooter extends HTMLElement {
+    connectedCallback() {
+      const pills = Array.from(this.querySelectorAll('.univers-theme-pill button[data-mode]'));
+      if (pills.length === 0) return;
+      const syncPressed = () => {
+        const stored = (() => { try { return localStorage.getItem('edge_theme_mode') || 'system'; } catch { return 'system'; } })();
+        pills.forEach(btn => btn.setAttribute('aria-pressed', btn.getAttribute('data-mode') === stored ? 'true' : 'false'));
+      };
+      syncPressed();
+      if (this._boundThemePill) return;
+      this._boundThemePill = true;
+      pills.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-mode') || 'system';
+          try { localStorage.setItem('edge_theme_mode', mode); } catch {}
+          const prefersDark = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          const applyDark = mode === 'dark' || (mode === 'system' && prefersDark);
+          document.documentElement.classList.toggle('dark', applyDark);
+          document.documentElement.setAttribute('data-theme-mode', mode);
+          syncPressed();
+        });
+      });
+    }
+  }
   class UniversArticleView extends HTMLElement {}
   class UniversDatasetViewer extends HTMLElement {}
   class UniversMediaGallery extends HTMLElement {}

@@ -18,6 +18,7 @@ import {
     assertThemeOwnershipForMutation
 } from './theme-sync.helper';
 import { assertThemeSafe, assertThemeManifestSafe } from './theme-repo';
+import { normalizeContentSlug } from '../../shared/content-rules';
 
 export async function markThemeSitesDirty(db: any, themeId: string, themeSlug?: string, fallbackSiteId?: string): Promise<void> {
     const siteIds = await findSiteIdsUsingTheme(db, themeId, themeSlug);
@@ -81,7 +82,7 @@ async function mutateThemeComponent(
     if (!theme) throw new Error('THEME_NOT_FOUND');
     await assertThemeOwnershipForMutation(ctx, theme, siteId);
     const meta = typeof theme.metadata === 'string' ? JSON.parse(theme.metadata) : (theme.metadata || {});
-    const comps: any[] = meta.components || meta.componentNodes || [];
+    const comps: any[] = meta.components || [];
     const key = (ctx.data.slug || '').trim().toLowerCase();
     const targetComp = comps.find((c: any) => (c.slug || c.type || c.id || c.metadata?.slug || c.metadata?.type || '').toLowerCase() === key);
     if (requireExisting && !targetComp) throw new Error('COMPONENT_NOT_FOUND');
@@ -100,7 +101,8 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
         siteId?: string; name: string; slug: string; author?: string; description?: string;
     }, { success: boolean; theme: any }>('THEME_CREATE', async (ctx) => {
         const siteId = await resolveThemeSiteId(ctx);
-        const cleanSlug = ctx.data.slug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+        const cleanSlug = normalizeContentSlug(ctx.data.slug, 'theme');
+        if (!cleanSlug) throw new Error('THEME_SLUG_INVALID');
         await assertThemeSlugAvailable(ctx.dal.db, siteId, cleanSlug);
 
         const starterMetadata = {
@@ -123,7 +125,8 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
         siteId?: string; sourceThemeId: string; name: string; slug: string; author?: string; description?: string;
     }, { success: boolean; theme: any }>('THEME_FORK', async (ctx) => {
         const siteId = await resolveThemeSiteId(ctx);
-        const cleanSlug = ctx.data.slug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+        const cleanSlug = normalizeContentSlug(ctx.data.slug, 'theme');
+        if (!cleanSlug) throw new Error('THEME_SLUG_INVALID');
 
         const sourceTheme = await findThemeById(ctx.dal.db, ctx.data.sourceThemeId, siteId);
         if (!sourceTheme || sourceTheme.deleted_at) throw new Error('THEME_NOT_FOUND');
@@ -187,7 +190,15 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
         if (ctx.data.name) meta.name = ctx.data.name.trim();
         if (ctx.data.author) meta.author = ctx.data.author.trim();
         if (ctx.data.description !== undefined) meta.description = ctx.data.description;
-        if (ctx.data.slug) meta.slug = ctx.data.slug.trim().toLowerCase();
+        let nextSlug: string | undefined;
+        if (ctx.data.slug) {
+            nextSlug = normalizeContentSlug(ctx.data.slug, 'theme');
+            if (!nextSlug) throw new Error('THEME_SLUG_INVALID');
+            if (nextSlug !== theme.slug) {
+                await assertThemeSlugAvailable(ctx.dal.db, siteId, nextSlug);
+            }
+            meta.slug = nextSlug;
+        }
         if ((ctx.data as any).layout_html !== undefined) {
             const nextLayout = String((ctx.data as any).layout_html || '');
             assertThemeSafe(nextLayout, 'Theme layout_html');
@@ -210,7 +221,7 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
                 id: theme.id,
                 siteId,
                 name: ctx.data.name?.trim(),
-                slug: ctx.data.slug?.trim().toLowerCase(),
+                slug: nextSlug,
                 author: ctx.data.author?.trim(),
                 description: ctx.data.description,
                 metadataJson: metaJson

@@ -52,7 +52,9 @@
             { value: '@api:dataset:schema=projects&limit=6', label: t('pages.api_preset_showcase') },
             { value: '@api:dataset:id=', label: t('pages.api_preset_by_id') },
             { value: '@api:micro:limit=10', label: t('pages.api_preset_latest_micros') },
-            { value: '@api:micro:maturity=evergreen&limit=6', label: t('pages.api_preset_evergreen_micros') },
+            { value: '@api:micro:progress=evergreen&limit=6', label: t('pages.api_preset_evergreen_micros') },
+            { value: '@api:article:tag=:tag&page=:page&limit=12', label: t('pages.api_preset_tag_articles') },
+            { value: '@api:article:category=:category&page=:page&limit=12', label: t('pages.api_preset_category_articles') },
             { value: '@api:article:limit=6', label: t('pages.api_preset_latest_articles') }
         ].forEach(function(item) {
             if (!seen.has(item.value)) {
@@ -67,12 +69,14 @@
 
     function parseDatasetApiRef(apiStr) {
         if (typeof apiStr !== 'string') return null;
-        const trimmed = apiStr.trim();
-        if (!trimmed.startsWith('@api:dataset:')) return null;
-        const queryPart = trimmed.slice('@api:dataset:'.length);
-        const params = new URLSearchParams(queryPart);
-        const colSlug = (params.get('collection') || '').trim();
-        const schemaSlug = (params.get('schema') || '').trim();
+        const rules = window.WalnutContentRules;
+        const parsed = rules && typeof rules.parseStaticApiProtocolQuery === 'function'
+            ? rules.parseStaticApiProtocolQuery(apiStr)
+            : null;
+        if (!parsed || parsed.kind !== 'dataset') return null;
+        const params = parsed.params;
+        const colSlug = (params.get('collection') || params.get('collection_slug') || '').trim();
+        const schemaSlug = (params.get('schema') || params.get('schema_slug') || (!colSlug ? parsed.bareValue : '') || '').trim();
 
         const datasets = getDatasetsData();
         const collections = datasets.collections || [];

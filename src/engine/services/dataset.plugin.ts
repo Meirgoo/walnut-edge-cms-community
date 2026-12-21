@@ -16,17 +16,16 @@ import {
     findMaxEntityVersionNumberByType,
     findLatestEntityVersionByType,
     buildUpdateDatasetStatement,
+    buildUpdateEntityVersionSnapshotStatement,
     buildInsertDatasetStatement,
     buildInsertDatasetVersionStatement,
     buildSoftDeleteNodeStatements,
     findDatasetSlugConflict,
     buildPurgeTrashedDatasetStatements,
     buildPurgeTrashedDatasetCollectionStatement,
-    markRoutesDirtyByDependency,
-    invalidateQueryCache,
-    purgeEdgeAndZoneCache
+    invalidateSiteCache
 } from '../core/dal';
-import { assertSiteAdmin, resolveActiveSiteId, assertExpectedVersionMatch, denyCrossSite, assertPresent } from './common.helper';
+import { assertSiteAdmin, resolveActiveSiteId, assertExpectedVersionMatch, denyCrossSite, assertPresent, normalizeMetaForDiff, isJsonSemanticallyEqual } from './common.helper';
 import { registerDatasetSchemaServices } from './dataset-schemas';
 
 export interface DatasetFieldSchema {
@@ -108,9 +107,12 @@ async function persistSingleDatasetItem(
     const authorId = ctx.user?.id || 'admin';
     const isEdit = !!params.id;
     const datasetId = params.id || nanoId('ds');
-    const existingItem = isEdit ? await findDatasetById(ctx.dal.db, datasetId) : null;
+    const existingItem = isEdit ? await findDatasetById(ctx.dal.db, datasetId, undefined, true) : null;
     if (existingItem && existingItem.site_id !== siteId) {
         denyCrossSite();
+    }
+    if (existingItem?.deleted_at) {
+        throw new Error('CANNOT_EDIT_TRASHED_ENTITY');
     }
     const status = params.status || existingItem?.status || 'draft';
     const rawSlug = normalizeDatasetItemSlug(params.slug);
@@ -187,12 +189,16 @@ async function persistSingleDatasetItem(
 
     if (existingItem) {
         assertExpectedVersionMatch(existingItem, (params as any).expectedVersionId ?? (params as any).expected_version_id);
-        const isContentUnchanged = Boolean(latestVer && (latestVer.content_raw || '') === contentRaw);
+        const existingMetaObj = parseJson<Record<string, any>>(existingItem.metadata, {});
+        const isContentUnchanged = Boolean(latestVer && isJsonSemanticallyEqual(latestVer.content_raw || '', contentRaw));
         const isMetaUnchanged = existingItem.title === params.title
             && (existingItem.summary || '') === (params.summary || '')
             && existingItem.slug === slug
             && (existingItem.status || 'draft') === status
-            && (sortOrder === undefined || Number(existingItem.sort_order ?? 0) === sortOrder);
+            && (sortOrder === undefined || Number(existingItem.sort_order ?? 0) === sortOrder)
+            && (existingMetaObj.collection_id || '') === resolvedCollectionId
+            && (existingMetaObj.schema_slug || '') === resolvedSchemaSlug
+            && normalizeMetaForDiff(existingMetaObj) === normalizeMetaForDiff(metadataPayload);
         if (latestVer && isContentUnchanged && isMetaUnchanged) {
             return {
                 id: datasetId,
@@ -233,6 +239,15 @@ async function persistSingleDatasetItem(
                     metadataStr,
                     commitMessage: params.commitMessage || 'Update dataset version',
                     authorId
+                })
+            );
+        } else {
+            stmts.push(
+                buildUpdateEntityVersionSnapshotStatement(ctx.dal.db, {
+                    versionId: latestVer.id,
+                    title: params.title,
+                    summary: params.summary || '',
+                    metadataSnapshot: metadataStr
                 })
             );
         }
@@ -336,15 +351,21 @@ export const datasetPlugin: WalnutPlugin = {
             'DATASET_SAVE',
             async (ctx) => {
                 const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
-                invalidateQueryCache(siteId);
                 const depCandidates = Array.from(new Set([
                     ctx.data?.schemaSlug,
                     ctx.result?.schemaSlug,
                     ctx.result?.collectionSlug
                 ].filter((v): v is string => Boolean(v))));
                 const keys = Array.from(new Set([...depCandidates.map(s => `dataset:${s}`), 'dataset:*']));
-                await markRoutesDirtyByDependency(ctx.dal.db, siteId, keys, ['/']);
-                await purgeEdgeAndZoneCache(ctx.dal.db, siteId, ['/']);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId,
+                    invalidateSiteMemory: false,
+                    invalidateQuery: true,
+                    dependencies: keys,
+                    includeSystemFeeds: true,
+                    env: ctx.env,
+                    host: ctx.host
+                });
             }
         );
 
@@ -356,12 +377,12 @@ export const datasetPlugin: WalnutPlugin = {
             await assertSiteAdmin(ctx.dal, siteId, ctx.user);
 
             const name = String(ctx.data.name || '').trim();
-            const slug = String(ctx.data.slug || '').trim().toLowerCase();
+            const slug = normalizeContentSlug(ctx.data.slug || '', 'dataset');
             const schemaKey = String(ctx.data.schemaKey || '').trim();
             if (!name || !slug || !schemaKey) {
                 throw new Error('DATASET_COLLECTION_FIELDS_REQUIRED');
             }
-            if (!/^[a-z0-9][a-z0-9_-]*$/.test(slug)) {
+            if (!/^[a-z0-9\p{L}][a-z0-9\p{L}_-]*$/u.test(slug)) {
                 throw new Error('DATASET_COLLECTION_INVALID_SLUG');
             }
 
@@ -405,8 +426,8 @@ export const datasetPlugin: WalnutPlugin = {
 
             let nextSlug: string | undefined;
             if (ctx.data.slug && ctx.data.slug.trim() !== existing.slug) {
-                const candidate = ctx.data.slug.trim().toLowerCase();
-                if (!/^[a-z0-9][a-z0-9_-]*$/.test(candidate)) {
+                const candidate = normalizeContentSlug(ctx.data.slug, 'dataset');
+                if (!candidate || !/^[a-z0-9\p{L}][a-z0-9\p{L}_-]*$/u.test(candidate)) {
                     throw new Error('DATASET_COLLECTION_INVALID_SLUG');
                 }
                 const conflict = await findDatasetCollectionBySlug(ctx.dal.db, siteId, candidate);
@@ -472,7 +493,15 @@ export const datasetPlugin: WalnutPlugin = {
                 const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 const slugs = ctx.result?.slugs || [];
                 const keys = [...slugs.map((s) => `dataset:${s}`), 'dataset:*'];
-                await markRoutesDirtyByDependency(ctx.dal.db, siteId, keys, ['/']);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId,
+                    invalidateSiteMemory: false,
+                    invalidateQuery: true,
+                    dependencies: keys,
+                    includeSystemFeeds: true,
+                    env: ctx.env,
+                    host: ctx.host
+                });
             }
         );
 
@@ -520,7 +549,7 @@ export const datasetPlugin: WalnutPlugin = {
                     siteId,
                     collectionId,
                     schemaSlug,
-                    status: (row as any).status || (row.id ? undefined : 'published'),
+                    status: (row as any).status || (row.id ? undefined : 'draft'),
                     title: rowTitle,
                     summary: String(row.summary || row.fields?.summary || ''),
                     data: row.fields || {},
@@ -679,7 +708,6 @@ export const datasetPlugin: WalnutPlugin = {
         ] as const) {
             engine.tapAfter<any, any>(dsAction, async (ctx) => {
                 const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
-                invalidateQueryCache(siteId);
                 const candidates = [
                     ctx.data?.schemaSlug,
                     ctx.result?.schemaSlug,
@@ -694,8 +722,15 @@ export const datasetPlugin: WalnutPlugin = {
                     ...candidates.map(s => `dataset:${s}`),
                     'dataset:*'
                 ]));
-                await markRoutesDirtyByDependency(ctx.dal.db, siteId, keys, ['/']);
-                await purgeEdgeAndZoneCache(ctx.dal.db, siteId, ['/']);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId,
+                    invalidateSiteMemory: false,
+                    invalidateQuery: true,
+                    dependencies: keys,
+                    includeSystemFeeds: true,
+                    env: ctx.env,
+                    host: ctx.host
+                });
             });
         }
 

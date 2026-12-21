@@ -1,4 +1,4 @@
-import type { Site, AuthenticatedUser, ScheduledTask } from '../../engine';
+import type { Site, AuthenticatedUser, ScheduledTask, SchedulerHealthSummary } from '../../engine';
 import {
     renderTemplate,
     formatSiteDateTime,
@@ -17,7 +17,6 @@ export interface UserRow {
     global_role: string;
     site_role?: string;
     cf_access_sub?: string | null;
-    folder?: string;
     created_at: string;
 }
 
@@ -83,6 +82,7 @@ export interface AuditListPageProps {
     backups?: D1SnapshotListItem[];
     blocklist?: Array<{ id: string; ip_address: string; reason: string; created_at: string }>;
     traffic?: any;
+    schedulerHealth?: SchedulerHealthSummary;
     isCfAccess?: boolean;
     activeTab?: 'tab-logs' | 'tab-tasks' | 'tab-webhooks' | 'tab-backups' | 'tab-blocklist' | 'tab-traffic' | 'tab-workers' | 'tab-users';
     locale?: string;
@@ -94,6 +94,29 @@ export const BADGE_WARN = BADGE_OK;
 export const BADGE_MUTED = 'w-badge-muted';
 export const pillBadge = (cls: string, text: string, title = '') =>
     `<span class="w-pill ${cls}"${title ? ` title="${title}"` : ''}>${text}</span>`;
+
+export function buildSchedulerHealthBadgeHtml(
+    health: SchedulerHealthSummary | undefined,
+    locale: string,
+    timeZone = '+08:00'
+): string {
+    const status = health?.status || 'unknown';
+    const statusKey = status === 'healthy'
+        ? 'tasks.scheduler_healthy'
+        : (status === 'stale' ? 'tasks.scheduler_stale' : 'tasks.scheduler_unknown');
+    const iconName = status === 'healthy' ? 'check_circle' : (status === 'stale' ? 'warning' : 'schedule');
+    const badgeCls = status === 'healthy' ? BADGE_OK : (status === 'stale' ? BADGE_ERR : BADGE_MUTED);
+    const label = escapeHtml(t(locale, statusKey));
+    const timeText = health?.lastCompletedAt
+        ? escapeHtml(formatSiteDateTime(health.lastCompletedAt, locale, timeZone))
+        : '-';
+    const titleAttr = escapeHtmlAttr(`${t(locale, 'tasks.scheduler_last_run')}: ${timeText}`);
+    return pillBadge(
+        badgeCls,
+        `${mi(iconName, 'text-[14px] mr-1')}<span class="font-medium">${label}</span>${health?.lastCompletedAt ? `<span class="ml-1.5 opacity-75 font-mono text-[10px]">${timeText}</span>` : ''}`,
+        titleAttr
+    );
+}
 
 export function buildHourlyAggregatedLogsHtml(logs: AuditLogRow[], locale: string, timeZone = '+08:00'): string {
     const hourlyMap = new Map<string, { total: number; success: number; failed: number; actions: Record<string, number> }>();
@@ -144,7 +167,6 @@ export function buildUserRowsHtml(
     return users.map(u => {
         const isSelf = currentUser && currentUser.id === u.id;
         const userJsonAttr = escapeHtmlAttr(JSON.stringify(u));
-        const folder = u.folder || u.global_role || 'member';
         const safeId = escapeHtmlAttr(u.id);
         const safeUsername = escapeHtmlAttr(u.username || '');
 
@@ -161,20 +183,19 @@ export function buildUserRowsHtml(
         const siteRoleBadgeClass = u.site_role === 'admin' ? 'list-pill list-pill-locale' : 'list-pill list-pill-draft';
 
         return renderTemplate(userRowTemplate, {
-            id: safeId,
-            folder: escapeHtmlAttr(folder),
-            username: safeUsername,
-            avatar_initial: escapeHtml(String(u.username || '').slice(0, 2).toUpperCase()),
+            id: u.id,
+            username: u.username || '',
+            avatar_initial: String(u.username || '').slice(0, 2).toUpperCase(),
             current_user_badge_html: currentUserBadgeHtml,
-            email: escapeHtml(u.email || ''),
-            global_role: escapeHtmlAttr(u.global_role || ''),
+            email: u.email || '',
+            global_role: u.global_role || '',
             global_role_badge_class: globalRoleBadgeClass,
             global_role_text: u.global_role === 'superadmin' ? i18n.role_superadmin : i18n.role_user,
-            site_role: escapeHtmlAttr(u.site_role || 'admin'),
+            site_role: u.site_role || 'admin',
             site_role_badge_class: siteRoleBadgeClass,
             site_role_text: u.site_role === 'admin' ? i18n.role_admin : i18n.role_visitor,
-            created_at: escapeHtmlAttr(u.created_at || ''),
-            created_at_formatted: escapeHtml(formatSiteDateTime(u.created_at, locale, timezone)),
+            created_at: u.created_at || '',
+            created_at_formatted: formatSiteDateTime(u.created_at, locale, timezone),
             actions_html: `${editBtn}${unbindCfaBtn}${deleteBtn}`
         });
     }).join('');
@@ -189,8 +210,7 @@ export function buildTaskRowsHtml(
 ): string {
     if (tasks.length === 0) return renderEmptyTableRow('7', i18n.tasks?.empty || i18n.empty);
     return tasks.map(task => {
-        const taskJson = escapeHtmlAttr(JSON.stringify(task));
-        const folder = escapeHtmlAttr(task.task_type || 'default');
+        const taskJson = JSON.stringify(task);
         const statusClass = task.status === 'running' ? 'list-pill list-pill-scheduled' :
             ((task.status === 'pending' || task.status === 'completed') ? 'list-pill list-pill-published' : 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-400 border border-red-200 dark:border-red-800');
         const safeLastResult = escapeHtmlAttr(task.last_result || '');
@@ -199,17 +219,16 @@ export function buildTaskRowsHtml(
             : '';
 
         return renderTemplate(taskRowTemplate, {
-            id: escapeHtmlAttr(task.id),
-            task_type: escapeHtmlAttr(task.task_type),
-            folder,
+            id: task.id,
+            task_type: task.task_type,
             last_result_html: lastResultHtml,
             cron_interval_minutes: task.cron_interval_minutes,
             minutes: i18n.minutes,
-            next_run_at: escapeHtmlAttr(task.next_run_at),
-            next_run_at_formatted: escapeHtmlAttr(formatSiteDateTime(task.next_run_at, locale, timezone)),
-            last_run_at: escapeHtmlAttr(task.last_run_at || ''),
-            last_run_at_formatted: escapeHtmlAttr(task.last_run_at ? formatSiteDateTime(task.last_run_at, locale, timezone) : i18n.not_run_yet),
-            status: escapeHtmlAttr(task.status),
+            next_run_at: task.next_run_at,
+            next_run_at_formatted: formatSiteDateTime(task.next_run_at, locale, timezone),
+            last_run_at: task.last_run_at || '',
+            last_run_at_formatted: task.last_run_at ? formatSiteDateTime(task.last_run_at, locale, timezone) : i18n.not_run_yet,
+            status: task.status,
             status_class: statusClass,
             trigger_success: i18n.trigger_success,
             btn_trigger_now: i18n.btn_trigger_now,
@@ -241,7 +260,7 @@ function resolveWebhookPlatformBadge(urlOrPlatform: string, i18n?: any): { label
             badgeClass: 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
         };
     }
-    return { label: val && val !== 'custom' && !val.startsWith('http') ? escapeHtml(urlOrPlatform) : 'HTTP', badgeClass: BADGE_MUTED };
+    return { label: val && val !== 'custom' && !val.startsWith('http') ? urlOrPlatform : 'HTTP', badgeClass: BADGE_MUTED };
 }
 
 export function buildLogRowsHtml(
@@ -259,7 +278,7 @@ export function buildLogRowsHtml(
         const actionCodeHtml = localizedAction === l.action
             ? ''
             : `<span class="text-[9px] font-mono font-semibold bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] px-1.5 py-0.5 rounded border border-[var(--admin-border)] whitespace-nowrap">${escapeHtml(l.action)}</span>`;
-        const logJsonEscaped = escapeHtml(JSON.stringify(l));
+        const logJsonEscaped = JSON.stringify(l);
         const statusBadgeClass = l.status === 'success' ? BADGE_OK : BADGE_ERR;
 
         const detailsShort = (l.details || '').replace(/[\r\n\t]+/g, ' ').trim();
@@ -268,25 +287,25 @@ export function buildLogRowsHtml(
         const safeUserId = l.user_id ? escapeHtml(l.user_id) : '';
 
         return renderTemplate(logRowTemplate, {
-            id: escapeHtml(l.id),
+            id: l.id,
             log_json: logJsonEscaped,
             view_detail: i18n.view_detail,
-            action: escapeHtml(l.action),
-            localized_action: escapeHtml(localizedAction),
+            action: l.action,
+            localized_action: localizedAction,
             action_code_html: actionCodeHtml,
-            username_sort: escapeHtml(l.username || l.user_id || 'System'),
-            avatar_initial: escapeHtml((l.username || 'U').slice(0, 1).toUpperCase()),
+            username_sort: l.username || l.user_id || 'System',
+            avatar_initial: (l.username || 'U').slice(0, 1).toUpperCase(),
             display_username: safeUsername,
             user_id_html: safeUserId ? `<div class="text-[10px] text-stone-400 font-mono">${safeUserId}</div>` : '',
-            details: escapeHtml(l.details || ''),
-            details_display: escapeHtml(detailsDisplay),
-            status: escapeHtml(l.status),
+            details: l.details || '',
+            details_display: detailsDisplay,
+            status: l.status,
             status_class: statusBadgeClass,
             status_badge_class: statusBadgeClass,
             status_text: l.status === 'success' ? i18n.status_success : i18n.status_failed,
-            ip_address: escapeHtml(l.ip_address || '-'),
-            created_at: escapeHtml(l.created_at),
-            created_at_formatted: escapeHtml(formatSiteDateTime(l.created_at, locale, timezone))
+            ip_address: l.ip_address || '-',
+            created_at: l.created_at,
+            created_at_formatted: formatSiteDateTime(l.created_at, locale, timezone)
         });
     }).join('');
 }
@@ -298,7 +317,7 @@ export function buildWebhookConfigRowsHtml(
 ): string {
     if (configs.length === 0) return renderEmptyTableRow('7', i18n.webhooks?.empty || i18n.empty);
     return configs.map(c => {
-        const configJson = escapeHtmlAttr(JSON.stringify(c));
+        const configJson = JSON.stringify(c);
         const statusBadge = c.is_active
             ? pillBadge(BADGE_OK, i18n.status_active)
             : pillBadge(BADGE_MUTED, i18n.status_disabled);
@@ -308,13 +327,13 @@ export function buildWebhookConfigRowsHtml(
             : '<span class="text-xs text-[var(--admin-text-muted)]">-</span>';
 
         return renderTemplate(webhookRowTemplate, {
-            id: escapeHtmlAttr(c.id),
-            form_id: escapeHtmlAttr(c.form_id),
-            name: escapeHtmlAttr(c.name),
-            platform_label: escapeHtml(platformInfo.label),
+            id: c.id,
+            form_id: c.form_id,
+            name: c.name,
+            platform_label: platformInfo.label,
             platform_badge_class: platformInfo.badgeClass,
-            form_webhook_url: escapeHtmlAttr(c.form_webhook_url),
-            form_webhook_secret: escapeHtmlAttr(c.form_webhook_secret || ''),
+            form_webhook_url: c.form_webhook_url,
+            form_webhook_secret: c.form_webhook_secret || '',
             secret_badge_html: secretBadgeHtml,
             status_badge_html: statusBadge,
             config_json: configJson
@@ -331,23 +350,23 @@ export function buildWebhookLogRowsHtml(
 ): string {
     if (logs.length === 0) return `<tr><td colspan="7" class="px-5 py-8 text-center text-xs text-stone-400"></td></tr>`;
     return logs.map(l => {
-        const logJson = escapeHtmlAttr(JSON.stringify(l));
+        const logJson = JSON.stringify(l);
         const statusBadgeClass = l.status_code >= 200 && l.status_code < 300 ? BADGE_OK : BADGE_ERR;
         const platformInfo = resolveWebhookPlatformBadge(l.platform || l.target_url, i18n);
         const statusCodeDisplay = l.status_code > 0 ? String(l.status_code) : 'ERR';
 
         return renderTemplate(webhookLogRowTemplate, {
-            id: escapeHtml(l.id),
-            form_id: escapeHtml(l.form_id),
-            platform: escapeHtml(l.platform),
-            platform_label: escapeHtml(platformInfo.label),
+            id: l.id,
+            form_id: l.form_id,
+            platform: l.platform,
+            platform_label: platformInfo.label,
             platform_badge_class: platformInfo.badgeClass,
             status_code: l.status_code,
-            status_code_display: escapeHtml(statusCodeDisplay),
+            status_code_display: statusCodeDisplay,
             status_badge_class: statusBadgeClass,
-            client_ip: escapeHtml(l.client_ip || '-'),
-            target_url: escapeHtml(l.target_url),
-            created_at_formatted: escapeHtml(formatSiteDateTime(l.created_at, locale, timezone)),
+            client_ip: l.client_ip || '-',
+            target_url: l.target_url,
+            created_at_formatted: formatSiteDateTime(l.created_at, locale, timezone),
             log_json: logJson
         });
     }).join('');

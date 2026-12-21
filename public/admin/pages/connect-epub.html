@@ -10,20 +10,58 @@
             </div>
         </div>
 
-        <div class="bg-[var(--admin-canvas)]/70 border border-stone-200/70 dark:border-stone-700 rounded-xl px-4 py-3 text-xs text-stone-600 dark:text-stone-300 flex items-center space-x-2">
-            <span class="material-symbols-outlined text-[16px] text-amber-500 shrink-0">verified_user</span>
-            <span>{{epub_scope_tip}}</span>
+        <div class="bg-[var(--admin-canvas)]/70 border border-stone-200/70 dark:border-stone-700 rounded-xl px-4 py-3 text-xs text-stone-600 dark:text-stone-300 space-y-1.5">
+            <div class="flex items-center space-x-2">
+                <span class="material-symbols-outlined text-[16px] text-amber-500 shrink-0">verified_user</span>
+                <span>{{epub_scope_tip}}</span>
+            </div>
+            <div class="text-[11px] text-[var(--admin-text-muted)] pl-6">{{epub_token_quota_text}}</div>
         </div>
 
-        <div id="epub-pair-result" class="hidden space-y-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-4">
-            <div class="text-xs font-bold text-amber-800 dark:text-amber-300">{{epub_pair_success}}</div>
-            <div class="flex items-center space-x-2">
-                <code id="epub-pair-code" class="flex-1 bg-white dark:bg-stone-950 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2 text-xs font-mono text-stone-900 dark:text-amber-300 select-all break-all"></code>
-                <button type="button" onclick="const c=document.getElementById('epub-pair-code')?.textContent;if(c&&navigator.clipboard){navigator.clipboard.writeText(c);window.showToast&&window.showToast('Copied','success');}" class="px-3 py-2 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-xs font-bold cursor-pointer">
-                    <span class="material-symbols-outlined text-[16px]">content_copy</span>
-                </button>
+        <div>
+            <label for="epub-device-name" class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{epub_device_label}}</label>
+            <input
+                type="text"
+                id="epub-device-name"
+                maxlength="48"
+                placeholder="{{epub_device_placeholder}}"
+                class="w-full h-9 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none"
+            />
+        </div>
+
+        <div id="epub-pair-result" class="hidden space-y-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-4">
+            <div class="flex items-center justify-between gap-2">
+                <div class="text-xs font-bold text-amber-800 dark:text-amber-300">{{epub_qr_title}}</div>
+                <span id="epub-pair-countdown" class="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 font-mono text-[11px] font-bold shrink-0"></span>
             </div>
-            <div id="epub-callback-msg" class="hidden text-[11px] text-amber-700 dark:text-amber-400">{{epub_callback_tip}}</div>
+
+            <div class="flex flex-col sm:flex-row items-center sm:items-start gap-4">
+                <div id="epub-pair-qr" class="p-2.5 bg-white rounded-xl border border-amber-200 shadow-sm shrink-0"></div>
+                <div class="flex-1 min-w-0 w-full space-y-3">
+                    <p class="text-[11px] text-amber-800/90 dark:text-amber-300/90 leading-relaxed">{{epub_qr_hint}}</p>
+                    <div>
+                        <div class="text-[10px] font-semibold text-amber-700 dark:text-amber-400 mb-1">{{epub_origin_label}}</div>
+                        <code id="epub-pair-origin" class="block w-full bg-white dark:bg-stone-950 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-1.5 text-xs font-mono text-stone-900 dark:text-amber-300 select-all break-all"></code>
+                    </div>
+                    <div>
+                        <div class="text-[10px] font-semibold text-amber-700 dark:text-amber-400 mb-1">{{epub_code_label}}</div>
+                        <div class="flex items-center space-x-2">
+                            <code id="epub-pair-code" class="flex-1 bg-white dark:bg-stone-950 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2 text-xs font-mono text-stone-900 dark:text-amber-300 select-all break-all"></code>
+                            <button type="button" onclick="const c=document.getElementById('epub-pair-code')?.textContent;if(c&&navigator.clipboard){navigator.clipboard.writeText(c);window.showToast&&window.showToast('Copied','success');}" class="px-3 py-2 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-xs font-bold cursor-pointer">
+                                <span class="material-symbols-outlined text-[16px]">content_copy</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="epub-callback-msg" class="hidden flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-amber-200/70 dark:border-amber-800/60">
+                <span id="epub-callback-tip-text" class="text-[11px] text-amber-700 dark:text-amber-400">{{epub_callback_tip}}</span>
+                <a id="epub-callback-link" href="#" class="hidden h-7 px-3 rounded-lg bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] text-[11px] font-bold inline-flex items-center gap-1">
+                    <span class="material-symbols-outlined text-[14px]">open_in_new</span>
+                    <span>{{epub_callback_open_btn}}</span>
+                </a>
+            </div>
         </div>
 
         <div class="flex justify-end">

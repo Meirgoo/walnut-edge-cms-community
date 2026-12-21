@@ -238,9 +238,14 @@ export async function findRecentAbnormalAuditLogs(
     }
 }
 
-export async function exportAuditLogsBySite(db: D1Database, siteId: string, limit = 5000): Promise<AuditLogRowWithUser[]> {
+export async function exportAuditLogsBySite(
+    db: D1Database,
+    siteId: string,
+    limit = 5000,
+    includeGlobal = false
+): Promise<AuditLogRowWithUser[]> {
     try {
-        return await queryAuditLogsWithUsers(db, siteId, limit, true);
+        return await queryAuditLogsWithUsers(db, siteId, limit, includeGlobal);
     } catch {
         return [];
     }

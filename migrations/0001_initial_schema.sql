@@ -1,4 +1,4 @@
--- Walnut CMS - Initial Schema Migration (v0.9.3)
+-- Walnut Edge CMS - Initial Schema Migration (v0.9.3)
 -- Automatically generated for Cloudflare D1 (SQLite)
 
 -- 0. 系统静态元数据表 (installed, schema_version, master_site_id, system_salt, oem_seal)
@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS articles (
     translation_group_id TEXT,
     status TEXT DEFAULT 'draft',
     visibility TEXT DEFAULT 'public',
-    maturity TEXT DEFAULT 'none',
+    progress TEXT DEFAULT 'none',
     password TEXT,
     title TEXT NOT NULL,
     summary TEXT,
@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS micros (
     site_id TEXT NOT NULL,
     slug TEXT NOT NULL,
     locale TEXT DEFAULT 'zh-CN',
-    status TEXT DEFAULT 'published',
+    status TEXT DEFAULT 'draft',
     visibility TEXT DEFAULT 'public',
     progress TEXT DEFAULT '',
     title TEXT NOT NULL,
@@ -199,7 +199,7 @@ CREATE TABLE IF NOT EXISTS datasets (
     title TEXT NOT NULL,
     summary TEXT,
     metadata TEXT,
-    status TEXT NOT NULL DEFAULT 'published',
+    status TEXT NOT NULL DEFAULT 'draft',
     sort_order INTEGER DEFAULT 0,
     curator_id TEXT,
     current_version_id TEXT,

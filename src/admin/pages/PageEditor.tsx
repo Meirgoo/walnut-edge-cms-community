@@ -1,15 +1,15 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser, Page, PageVersion } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, ENGINE_CORE_VERSION, t, parseJson, getCommercialSnippet, buildExistingPageRoutesSummary, escapeHtml, escapeHtmlAttr, escapeJsAttr, normalizeContentVisibility } from '../../engine';
+import type { Site, AuthenticatedUser, Page, EntityVersion } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, ENGINE_CORE_VERSION, t, parseJson, getCommercialSnippet, buildExistingPageRoutesSummary, escapeHtml, escapeHtmlAttr, escapeJsAttr, normalizeContentVisibility, resolveLegacyCoverImageUrl } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
 import { buildThemePreviewIframeSrcdoc } from './ThemesList';
-import { renderPastVersionsHtml, serializePageContractContext, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, formatDatetimeLocalInput } from '../routes/common';
+import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, serializePageContractContext, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, formatDatetimeLocalInput } from '../routes/common';
 
 export const PageEditorPage = async (props: {
     node?: Page | Partial<Page> | any;
     page?: Page;
-    latestVersion?: PageVersion | null;
+    latestVersion?: EntityVersion | null;
     versions?: any[];
     templates?: any[];
     existingPages: any[];
@@ -68,17 +68,17 @@ export const PageEditorPage = async (props: {
 
     const pageLocale = normalizeLocaleCode(node.locale || currentSite?.default_locale || 'zh-CN') || (currentSite?.default_locale || 'zh-CN');
     const siteSupportedLocales = getSiteSupportedLocales(currentSite);
-    const pageFolder = typeof metaObj.folder === 'string' && metaObj.folder.trim() !== '/' ? metaObj.folder.trim() : '';
-    const pageStatus = node.status || 'published';
+    const pageStatus = node.status || 'draft';
     const pageType = metaObj.page_type || 'single';
     const redirectUrl = metaObj.redirect_url || '';
     const redirectCode = metaObj.redirect_code || '302';
     const canonicalUrl = metaObj.canonical_url || '';
     const metaRobots = metaObj.robots || 'index, follow';
+    const coverImageUrl = resolveLegacyCoverImageUrl((node as any).cover_image_url, metaObj.cover_image_url);
     const ogImage = metaObj.og_image || '';
-    const nodeVisibility = normalizeContentVisibility((node as any).visibility, metaObj.access_permission);
-    const templatePageId = metaObj.template_page_id || metaObj.template_id || metaObj.template_slug || '';
-    const translationGroupId = String((node as any).translation_group_id || metaObj.translation_group_id || '').trim();
+    const nodeVisibility = normalizeContentVisibility((node as any).visibility);
+    const templatePageId = metaObj.template_page_id || '';
+    const translationGroupId = String((node as any).translation_group_id || '').trim();
     const translationGroups = props.translationGroups || [];
     const peerTranslations = props.peerTranslations || [];
     const currentTransGroup = translationGroups.find(g => g.id === translationGroupId);
@@ -101,9 +101,8 @@ export const PageEditorPage = async (props: {
         : `/admin/pages/new?source_id=${encodeURIComponent(node.id || '')}`;
     // Show all published template pages and visually flag ones missing @slot:page_content instead of hiding them silently.
     const hasPageContentSlot = (p: any): boolean => {
-        const m = parseJson<Record<string, any>>(p.metadata, {});
-        const blks = Array.isArray(p.blocks) ? p.blocks : (Array.isArray(m.blocks) ? m.blocks : parseJson<any[]>(p.content_raw, []));
-        return Array.isArray(blks) && blks.some((b: any) => b && (b.component === '@slot:page_content' || b.component === 'slot:page_content' || b.id === '@slot:page_content'));
+        const blks = parseJson<any[]>(p.content_raw, []);
+        return Array.isArray(blks) && blks.some((b: any) => b && b.component === '@slot:page_content');
     };
     const eligibleTemplatePages = templatePages.filter(p => (!node?.id || p.id !== node.id) && (!p.status || p.status === 'published'));
 
@@ -114,11 +113,10 @@ export const PageEditorPage = async (props: {
 
     const mapTpl = (items: any[], isPage = false) => items.map((x: any) => {
         const m = parseJson<Record<string, any>>(x.metadata, {});
-        let blks = Array.isArray(x.blocks) ? x.blocks : (Array.isArray(m.blocks) ? m.blocks : []);
-        if (isPage && blks.length === 0 && typeof x.content_raw === 'string' && x.content_raw.trim().startsWith('[')) {
-            blks = parseJson(x.content_raw, []);
-        }
-        return { id: x.id || x.slug, slug: x.slug, title: x.title || x.name || x.slug, layout: x.layout || m.layout || 'default', blocks: blks, hasSlot: hasPageContentSlot({ ...x, blocks: blks }) };
+        let blks = (isPage && typeof x.content_raw === 'string' && x.content_raw.trim().startsWith('['))
+            ? parseJson(x.content_raw, [])
+            : [];
+        return { id: x.id || x.slug, slug: x.slug, title: x.title || x.name || x.slug, layout: x.layout || m.layout || 'default', blocks: blks, hasSlot: hasPageContentSlot(x) };
     });
     const allEditorTemplates = mapTpl(eligibleTemplatePages, true);
 
@@ -133,19 +131,6 @@ export const PageEditorPage = async (props: {
         const safeLabel = escapeHtmlAttr(label);
         return `<div data-value="${escapeHtmlAttr(code)}" data-label="${safeLabel}" onclick="selectPageLocaleOption('${escapeJsAttr(code)}', '${escapeJsAttr(label)}')" class="w-opt">${safeLabel}</div>`;
     }).join('');
-
-    const existingFolderSet = new Set<string>();
-    for (const ep of existingPages) {
-        const epMeta = parseJson<Record<string, any>>(ep.metadata, {});
-        if (typeof epMeta.folder === 'string') {
-            const cf = epMeta.folder.trim();
-            if (cf && cf !== '/') existingFolderSet.add(cf);
-        }
-    }
-    const pageFolderOptionsHtml = Array.from(existingFolderSet)
-        .sort()
-        .map(f => `<option value="${escapeHtmlAttr(f)}"></option>`)
-        .join('');
 
     const tplSection = (title: string, list: any[], isTheme = false) => list.length === 0 ? '' :
         `<div class="px-3 pt-2 pb-1 text-[10px] font-black text-stone-400 uppercase tracking-wider border-t border-stone-100 dark:border-stone-700/60">${escapeHtmlAttr(title)}</div>` +
@@ -182,8 +167,6 @@ export const PageEditorPage = async (props: {
         initialBlocksJson = verRaw.trim();
     } else if (typeof (node as any).content_raw === 'string' && (node as any).content_raw.trim().startsWith('[')) {
         initialBlocksJson = (node as any).content_raw.trim();
-    } else if (Array.isArray(metaObj.blocks) && metaObj.blocks.length > 0) {
-        initialBlocksJson = JSON.stringify(metaObj.blocks, null, 2);
     }
 
     const cleanSeoSummary = (node.summary || '').trim().startsWith('[') ? '' : (node.summary || '').trim();
@@ -220,69 +203,69 @@ export const PageEditorPage = async (props: {
         v.id !== props.latestVersion?.id &&
         (currentVerNum === undefined || v.version_number !== currentVerNum)
     );
-    const vcsVersionsMap: Record<string, string> = {};
-    pastVersions.forEach((v: any) => {
-        vcsVersionsMap[v.id] = v.content_raw || '[]';
-    });
+    const { vcsVersionsMap, vcsVersionsMetaMap } = buildVcsVersionsPayload(pastVersions, locale, timezone, '[]');
+    const sharePreviewLabel = i18n.editor?.btn_share_preview || i18n.common?.preview || '';
+    const sharePreviewTopBtnHtml = pageType === 'template'
+        ? ''
+        : renderSharePreviewBtnHtml('page', node.id, props.isEdit, sharePreviewLabel, sharePreviewLabel);
     const pastVersionsHtml = renderPastVersionsHtml(pastVersions, versionItemTemplate, locale, timezone, i18n.editor, i18n.common.delete);
 
     const accessControlHtml = await renderEditorAccessControlHtml({
         status: pageStatus,
         visibility: nodeVisibility,
-        accessPermission: metaObj.access_permission,
         accessPassword: String(metaObj.access_password || ''),
-        scheduledAt: formatDatetimeLocalInput(metaObj.scheduled_at || publishedAtInput, timezone),
+        scheduledAt: formatDatetimeLocalInput(publishedAtInput, timezone),
         timezone,
         canUseApiOnly: false,
         locale
     });
 
     const pageHtml = renderTemplate(pageEditorTemplate, {
-        node_id: escapeHtmlAttr(node.id || ''),
-        expected_version_id: escapeHtmlAttr(node.current_version_id || props.latestVersion?.id || ''),
-        site_id: escapeHtmlAttr(props.currentSiteId),
+        id: node.id || '',
+        expected_version_id: node.current_version_id || props.latestVersion?.id || '',
+        site_id: props.currentSiteId,
         is_edit: props.isEdit ? 'true' : 'false',
-        page_type: escapeHtmlAttr(pageType),
-        template_page_id: escapeHtmlAttr(templatePageId),
-        page_locale: escapeHtmlAttr(pageLocale),
-        page_folder: escapeHtmlAttr(pageFolder),
-        page_folder_options_html: pageFolderOptionsHtml,
-        page_status: escapeHtmlAttr(pageStatus),
-        meta_robots: escapeHtmlAttr(metaRobots),
-        node_visibility: escapeHtmlAttr(nodeVisibility),
+        page_type: pageType,
+        template_page_id: templatePageId,
+        page_locale: pageLocale,
+        page_status: pageStatus,
+        meta_robots: metaRobots,
+        node_visibility: nodeVisibility,
         access_control_html: accessControlHtml,
-        node_title: escapeHtmlAttr(node.title || ''),
+        node_title: node.title || '',
         btn_save_page: props.isEdit ? i18n.pages.btn_save_page : i18n.pages.btn_create_page,
-        page_summary: String(initialBlocksJson || '[]').replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026'),
-        page_type_label: escapeHtmlAttr(pageTypeLabels[pageType] || pageType),
+        page_blocks_json: String(initialBlocksJson || '[]').replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026'),
+        page_type_label: pageTypeLabels[pageType] || pageType,
         template_box_class: pageType === 'single' ? '' : 'hidden',
-        template_page_label: escapeHtmlAttr(templatePageLabel),
+        template_page_label: templatePageLabel,
         template_page_options_html: templatePageOptionsHtml,
         locale_box_class: pageType === 'redirect' ? 'hidden' : '',
-        page_locale_label: escapeHtmlAttr(getLocaleDisplayLabel(pageLocale, locale)),
+        page_locale_label: getLocaleDisplayLabel(pageLocale, locale),
         page_locale_options_html: pageLocaleOptionsHtml,
-        folder_box_class: pageType === 'template' ? 'hidden' : '',
         slug_box_class: pageType === 'template' ? 'hidden' : '',
-        node_slug: escapeHtmlAttr(nodeSlug),
-        domain: escapeHtmlAttr(domain),
-        full_preview_path: escapeHtmlAttr(fullPreviewPath),
-        published_at_input: escapeHtmlAttr(publishedAtInput),
-        meta_aliases_text: escapeHtmlAttr(metaAliasesText),
+        node_slug: nodeSlug,
+        domain: domain,
+        full_preview_path: fullPreviewPath,
+        published_at_input: publishedAtInput,
+        meta_aliases_text: metaAliasesText,
         redirect_box_class: pageType === 'redirect' ? '' : 'hidden',
-        redirect_url: escapeHtmlAttr(redirectUrl),
-        redirect_code: escapeHtmlAttr(redirectCode),
+        redirect_url: redirectUrl,
+        redirect_code: redirectCode,
         redirect_code_label: redirectCode === '301' ? i18n.pages.redirect_301 : i18n.pages.redirect_302,
         redirect_301_warning_class: redirectCode === '301' ? '' : 'hidden',
         seo_section_class: (pageType === 'template' || pageType === 'redirect') ? 'hidden' : '',
-        node_summary: escapeHtmlAttr(cleanSeoSummary),
-        canonical_url: escapeHtmlAttr(canonicalUrl),
-        og_image: escapeHtmlAttr(ogImage),
-        og_image_preview_src: escapeHtmlAttr(ogImage || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),
-        og_image_preview_class: ogImage ? '' : 'hidden',
+        node_summary: cleanSeoSummary,
+        canonical_url: canonicalUrl,
+        cover_image_url: coverImageUrl,
+        cover_image_preview_src: coverImageUrl || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+        cover_image_preview_class: coverImageUrl ? '' : 'hidden',
+        og_image: ogImage,
+        og_image_preview_src: ogImage || coverImageUrl || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+        og_image_preview_class: (ogImage || coverImageUrl) ? '' : 'hidden',
         nested_comp_picker_modal: nestedCompPickerModalHtml,
-        translation_group_id: escapeHtmlAttr(translationGroupId),
-        trans_group_display_value: escapeHtmlAttr(transGroupDisplayValue),
-        current_trans_group_name: escapeHtmlAttr(currentTransGroup ? currentTransGroup.name : i18n.editor.trans_group_not_joined),
+        translation_group_id: translationGroupId,
+        trans_group_display_value: transGroupDisplayValue,
+        current_trans_group_name: currentTransGroup ? currentTransGroup.name : i18n.editor.trans_group_not_joined,
         leave_trans_group_class: transGroupDisplayValue ? '' : 'hidden',
         trans_groups_options_html: transGroupsOptionsHtml,
         peer_translations_html: peerTranslationsHtml,
@@ -295,6 +278,8 @@ export const PageEditorPage = async (props: {
         versions_count: i18n.t('editor.versions_count', { count: pastVersions.length }),
         past_versions_html: pastVersionsHtml,
         vcs_versions_json: safeJsonStringify(vcsVersionsMap),
+        vcs_versions_meta_json: safeJsonStringify(vcsVersionsMetaMap),
+        share_preview_top_btn_html: sharePreviewTopBtnHtml,
         soft_delete_btn_class: (props.isEdit && node.id) ? '' : 'hidden',
         page_datasets_json: safeJsonStringify(serializedDatasets),
         engine_version: ENGINE_CORE_VERSION

@@ -224,9 +224,10 @@ export function registerMediaServices(engine: IPluginEngine): void {
             ? await findMediaAssetById(ctx.dal.db, mediaId, scopeSiteId)
             : await findMediaAssetByIdAnyState(ctx.dal.db, mediaId, scopeSiteId));
         let r2Key = asset.r2_key || undefined;
+        let keysToPurge: string[] = [];
         if (mode === 'purge') {
             r2Key = asset.r2_key || await getMediaR2Key(ctx.dal.db, mediaId) || undefined;
-            if (r2Key && ctx.dal.bucket) {
+            if (r2Key) {
                 const assetMeta = parseAssetMetadataObj(asset.metadata);
                 const variantKeys: string[] = [];
                 if (assetMeta.variants && typeof assetMeta.variants === 'object') {
@@ -235,7 +236,7 @@ export function registerMediaServices(engine: IPluginEngine): void {
                         if (cleanV && cleanV.startsWith('content/')) variantKeys.push(cleanV);
                     }
                 }
-                await Promise.allSettled([r2Key, ...variantKeys].map(k => ctx.dal.bucket!.delete(k)));
+                keysToPurge = [r2Key, ...variantKeys];
             }
         }
         const stmt = mode === 'delete'
@@ -243,7 +244,11 @@ export function registerMediaServices(engine: IPluginEngine): void {
             : (mode === 'restore'
                 ? buildRestoreMediaAssetStatement(ctx.dal.db, mediaId, scopeSiteId)
                 : buildHardDeleteMediaAssetStatement(ctx.dal.db, mediaId, scopeSiteId));
+        // Delete D1 metadata before R2 blobs so a D1 failure never leaves dangling broken URLs.
         await ctx.dal.batch([stmt]);
+        if (mode === 'purge' && keysToPurge.length > 0 && ctx.dal.bucket) {
+            await Promise.allSettled(keysToPurge.map(k => ctx.dal.bucket!.delete(k)));
+        }
         return {
             success: true,
             siteId: asset.site_id,
@@ -447,6 +452,51 @@ export function registerMediaServices(engine: IPluginEngine): void {
         return { success: true, path: targetPath, folders: folderPatch.folders, siteId };
     });
 
+async function patchSiteMediaFolderAssets(
+    ctx: any,
+    siteId: string,
+    targetFolder: string,
+    mapFolder: (curFolder: string) => string,
+    mutateFoldersList: (cur: string[]) => string[]
+): Promise<{ updatedCount: number; folders: string[]; affectedPaths: string[] }> {
+    const assets = await findMediaAssetsBySite(ctx.dal.db, siteId);
+    const stmts: D1PreparedStatement[] = [];
+    const affectedPaths: string[] = [];
+    let updatedCount = 0;
+
+    for (const asset of assets) {
+        const curFolder = extractMediaAssetFolder(asset);
+        if (curFolder !== targetFolder && !curFolder.startsWith(`${targetFolder}/`)) continue;
+        const nextFolder = mapFolder(curFolder);
+        const meta = parseAssetMetadataObj(asset.metadata);
+        if (nextFolder) meta.folder = nextFolder;
+        else delete meta.folder;
+
+        stmts.push(buildUpdateMediaAssetMetadataStatement(ctx.dal.db, {
+            id: asset.id,
+            siteId,
+            fileName: asset.file_name,
+            metadataStr: JSON.stringify(meta),
+            isPublic: (asset as any).is_public ?? 1
+        }));
+        updatedCount++;
+        if (asset.r2_key) affectedPaths.push(asset.r2_key);
+        if (asset.public_url) affectedPaths.push(asset.public_url);
+    }
+
+    const folderPatch = await prepareSiteMediaFoldersUpdate(ctx.dal, siteId, mutateFoldersList);
+    if (folderPatch.statement) stmts.push(folderPatch.statement);
+
+    for (let i = 0; i < stmts.length; i += 45) {
+        await ctx.dal.batch(stmts.slice(i, i + 45));
+    }
+    if (stmts.length > 0 && folderPatch.statement) {
+        invalidateSiteMemoryCache(siteId);
+    }
+
+    return { updatedCount, folders: folderPatch.folders, affectedPaths };
+}
+
     engine.registerService<
         { oldPath: string; newName?: string; newPath?: string; siteId?: string },
         { success: boolean; oldPath: string; newPath: string; updatedCount: number; folders: string[]; siteId: string; affectedPaths: string[] }
@@ -471,57 +521,30 @@ export function registerMediaServices(engine: IPluginEngine): void {
         if (!nextPath || nextPath === oldPath) throw new Error('INVALID_FOLDER_PATH');
         if (nextPath.startsWith(`${oldPath}/`)) throw new Error('CANNOT_MOVE_FOLDER_INTO_SELF');
 
-        const assets = await findMediaAssetsBySite(ctx.dal.db, siteId);
-        const stmts: D1PreparedStatement[] = [];
-        const affectedPaths: string[] = [];
-        let updatedCount = 0;
-
-        for (const asset of assets) {
-            const curFolder = extractMediaAssetFolder(asset);
-            if (curFolder !== oldPath && !curFolder.startsWith(`${oldPath}/`)) continue;
-            const renamedFolder = curFolder === oldPath
-                ? nextPath
-                : `${nextPath}${curFolder.slice(oldPath.length)}`;
-            const meta = parseAssetMetadataObj(asset.metadata);
-            meta.folder = renamedFolder;
-            stmts.push(buildUpdateMediaAssetMetadataStatement(ctx.dal.db, {
-                id: asset.id,
-                siteId,
-                fileName: asset.file_name,
-                metadataStr: JSON.stringify(meta),
-                isPublic: (asset as any).is_public ?? 1
-            }));
-            updatedCount++;
-            if (asset.r2_key) affectedPaths.push(asset.r2_key);
-            if (asset.public_url) affectedPaths.push(asset.public_url);
-        }
-
-        const folderPatch = await prepareSiteMediaFoldersUpdate(ctx.dal, siteId, (cur) => {
-            const mapped = cur.map((f) => {
-                if (f === oldPath) return nextPath;
-                if (f.startsWith(`${oldPath}/`)) return `${nextPath}${f.slice(oldPath.length)}`;
-                return f;
-            });
-            mapped.push(nextPath);
-            return mapped;
-        });
-        if (folderPatch.statement) stmts.push(folderPatch.statement);
-
-        for (let i = 0; i < stmts.length; i += 45) {
-            await ctx.dal.batch(stmts.slice(i, i + 45));
-        }
-        if (stmts.length > 0 && folderPatch.statement) {
-            invalidateSiteMemoryCache(siteId);
-        }
+        const patch = await patchSiteMediaFolderAssets(
+            ctx,
+            siteId,
+            oldPath,
+            (curFolder) => (curFolder === oldPath ? nextPath : `${nextPath}${curFolder.slice(oldPath.length)}`),
+            (cur) => {
+                const mapped = cur.map((f) => {
+                    if (f === oldPath) return nextPath;
+                    if (f.startsWith(`${oldPath}/`)) return `${nextPath}${f.slice(oldPath.length)}`;
+                    return f;
+                });
+                mapped.push(nextPath);
+                return mapped;
+            }
+        );
 
         return {
             success: true,
             oldPath,
             newPath: nextPath,
-            updatedCount,
-            folders: folderPatch.folders,
+            updatedCount: patch.updatedCount,
+            folders: patch.folders,
             siteId,
-            affectedPaths
+            affectedPaths: patch.affectedPaths
         };
     });
 
@@ -545,57 +568,30 @@ export function registerMediaServices(engine: IPluginEngine): void {
             return f;
         };
 
-        const assets = await findMediaAssetsBySite(ctx.dal.db, siteId);
-        const stmts: D1PreparedStatement[] = [];
-        const affectedPaths: string[] = [];
-        let updatedCount = 0;
-
-        for (const asset of assets) {
-            const curFolder = extractMediaAssetFolder(asset);
-            if (curFolder !== targetPath && !curFolder.startsWith(`${targetPath}/`)) continue;
-            const nextFolder = liftFolder(curFolder);
-            const meta = parseAssetMetadataObj(asset.metadata);
-            if (nextFolder) meta.folder = nextFolder;
-            else delete meta.folder;
-
-            stmts.push(buildUpdateMediaAssetMetadataStatement(ctx.dal.db, {
-                id: asset.id,
-                siteId,
-                fileName: asset.file_name,
-                metadataStr: JSON.stringify(meta),
-                isPublic: (asset as any).is_public ?? 1
-            }));
-            updatedCount++;
-            if (asset.r2_key) affectedPaths.push(asset.r2_key);
-            if (asset.public_url) affectedPaths.push(asset.public_url);
-        }
-
-        const folderPatch = await prepareSiteMediaFoldersUpdate(ctx.dal, siteId, (cur) => {
-            const nextList: string[] = [];
-            for (const f of cur) {
-                if (f === targetPath) continue;
-                const lifted = liftFolder(f);
-                if (lifted) nextList.push(lifted);
+        const patch = await patchSiteMediaFolderAssets(
+            ctx,
+            siteId,
+            targetPath,
+            liftFolder,
+            (cur) => {
+                const nextList: string[] = [];
+                for (const f of cur) {
+                    if (f === targetPath) continue;
+                    const lifted = liftFolder(f);
+                    if (lifted) nextList.push(lifted);
+                }
+                return nextList;
             }
-            return nextList;
-        });
-        if (folderPatch.statement) stmts.push(folderPatch.statement);
-
-        for (let i = 0; i < stmts.length; i += 45) {
-            await ctx.dal.batch(stmts.slice(i, i + 45));
-        }
-        if (stmts.length > 0 && folderPatch.statement) {
-            invalidateSiteMemoryCache(siteId);
-        }
+        );
 
         return {
             success: true,
             path: targetPath,
             parentPath,
-            updatedCount,
-            folders: folderPatch.folders,
+            updatedCount: patch.updatedCount,
+            folders: patch.folders,
             siteId,
-            affectedPaths
+            affectedPaths: patch.affectedPaths
         };
     });
 

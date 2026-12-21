@@ -7,9 +7,10 @@
     };
 
     const GRANT_DOMAIN_KEYS = ['meta', 'seo', 'content'];
+    const EXPORT_LOCKED_KEYS = ['status', 'visibility', 'access_permission', 'access_password', 'site_id', 'robots', 'id', 'author_id'];
     const FORBIDDEN_AI_KEYS = new Set([
-        'status', 'visibility', 'access_permission', 'access_password',
-        'site_id', 'siteId', 'robots', 'id', 'author_id',
+        ...EXPORT_LOCKED_KEYS,
+        'siteId',
         '__proto__', 'constructor', 'prototype'
     ]);
 
@@ -22,9 +23,7 @@
         }
     }
 
-    const escapeHtml = (window.__WALNUT_UTILS__ && window.__WALNUT_UTILS__.escapeHtml) || function(str) {
-        return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    };
+    const escapeHtml = window.escapeAdminHtml;
 
     function sanitizeImagePreviewUrl(raw) {
         const val = String(raw || '').trim();
@@ -83,20 +82,20 @@
         });
     }
 
-    function buildOutputSchemaSpec(grants) {
+    function buildOutputSchemaSpec(grants, sampleLocale) {
         const schema = {};
         if (grants.meta) {
             schema.meta = {
                 title: 'Article Title',
                 slug: 'article-slug-or-essays/topic',
-                locale: 'zh-CN',
-                folder: 'essays',
+                locale: sampleLocale || 'zh-CN',
                 category: 'Guides',
                 tags: ['edge', 'notes'],
-                template_slug: '<optional slug from available_templates>',
+                template_page_id: '<optional id from available_templates>',
                 translation_group: '<optional key e.g. "post-intro" or from existing_routes[].translation_group>',
                 cover_image_url: '<optional url from recent_media>',
-                published_at: '<optional ISO8601 timestamp>'
+                published_at: '<optional ISO8601 timestamp>',
+                sort_order: '<optional integer, smaller first with @api:articles:sort=order>'
             };
         }
         if (grants.seo) {
@@ -120,11 +119,11 @@
     }
 
     function getActiveModalEl() {
-        return document.getElementById('content-transfer-modal') || document.getElementById('article-contract-modal');
+        return document.getElementById('content-transfer-modal');
     }
 
-    function getTransferEl(unifiedId, legacyId) {
-        return document.getElementById(unifiedId) || document.getElementById(legacyId);
+    function getTransferEl(unifiedId) {
+        return document.getElementById(unifiedId);
     }
 
     window.buildArticleAiContextPayload = function(options) {
@@ -141,19 +140,47 @@
         const titleInput = document.getElementById('article-title-input');
         const slugInput = document.getElementById('slug-input');
         const localeInput = document.getElementById('form-locale-input');
+        const tgInput = document.getElementById('form-translation-group-id');
         if (titleInput && titleInput.value.trim()) currentArticle.title = titleInput.value.trim();
         if (slugInput && slugInput.value.trim()) currentArticle.slug = slugInput.value.trim();
         if (localeInput && localeInput.value.trim()) currentArticle.locale = localeInput.value.trim();
+        if (!isListModal && tgInput && tgInput.value.trim()) currentArticle.translation_group = tgInput.value.trim();
 
-        const includeCheckbox = getTransferEl('transfer-ai-include-payload', 'article-contract-include-payload');
+        const includeCheckbox = getTransferEl('transfer-ai-include-payload');
         const includePayload = typeof opts.includePayload === 'boolean'
             ? opts.includePayload
             : (!isListModal && Boolean(includeCheckbox && includeCheckbox.checked));
 
         const templates = Array.isArray(contractData.availableTemplates) ? contractData.availableTemplates : [];
-        const existingRoutes = Array.isArray(contractData.existingRoutes) ? contractData.existingRoutes.slice(0, 80) : [];
+        const activeLocale = (localeInput && localeInput.value.trim()) || '';
+        const rawRoutes = Array.isArray(contractData.existingRoutes) ? contractData.existingRoutes : [];
+        const scoredRoutes = rawRoutes.map(function(r, idx) {
+            const loc = String(r?.locale || '');
+            const p = String(r?.path || '');
+            const score = (activeLocale && loc === activeLocale ? 4 : 0) + (p === '/' || p.includes(':') ? 2 : 0);
+            return { r, idx, score };
+        });
+        scoredRoutes.sort(function(a, b) {
+            return b.score !== a.score ? b.score - a.score : a.idx - b.idx;
+        });
+        const existingRoutes = scoredRoutes.slice(0, 40).map(function(it) {
+            const r = it.r || {};
+            const pathStr = String(r.path || ('/' + String(r.slug || '').replace(/^\/+/, '')));
+            const row = [pathStr, String(r.title || ''), String(r.locale || '')];
+            if (r.translation_group) row.push(String(r.translation_group));
+            return row;
+        });
         const tax = contractData.siteTaxonomy || {};
-        const mdComponents = Array.isArray(contractData.mdComponents) ? contractData.mdComponents : [];
+        const rawMdComps = Array.isArray(contractData.mdComponents)
+            ? contractData.mdComponents
+            : (contractData.mdComponents && typeof contractData.mdComponents === 'object' ? Object.keys(contractData.mdComponents) : []);
+        const mdComponents = rawMdComps.map(function(c) {
+            if (typeof c === 'string') return c;
+            if (!c || typeof c !== 'object') return null;
+            const slug = String(c.slug || c.name || '').trim();
+            if (!slug) return null;
+            return c.label && c.label !== slug ? { slug, label: String(c.label).slice(0, 40) } : slug;
+        }).filter(Boolean);
         const recentMedia = Array.isArray(contractData.recentMedia) ? contractData.recentMedia.slice(0, 8) : [];
 
         const supportedLocales = Array.isArray(contractData.supportedLocales) && contractData.supportedLocales.length > 0
@@ -162,23 +189,26 @@
 
         const payload = {
             grant_domains: grants,
-            hard_locked_fields: Array.from(FORBIDDEN_AI_KEYS),
+            hard_locked_fields: EXPORT_LOCKED_KEYS,
             supported_locales: supportedLocales,
-            current_article: currentArticle,
-            available_templates: templates.map(function(tp) {
-                return {
-                    slug: tp.slug,
-                    title: tp.title,
-                    ...(tp.locale ? { locale: tp.locale } : {})
-                };
-            }),
+            theme_md_components: mdComponents,
+            available_templates: grants.meta
+                ? templates.map(function(tp) {
+                    return {
+                        id: tp.id,
+                        slug: tp.slug,
+                        title: tp.title,
+                        ...(tp.locale ? { locale: tp.locale } : {})
+                    };
+                })
+                : [],
+            existing_routes_columns: ['path', 'title', 'locale', 'translation_group?'],
             existing_routes: existingRoutes,
             site_taxonomy: {
-                folders: Array.isArray(tax.folders) ? tax.folders.slice(0, 30) : [],
                 tags: Array.isArray(tax.tags) ? tax.tags.slice(0, 30) : [],
                 categories: Array.isArray(tax.categories) ? tax.categories.slice(0, 30) : []
             },
-            theme_md_components: mdComponents,
+            current_article: currentArticle,
             recent_media: recentMedia
         };
         if (includePayload) {
@@ -192,143 +222,41 @@
         const ca = ctxPayload.current_article || { import_mode: 'create_only', write_policy: 'no_overwrite' };
         const grants = ctxPayload.grant_domains || { meta: true, seo: true, content: true };
         const enabledDomains = GRANT_DOMAIN_KEYS.filter(function(k) { return grants[k]; });
-        const outputSchema = buildOutputSchemaSpec(grants);
+        const sampleLocale = ca.locale || (Array.isArray(ctxPayload.supported_locales) && ctxPayload.supported_locales[0]) || 'zh-CN';
+        const outputSchema = buildOutputSchemaSpec(grants, sampleLocale);
         const rules = [
-            'Output a single valid JSON object permitting grant_domains [' + (enabledDomains.join(', ') || 'none') + ']: `' + outputSchema + '` (omit ungranted domains; ungranted keys are stripped automatically on import).',
-            'Hard-locked forbidden fields: NEVER emit `status` (newly created articles are always forced to `draft`), `visibility` (always forced to `public`), `access_permission`, `access_password`, `site_id`, or `robots`.',
-            'Entry write semantics (`current_article.import_mode` = `' + ca.import_mode + '`, `write_policy` = `' + ca.write_policy + '`): ' +
+            'Output a single valid JSON object permitting grant_domains [' + (enabledDomains.join(', ') || 'none') + ']: `' + outputSchema + '` (omit ungranted keys; `hard_locked_fields` in JSON are forbidden and new articles default to `draft`).',
+            'Write semantics (`' + ca.import_mode + '` / `' + ca.write_policy + '`): ' +
                 (ca.import_mode === 'create_only'
-                    ? 'Articles List `Create Article from JSON` (`ARTICLE_CREATE_FROM_JSON`) is STRICTLY `create_only` / `no_overwrite`: it ALWAYS creates a brand-new `draft` article and rejects same-locale `meta.slug` collisions against `existing_routes` with HTTP 409 (never overwrites existing articles).'
-                    : 'Article Editor import is `edit_existing` / `replace_content_merge_fields`: when `content` is granted, `content_markdown` replaces the Markdown editor buffer cleanly; when `meta`/`seo` are granted, explicitly present non-forbidden keys merge onto editor form inputs and remain unsaved until you click Save.'),
-            'Markdown formatting: Put well-structured Markdown inside `content_markdown`. Supported syntax: `#`–`######` headings (auto-generate deterministic `#anchor` IDs), single line breaks -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__` for emphasis; underscores stay literal for identifiers), `~~strike~~`, nested lists, `- [ ]`/`- [x]` task lists, GFM tables, fenced code blocks (```lang including ```mermaid / ```math), ASCII backslash escapes (`\\*`, `\\#`), `[[slug]]` / `[[slug|label]]` wiki-links referencing real slugs in `existing_routes`, and custom `:::<name> [optional title] ... :::` containers ONLY when `<name>` appears in `theme_md_components`. Unsupported (avoid): Setext `===` headings, 4-space indented code blocks, `[a][1]` reference links, footnotes (`[^1]`), `==highlight==`, and `> [!NOTE]`.',
-            'Templates & translations: Pick `meta.template_slug` ONLY from `available_templates[].slug` (or omit to use the site default / theme article prototype). To associate multi-locale versions, set the same flat lowercase `[a-z0-9_-]` key (max 64 chars) on `meta.translation_group` across siblings (or reuse `existing_routes[].translation_group`) with no import order requirement (HTTP 409 if same-site `(translation_group, locale)` collides); omit `meta.translation_group` for standalone articles.',
-            'Media redline: Only assign `meta.cover_image_url` or `seo.og_image` from matching entries in `recent_media` (`{ url, filename, alt }`), or omit them—never guess image URLs.',
-            'Taxonomy alignment: Prefer reusing existing entries from `site_taxonomy.folders` / `tags` / `categories` when topically appropriate.'
+                    ? 'List `Create Article from JSON` (`ARTICLE_CREATE_FROM_JSON`) is strictly `create_only` / `no_overwrite` and rejects same-locale `meta.slug` collisions against `existing_routes` with 409.'
+                    : 'Editor import (`content`) replaces the Markdown buffer; `meta`/`seo` merge non-locked fields until Save.'),
+            'Markdown formatting in `content_markdown`: Supported: `#`–`######` headings (auto `#anchor` IDs), single newline -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__` for emphasis; underscores stay literal), `~~strike~~`, nested/task lists, GFM tables, fenced code blocks (incl. `mermaid` / `math`), `\\` escapes, `[[slug]]` / `[[slug|label]]` wiki-links, and `:::<name> [title] ... :::` ONLY from `theme_md_components`. Avoid: Setext `===`, 4-space code blocks, reference links, footnotes (`[^1]`), `==highlight==`, `> [!NOTE]`, and `@api:` / `{@api:...}` placeholders (never expanded in article bodies).',
+            'Templates, translations, media & taxonomy: Pick `meta.template_page_id` from `available_templates[].id`; align `meta.translation_group` (`[a-z0-9_-]{1,64}`) across sibling locales (`existing_routes_columns`); pick `meta.cover_image_url` / `seo.og_image` only from `recent_media` or omit; prefer `site_taxonomy` values.'
         ];
 
         return '# Walnut Article Authoring Context\n\n## Authoring & Output Rules\n' +
             rules.map(function(r) { return '- ' + r; }).join('\n') +
-            '\n\n```json\n' + JSON.stringify(ctxPayload, null, 2) + '\n```\n';
+            '\n\n```json\n' + JSON.stringify(ctxPayload) + '\n```\n';
     };
 
     function syncExportPreview() {
-        const previewEl = document.getElementById('article-contract-export-preview');
-        if (!previewEl) return;
-        previewEl.value = window.buildArticleAiContextMarkdown();
+        if (typeof window.syncContentTransferPreviews === 'function') window.syncContentTransferPreviews();
     }
 
-    window.switchArticleContractTab = function(tab) {
-        const isImport = tab === 'import';
-        const exportBtn = document.getElementById('btn-article-contract-tab-export');
-        const importBtn = document.getElementById('btn-article-contract-tab-import');
-        const exportPane = document.getElementById('article-contract-pane-export');
-        const importPane = document.getElementById('article-contract-pane-import');
-        const activeCls = 'px-4 py-2.5 border-b-2 border-[var(--admin-accent)] text-[var(--admin-text)] cursor-pointer transition flex items-center space-x-1.5';
-        const idleCls = 'px-4 py-2.5 border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition flex items-center space-x-1.5';
-        if (exportBtn) exportBtn.className = isImport ? idleCls : activeCls;
-        if (importBtn) importBtn.className = isImport ? activeCls : idleCls;
-        if (exportPane) exportPane.classList.toggle('hidden', isImport);
-        if (importPane) importPane.classList.toggle('hidden', !isImport);
-        if (!isImport) syncExportPreview();
-    };
-
     window.openArticleContractModal = function(ctxOverride, initialTab) {
-        if (document.getElementById('content-transfer-modal') && typeof window.openContentTransferModal === 'function') {
+        if (typeof window.openContentTransferModal === 'function') {
             const mappedTab = initialTab === 'export' ? 'ai' : (initialTab || 'ai');
             window.openContentTransferModal('article', ctxOverride, mappedTab);
-            return;
         }
-        const modal = document.getElementById('article-contract-modal');
-        if (!modal) return;
-        const ctxMode = ctxOverride || modal.getAttribute('data-context') || (document.getElementById('article-edit-form') ? 'editor' : 'list');
-        modal.setAttribute('data-context', ctxMode);
-        applyGrantDomainDefaults(ctxMode);
-
-        const includeRow = document.getElementById('article-contract-include-payload-row');
-        const includeEl = document.getElementById('article-contract-include-payload');
-        const exportPayloadBtn = document.getElementById('btn-export-article-payload-json');
-        if (includeRow) includeRow.classList.toggle('hidden', ctxMode === 'list');
-        if (exportPayloadBtn) exportPayloadBtn.classList.toggle('hidden', ctxMode === 'list');
-        if (includeEl) {
-            includeEl.checked = ctxMode === 'editor';
-            if (!includeEl._contractBound) {
-                includeEl._contractBound = true;
-                includeEl.addEventListener('change', syncExportPreview);
-            }
-        }
-        const metaRow = document.getElementById('article-contract-import-meta');
-        if (metaRow) metaRow.classList.toggle('hidden', ctxMode !== 'list');
-
-        const fileInput = document.getElementById('article-contract-import-file');
-        const textArea = document.getElementById('article-contract-import-textarea');
-        const feedback = document.getElementById('article-contract-import-feedback');
-        if (fileInput && !fileInput._contractBound) {
-            fileInput._contractBound = true;
-            if (window.walnutReadFileInput) {
-                window.walnutReadFileInput(fileInput, function(content) {
-                    if (textArea) textArea.value = content;
-                });
-            }
-        }
-        if (feedback) feedback.textContent = '';
-
-        window.switchArticleContractTab(initialTab || 'export');
-        modal.classList.remove('hidden');
     };
 
     window.closeArticleContractModal = function() {
-        if (document.getElementById('content-transfer-modal') && typeof window.closeContentTransferModal === 'function') {
+        if (typeof window.closeContentTransferModal === 'function') {
             window.closeContentTransferModal();
-            return;
+        } else {
+            const modal = getActiveModalEl();
+            if (modal) modal.classList.add('hidden');
         }
-        const modal = document.getElementById('article-contract-modal');
-        if (modal) modal.classList.add('hidden');
-    };
-
-    window.copyArticleAiContext = async function() {
-        const text = window.buildArticleAiContextMarkdown();
-        if (window.walnutCopyText) {
-            await window.walnutCopyText(text, t('articles.ai_context_copied'), t('articles.copy_failed'));
-        }
-    };
-
-    window.downloadArticleAiContext = function() {
-        const text = window.buildArticleAiContextMarkdown();
-        const slugInput = document.getElementById('slug-input');
-        const slugName = ((slugInput && slugInput.value) || 'article').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'article';
-        if (window.walnutDownloadFile) {
-            window.walnutDownloadFile(slugName + '-ai-context.md', text, 'text/markdown;charset=utf-8');
-        }
-    };
-
-    window.exportArticlePayloadJson = function() {
-        const titleInput = document.getElementById('article-title-input');
-        const slugInput = document.getElementById('slug-input');
-        const localeInput = document.getElementById('form-locale-input');
-        const folderInput = document.getElementById('article-folder-input');
-        const tagsInput = document.getElementById('form-tags-input');
-        const summaryInput = document.getElementById('summary-input');
-        const ogInput = document.getElementById('article-og-image-input');
-        const slugName = ((slugInput && slugInput.value) || 'article').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'article';
-        const tags = tagsInput && tagsInput.value ? tagsInput.value.split(',').map(function(s) { return s.trim(); }).filter(Boolean) : [];
-        const obj = {
-            meta: {
-                title: titleInput ? titleInput.value.trim() : '',
-                slug: slugInput ? slugInput.value.trim() : '',
-                locale: localeInput ? localeInput.value.trim() : 'zh-CN',
-                ...(folderInput && folderInput.value.trim() ? { folder: folderInput.value.trim() } : {}),
-                ...(tags.length > 0 ? { tags: tags } : {})
-            },
-            seo: {
-                ...(summaryInput && summaryInput.value.trim() ? { description: summaryInput.value.trim() } : {}),
-                ...(ogInput && ogInput.value.trim() ? { og_image: ogInput.value.trim() } : {})
-            },
-            content_markdown: readCurrentArticleEditorContent()
-        };
-        if (window.walnutDownloadFile) {
-            window.walnutDownloadFile(slugName + '-article.json', JSON.stringify(obj, null, 2), 'application/json');
-        }
-        if (window.showToast) window.showToast(t('articles.payload_exported'), 'success');
     };
 
     function parseArticleContractImportInput(parsed) {
@@ -361,8 +289,9 @@
             );
             const titleIn = document.getElementById('article-title-input');
             const slugIn = document.getElementById('slug-input');
-            const folderIn = document.getElementById('article-folder-input');
+            const catIn = document.getElementById('article-category-input');
             const pubAtIn = document.querySelector('#article-edit-form input[name="published_at"]');
+            const sortOrderIn = document.getElementById('sort-order-input');
             const progressIn = document.getElementById('progress-input-field');
 
             if (rawMeta.title && titleIn && (!isAppend || !titleIn.value.trim())) {
@@ -375,16 +304,14 @@
                 slugIn.dispatchEvent(new Event('input', { bubbles: true }));
                 appliedCount++;
             }
-            if (rawMeta.folder !== undefined && folderIn && (!isAppend || !folderIn.value.trim())) {
-                folderIn.value = String(rawMeta.folder || '');
+            if (rawMeta.category !== undefined && catIn && (!isAppend || !catIn.value.trim())) {
+                catIn.value = String(rawMeta.category || '');
                 appliedCount++;
             }
-            if ((rawMeta.progress !== undefined || rawMeta.maturity !== undefined) && (!isAppend || !(progressIn && progressIn.value.trim()))) {
-                const pVal = String(rawMeta.progress ?? rawMeta.maturity ?? '').trim();
+            if (rawMeta.progress !== undefined && (!isAppend || !(progressIn && progressIn.value.trim()))) {
+                const pVal = String(rawMeta.progress ?? '').trim();
                 if (progressIn) progressIn.value = pVal;
-                const matIn = document.getElementById('form-maturity-input');
                 const progHidden = document.getElementById('form-progress-input');
-                if (matIn) matIn.value = pVal;
                 if (progHidden) progHidden.value = pVal;
                 appliedCount++;
             }
@@ -399,6 +326,15 @@
                     pubAtIn.value = formattedLocal;
                     appliedCount++;
                 }
+            }
+            if (rawMeta.sort_order !== undefined && sortOrderIn && (!isAppend || !sortOrderIn.value.trim())) {
+                if (rawMeta.sort_order === null || rawMeta.sort_order === '') {
+                    sortOrderIn.value = '';
+                } else {
+                    const n = Number(rawMeta.sort_order);
+                    if (Number.isFinite(n)) sortOrderIn.value = String(Math.trunc(n));
+                }
+                appliedCount++;
             }
             if (rawMeta.locale && !isAppend && typeof window.selectLocaleOption === 'function') {
                 const locVal = String(rawMeta.locale);
@@ -423,11 +359,11 @@
                     appliedCount++;
                 }
             }
-            const tplRef = rawMeta.template_slug || rawMeta.templateSlug || rawMeta.template_id || rawMeta.template_page_id;
+            const tplRef = rawMeta.template_page_id;
             if (tplRef && !isAppend && typeof window.selectTemplateOption === 'function') {
-                const tpl = templates.find(function(tp) { return tp.slug === tplRef || tp.id === tplRef; });
+                const tpl = templates.find(function(tp) { return tp.id === tplRef || tp.slug === tplRef; });
                 if (tpl) {
-                    window.selectTemplateOption(tpl.id, tpl.slug, tpl.title);
+                    window.selectTemplateOption(tpl.id, tpl.title);
                     appliedCount++;
                 }
             }
@@ -510,8 +446,8 @@
 
     window.submitArticleContractImport = async function(writeModeOverride) {
         const modal = getActiveModalEl();
-        const textArea = getTransferEl('transfer-import-textarea', 'article-contract-import-textarea');
-        const feedback = getTransferEl('transfer-import-feedback', 'article-contract-import-feedback');
+        const textArea = getTransferEl('transfer-import-textarea');
+        const feedback = getTransferEl('transfer-import-feedback');
         const rawText = (textArea && textArea.value || '').trim();
         if (feedback) feedback.textContent = '';
         if (!rawText) {
@@ -565,8 +501,8 @@
             return;
         }
 
-        const titleIn = getTransferEl('transfer-import-title', 'article-contract-import-title')?.value?.trim() || '';
-        const slugIn = getTransferEl('transfer-import-slug', 'article-contract-import-slug')?.value?.trim() || '';
+        const titleIn = getTransferEl('transfer-import-title')?.value?.trim() || '';
+        const slugIn = getTransferEl('transfer-import-slug')?.value?.trim() || '';
 
         if (!bundle.isBatch) {
             const obj = bundle.article;
@@ -592,7 +528,7 @@
                         ...(slugIn ? { slug: slugIn } : (obj.slug && !obj.meta?.slug ? { slug: obj.slug } : {})),
                         ...(obj.locale && !obj.meta?.locale ? { locale: obj.locale } : {}),
                         ...(obj.tags && !obj.meta?.tags ? { tags: obj.tags } : {}),
-                        ...(obj.folder && !obj.meta?.folder ? { folder: obj.folder } : {})
+                        ...(obj.category && !obj.meta?.category ? { category: obj.category } : {})
                     }
                 )
                 : {
@@ -731,7 +667,7 @@
         const titleInput = document.getElementById('article-title-input');
         const slugInput = document.getElementById('slug-input');
         const localeInput = document.getElementById('form-locale-input');
-        const folderInput = document.getElementById('article-folder-input');
+        const catInput = document.getElementById('article-category-input');
         const tagsInput = document.getElementById('form-tags-input');
         const summaryInput = document.getElementById('summary-input');
         const ogInput = document.getElementById('article-og-image-input');
@@ -744,7 +680,7 @@
                     title: titleInput ? titleInput.value.trim() : '',
                     slug: slugInput ? slugInput.value.trim() : '',
                     locale: localeInput ? localeInput.value.trim() : 'zh-CN',
-                    ...(folderInput && folderInput.value.trim() ? { folder: folderInput.value.trim() } : {}),
+                    ...(catInput && catInput.value.trim() ? { category: catInput.value.trim() } : {}),
                     ...(tags.length > 0 ? { tags: tags } : {})
                 },
                 seo: {

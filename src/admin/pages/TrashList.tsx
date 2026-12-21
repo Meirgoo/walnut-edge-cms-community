@@ -13,7 +13,7 @@ export interface TrashVersionItem {
 }
 
 export interface TrashArticleGroup {
-    nodeId: string;
+    id: string;
     title: string;
     slug: string;
     type: string;
@@ -66,28 +66,26 @@ export const TrashListPage = async (props: {
     const trashGroupsContentHtml = filteredGroups.length === 0
         ? renderTemplate(emptyPlaceholderTemplate, { message: i18n.empty })
         : filteredGroups.map(group => {
-            const safeTitleJs = escapeHtmlAttr(
-                (group.title || '')
-                    .replace(/\\/g, '\\\\')
-                    .replace(/'/g, "\\'")
-                    .replace(/</g, '\\x3c')
-                    .replace(/\r/g, '\\r')
-                    .replace(/\n/g, '\\n')
-                    .replace(/\u2028/g, '\\u2028')
-                    .replace(/\u2029/g, '\\u2029')
-            );
+            const safeTitleJs = (group.title || '')
+                .replace(/\\/g, '\\\\')
+                .replace(/'/g, "\\'")
+                .replace(/</g, '\\x3c')
+                .replace(/\r/g, '\\r')
+                .replace(/\n/g, '\\n')
+                .replace(/\u2028/g, '\\u2028')
+                .replace(/\u2029/g, '\\u2029');
             const versionsHtml = group.versions.length === 0
                 ? `<div class="p-4 text-center text-xs text-stone-400">${i18n.full_article_archived}</div>`
                 : group.versions.map(ver => renderTemplate(trashVersionItemTemplate, {
-                    version_id: escapeHtmlAttr(ver.versionId),
-                    node_id: escapeHtmlAttr(group.nodeId),
+                    version_id: ver.versionId,
+                    id: group.id,
                     version_number: ver.versionNumber,
-                    commit_message: escapeHtmlAttr(ver.commitMessage || i18n.version_snapshot_default),
+                    commit_message: ver.commitMessage || i18n.version_snapshot_default,
                     created_at_prefix: i18n.created_at_prefix,
-                    created_at_formatted: escapeHtmlAttr(formatSiteDateTime(ver.createdAt, locale, timezone)),
-                    deleted_at_info: ver.deletedAt ? `${i18n.deleted_at_prefix}${escapeHtmlAttr(formatSiteDateTime(ver.deletedAt, locale, timezone))}` : '',
+                    created_at_formatted: formatSiteDateTime(ver.createdAt, locale, timezone),
+                    deleted_at_info: ver.deletedAt ? `${i18n.deleted_at_prefix}${formatSiteDateTime(ver.deletedAt, locale, timezone)}` : '',
                     safe_title: safeTitleJs,
-                    content_raw_json: escapeHtmlAttr(JSON.stringify(ver.contentRaw || '')),
+                    content_raw_json: JSON.stringify(ver.contentRaw || ''),
                     btn_preview_snapshot: i18n.btn_preview_snapshot,
                     confirm_restore: i18n.confirm_restore,
                     btn_restore_version: i18n.btn_restore_version,
@@ -96,13 +94,13 @@ export const TrashListPage = async (props: {
                 })).join('');
 
             return renderTemplate(trashGroupCardTemplate, {
-                node_id: escapeHtmlAttr(group.nodeId),
-                title: escapeHtmlAttr(group.title),
-                slug: escapeHtmlAttr(group.slug),
-                type: escapeHtmlAttr(group.type),
+                id: group.id,
+                title: group.title,
+                slug: group.slug,
+                type: group.type,
                 snapshots_count_text: i18n.format(i18n.snapshots_count, { count: group.versions.length }),
                 deleted_time_prefix: i18n.deleted_time_prefix,
-                deleted_at_formatted: escapeHtmlAttr(formatSiteDateTime(group.deletedAt, locale, timezone)),
+                deleted_at_formatted: formatSiteDateTime(group.deletedAt, locale, timezone),
                 confirm_restore: i18n.confirm_restore,
                 btn_restore: i18n.btn_restore,
                 confirm_hard_delete: i18n.confirm_hard_delete,

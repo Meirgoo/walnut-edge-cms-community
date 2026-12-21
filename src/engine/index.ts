@@ -11,6 +11,7 @@ export {
     type FeatureFlags,
     FEATURE_FLAGS,
     isFeatureEnabled,
+    isLicenseFeatureGranted,
     forwardWorkerBridgeProxy,
     nanoId
 } from './kernel';
@@ -24,6 +25,7 @@ export * from './services';
 export * from './types';
 
 export { renderDynamicVisitorPage } from './render/dynamic-renderer';
+export { assertThemeManifestSafe, inspectThemeTemplateWarnings, type ThemeTemplateLintReport } from './services/theme-repo';
 export { renderMarkdownToHtml, safeJsonStringify, sanitizeUrlAttr } from './render/markdown-parser';
 export { extractWikiLinks, extractWikiSlugs, parseWikiReference, type ParsedWikiRef } from './render/md-core';
 export {
@@ -34,11 +36,31 @@ export {
     RESERVED_WIKI_PREFIXES,
     FORBIDDEN_ROUTE_PREFIXES,
     RESERVED_SYSTEM_EXACT_I18N,
+    RESERVED_SYSTEM_EXACT_PATHS,
+    EDITABLE_ERROR_ROUTE_PATHS,
+    isReservedSystemPath,
+    parseStaticApiProtocolQuery,
+    collectApiDepsFromQuery,
+    extractApiProtocolReferences,
     buildReservedLocaleRouteMap,
     inspectSpecialRouteRule,
+    COLLECTION_SCOPE_SLUG_RE,
+    sanitizeExtScriptPath,
+    normalizeOptionalSortOrder,
+    normalizeContentApiSortMode,
+    type ContentApiSortMode,
     type SlugEntityKind
 } from '../shared/content-rules';
+export {
+    resolveLegacyCoverImageUrl,
+    extractLegacyCoverImageInput,
+    stripLegacyCoverImageField,
+    resolveLegacyMaturityToProgress,
+    adaptLegacyArticleSnapshotRow,
+    type LegacyCoverSource
+} from '../shared/legacy-adapters';
 export { renderTemplate, sweepTemplateVariables, fetchAsset } from './render/template';
+export { clearAssetCache } from './core/assets';
 
 export { visitorApp, handleSpecialRouteFallback } from './visitor';
 export { apiApp, handleMediaUpload } from './api';

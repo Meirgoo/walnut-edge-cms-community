@@ -1,15 +1,18 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
-import { formatRelativeOrShortTime, formatSiteDateTime, parseUtcDate, t } from '../i18n';
+import { formatRelativeOrShortTime, formatSiteDateTime, parseUtcDate, buildLocalizedRoutePath, t } from '../i18n';
 import { findPublishedTheme, buildThemePriorityOrderSql } from './themes.dal';
 import { mergeSiteAndThemeSchemas } from './datasets.dal';
+import { normalizeRoutePath } from './route-fallback.dal';
+import { buildExistingPageRoutesSummary } from './pages.dal';
+import type { EntityVersion, MicroProgress } from '../../types';
 import {
-    Node,
-    NodeVersion,
-    GardenMaturity,
+    ContentEntity,
     parseJson,
-    toVirtualNode,
+    toThemeResourceEntity,
+    isRestrictedAccess,
     SQL_ACTIVE
 } from './content-common';
+import { hasTopLevelArticleContentSlot } from '../../../shared/content-rules';
 import { getNodeBacklinks, findTranslationGroups } from './relations.dal';
 import { findRecentAbnormalAuditLogs } from './audit.dal';
 
@@ -19,7 +22,7 @@ interface DashboardCounts {
     draftCount: number;
     mediaCount: number;
     microCount: number;
-    microFolderCount: number;
+    microCategoryCount: number;
     pageCount: number;
     dirtyRouteCount: number;
     datasetGroupCount: number;
@@ -30,7 +33,7 @@ function buildDashboardCountStatements(db: D1Database, siteId: string): D1Prepar
     return [
         db.prepare(`SELECT COUNT(*) as total, SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) as pub, SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) as draft FROM articles WHERE ${SQL_ACTIVE}`).bind(siteId),
         db.prepare(`SELECT COUNT(*) as count FROM media_assets WHERE ${SQL_ACTIVE}`).bind(siteId),
-        db.prepare(`SELECT COUNT(*) as count, COUNT(DISTINCT NULLIF(json_extract(metadata, '$.folder'), '')) as folder_count FROM micros WHERE ${SQL_ACTIVE}`).bind(siteId),
+        db.prepare(`SELECT COUNT(*) as count, COUNT(DISTINCT NULLIF(TRIM(json_extract(metadata, '$.category')), '')) as category_count FROM micros WHERE ${SQL_ACTIVE}`).bind(siteId),
         db.prepare(`SELECT COUNT(*) as total FROM pages WHERE ${SQL_ACTIVE}`).bind(siteId),
         db.prepare(`SELECT COUNT(*) as count FROM dataset_collections WHERE ${SQL_ACTIVE}`).bind(siteId),
         db.prepare(`SELECT COUNT(*) as count, SUM(CASE WHEN is_dirty = 1 THEN 1 ELSE 0 END) as dirty FROM site_routes WHERE site_id = ?`).bind(siteId)
@@ -40,7 +43,7 @@ function buildDashboardCountStatements(db: D1Database, siteId: string): D1Prepar
 function extractDashboardCounts(batchRes: any[]): DashboardCounts {
     const art = batchRes[0]?.results?.[0] as { total: number; pub: number; draft: number } | undefined;
     const mediaRes = batchRes[1]?.results?.[0] as { count: number } | undefined;
-    const microRes = batchRes[2]?.results?.[0] as { count: number; folder_count: number } | undefined;
+    const microRes = batchRes[2]?.results?.[0] as { count: number; category_count: number } | undefined;
     const pageRes = batchRes[3]?.results?.[0] as { total: number } | undefined;
     const dsRes = batchRes[4]?.results?.[0] as { count: number } | undefined;
     const routeRes = batchRes[5]?.results?.[0] as { count: number; dirty: number } | undefined;
@@ -51,7 +54,7 @@ function extractDashboardCounts(batchRes: any[]): DashboardCounts {
         draftCount: art?.draft || 0,
         mediaCount: mediaRes?.count || 0,
         microCount: microRes?.count || 0,
-        microFolderCount: microRes?.folder_count || 0,
+        microCategoryCount: microRes?.category_count || 0,
         pageCount: pageRes?.total || 0,
         dirtyRouteCount: routeRes?.dirty || 0,
         datasetGroupCount: dsRes?.count || 0,
@@ -73,7 +76,7 @@ export interface DashboardOverviewStats {
     draftCount: number;
     mediaCount: number;
     microCount: number;
-    microFolderCount: number;
+    microCategoryCount: number;
     pageCount: number;
     dirtyRouteCount: number;
     datasetGroupCount: number;
@@ -137,7 +140,8 @@ export async function getDashboardOverviewData(
     siteName: string,
     locale = 'zh-CN',
     timezone = '+08:00',
-    hasR2Bucket = true
+    hasR2Bucket = true,
+    includeGlobalTasks = false
 ): Promise<{
     stats: DashboardOverviewStats;
     recentFeed: DashboardFeedItemDto[];
@@ -188,7 +192,7 @@ export async function getDashboardOverviewData(
                    last_run_at,
                    COALESCE(last_run_at, next_run_at, created_at) as created_at
             FROM scheduled_tasks
-            WHERE (site_id = ? OR site_id IS NULL)
+            WHERE ${includeGlobalTasks ? '(site_id = ? OR site_id IS NULL)' : 'site_id = ?'}
             ORDER BY COALESCE(last_run_at, created_at) DESC
             LIMIT 10
         `).bind(siteId),
@@ -412,9 +416,7 @@ export function filterArticleCapableTemplatePages(
     themeMeta: Record<string, any>,
     rawPages: any[]
 ): Array<{ id: string; title: string; slug: string; locale?: string; status?: string; metadata?: any }> {
-    const themeComps = Array.isArray(themeMeta.components)
-        ? themeMeta.components
-        : (Array.isArray(themeMeta.componentNodes) ? themeMeta.componentNodes : []);
+    const themeComps = Array.isArray(themeMeta.components) ? themeMeta.components : [];
     const articleCapableComps = new Set<string>(['@slot:article_content', 'slot:article_content']);
     for (const comp of themeComps) {
         const cSlug = String(comp?.slug || comp?.type || '').trim();
@@ -427,8 +429,7 @@ export function filterArticleCapableTemplatePages(
             cRole === 'article_content_slot' ||
             cSlug.includes('article-view') ||
             cSlug.includes('article-detail') ||
-            tplHtml.includes('content_html') ||
-            tplHtml.includes('page.content')
+            hasTopLevelArticleContentSlot(tplHtml)
         ) {
             articleCapableComps.add(cSlug);
         }
@@ -486,6 +487,42 @@ export async function findArticleCapableTemplatePages(
     }));
 }
 
+export interface ArticleExistingRouteSummary {
+    slug: string;
+    path: string;
+    title: string;
+    locale: string;
+    type: string;
+    translation_group?: string;
+}
+
+export function buildArticleEditorExistingRoutes(
+    rawArticles: Array<any>,
+    rawPages: Array<any>,
+    defaultLocale: string
+): ArticleExistingRouteSummary[] {
+    const defLoc = defaultLocale || 'zh-CN';
+    const articleRoutes = (rawArticles || [])
+        .filter((a: any) => a && !a.deleted_at && a.status === 'published' && !isRestrictedAccess(a.visibility))
+        .slice(0, 25)
+        .map((a: any) => {
+            const itemLocale = a.locale || defLoc;
+            const tg = String(a.translation_group_id || '').trim();
+            return {
+                slug: String(a.slug || ''),
+                path: buildLocalizedRoutePath(normalizeRoutePath(a.slug), itemLocale, defLoc),
+                title: String(a.title || a.slug || ''),
+                locale: itemLocale,
+                type: 'article',
+                ...(tg ? { translation_group: tg } : {})
+            };
+        });
+    const pageRoutes = buildExistingPageRoutesSummary(rawPages, defLoc)
+        .slice(0, 15)
+        .map(r => ({ ...r, type: 'page' }));
+    return [...articleRoutes, ...pageRoutes].slice(0, 40);
+}
+
 export async function findContentEditorDependencies(
     db: D1Database,
     siteId: string,
@@ -494,30 +531,33 @@ export async function findContentEditorDependencies(
     title: string,
     translationGroupId?: string | null
 ): Promise<{
-    versions: NodeVersion[];
-    siteNodes: Array<{ id: string; title: string; slug: string; type: string }>;
-    backlinks: Array<{ id: string; title: string; slug: string; type: string; maturity: GardenMaturity }>;
+    versions: EntityVersion[];
+    siteNodes: Array<{ id: string; title: string; slug: string; locale?: string; translation_group_id?: string | null; status?: string; visibility?: string; type: string }>;
+    existingRoutes: ArticleExistingRouteSummary[];
+    backlinks: Array<{ id: string; title: string; slug: string; type: string; progress: MicroProgress }>;
     templatePages: Array<{ id: string; title: string; slug: string; metadata?: any }>;
-    schemaNodes: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
+    schemas: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
     translationGroups: Array<{ id: string; name: string }>;
     peerTranslations: Array<{ id: string; title: string; slug: string; locale: string }>;
-    existingFolders: string[];
+    existingCategories: string[];
 }> {
     const safeNodeId = nodeId ?? '';
     const qVersStmt = (entityType: string) =>
         db.prepare(`SELECT id, version_number, title, summary, content_raw, metadata_snapshot, commit_message, created_at FROM entity_versions WHERE entity_type = ? AND entity_id = ? AND deleted_at IS NULL ORDER BY version_number DESC LIMIT 50`).bind(entityType, safeNodeId);
-    const qNodesStmt = (t: string, type: string) =>
-        db.prepare(`SELECT id, title, slug, metadata, '${type}' as type FROM ${t} WHERE site_id = ? AND id != ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`).bind(siteId, safeNodeId);
+    const qNodesStmt = (t: 'articles' | 'micros', type: 'article' | 'micro') => {
+        const extraCols = t === 'articles' ? 'locale, translation_group_id, ' : '';
+        return db.prepare(`SELECT id, title, slug, ${extraCols}status, visibility, metadata, '${type}' as type FROM ${t} WHERE site_id = ? AND id != ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`).bind(siteId, safeNodeId);
+    };
 
     const stmts: D1PreparedStatement[] = [
         db.prepare(`
-            SELECT t.metadata, s.settings as site_settings FROM themes t
+            SELECT t.metadata, s.settings as site_settings, s.default_locale as site_default_locale FROM themes t
             LEFT JOIN sites s ON s.id = ?
             WHERE t.deleted_at IS NULL
             ORDER BY ${buildThemePriorityOrderSql('s.id')}
             LIMIT 1
         `).bind(siteId),
-        db.prepare(`SELECT p.id, p.slug, p.title, p.metadata, pv.content_raw FROM pages p LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page' WHERE p.site_id = ? AND p.deleted_at IS NULL ORDER BY p.title ASC`).bind(siteId),
+        db.prepare(`SELECT p.id, p.slug, p.title, p.locale, p.translation_group_id, p.status, p.visibility, p.metadata, pv.content_raw FROM pages p LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page' WHERE p.site_id = ? AND p.deleted_at IS NULL ORDER BY p.title ASC`).bind(siteId),
         qVersStmt('article'),
         qVersStmt('micro'),
         qNodesStmt('articles', 'article'),
@@ -532,17 +572,18 @@ export async function findContentEditorDependencies(
     const [batchRes, backlinksRes, transGroupsRes] = await Promise.all([
         db.batch(stmts),
         nodeId ? getNodeBacklinks(db, siteId, nodeId, title) : Promise.resolve([]),
-        findTranslationGroups(db, siteId)
+        findTranslationGroups(db, siteId, 'article')
     ]);
 
-    const themeRow = batchRes[0]?.results?.[0] as { metadata?: string; site_settings?: string } | undefined;
+    const themeRow = batchRes[0]?.results?.[0] as { metadata?: string; site_settings?: string; site_default_locale?: string } | undefined;
     const themeMeta = parseJson<Record<string, any>>(themeRow?.metadata, {});
     const siteSettings = parseJson<Record<string, any>>(themeRow?.site_settings, {});
-    const themeSchemas = themeMeta.schemas || themeMeta.schemaNodes || [];
-    const schemas = mergeSiteAndThemeSchemas(themeSchemas, siteSettings);
+    const siteDefaultLocale = themeRow?.site_default_locale || 'zh-CN';
+    const themeSchemas = Array.isArray(themeMeta.schemas) ? themeMeta.schemas : [];
+    const schemasList = mergeSiteAndThemeSchemas(themeSchemas, siteSettings);
     const rawPages = (batchRes[1]?.results || []) as any[];
-    const artVers = (batchRes[2]?.results || []) as NodeVersion[];
-    const microVers = (batchRes[3]?.results || []) as NodeVersion[];
+    const artVers = (batchRes[2]?.results || []) as EntityVersion[];
+    const microVers = (batchRes[3]?.results || []) as EntityVersion[];
     const articlesList = (batchRes[4]?.results || []) as any[];
     const microsList = (batchRes[5]?.results || []) as any[];
     const peerTranslations = translationGroupId
@@ -551,7 +592,7 @@ export async function findContentEditorDependencies(
 
     const templatePages = filterArticleCapableTemplatePages(themeMeta, rawPages);
 
-    const schemaNodes = schemas.map((s: any) => ({
+    const schemas = schemasList.map((s: any) => ({
         id: s.id || `schema_${s.slug || s.type}`,
         title: s.name || s.title || s.slug,
         slug: s.slug || s.type,
@@ -561,30 +602,32 @@ export async function findContentEditorDependencies(
 
     const versions = artVers.length > 0 ? artVers : microVers;
     const siteNodes = [...articlesList, ...microsList];
-    const folderSet = new Set<string>();
+    const existingRoutes = buildArticleEditorExistingRoutes(articlesList, rawPages, siteDefaultLocale);
+    const catSet = new Set<string>();
     for (const item of siteNodes) {
         const meta = parseJson<Record<string, any>>(item?.metadata, {});
-        const f = typeof meta?.folder === 'string' ? meta.folder.trim() : '';
-        if (f && f !== '/') folderSet.add(f);
+        const c = typeof meta?.category === 'string' ? meta.category.trim() : '';
+        if (c) catSet.add(c);
     }
-    const existingFolders = Array.from(folderSet).sort((a, b) => a.localeCompare(b));
+    const existingCategories = Array.from(catSet).sort((a, b) => a.localeCompare(b));
 
     return {
         versions,
         siteNodes,
+        existingRoutes,
         backlinks: backlinksRes,
         templatePages,
-        schemaNodes,
+        schemas,
         translationGroups: transGroupsRes,
         peerTranslations,
-        existingFolders
+        existingCategories
     };
 }
 
 export async function getContentEditorInitData(
     db: D1Database,
     siteId: string,
-    node: Node
+    node: ContentEntity
 ) {
     const deps = await findContentEditorDependencies(
         db,
@@ -633,7 +676,7 @@ export async function findBrokenPageBlocksBySite(
     ]);
 
     const validComponents = new Set<string>(VIRTUAL_COMPONENT_WHITELIST);
-    const rawComps: any[] = theme?.metadata?.components || theme?.metadata?.componentNodes || [];
+    const rawComps: any[] = theme?.metadata?.components || [];
     for (const c of rawComps) {
         if (!c || typeof c !== 'object') continue;
         const cMeta = parseJson<Record<string, any>>(c.metadata, {});
@@ -653,8 +696,9 @@ export async function findBrokenPageBlocksBySite(
         if (pageType !== 'single' && pageType !== 'template') continue;
 
         let blocks: any[] = [];
-        if (typeof row.content_raw === 'string' && row.content_raw.trim().startsWith('[')) {
-            const parsedRaw = parseJson<any>(row.content_raw.trim(), null);
+        const trimmedRaw = typeof row.content_raw === 'string' ? row.content_raw.trim() : '';
+        if (trimmedRaw.startsWith('[') || trimmedRaw.startsWith('{')) {
+            const parsedRaw = parseJson<any>(trimmedRaw, null);
             if (Array.isArray(parsedRaw)) blocks = parsedRaw;
             else if (parsedRaw && Array.isArray(parsedRaw.blocks)) blocks = parsedRaw.blocks;
         }
@@ -696,13 +740,13 @@ export async function getThemesManagementData(
     db: D1Database,
     siteId: string
 ): Promise<{
-    allThemes: Node[];
-    deletedThemes: Node[];
-    templateNodes: Node[];
-    componentNodes: Node[];
-    schemaNodes: Node[];
+    allThemes: ContentEntity[];
+    deletedThemes: ContentEntity[];
+    templates: ContentEntity[];
+    components: ContentEntity[];
+    schemas: ContentEntity[];
 }> {
-    const mapTh = (r: any[] = []) => r.map((th: any) => ({ ...th, metadata: parseJson(th.metadata, {}) })) as Node[];
+    const mapTh = (r: any[] = []) => r.map((th: any) => ({ ...th, metadata: parseJson(th.metadata, {}) })) as ContentEntity[];
     const [themes, delThemes] = await db.batch([
         db.prepare(`
             SELECT t.id, t.site_id, t.slug, 'theme' as type, t.name as title, t.author, t.version, t.description as summary, t.metadata,
@@ -722,15 +766,15 @@ export async function getThemesManagementData(
     const activeTheme = allThemes.find((t: any) => t.is_active === 1) || allThemes[0];
     const activeMeta = (activeTheme?.metadata as any) || {};
 
-    const templateNodes: Node[] = (activeMeta.templates || activeMeta.templateNodes || []).map((t: any) => toVirtualNode(t, 'template', siteId, 'slug'));
-    const componentNodes: Node[] = (activeMeta.components || activeMeta.componentNodes || []).map((c: any) => toVirtualNode(c, 'component', siteId, 'slug'));
-    const schemaNodes: Node[] = (activeMeta.schemas || activeMeta.schemaNodes || []).map((s: any) => toVirtualNode(s, 'schema', siteId, 'slug'));
+    const templates: ContentEntity[] = (activeMeta.templates || []).map((t: any) => toThemeResourceEntity(t, 'template', siteId, 'slug'));
+    const components: ContentEntity[] = (activeMeta.components || []).map((c: any) => toThemeResourceEntity(c, 'component', siteId, 'slug'));
+    const schemas: ContentEntity[] = (activeMeta.schemas || []).map((s: any) => toThemeResourceEntity(s, 'schema', siteId, 'slug'));
 
     return {
         allThemes,
         deletedThemes,
-        templateNodes,
-        componentNodes,
-        schemaNodes
+        templates,
+        components,
+        schemas
     };
 }

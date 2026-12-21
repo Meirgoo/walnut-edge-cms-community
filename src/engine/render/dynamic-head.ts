@@ -6,6 +6,7 @@ import { resolveSiteBrandInfo, resolveSitePublicName, resolveSiteThemeConfig } f
 import { sanitizeHexColor } from '../core/utils';
 import { getInlineI18nScript, resolveThemeLocaleDict } from '../core/i18n';
 import { EXT_ISLAND_SLUG_RE, resolveThemeAssetUrl } from './block-renderer';
+import { sanitizeExtScriptPath } from '../../shared/content-rules';
 import { escapeHtmlAttr, safeJsonStringify } from './markdown-parser';
 import { buildTemplateScope, type BuiltinRenderContext } from './field-mapping';
 
@@ -43,6 +44,46 @@ export async function resolveActivePublicExtensionsMap(
     return activeExtMap;
 }
 
+function matchRoutePrefix(pathVal: string, prefixVal: string): boolean {
+    const cleanPath = String(pathVal || '/').trim().replace(/\/+$/, '') || '/';
+    const cleanPrefix = String(prefixVal || '').trim().replace(/\/+$/, '') || '/';
+    if (cleanPrefix === '/') return cleanPath === '/';
+    return cleanPath === cleanPrefix || cleanPath.startsWith(`${cleanPrefix}/`);
+}
+
+function shouldInjectExtensionScript(
+    w: any,
+    ctx: {
+        entityType: string;
+        routePath: string;
+        bareRoutePath: string;
+        localeStrippedPath: string;
+        renderedExtIslandSlugs: Set<string>;
+    }
+): boolean {
+    if (!w || w.inject_frontend_script !== true) return false;
+    const slug = String(w.slug || '').trim().toLowerCase();
+    if (!slug) return false;
+    // Apply configured dimensions as a strict logical AND; empty/unset dimensions remain unrestricted.
+    const entityTypes = Array.isArray(w.entity_types) ? w.entity_types.map((t: any) => String(t).trim().toLowerCase()).filter(Boolean) : [];
+    if (entityTypes.length > 0 && !entityTypes.includes(String(ctx.entityType || '').toLowerCase())) {
+        return false;
+    }
+    const routePrefixes = Array.isArray(w.route_prefixes) ? w.route_prefixes.map((p: any) => String(p || '').trim()).filter(Boolean) : [];
+    if (routePrefixes.length > 0) {
+        const matched = routePrefixes.some((p: string) =>
+            matchRoutePrefix(ctx.routePath, p)
+            || (ctx.bareRoutePath ? matchRoutePrefix(ctx.bareRoutePath, p) : false)
+            || (ctx.localeStrippedPath ? matchRoutePrefix(ctx.localeStrippedPath, p) : false)
+        );
+        if (!matched) return false;
+    }
+    if (w.require_island === true && !ctx.renderedExtIslandSlugs.has(slug)) {
+        return false;
+    }
+    return true;
+}
+
 export function finalizeDocumentHtml(opts: {
     layoutHtml: string;
     site: Site;
@@ -56,6 +97,9 @@ export function finalizeDocumentHtml(opts: {
     hasScopedBlockJs: boolean;
     seoHeaders: string;
     routePath: string;
+    bareRoutePath?: string;
+    isParameterizedPage?: boolean;
+    routeParams?: { tag?: string; category?: string; page: number };
     locale: string;
     isPreview: boolean;
     isTplPreview?: boolean;
@@ -64,6 +108,7 @@ export function finalizeDocumentHtml(opts: {
     const {
         site, themeNode, themeMeta, themeSlug, siteSettingsObj, matchedNode,
         builtinContext, blocksMeta, hasScopedBlockJs, seoHeaders, routePath,
+        bareRoutePath = '', isParameterizedPage = false, routeParams = { page: 1 },
         locale, isPreview, isTplPreview = false, activeExtMap
     } = opts;
     const builtinSite = builtinContext.site;
@@ -98,22 +143,34 @@ export function finalizeDocumentHtml(opts: {
     const colorSchemes = Array.from(new Set(rawColorSchemes.length > 0 ? rawColorSchemes : ['light', 'dark']));
 
     const resolvedThemeCfg = resolveSiteThemeConfig(site);
-    const lightPrimary = sanitizeHexColor(resolvedThemeCfg.primary_color ?? siteSettingsObj.primary_color ?? siteSettingsObj.appearance?.primary_color);
-    const darkPrimaryRaw = sanitizeHexColor(resolvedThemeCfg.primary_color_dark ?? siteSettingsObj.primary_color_dark ?? siteSettingsObj.appearance?.primary_color_dark);
+    const lightPrimary = sanitizeHexColor(resolvedThemeCfg.primary_color ?? siteSettingsObj.appearance?.primary_color);
+    const darkPrimaryRaw = sanitizeHexColor(resolvedThemeCfg.primary_color_dark ?? siteSettingsObj.appearance?.primary_color_dark);
     const siteVarsStyleTag = lightPrimary
         ? `<style id="edge-site-vars">:root{--edge-primary:${lightPrimary};}html.dark{--edge-primary:${darkPrimaryRaw || lightPrimary};}</style>`
         : (darkPrimaryRaw ? `<style id="edge-site-vars">html.dark{--edge-primary:${darkPrimaryRaw};}</style>` : '');
 
+    const resolvedEntityLocale = builtinPage.resolved_locale || builtinPage.locale || locale || site.default_locale || 'zh-CN';
     const routeStatePayload = {
+        site: {
+            id: site.id,
+            locale: locale || site.default_locale || 'zh-CN'
+        },
         route: {
             path: routePath,
-            type: matchedNode?.type || 'page',
+            type: isParameterizedPage ? 'param' : (matchedNode?.type || 'page'),
+            params: routeParams,
             targetId: matchedNode?.id || null,
             requested_locale: builtinPage.requested_locale,
             resolved_locale: builtinPage.resolved_locale,
             translation_fallback: builtinPage.translation_fallback,
             has_translations: builtinPage.has_translations
         },
+        entity: matchedNode?.id ? {
+            id: matchedNode.id,
+            type: matchedNode.type || 'page',
+            locale: resolvedEntityLocale
+        } : null,
+        theme: themeSlug || null,
         blocks: clientBlocks
     };
 
@@ -132,14 +189,15 @@ export function finalizeDocumentHtml(opts: {
         ? `\n    <script>(function(){if(window.__edgeMount)return;var c=new WeakMap();function clean(el){if(!el)return;var s=c.get(el);if(s){s.forEach(function(fn){try{fn();}catch(e){}});c.delete(el);}if(el.querySelectorAll){el.querySelectorAll('[data-block-id],[data-edge-comp]').forEach(function(n){var cs=c.get(n);if(cs){cs.forEach(function(fn){try{fn();}catch(e){}});c.delete(n);}});}}document.addEventListener('htmx:beforeCleanupElement',function(e){clean(e&&e.detail?e.detail.elt:null);});window.__edgeMount=function(scriptEl,fn){if(typeof fn!=='function')return;var el=scriptEl||document.currentScript;var root=el&&el.closest?(el.closest('[data-block-id],[data-edge-comp]')||el.parentElement):null;if(!root)return;var $=function(q){return root.querySelector(q);};var $$=function(q){return Array.from(root.querySelectorAll(q));};var onCleanup=function(cb){if(typeof cb!=='function')return;var s=c.get(root);if(!s){s=new Set();c.set(root,s);}s.add(cb);};try{fn(root,$,$$,onCleanup);}catch(err){console.error('[edgeMount]',err);}};})();</script>`
         : '';
 
+    // Run theme-init before CSS links (after #edge-i18n-dict and window.__EDGE__) so anti-FOUC JS never stalls on CSSOM.
     const buildHeadAssetsBlock = (seoBlock: string) => [
         seoBlock,
-        siteVarsStyleTag,
-        styleTags,
-        `<script src="/shared/htmx.min.js?v=${coreAssetVer}" defer></script>`,
         inlineI18nTag,
         `${frontendContextScript}${edgeMountScript}`,
         `<script src="/shared/theme-init.js?v=${coreAssetVer}"></script>`,
+        `<script src="/shared/htmx.min.js?v=${coreAssetVer}" defer></script>`,
+        siteVarsStyleTag,
+        styleTags,
         customCss
     ].filter(Boolean).join('\n    ');
 
@@ -148,9 +206,30 @@ export function finalizeDocumentHtml(opts: {
     <link rel="icon" href="${escapeHtmlAttr(builtinSite.favicon || '/favicon.ico')}" />
     ${buildHeadAssetsBlock(seoHeaders)}`;
 
+    const renderedExtIslandSlugs = new Set(
+        blocksMeta
+            .filter((b) => b.component === '@ext:island' && b.props?.slug)
+            .map((b) => String(b.props.slug).trim().toLowerCase())
+    );
+    const shortLoc = String(locale || '').split('-')[0].toLowerCase();
+    const localeStrippedPath = (shortLoc && (routePath === `/${shortLoc}` || routePath.startsWith(`/${shortLoc}/`)))
+        ? (routePath.slice(shortLoc.length + 1) || '/')
+        : routePath;
     const extFooterScripts = Array.from(activeExtMap.values())
-        .filter((w: any) => w.inject_frontend_script === true)
-        .map((w: any) => `<script src="/ext/${escapeHtmlAttr(String(w.slug).trim().toLowerCase())}/embed.js" defer></script>`)
+        .filter((w: any) => shouldInjectExtensionScript(w, {
+            entityType: String(matchedNode?.type || 'page'),
+            routePath,
+            bareRoutePath,
+            localeStrippedPath,
+            renderedExtIslandSlugs
+        }))
+        .map((w: any) => {
+            const wSlug = String(w.slug || '').trim().toLowerCase();
+            const scriptPath = sanitizeExtScriptPath(w.script_path);
+            if (!wSlug || !scriptPath) return '';
+            return `<script src="/ext/${escapeHtmlAttr(wSlug)}/${escapeHtmlAttr(scriptPath)}" defer></script>`;
+        })
+        .filter(Boolean)
         .join('\n    ');
 
     const routeStateTag = `<script type="application/json" id="edge-route-state">${safeJsonStringify(routeStatePayload)}</script>`;
@@ -165,8 +244,10 @@ export function finalizeDocumentHtml(opts: {
     const safeHeadHtml = protectBraces(walnutHeadHtml);
     const safeFootHtml = protectBraces(walnutFootHtml);
     let layoutHtml = opts.layoutHtml;
-    if (layoutHtml.includes('{{edge_head}}')) {
-        layoutHtml = layoutHtml.replace('{{edge_head}}', () => safeHeadHtml);
+    const edgeHeadTokenRe = /\{\{\{?edge_head\}?\}\}/;
+    const edgeFootTokenRe = /\{\{\{?edge_foot\}?\}\}/;
+    if (edgeHeadTokenRe.test(layoutHtml)) {
+        layoutHtml = layoutHtml.replace(edgeHeadTokenRe, () => safeHeadHtml);
     } else if (/<head[^>]*>([\s\S]*?)<\/head>/i.test(layoutHtml)) {
         layoutHtml = layoutHtml.replace(/<head([^>]*)>([\s\S]*?)<\/head>/i, (_full, attrs, inner) => {
             if (/<\s*(title|meta)\b/i.test(inner)) {
@@ -177,8 +258,8 @@ export function finalizeDocumentHtml(opts: {
         });
     }
 
-    if (layoutHtml.includes('{{edge_foot}}')) {
-        layoutHtml = layoutHtml.replace('{{edge_foot}}', () => safeFootHtml);
+    if (edgeFootTokenRe.test(layoutHtml)) {
+        layoutHtml = layoutHtml.replace(edgeFootTokenRe, () => safeFootHtml);
     } else if (/<\/body>/i.test(layoutHtml)) {
         layoutHtml = layoutHtml.replace(/<\/body>/i, () => `${safeFootHtml}\n</body>`);
     }

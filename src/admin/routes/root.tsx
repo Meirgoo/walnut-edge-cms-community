@@ -131,7 +131,8 @@ rootRouter.get('/backups/download', async (c) => {
     if (!dal) return renderStatusMessage(c, t(locale, 'common.not_found'), 'error', 404);
     const object = await dal.getBackupObject(key);
     if (!object) return renderStatusMessage(c, t(locale, 'common.not_found'), 'error', 404);
-    const filename = key.split('/').pop() || 'd1-backup.json';
+    const rawFilename = key.split('/').pop() || 'd1-backup.json';
+    const filename = rawFilename.replace(/[^a-zA-Z0-9._-]/g, '_') || 'd1-backup.json';
     return new Response(object.body, {
         headers: {
             'Content-Type': 'application/json',
@@ -144,7 +145,7 @@ rootRouter.get('/audit/export', async (c) => {
     const siteId = c.get('siteId') || '';
     const limit = Math.min(5000, Math.max(1, Number(c.req.query('limit') || 1000)));
     const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
-    const rows = db ? await exportAuditLogsBySite(db, siteId, limit) : [];
+    const rows = db ? await exportAuditLogsBySite(db, siteId, limit, Boolean(c.get('isSuperAdmin'))) : [];
     const payload = JSON.stringify({ siteId, exportedAt: new Date().toISOString(), total: rows.length, logs: rows }, null, 2);
     return new Response(payload, {
         headers: {
@@ -189,7 +190,7 @@ rootRouter.post('/tokens/generate', async (c) => {
         const result = await runAdminPipeline(c, 'API_TOKEN_GENERATE', {
             siteId: targetSiteId,
             name: body.name,
-            scopes: Array.isArray(body.scopes) ? body.scopes : ['nodes:read', 'datasets:read'],
+            scopes: Array.isArray(body.scopes) ? body.scopes : ['content:read', 'datasets:read'],
             expiresInDays: body.expiresInDays ?? null
         }, targetSiteId);
         return c.json({ success: true, ...(result || {}) });
@@ -264,15 +265,15 @@ rootRouter.post('/sites/clone', async (c) => {
             sourceBackupKey: String(body['source_backup_key'] || '').trim() || undefined,
             newSiteName,
             newPrimaryDomain,
-            cloneNodes: body['clone_nodes'] !== '0',
+            cloneAll: body['clone_all'] !== '0',
             cleanFeatures: body['clean_features'] !== '0'
         }, siteId);
         return c.json({
             success: true,
             data: { ...result, domain: newPrimaryDomain, sourceMode: body['source_backup_key'] ? 'r2_snapshot' : 'live_d1' },
             newSiteId: result.newSiteId,
-            clonedNodesCount: result.clonedNodesCount,
-            message: t(locale, 'settings.clone_success_msg', { siteName: newSiteName, count: result.clonedNodesCount })
+            clonedContentCount: result.clonedContentCount,
+            message: t(locale, 'settings.clone_success_msg', { siteName: newSiteName, count: result.clonedContentCount })
         });
     } catch (e: any) {
         return errRootJson(c, e, 'Failed to clone site');

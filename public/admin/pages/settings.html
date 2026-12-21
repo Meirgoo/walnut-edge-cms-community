@@ -55,7 +55,7 @@
             >
                 {{tab_seo}}
             </button>
-            {{slot_settings_commercial_tab_btn}}
+            {{{slot_settings_commercial_tab_btn}}}
             <button
                 type="button"
                 id="settings-tab-btn-ecosystem"
@@ -78,7 +78,7 @@
             <input type="hidden" id="settings-site-id-input" name="site_id" value="{{site_id}}" />
 
             <div id="settings-panel-basic" class="settings-tab-panel space-y-8">
-                {{vault_guardrail_html}}
+                {{{vault_guardrail_html}}}
                 <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-8 border-b border-[var(--admin-border)]">
                     <div class="space-y-1">
                         <div class="flex items-center space-x-2">
@@ -123,7 +123,7 @@
                                     <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
                                 </button>
                                 <div id="dropdown-menu-locale" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs max-h-60 overflow-y-auto divide-y divide-[var(--admin-border)]">
-                                    {{default_locale_options_html}}
+                                    {{{default_locale_options_html}}}
                                 </div>
                             </edge-select>
                         </div>
@@ -132,7 +132,7 @@
                             <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_supported_locales}}</label>
                             <input type="hidden" name="supported_locales" id="settings-supported-locales-input" value="{{supported_locales_csv}}" />
                             <div id="settings-supported-locales-grid" class="flex flex-wrap gap-2">
-                                {{supported_locales_checkboxes_html}}
+                                {{{supported_locales_checkboxes_html}}}
                             </div>
                             <span class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 block">{{tip_supported_locales}}</span>
                         </div>
@@ -161,7 +161,7 @@
                                     <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
                                 </button>
                                 <div id="dropdown-menu-timezone" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs max-h-60 overflow-y-auto divide-y divide-[var(--admin-border)]">
-                                    {{timezone_options_html}}
+                                    {{{timezone_options_html}}}
                                 </div>
                             </edge-select>
 
@@ -277,7 +277,7 @@
 
                             <edge-select class="block relative" id="dropdown-box-default-article-template" data-input-id="settings-default-tpl-input" data-label-id="settings-default-tpl-label" data-menu-id="dropdown-menu-default-article-template">
                                 <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_default_article_template}}</label>
-                                <input type="hidden" name="default_template_page_id" id="settings-default-tpl-input" value="{{current_default_template_id}}" />
+                                <input type="hidden" name="default_template_page_id" id="settings-default-tpl-input" value="{{default_template_page_id}}" />
                                 <button
                                     type="button"
                                     data-role="trigger"
@@ -287,7 +287,7 @@
                                     <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
                                 </button>
                                 <div id="dropdown-menu-default-article-template" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs max-h-60 overflow-y-auto divide-y divide-[var(--admin-border)]">
-                                    {{default_template_options_html}}
+                                    {{{default_template_options_html}}}
                                 </div>
                                 <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_default_article_template}}</span>
                             </edge-select>
@@ -394,6 +394,16 @@
                                 <div class="space-y-0.5">
                                     <div class="text-xs font-semibold text-[var(--admin-text)]">{{field_route_source_of_truth}}</div>
                                     <div class="text-[11px] text-[var(--admin-text-muted)] leading-relaxed">{{tip_route_source_of_truth}}</div>
+                                </div>
+                            </label>
+                        </div>
+                        <div class="p-3.5 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)]">
+                            <input type="hidden" name="force_https_present" value="1" />
+                            <label class="flex items-start gap-2.5 cursor-pointer select-none">
+                                <input type="checkbox" name="force_https" id="settings-force-https-cb" value="1" {{force_https_checked}} class="mt-0.5 rounded border-[var(--admin-border)] accent-[var(--admin-accent)]" />
+                                <div class="space-y-0.5">
+                                    <div class="text-xs font-semibold text-[var(--admin-text)]">{{field_force_https}}</div>
+                                    <div class="text-[11px] text-[var(--admin-text-muted)] leading-relaxed">{{tip_force_https}}</div>
                                 </div>
                             </label>
                         </div>
@@ -548,7 +558,7 @@
                         <div class="space-y-1.5 {{footer_scripts_class}}">
                             <div class="flex items-center justify-between">
                                 <label class="block text-xs font-semibold text-[var(--admin-text-muted)]">{{field_footer_scripts}}</label>
-                                {{slot_footer_scripts_badge}}
+                                {{{slot_footer_scripts_badge}}}
                             </div>
                             <textarea name="footer_scripts" placeholder="&lt;script&gt;/* Custom Scripts */&lt;/script&gt;" class="w-full border border-[var(--admin-border)] rounded-lg p-3 text-xs font-mono h-28 resize-none focus:border-[var(--admin-accent)] outline-none bg-[var(--admin-surface)] text-[var(--admin-text)] leading-relaxed">{{footer_scripts}}</textarea>
                             <span class="text-[11px] text-[var(--admin-text-muted)] block">{{tip_footer_scripts}}</span>
@@ -577,12 +587,12 @@
                             <span class="text-[11px] text-[var(--admin-text-muted)] block">{{tip_form_inbox_mode}}</span>
                         </div>
 
-                        {{slot_commercial_edge_services}}
+                        {{{slot_commercial_edge_services}}}
                     </div>
                 </section>
             </div>
 
-            {{slot_settings_commercial_tab_panel}}
+            {{{slot_settings_commercial_tab_panel}}}
         </form>
 
         <div id="settings-panel-ecosystem" class="settings-tab-panel hidden space-y-8">
@@ -612,17 +622,27 @@
                             <div class="text-[var(--admin-text)] select-all">POST /api/ecosystem/sync</div>
                         </div>
                     </div>
+
+                    <div class="space-y-2.5 pt-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-xs font-semibold text-[var(--admin-text-muted)]">{{settings.eco_tokens_title}}</span>
+                            <span id="settings-eco-token-quota" class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text-muted)]">{{ecosystem_token_quota_label}}</span>
+                        </div>
+                        <div id="settings-ecosystem-tokens-list" class="space-y-2">
+                            {{{ecosystem_tokens_html}}}
+                        </div>
+                    </div>
                 </div>
             </section>
 
-            {{slot_commercial_api_tokens_card}}
+            {{{slot_commercial_api_tokens_card}}}
         </div>
 
         <div id="settings-panel-backup" class="settings-tab-panel hidden space-y-8">
-            {{slot_commercial_snapshot_clone_card}}
+            {{{slot_commercial_snapshot_clone_card}}}
         </div>
     </div>
 </div>
 
-{{web_color_picker_modal}}
+{{{web_color_picker_modal}}}
 <script src="/admin/js/color-picker.js?v={{engine_version}}" defer></script>

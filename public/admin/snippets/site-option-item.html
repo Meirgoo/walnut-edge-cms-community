@@ -1,6 +1,6 @@
 <div
     data-site-id="{{site_id}}"
-    onclick="document.getElementById('site-switcher-input').value=this.getAttribute('data-site-id')||'';document.getElementById('site-switcher-form').submit();"
+    onclick="var sid=this.getAttribute('data-site-id')||'';if(window.submitAdminSiteSwitch){window.submitAdminSiteSwitch(sid);}else{document.getElementById('site-switcher-input').value=sid;document.getElementById('site-switcher-form').submit();}"
     class="px-2.5 py-2 hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] cursor-pointer transition {{active_class}}"
     title="{{site_name}} ({{primary_domain}})"
 >

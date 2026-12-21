@@ -1,10 +1,10 @@
 import { Hono, type Context } from 'hono';
 import { setCookie } from 'hono/cookie';
 import type { AppHonoEnv } from '../../engine';
-import { getAdminLocale, getAdminI18nSlice, t, isFeatureEnabled, resolveMasterSiteId, findArticleCapableTemplatePages, getSiteRouteCompileStats, inspectSiteVaultSecurity, getRequestDb, isSecureContext } from '../../engine';
-import { SettingsPage } from '../pages/Settings';
+import { getAdminLocale, getAdminI18nSlice, t, isFeatureEnabled, resolveMasterSiteId, findArticleCapableTemplatePages, getSiteRouteCompileStats, inspectSiteVaultSecurity, listSiteEcosystemTokens, MAX_ECOSYSTEM_TOKENS_PER_SITE, getRequestDb, isSecureContext } from '../../engine';
+import { SettingsPage, renderEcosystemTokensListHtml } from '../pages/Settings';
 import { SiteWizardPage } from '../pages/SiteWizard';
-import { getAdminRouteContext, runAdminPipeline, renderStatusBadge, escapeHtml, parseJson } from './common';
+import { getAdminRouteContext, runAdminPipeline, renderStatusBadge, escapeHtml, parseJson, hasCommercialFeature } from './common';
 import { verifyRootAccess, hasAdminRootSession } from './root';
 
 const sitesRouter = new Hono<AppHonoEnv>();
@@ -84,7 +84,7 @@ const handleCreateSite = async (c: Context<AppHonoEnv>) => {
                 sourceBackupKey: initMode === 'snapshot' ? String(form['source_backup_key'] || '').trim() : undefined,
                 newSiteName: name,
                 newPrimaryDomain: primaryDomain,
-                cloneNodes: true,
+                cloneAll: true,
                 cloneThemesAndPages: initMode === 'snapshot' ? true : form['clone_themes_pages'] === '1',
                 cloneDatasets: initMode === 'snapshot' ? true : form['clone_datasets'] === '1',
                 cloneContent: initMode === 'snapshot' ? true : form['clone_content'] === '1',
@@ -134,14 +134,15 @@ settingsRouter.get('/', async (c) => {
     }
 
     const reqDb = getRequestDb(c, 'first-primary') ?? c.env.DB;
-    const [masterSiteId, articleTemplatePages, routeStats, hasRootAccess, vaultSecurity] = await Promise.all([
+    const [masterSiteId, articleTemplatePages, routeStats, hasRootAccess, vaultSecurity, ecosystemTokens] = await Promise.all([
         reqDb ? resolveMasterSiteId(reqDb) : Promise.resolve(''),
         (reqDb && activeSite?.id) ? findArticleCapableTemplatePages(reqDb, activeSite.id) : Promise.resolve([]),
         (reqDb && activeSite?.id) ? getSiteRouteCompileStats(reqDb, activeSite.id) : Promise.resolve({ total: 0, dirty: 0 }),
         hasAdminRootSession(c),
-        (reqDb && activeSite?.id) ? inspectSiteVaultSecurity(reqDb, c.env, activeSite.id) : Promise.resolve(undefined)
+        (reqDb && activeSite?.id) ? inspectSiteVaultSecurity(reqDb, c.env, activeSite.id) : Promise.resolve(undefined),
+        (reqDb && activeSite?.id) ? listSiteEcosystemTokens(reqDb, activeSite.id).catch(() => []) : Promise.resolve([])
     ]);
-    return c.html(<SettingsPage site={activeSite} masterSiteId={masterSiteId} articleTemplatePages={articleTemplatePages} routeStats={routeStats} hasRootAccess={hasRootAccess} vaultSecurity={vaultSecurity} {...ctx} />);
+    return c.html(<SettingsPage site={activeSite} masterSiteId={masterSiteId} articleTemplatePages={articleTemplatePages} routeStats={routeStats} hasRootAccess={hasRootAccess} vaultSecurity={vaultSecurity} ecosystemTokens={ecosystemTokens} {...ctx} />);
 });
 
 settingsRouter.post('/api/save', async (c) => {
@@ -199,6 +200,9 @@ settingsRouter.post('/api/save', async (c) => {
     if (f.route_source_of_truth_present === '1' || 'route_source_of_truth' in f) {
         p.routeSourceOfTruth = f.route_source_of_truth === '1' || f.route_source_of_truth === 'true';
     }
+    if (f.force_https_present === '1' || 'force_https' in f) {
+        p.forceHttps = f.force_https === '1' || f.force_https === 'true';
+    }
     const hasAnyWlField = ['wl_brand_name', 'wl_system_title', 'wl_provider_name', 'wl_logo_url', 'wl_favicon_url', 'wl_login_banner_url', 'wl_support_url', 'wl_copyright'].some(k => Boolean(str(k)));
     if (hasAnyWlField || f.wl_hide_powered_by === '1' || f.wl_hide_powered_by === 'true') {
         p.whitelabel = {
@@ -229,22 +233,35 @@ settingsRouter.post('/api/save', async (c) => {
     }
 });
 
-settingsRouter.post('/api/mark-dirty', async (c) => {
+async function resolveSiteMutationPayload(c: Context<AppHonoEnv>): Promise<
+    | { ok: true; locale: string; acceptsJson: boolean; siteId: string; body: Record<string, any> }
+    | { ok: false; response: Response }
+> {
     const locale = getAdminLocale(c);
     const isJsonReq = Boolean(c.req.header('content-type')?.includes('application/json'));
-    const body = isJsonReq
+    const body = (isJsonReq
         ? await c.req.json().catch(() => ({}))
-        : await c.req.parseBody().catch(() => ({}));
+        : await c.req.parseBody().catch(() => ({}))) as Record<string, any>;
     const acceptsJson = !c.req.header('HX-Request') || Boolean(c.req.header('accept')?.includes('application/json'));
     const sessionSiteId = String(c.get('siteId') || '').trim();
-    const submittedSiteId = String((body as any).site_id || (body as any).siteId || '').trim();
+    const submittedSiteId = String(body.site_id || body.siteId || '').trim();
     if (submittedSiteId && sessionSiteId && submittedSiteId !== sessionSiteId && !c.get('isSuperAdmin')) {
-        return acceptsJson
-            ? c.json({ success: false, error: 'FORBIDDEN_CROSS_SITE_ACCESS' }, 403)
-            : c.html(renderStatusBadge('FORBIDDEN_CROSS_SITE_ACCESS', 'text-red-600'), 403);
+        return {
+            ok: false,
+            response: acceptsJson
+                ? c.json({ success: false, error: 'FORBIDDEN_CROSS_SITE_ACCESS' }, 403)
+                : c.html(renderStatusBadge('FORBIDDEN_CROSS_SITE_ACCESS', 'text-red-600'), 403)
+        };
     }
     const siteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (sessionSiteId || submittedSiteId);
-    const rawPaths = (body as any).paths ?? (body as any).dirty_paths;
+    return { ok: true, locale, acceptsJson, siteId, body };
+}
+
+settingsRouter.post('/api/mark-dirty', async (c) => {
+    const parsed = await resolveSiteMutationPayload(c);
+    if (!parsed.ok) return parsed.response;
+    const { locale, acceptsJson, siteId, body } = parsed;
+    const rawPaths = body.paths ?? body.dirty_paths;
 
     try {
         const res = await runAdminPipeline<any, { success: boolean; siteId: string; scope: 'all' | 'selected'; paths: string[]; total: number; dirty: number }>(
@@ -283,6 +300,38 @@ const apiCall = (action: string, getParams: (c: Context<AppHonoEnv>, siteId: str
     }
 };
 
+settingsRouter.post('/api/ecosystem-tokens/revoke', async (c) => {
+    const parsed = await resolveSiteMutationPayload(c);
+    if (!parsed.ok) return parsed.response;
+    const { locale, acceptsJson, siteId, body } = parsed;
+    const tokenId = String(body.token_id || body.tokenId || '').trim();
+    try {
+        const res = await runAdminPipeline<{ siteId: string; tokenId: string }, { success: boolean; tokenId: string }>(
+            c,
+            'ECOSYSTEM_REVOKE_TOKEN',
+            { siteId, tokenId },
+            siteId
+        );
+        const reqDb = getRequestDb(c, 'first-primary') ?? c.env.DB;
+        const remaining = (reqDb && siteId) ? await listSiteEcosystemTokens(reqDb, siteId).catch(() => []) : [];
+        if (acceptsJson) {
+            return c.json({ ...res, remainingCount: remaining.length, maxTokens: MAX_ECOSYSTEM_TOKENS_PER_SITE });
+        }
+        const quotaLabel = escapeHtml(t(locale, 'settings.eco_tokens_quota', {
+            count: remaining.length,
+            max: MAX_ECOSYSTEM_TOKENS_PER_SITE
+        }));
+        return c.html(
+            `${renderEcosystemTokensListHtml(remaining, locale, siteId)}<span id="settings-eco-token-quota" hx-swap-oob="true" class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text-muted)]">${quotaLabel}</span>`
+        );
+    } catch (e: any) {
+        const errMsg = String(e?.message || 'Error');
+        const status = errMsg.includes('UNAUTHORIZED') || errMsg.includes('FORBIDDEN') ? 403 : 400;
+        if (acceptsJson) return c.json({ success: false, error: errMsg }, status as any);
+        return c.html(renderStatusBadge(errMsg, 'text-red-600'), status as any);
+    }
+});
+
 settingsRouter.post('/api/vault-reencrypt', apiCall('VAULT_REENCRYPT_SECRETS', async (c, siteId) => {
     const body = await c.req.json().catch(() => ({}));
     const reqSiteId = String(body.siteId || body.site_id || '').trim();
@@ -296,7 +345,7 @@ settingsRouter.post('/api/vault-reencrypt', apiCall('VAULT_REENCRYPT_SECRETS', a
 }, 'Failed to re-encrypt vault secrets'));
 
 settingsRouter.post('/api/traffic-sync', async (c, next) => {
-    if (!isFeatureEnabled('trafficAnalytics', c.env)) return c.notFound();
+    if (!isFeatureEnabled('trafficAnalytics', c.env) || !hasCommercialFeature(c, 'cms:traffic_analytics')) return c.notFound();
     await next();
 }, apiCall('TRAFFIC_SYNC', async (c, siteId) => {
     const body = await c.req.json().catch(() => ({}));
@@ -304,7 +353,7 @@ settingsRouter.post('/api/traffic-sync', async (c, next) => {
 }, 'Failed to sync traffic'));
 
 settingsRouter.get('/api/traffic-metrics', async (c, next) => {
-    if (!isFeatureEnabled('trafficAnalytics', c.env)) return c.notFound();
+    if (!isFeatureEnabled('trafficAnalytics', c.env) || !hasCommercialFeature(c, 'cms:traffic_analytics')) return c.notFound();
     await next();
 }, apiCall('TRAFFIC_QUERY', (c, siteId) => ({ siteId, limit: Number(c.req.query('limit') || 14) }), 'Failed to query traffic metrics'));
 

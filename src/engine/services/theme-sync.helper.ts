@@ -81,9 +81,9 @@ export const makeThemeMeta = (m: any, extra: any = {}) => ({
     ...(Array.isArray(m.layouts) && m.layouts.length > 0 ? { layouts: m.layouts } : {}),
     ...(Array.isArray(m.dataset_templates) && m.dataset_templates.length > 0 ? { dataset_templates: m.dataset_templates } : {}),
     tokens: extra.tokens || m.tokens || {},
-    templates: extra.templates || m.templates || m.templateNodes || [],
-    components: extra.components || m.components || m.componentNodes || [],
-    schemas: extra.schemas || m.schemas || m.schemaNodes || [],
+    templates: extra.templates || m.templates || [],
+    components: extra.components || m.components || [],
+    schemas: extra.schemas || m.schemas || [],
     ...extra
 });
 

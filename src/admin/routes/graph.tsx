@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { AppHonoEnv } from '../../engine';
 import { findSiteImpactAnalysisGraph, isFeatureEnabled } from '../../engine';
 import { AdminWikiGraphPage, WikiRelationItem, WikiNodeItem } from '../pages/AdminWikiGraph';
-import { getAdminRouteContext, runAdminPipeline } from './common';
+import { getAdminRouteContext, runAdminPipeline, hasCommercialFeature } from './common';
 
 export const graphRouter = new Hono<AppHonoEnv>();
 
@@ -26,10 +26,11 @@ const handleGraphPage = async (c: any) => {
         level: n.level,
         path: n.path,
         status: n.status,
-        maturity: n.maturity,
+        progress: n.progress,
         summary: n.summary,
         heat: n.heat || 0,
         is_dirty: Boolean(n.is_dirty),
+        locales: Array.isArray(n.locales) ? n.locales : undefined,
         entity_type: n.entity_type || null,
         entity_id: n.entity_id || null,
         created_at: n.created_at || null
@@ -77,6 +78,9 @@ graphRouter.post('/api/recompile', async (c) => {
 
 graphRouter.get('/api/pro-insights', async (c) => {
     const ctx = await getAdminRouteContext(c);
+    if (!isFeatureEnabled('topology', c.env) || !hasCommercialFeature(c, 'cms:topology')) {
+        return c.json({ success: false, translationGaps: {}, assemblyChains: {}, routeTraffic: {}, total7dRequests: 0 }, 403);
+    }
     try {
         const result = await runAdminPipeline<{ siteId: string }, any>(
             c,
@@ -92,6 +96,9 @@ graphRouter.get('/api/pro-insights', async (c) => {
 
 graphRouter.post('/api/pro-action', async (c) => {
     const ctx = await getAdminRouteContext(c);
+    if (!isFeatureEnabled('topology', c.env) || !hasCommercialFeature(c, 'cms:topology')) {
+        return c.json({ success: false, error: 'LICENSE_FEATURE_DENIED' }, 403);
+    }
     const body = await c.req.json().catch(() => ({})) as Record<string, any>;
     const allowedActions = new Set(['TOPOLOGY_CREATE_TRANSLATION', 'TOPOLOGY_MOUNT_NAV', 'TOPOLOGY_TRASH_ORPHAN']);
     if (!body.action || !allowedActions.has(body.action)) {

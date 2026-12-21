@@ -27,18 +27,18 @@
         if (!container) return;
 
         const toast = document.createElement('div');
-        let colorClasses = 'bg-stone-900 text-white border-stone-700';
+        let colorClasses = 'bg-[var(--admin-surface)] text-[var(--admin-text)] border-[var(--admin-border)]';
         let iconName = 'check_circle';
 
         if (type === 'error') {
             colorClasses = 'bg-red-600 text-white border-red-500';
             iconName = 'error';
         } else if (type === 'warning' || type === 'info') {
-            colorClasses = 'bg-amber-600 text-white border-amber-500';
+            colorClasses = 'bg-[var(--admin-accent)] text-[var(--admin-accent-on)] border-[var(--admin-accent-border)]';
             iconName = 'info';
         }
 
-        toast.className = 'toast-animate px-4 py-2.5 rounded-xl shadow-2xl border text-xs font-bold flex items-center space-x-2 pointer-events-auto backdrop-blur-md ' + colorClasses;
+        toast.className = 'toast-animate px-4 py-2.5 rounded-xl shadow-xl border text-xs font-bold flex items-center space-x-2 pointer-events-auto ' + colorClasses;
         const iconSpan = document.createElement('span');
         iconSpan.className = 'material-symbols-outlined text-[18px]';
         iconSpan.textContent = iconName;
@@ -76,7 +76,20 @@
         if (iconElem && opts.icon) iconElem.innerText = opts.icon;
         if (cancelBtn) cancelBtn.classList.toggle('hidden', Boolean(opts.hideCancel));
 
+        const isDestructive = opts.variant === 'destructive' || opts.icon === 'delete' || opts.icon === 'delete_forever' || opts.icon === 'warning';
+        if (okBtn) {
+            okBtn.className = isDestructive
+                ? 'bg-red-600 hover:bg-red-700 text-white px-4 py-1.5 rounded-lg text-xs font-bold shadow-sm cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500'
+                : 'bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-4 py-1.5 rounded-lg text-xs font-bold shadow-sm cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--admin-accent)]';
+        }
+
         if (modal) modal.classList.remove('hidden');
+
+        // Focus Cancel on destructive dialogs so accidental Enter presses cannot confirm deletion.
+        setTimeout(function() {
+            const targetBtn = isDestructive && cancelBtn && !opts.hideCancel ? cancelBtn : okBtn;
+            if (targetBtn && typeof targetBtn.focus === 'function') targetBtn.focus();
+        }, 0);
 
         const finishClose = function() {
             cleanup();
@@ -84,6 +97,7 @@
         };
 
         var handleKey = function(e) {
+            if (e.repeat) return;
             if (e.key === 'Escape') finishClose();
         };
 
@@ -606,12 +620,9 @@
             fd.append('type', 'micro');
             fd.append('title', title);
             fd.append('content_raw', content);
-            fd.append('link', link);
             fd.append('meta_source_url', link);
-            fd.append('maturity', '');
             fd.append('progress', '');
-            fd.append('status', 'published');
-            fd.append('csrf_token', 'edge-admin-csrf-valid-token');
+            fd.append('status', 'draft');
 
             const r = await window.walnutFetchJson('/admin/api/save', {
                 method: 'POST',
@@ -903,37 +914,109 @@
         const siteId = btn.dataset.siteId || (document.body?.dataset?.activeSiteId) || '';
         const appName = btn.dataset.app || 'grain';
         const callbackUrl = btn.dataset.callback || '';
+        const deviceInput = document.getElementById('epub-device-name');
+        const deviceName = deviceInput ? String(deviceInput.value || '').trim() : '';
         const span = btn.querySelector('span:last-child');
         btn.disabled = true;
         if (span && btn.dataset.labelLoading) span.innerText = btn.dataset.labelLoading;
         try {
             const r = await window.walnutFetchJson('/api/ecosystem/pair', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ siteId: siteId, app: appName })
+                headers: { 'Content-Type': 'application/json', 'X-Edge-Ecosystem-Version': '1' },
+                body: JSON.stringify({ siteId: siteId, app: appName, deviceName: deviceName || undefined, protocol_version: 1 })
             }, 'Pairing failed');
             const json = r.data || {};
             if (!r.ok || !json.code) {
                 window.showToast && window.showToast(r.error || json.error || 'Pairing failed', 'error');
                 return;
             }
+            const origin = window.location && window.location.origin ? window.location.origin : '';
             const resBox = document.getElementById('epub-pair-result');
             const codeEl = document.getElementById('epub-pair-code');
+            const originEl = document.getElementById('epub-pair-origin');
+            const qrEl = document.getElementById('epub-pair-qr');
+            const countdownEl = document.getElementById('epub-pair-countdown');
             if (codeEl) codeEl.textContent = json.code;
-            if (resBox) resBox.classList.remove('hidden');
-            if (callbackUrl) {
+            if (originEl) originEl.textContent = origin;
+            const protocolVersion = Number(json.protocol_version || 1);
+            if (qrEl && window.WalnutQrCode && typeof window.WalnutQrCode.render === 'function') {
+                let qrTarget = '';
                 try {
-                    const cbParsed = new URL(callbackUrl);
+                    const landingUrl = new URL('/connect/grain', origin || window.location.href);
+                    landingUrl.searchParams.set('code', json.code);
+                    landingUrl.searchParams.set('v', String(protocolVersion));
+                    qrTarget = landingUrl.toString();
+                } catch {
+                    qrTarget = (origin || '') + '/connect/grain?code=' + encodeURIComponent(json.code) + '&v=' + encodeURIComponent(String(protocolVersion));
+                }
+                try {
+                    window.WalnutQrCode.render(qrEl, qrTarget, { size: 176, margin: 3 });
+                } catch {
+                    qrEl.innerHTML = '';
+                }
+            }
+            if (window.__walnutPairTimer) {
+                clearInterval(window.__walnutPairTimer);
+                window.__walnutPairTimer = null;
+            }
+            let remainingSec = Number(json.expiresInSeconds || 60);
+            const renderCountdown = function() {
+                if (!countdownEl) return;
+                countdownEl.textContent = remainingSec > 0
+                    ? t('connect.epub_countdown_valid', { seconds: remainingSec })
+                    : t('connect.epub_countdown_expired');
+            };
+            renderCountdown();
+            window.__walnutPairTimer = setInterval(function() {
+                remainingSec -= 1;
+                if (!document.getElementById('epub-pair-countdown') || remainingSec <= 0) {
+                    remainingSec = 0;
+                    renderCountdown();
+                    clearInterval(window.__walnutPairTimer);
+                    window.__walnutPairTimer = null;
+                    return;
+                }
+                renderCountdown();
+            }, 1000);
+            if (resBox) resBox.classList.remove('hidden');
+            const isMobileUa = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+            const defaultGrainCb = appName === 'grain' ? 'grain://connect/callback' : '';
+            const rawTargetCb = callbackUrl || defaultGrainCb;
+            const hasExplicitCb = Boolean(callbackUrl);
+            if (rawTargetCb) {
+                try {
+                    const cbParsed = new URL(rawTargetCb);
+                    const cbProto = cbParsed.protocol.toLowerCase();
                     const cbHost = cbParsed.hostname.toLowerCase();
                     const cbIsLocal = cbHost === 'localhost' || cbHost === '127.0.0.1';
-                    if (cbParsed.protocol === 'https:' || (cbIsLocal && cbParsed.protocol === 'http:')) {
+                    if (cbProto === 'grain:' || cbProto === 'https:' || (cbIsLocal && cbProto === 'http:')) {
                         const cbMsg = document.getElementById('epub-callback-msg');
-                        if (cbMsg) cbMsg.classList.remove('hidden');
+                        const cbTipText = document.getElementById('epub-callback-tip-text');
+                        const cbLink = document.getElementById('epub-callback-link');
                         cbParsed.searchParams.set('code', json.code);
+                        if (!cbParsed.searchParams.has('v')) {
+                            cbParsed.searchParams.set('v', String(protocolVersion));
+                        }
+                        if (origin && !cbParsed.searchParams.has('origin')) {
+                            cbParsed.searchParams.set('origin', origin);
+                        }
                         const finalCbUrl = cbParsed.toString();
-                        setTimeout(function() {
-                            window.location.href = finalCbUrl;
-                        }, 900);
+                        const shouldAutoLaunch = hasExplicitCb || isMobileUa;
+                        if (cbTipText) {
+                            cbTipText.textContent = shouldAutoLaunch
+                                ? t('connect.epub_callback_tip')
+                                : t('connect.epub_deeplink_tip');
+                        }
+                        if (cbMsg) cbMsg.classList.remove('hidden');
+                        if (cbLink) {
+                            cbLink.setAttribute('href', finalCbUrl);
+                            cbLink.classList.remove('hidden');
+                        }
+                        if (shouldAutoLaunch) {
+                            setTimeout(function() {
+                                window.location.href = finalCbUrl;
+                            }, 900);
+                        }
                     }
                 } catch {}
             }
@@ -1393,7 +1476,7 @@
         if (scheduledBox) {
             scheduledBox.classList.toggle('hidden', val !== 'scheduled');
             if (val === 'scheduled') {
-                const schedInput = scheduledBox.querySelector('input[name="meta_scheduled_at"]');
+                const schedInput = scheduledBox.querySelector('input[name="scheduled_at_display"]');
                 const pubInput = document.querySelector('input[name="published_at"]');
                 if (schedInput && !schedInput.value && pubInput && pubInput.value) {
                     schedInput.value = pubInput.value;

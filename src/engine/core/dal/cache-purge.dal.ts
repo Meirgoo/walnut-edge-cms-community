@@ -5,19 +5,21 @@ import { isLocalHost } from '../url';
 import { SITE_LOCALE_CATALOG, getSiteSupportedLocales, getLocaleShortPrefix, normalizeLocaleCode } from '../i18n';
 import { parseJson } from '../utils';
 import { getEdgeCache } from '../platform';
+import { clearAssetCache } from '../assets';
 import { vaultDecrypt } from '../crypto/vault';
 import {
     normalizeRoutePath,
     buildSpecialRouteCacheRequest
 } from './route-fallback.dal';
+import { RESERVED_SYSTEM_EXACT_PATHS, EDITABLE_ERROR_ROUTE_PATHS } from '../../../shared/content-rules';
 
 const markRoutesDirty = (db: D1Database, siteId: string, whereClause: string, nowIso = new Date().toISOString()) =>
     db.prepare(`UPDATE site_routes SET is_dirty = 1, rendered_html = NULL, version = version + 1, updated_at = ? WHERE site_id = ? AND ${whereClause}`).bind(nowIso, siteId);
 
 export const CORE_SYSTEM_FEED_PATHS: readonly string[] = ['/', '/sitemap.xml', '/search-index.json', '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt'];
 export const CORE_AGGREGATE_PATHS: readonly string[] = CORE_SYSTEM_FEED_PATHS.slice(1);
-export const CORE_SYSTEM_SPECIAL_PATHS: readonly string[] = ['/404', '/500', '/503', '/maintenance', '/robots.txt', '/_unlock'];
-export const RESERVED_SYSTEM_EXACT_SET = new Set<string>([...CORE_SYSTEM_FEED_PATHS, ...CORE_SYSTEM_SPECIAL_PATHS]);
+export const CORE_SYSTEM_SPECIAL_PATHS: readonly string[] = [...Array.from(EDITABLE_ERROR_ROUTE_PATHS), '/robots.txt', '/_unlock'];
+export const RESERVED_SYSTEM_EXACT_SET = new Set<string>(['/', ...Array.from(EDITABLE_ERROR_ROUTE_PATHS), ...Array.from(RESERVED_SYSTEM_EXACT_PATHS)]);
 
 const FEED_WILDCARD_OR_SQL = "path LIKE '/%/feed.xml' OR path LIKE '/%/feed.json' OR path LIKE '/%/rss.xml'";
 const AGGREGATE_IN_SQL = CORE_AGGREGATE_PATHS.map(p => `'${p}'`).join(', ');
@@ -37,6 +39,27 @@ export function buildTouchSiteUpdatedAtStatement(
     nowIso: string = new Date().toISOString()
 ): D1PreparedStatement {
     return db.prepare(`UPDATE sites SET updated_at = ? WHERE id = ?`).bind(nowIso, siteId);
+}
+
+const FALLBACK_SPECIAL_LOCALES = Array.from(new Set(['default', ...SITE_LOCALE_CATALOG.map(c => c.code)]));
+
+function deleteSpecialRouteCaches(
+    edgeCache: Cache | null | undefined,
+    siteId: string,
+    routeKeys: ReadonlyArray<'404' | '500' | '503'>,
+    extraLocales: ReadonlyArray<string> = [],
+    collector?: Promise<any>[]
+): void {
+    if (!edgeCache || !siteId) return;
+    const locales = extraLocales.length > 0
+        ? Array.from(new Set([...FALLBACK_SPECIAL_LOCALES, ...extraLocales]))
+        : FALLBACK_SPECIAL_LOCALES;
+    for (const rk of routeKeys) {
+        for (const loc of locales) {
+            const p = edgeCache.delete(buildSpecialRouteCacheRequest(siteId, rk, loc)).catch(() => false);
+            if (collector) collector.push(p);
+        }
+    }
 }
 
 export async function mutateAndFlushRoutes(
@@ -59,12 +82,7 @@ export async function mutateAndFlushRoutes(
     }
 
     invalidateSiteMemoryCache(siteId);
-    const edgeCache = getEdgeCache(env);
-    if (edgeCache) {
-        edgeCache.delete(buildSpecialRouteCacheRequest(siteId, '404')).catch(() => {});
-        edgeCache.delete(buildSpecialRouteCacheRequest(siteId, '500')).catch(() => {});
-        edgeCache.delete(buildSpecialRouteCacheRequest(siteId, '503')).catch(() => {});
-    }
+    deleteSpecialRouteCaches(getEdgeCache(env), siteId, ['404', '500', '503']);
 }
 
 export function isAggregateSystemRoutePath(routePath: string): boolean {
@@ -152,7 +170,7 @@ export async function purgeEdgeAndZoneCache(
     db: D1Database,
     siteId: string,
     paths?: string[],
-    opts: { purgeEverything?: boolean; requestOrigin?: string; requestHost?: string; siteOverride?: any; env?: Record<string, any> } = {}
+    opts: { purgeEverything?: boolean; skipRouteScan?: boolean; requestOrigin?: string; requestHost?: string; siteOverride?: any; env?: Record<string, any> } = {}
 ): Promise<void> {
     const edgeCache = getEdgeCache(opts.env);
     const site = opts.siteOverride !== undefined ? opts.siteOverride : await findSiteById(db, siteId).catch(() => null);
@@ -167,6 +185,7 @@ export async function purgeEdgeAndZoneCache(
     }
     const basePaths = (paths && paths.length > 0 ? paths : ['/']).map(p => (p === '/sitemap.xml' ? '/sitemap.xml' : normalizeRoutePath(p)));
     const expandedPaths = new Set<string>(basePaths);
+    const lowerLocalePrefixes = new Set(Array.from(activeLocalePrefixes).map((p) => p.toLowerCase()));
     for (const p of basePaths) {
         if (
             p.startsWith('/theme/') ||
@@ -174,6 +193,9 @@ export async function purgeEdgeAndZoneCache(
             (RESERVED_SYSTEM_EXACT_SET.has(p) && p !== '/' && !['/feed.xml', '/feed.json', '/rss.xml'].includes(p)) ||
             (isAggregateSystemRoutePath(p) && !['/feed.xml', '/feed.json', '/rss.xml'].includes(p))
         ) continue;
+        // Skip paths that already start with an active locale prefix to avoid double-prefixing (/zh/en/...).
+        const firstSeg = p === '/' ? '' : `/${p.slice(1).split('/')[0].toLowerCase()}`;
+        if (firstSeg && lowerLocalePrefixes.has(firstSeg)) continue;
         for (const pref of activeLocalePrefixes) {
             expandedPaths.add(p === '/' ? pref : `${pref}${p}`);
         }
@@ -186,7 +208,7 @@ export async function purgeEdgeAndZoneCache(
     if (!hasDedicatedDomain) {
         zoneOrigins.push('http://localhost:8787', 'http://127.0.0.1:8787');
     }
-    for (const cand of [rawDomain, siteSettings.sitemap_domain, siteSettings.seo?.sitemap_domain]) {
+    for (const cand of [rawDomain, siteSettings.seo?.sitemap_domain]) {
         const cleanDom = String(cand || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
         if (cleanDom && cleanDom !== '*') {
             const proto = isLocalHost(cleanDom) ? 'http' : 'https';
@@ -220,11 +242,19 @@ export async function purgeEdgeAndZoneCache(
     if (hasDedicatedDomain && rawDomain && !isLocalHost(rawDomain)) {
         edgeOrigins.push(`http://${rawDomain}`);
     }
+    const cfAssetsDomain = String((opts.env || (globalThis as any).__CF_ENV__)?.PUBLIC_ASSETS_DOMAIN || '').trim().replace(/\/+$/, '');
+    const touchesStaticR2 = opts.purgeEverything || targetPaths.some(p => p.startsWith('/content/') || p.startsWith('/theme/'));
+    if (cfAssetsDomain && touchesStaticR2) {
+        const assetOrigin = /^https?:\/\//i.test(cfAssetsDomain)
+            ? cfAssetsDomain
+            : `${isLocalHost(cfAssetsDomain) ? 'http' : 'https'}://${cfAssetsDomain}`;
+        edgeOrigins.push(assetOrigin);
+    }
 
     const deletePromises: Promise<boolean>[] = [];
     if (edgeCache) {
         let edgePaths = targetPaths;
-        if (opts.purgeEverything) {
+        if (opts.purgeEverything && !opts.skipRouteScan) {
             try {
                 const allSet = new Set<string>(targetPaths);
                 const pageSize = 200;
@@ -253,20 +283,16 @@ export async function purgeEdgeAndZoneCache(
             purgeUrls.push(`${origin}${p}`);
         }
     }
-    if (opts.purgeEverything || targetPaths.includes('/404')) {
-        if (edgeCache) {
-            deletePromises.push(edgeCache.delete(buildSpecialRouteCacheRequest(siteId, '404')).catch(() => false));
-        }
-    }
-    if (opts.purgeEverything || targetPaths.includes('/500')) {
-        if (edgeCache) {
-            deletePromises.push(edgeCache.delete(buildSpecialRouteCacheRequest(siteId, '500')).catch(() => false));
-        }
-    }
-    if (opts.purgeEverything || targetPaths.includes('/503') || targetPaths.includes('/maintenance')) {
-        if (edgeCache) {
-            deletePromises.push(edgeCache.delete(buildSpecialRouteCacheRequest(siteId, '503')).catch(() => false));
-        }
+    const specialLocales = [
+        ...(site?.default_locale ? [site.default_locale] : []),
+        ...(Array.isArray(siteSettings?.languages) ? siteSettings.languages.map((l: unknown) => String(l || '').trim()).filter(Boolean) : [])
+    ];
+    const specialKeysToDelete: Array<'404' | '500' | '503'> = [];
+    if (opts.purgeEverything || targetPaths.includes('/404')) specialKeysToDelete.push('404');
+    if (opts.purgeEverything || targetPaths.includes('/500')) specialKeysToDelete.push('500');
+    if (opts.purgeEverything || targetPaths.includes('/503') || targetPaths.includes('/maintenance')) specialKeysToDelete.push('503');
+    if (edgeCache && specialKeysToDelete.length > 0) {
+        deleteSpecialRouteCaches(edgeCache, siteId, specialKeysToDelete, specialLocales, deletePromises);
     }
     if (deletePromises.length > 0) {
         await Promise.allSettled(deletePromises);
@@ -310,7 +336,7 @@ export async function markSiteRoutesDirty(
     db: D1Database,
     siteId: string,
     paths?: string[],
-    opts: { purgeEverything?: boolean; requestOrigin?: string } = {}
+    opts: { purgeEverything?: boolean; requestOrigin?: string; skipPurge?: boolean } = {}
 ): Promise<void> {
     const nowIso = new Date().toISOString();
     let purgePaths = paths;
@@ -361,14 +387,21 @@ export async function markSiteRoutesDirty(
     }
     await mutateAndFlushRoutes(db, siteId, stmts, false);
     invalidateQueryCache(siteId);
-    await purgeEdgeAndZoneCache(db, siteId, purgePaths, { purgeEverything, requestOrigin: opts.requestOrigin });
+    if (!opts.skipPurge) {
+        await purgeEdgeAndZoneCache(db, siteId, purgePaths, {
+            purgeEverything,
+            skipRouteScan: purgeEverything && Boolean(purgePaths && purgePaths.length > 1),
+            requestOrigin: opts.requestOrigin
+        });
+    }
 }
 
 export async function markRoutesDirtyByDependency(
     db: D1Database,
     siteId: string,
     depKeys: string[],
-    fallbackPaths: string[] = ['/']
+    fallbackPaths: string[] = ['/'],
+    opts?: { skipPurge?: boolean }
 ): Promise<string[]> {
     const targetPaths = new Set<string>(
         fallbackPaths.map(p => (p === '/sitemap.xml' ? '/sitemap.xml' : normalizeRoutePath(p)))
@@ -398,9 +431,79 @@ export async function markRoutesDirtyByDependency(
 
     const pathsList = Array.from(targetPaths);
     if (pathsList.length > 0) {
-        await markSiteRoutesDirty(db, siteId, pathsList);
+        await markSiteRoutesDirty(db, siteId, pathsList, { skipPurge: opts?.skipPurge });
     }
     return pathsList;
+}
+
+export interface SiteCacheInvalidationIntent {
+    siteId: string;
+    siteOverride?: any;
+    env?: Record<string, any>;
+    host?: string;
+    requestOrigin?: string;
+    invalidateSiteMemory?: boolean;
+    invalidateQuery?: boolean;
+    invalidateAssetCache?: boolean;
+    dependencies?: string[];
+    dirtyPaths?: string[];
+    purgePaths?: string[];
+    includeSystemFeeds?: boolean;
+    markAllNonRedirectDirty?: boolean;
+    purgeEverything?: boolean;
+}
+
+/**
+ * Single intent-driven cache invalidation entrypoint coordinating Isolate memory,
+ * D1 site_routes dependency dirtying, multi-locale feeds, POP caches.default, and Zone Purge.
+ */
+export async function invalidateSiteCache(
+    db: D1Database,
+    intent: SiteCacheInvalidationIntent
+): Promise<string[]> {
+    const { siteId } = intent;
+    if (intent.invalidateSiteMemory !== false) invalidateSiteMemoryCache(siteId);
+    if (intent.invalidateQuery) invalidateQueryCache(siteId);
+    if (intent.invalidateAssetCache) clearAssetCache();
+
+    const site = intent.siteOverride !== undefined
+        ? intent.siteOverride
+        : (intent.includeSystemFeeds ? await findSiteById(db, siteId).catch(() => null) : undefined);
+    const sysPaths = intent.includeSystemFeeds ? buildSiteFeedAndSystemPaths(site) : [];
+
+    let depDirtyPaths: string[] = [];
+    if (intent.markAllNonRedirectDirty) {
+        await buildMarkAllNonRedirectSiteRoutesDirtyStatement(db, siteId).run().catch(() => {});
+    }
+    if (intent.dependencies && intent.dependencies.length > 0) {
+        depDirtyPaths = await markRoutesDirtyByDependency(
+            db,
+            siteId,
+            intent.dependencies,
+            [...(intent.dirtyPaths || []), ...sysPaths],
+            { skipPurge: true }
+        );
+    } else if (!intent.markAllNonRedirectDirty && ((intent.dirtyPaths && intent.dirtyPaths.length > 0) || sysPaths.length > 0)) {
+        const toDirty = Array.from(new Set([...(intent.dirtyPaths || []), ...sysPaths]));
+        await markSiteRoutesDirty(db, siteId, toDirty, { skipPurge: true });
+    }
+
+    const purgeSet = new Set<string>([
+        ...(intent.dirtyPaths || []),
+        ...(intent.purgePaths || []),
+        ...depDirtyPaths,
+        ...sysPaths
+    ]);
+    const finalPurgePaths = purgeSet.size > 0 ? Array.from(purgeSet) : ['/'];
+    await purgeEdgeAndZoneCache(db, siteId, finalPurgePaths, {
+        purgeEverything: Boolean(intent.purgeEverything),
+        skipRouteScan: Boolean(intent.purgeEverything && !intent.markAllNonRedirectDirty && finalPurgePaths.length > 1),
+        requestOrigin: intent.requestOrigin,
+        requestHost: intent.host,
+        siteOverride: site,
+        env: intent.env
+    });
+    return finalPurgePaths;
 }
 
 export async function markDescendantRoutesDirty(
@@ -420,6 +523,8 @@ export async function markDescendantRoutesDirty(
         await db.prepare(
             `UPDATE site_routes SET is_dirty = 1, rendered_html = NULL, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE site_id = ? AND path LIKE ? ESCAPE '\\'`
         ).bind(siteId, likePattern).run();
+        invalidateQueryCache(siteId);
+        await purgeEdgeAndZoneCache(db, siteId, paths);
     }
     return paths;
 }
@@ -430,7 +535,8 @@ export async function markTranslationGroupPeersDirty(
     db: D1Database,
     siteId: string,
     entityId: string,
-    explicitTgId?: string | string[] | null
+    explicitTgId?: string | string[] | null,
+    entityType?: 'article' | 'page'
 ): Promise<string[]> {
     const tgIds = new Set<string>();
     if (Array.isArray(explicitTgId)) {
@@ -439,12 +545,17 @@ export async function markTranslationGroupPeersDirty(
         tgIds.add(String(explicitTgId).trim());
     }
     if (tgIds.size === 0) {
-        const [selfRoute, selfArt, selfPage] = await db.batch([
-            db.prepare(`SELECT translation_group_id FROM site_routes WHERE site_id = ? AND entity_id = ? AND translation_group_id IS NOT NULL LIMIT 1`).bind(siteId, entityId),
-            db.prepare(`SELECT translation_group_id FROM articles WHERE id = ? AND site_id = ? LIMIT 1`).bind(entityId, siteId),
-            db.prepare(`SELECT translation_group_id FROM pages WHERE id = ? AND site_id = ? LIMIT 1`).bind(entityId, siteId)
-        ]);
-        for (const res of [selfRoute, selfArt, selfPage]) {
+        const queries: D1PreparedStatement[] = [
+            db.prepare(`SELECT translation_group_id FROM site_routes WHERE site_id = ? AND entity_id = ? AND translation_group_id IS NOT NULL LIMIT 1`).bind(siteId, entityId)
+        ];
+        if (!entityType || entityType === 'article') {
+            queries.push(db.prepare(`SELECT translation_group_id FROM articles WHERE id = ? AND site_id = ? LIMIT 1`).bind(entityId, siteId));
+        }
+        if (!entityType || entityType === 'page') {
+            queries.push(db.prepare(`SELECT translation_group_id FROM pages WHERE id = ? AND site_id = ? LIMIT 1`).bind(entityId, siteId));
+        }
+        const results = await db.batch(queries);
+        for (const res of results) {
             const val = String((res?.results?.[0] as any)?.translation_group_id || '').trim();
             if (val) tgIds.add(val);
         }
@@ -452,12 +563,13 @@ export async function markTranslationGroupPeersDirty(
     const tgList = Array.from(tgIds);
     if (tgList.length === 0) return [];
 
+    const typeFilter = entityType ? ` AND entity_type = '${entityType}'` : '';
     const peerPathsSet = new Set<string>();
     for (let i = 0; i < tgList.length; i += 80) {
         const slice = tgList.slice(i, i + 80);
         const ph = slice.map(() => '?').join(', ');
         const { results } = await db.prepare(
-            `SELECT path FROM site_routes WHERE site_id = ? AND translation_group_id IN (${ph}) AND (entity_id IS NULL OR entity_id != ?)`
+            `SELECT path FROM site_routes WHERE site_id = ? AND translation_group_id IN (${ph})${typeFilter} AND (entity_id IS NULL OR entity_id != ?)`
         ).bind(siteId, ...slice, entityId).all<{ path: string }>();
         for (const r of results || []) {
             if (r.path) peerPathsSet.add(r.path);

@@ -1,4 +1,4 @@
-import { t } from '../i18n';
+import { t, normalizeLocaleCode } from '../i18n';
 import { escapeXml } from '../utils';
 import { getEdgeCache } from '../platform';
 import { ENGINE_CORE_VERSION } from '../../version';
@@ -28,8 +28,9 @@ export function inspectSpecialRoute(
     };
 }
 
-export function buildSpecialRouteCacheRequest(siteId: string, routeKey: '404' | '500' | '503'): Request {
-    return new Request(`https://walnut-special-cache.internal/${siteId}/${routeKey}`, { method: 'GET' });
+export function buildSpecialRouteCacheRequest(siteId: string, routeKey: '404' | '500' | '503', locale?: string): Request {
+    const locKey = encodeURIComponent(normalizeLocaleCode(locale || '').toLowerCase() || 'default');
+    return new Request(`https://walnut-special-cache.internal/${siteId}/${routeKey}/${locKey}`, { method: 'GET' });
 }
 
 export async function putSpecialRouteToEdgeCache(
@@ -38,15 +39,17 @@ export async function putSpecialRouteToEdgeCache(
     html: string,
     statusCode: number,
     executionCtx?: any,
-    env?: Record<string, any>
+    env?: Record<string, any>,
+    locale?: string
 ): Promise<void> {
     const edgeCache = getEdgeCache(env);
     if (!edgeCache || !html) return;
 
-    const cacheReq = buildSpecialRouteCacheRequest(siteId, routeKey);
+    const cacheReq = buildSpecialRouteCacheRequest(siteId, routeKey, locale);
     const headers = new Headers({
         'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'public, max-age=31536000, s-maxage=31536000',
+        // Single-POP caches.default lacks cross-POP invalidation without Zone Purge; keep unversioned error fallback TTL short.
+        'Cache-Control': 'public, max-age=300, s-maxage=300',
         'X-Edge-Special-Cache': 'HIT',
         'X-Edge-Status': String(statusCode)
     });
@@ -61,12 +64,13 @@ export async function putSpecialRouteToEdgeCache(
 export async function matchSpecialRouteFromEdgeCache(
     siteId: string,
     routeKey: '404' | '500' | '503',
-    env?: Record<string, any>
+    env?: Record<string, any>,
+    locale?: string
 ): Promise<{ html: string; status: number } | null> {
     const edgeCache = getEdgeCache(env);
     if (!edgeCache || !siteId) return null;
     try {
-        const hit = await edgeCache.match(buildSpecialRouteCacheRequest(siteId, routeKey));
+        const hit = await edgeCache.match(buildSpecialRouteCacheRequest(siteId, routeKey, locale));
         if (hit) {
             const html = await hit.text();
             if (html && html.length > 20) {

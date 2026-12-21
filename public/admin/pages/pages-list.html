@@ -8,7 +8,7 @@
         </div>
 
         <div class="flex items-center flex-wrap gap-2">
-            {{slot_bulk_landing_button}}
+            {{{slot_bulk_landing_button}}}
 
             <button
                 type="button"
@@ -26,7 +26,7 @@
             >
                 <span class="material-symbols-outlined text-[15px]">delete</span>
                 <span>{{btn_trash}}</span>
-                {{trash_badge_html}}
+                {{{trash_badge_html}}}
             </a>
 
             <div class="relative more-actions-wrapper" id="column-picker-wrapper-pages">
@@ -45,10 +45,6 @@
                 >
                     <div class="font-semibold text-[var(--admin-text-muted)] text-[10px] uppercase tracking-wider pb-1.5 border-b border-[var(--admin-border)]">{{custom_columns}}</div>
                     <div class="space-y-1.5">
-                        <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('pages-table', 'folder', this.checked, 'pages')" class="col-toggle-folder rounded accent-[var(--admin-accent)] focus:ring-0" />
-                            <span>{{col_folder}}</span>
-                        </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
                             <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('pages-table', 'template', this.checked, 'pages')" class="col-toggle-template rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_template}}</span>
@@ -91,29 +87,6 @@
                     class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
                 />
             </div>
-
-            <div class="flex items-center flex-wrap gap-1.5 flex-1 min-w-0 justify-start sm:justify-end">
-                <div id="pages-folder-chips" class="flex items-center flex-wrap gap-1">
-                    <button
-                        type="button"
-                        class="folder-chip folder-chip-active"
-                        data-folder="all"
-                        onclick="window.filterByFolder('pages-table', 'all', 'pages-folder-chips')"
-                    >
-                        <span class="material-symbols-outlined text-[13px] opacity-80">folder_open</span>
-                        <span>{{all_folders}}</span>
-                    </button>
-                    {{folder_chips_html}}
-                </div>
-                <button
-                    type="button"
-                    onclick="window.promptCreateFolder('pages', 'pages-folder-chips', 'pages-table')"
-                    class="h-7 w-7 rounded-lg text-xs bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] border border-[var(--admin-border)] transition cursor-pointer flex items-center justify-center shrink-0"
-                    title="{{title_new_folder}}"
-                >
-                    <span class="material-symbols-outlined text-[15px]">create_new_folder</span>
-                </button>
-            </div>
         </div>
 
         <div id="pages-batch-toolbar" class="hidden bg-[var(--admin-accent-soft)] border-b border-[var(--admin-accent-border)] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 transition-all">
@@ -132,10 +105,6 @@
                     <span class="material-symbols-outlined text-[14px]">find_replace</span>
                     <span>{{batch_replace_prefix}}</span>
                 </button>
-                <button type="button" onclick="window.batchMoveToFolder('pages-table', '/admin/articles/api/batch-folder', 'pages')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
-                    <span class="material-symbols-outlined text-[14px]">drive_file_move</span>
-                    <span>{{batch_move_folder}}</span>
-                </button>
                 <button type="button" onclick="window.batchDeleteSelected('pages-table', '/admin/pages/api/batch-delete', '{{entity_name}}')" class="h-7 px-2.5 rounded-md bg-red-600 hover:bg-red-700 text-white font-medium flex items-center space-x-1 cursor-pointer transition">
                     <span class="material-symbols-outlined text-[14px]">delete</span>
                     <span>{{btn_move_to_trash}}</span>
@@ -143,72 +112,66 @@
             </div>
         </div>
 
-        <div class="overflow-x-auto flex-1">
-            <table id="pages-table" class="w-full text-center border-collapse">
+        <div class="walnut-table-tray overflow-x-auto flex-1">
+            <table id="pages-table" class="walnut-data-table w-full text-center">
                 <thead>
-                <tr class="bg-[var(--admin-chrome)]/60 border-b border-[var(--admin-border)] text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider whitespace-nowrap">
+                <tr class="text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider whitespace-nowrap">
                     <th class="w-12 px-4 py-3.5 text-center whitespace-nowrap">
-                        <input type="checkbox" onchange="window.toggleAllTableRows('pages-table', this.checked)" class="w-4 h-4 rounded border-stone-300 dark:border-stone-600 bg-[var(--admin-surface)] text-amber-600 focus:ring-amber-500 cursor-pointer accent-amber-600 dark:accent-amber-500" />
+                        <input type="checkbox" onchange="window.toggleAllTableRows('pages-table', this.checked)" class="w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]" />
                     </th>
-                    <th class="min-w-[200px] px-6 py-3.5 text-left cursor-pointer select-none hover:text-stone-900 dark:hover:text-white whitespace-nowrap" data-col="title" onclick="window.sortTableByColumn && window.sortTableByColumn('pages-table', 1, 'string')">
+                    <th class="min-w-[200px] px-6 py-3.5 text-left cursor-pointer select-none hover:text-[var(--admin-text)] whitespace-nowrap" data-col="title" onclick="window.sortTableByColumn && window.sortTableByColumn('pages-table', 1, 'string')">
                         <div class="flex items-center justify-start space-x-1">
                             <span>{{col_title}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'title')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                            <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'title')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span class="sort-icon material-symbols-outlined text-[15px] text-[var(--admin-text-muted)]">unfold_more</span>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-folder hidden whitespace-nowrap" data-col="folder">
-                        <div class="flex items-center justify-center space-x-1">
-                            <span>{{col_folder}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'folder')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                        </div>
-                    </th>
-                    <th class="px-6 py-3.5 text-center col-template" data-col="template">
+                    <th class="px-6 py-3.5 text-center col-template" data-col="template" data-priority="secondary">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_template}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'template')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'template')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-locale cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="locale" onclick="window.sortTableByColumn && window.sortTableByColumn('pages-table', 4, 'string')">
+                    <th class="px-6 py-3.5 text-center col-locale cursor-pointer select-none hover:text-[var(--admin-text)]" data-col="locale" data-priority="secondary" onclick="window.sortTableByColumn && window.sortTableByColumn('pages-table', 3, 'string')">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_locale}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'locale')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                            <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'locale')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span class="sort-icon material-symbols-outlined text-[15px] text-[var(--admin-text-muted)]">unfold_more</span>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-status cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="status" onclick="window.sortTableByColumn && window.sortTableByColumn('pages-table', 5, 'string')">
+                    <th class="px-6 py-3.5 text-center col-status cursor-pointer select-none hover:text-[var(--admin-text)]" data-col="status" onclick="window.sortTableByColumn && window.sortTableByColumn('pages-table', 4, 'string')">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_status}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'status')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                            <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'status')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span class="sort-icon material-symbols-outlined text-[15px] text-[var(--admin-text-muted)]">unfold_more</span>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-updated cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="updated" onclick="window.sortTableByColumn && window.sortTableByColumn('pages-table', 6, 'date')">
+                    <th class="px-6 py-3.5 text-center col-updated cursor-pointer select-none hover:text-[var(--admin-text)]" data-col="updated" data-priority="secondary" onclick="window.sortTableByColumn && window.sortTableByColumn('pages-table', 5, 'date')">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_updated}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'updated')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                            <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'pages-table', 'updated')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span class="sort-icon material-symbols-outlined text-[15px] text-[var(--admin-text-muted)]">unfold_more</span>
                         </div>
                     </th>
                     <th class="px-6 py-3.5 text-center col-actions" data-col="actions">{{col_actions}}</th>
                 </tr>
                 </thead>
-                <tbody class="divide-y divide-stone-100 dark:divide-stone-700/60 text-sm">
-                    {{pages_table_body}}
+                <tbody class="text-sm">
+                    {{{pages_table_body}}}
                 </tbody>
             </table>
         </div>
 
-        <div id="pages-empty-state" class="hidden p-12 text-center text-stone-400 text-xs">
+        <div id="pages-empty-state" class="hidden p-12 text-center text-[var(--admin-text-muted)] text-xs">
             {{no_matching_records}}
         </div>
-        {{pagination_html}}
+        <div class="walnut-list-pagination-sticky">{{{pagination_html}}}</div>
     </div>
-    <script id="page-datasets-data" type="application/json">{{page_datasets_json}}</script>
+    <script id="page-datasets-data" type="application/json">{{{page_datasets_json}}}</script>
 </div>
-{{content_transfer_modal}}
-<script id="theme-components-data" type="application/json">{{theme_components_json}}</script>
-<script id="theme-templates-data" type="application/json">{{theme_templates_json}}</script>
+{{{content_transfer_modal}}}
+<script id="theme-components-data" type="application/json">{{{theme_components_json}}}</script>
+<script id="theme-templates-data" type="application/json">{{{theme_templates_json}}}</script>
 <script src="/admin/js/admin-tables.js?v={{engine_version}}" defer></script>
-<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
-<script src="/admin/js/page-contract-modal.js?v={{engine_version}}"></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/page-contract-modal.js?v={{engine_version}}" defer></script>

@@ -6,13 +6,7 @@
         return typeof fn === 'function' ? fn(key, params) : key;
     };
 
-    const escapeHtml = function(str) {
-        return String(str || '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
-    };
+    const escapeHtml = window.escapeAdminHtml;
 
     const readJsonScript = function(id, fallback) {
         try {
@@ -136,7 +130,7 @@
                         title: parsedMd.meta.title,
                         slug: parsedMd.meta.slug,
                         locale: parsedMd.meta.locale || undefined,
-                        folder: parsedMd.meta.folder || undefined,
+                        category: parsedMd.meta.category || parsedMd.meta.folder || undefined,
                         tags: parsedMd.meta.tags || undefined,
                         summary: parsedMd.meta.summary || '',
                         content_markdown: parsedMd.body,
@@ -497,7 +491,7 @@
         return [{
             title: parsedMd.meta.title || '',
             slug: parsedMd.meta.slug || '',
-            folder: parsedMd.meta.folder || '',
+            category: parsedMd.meta.category || parsedMd.meta.folder || '',
             tags: parsedMd.meta.tags || [],
             content_markdown: parsedMd.body
         }];
@@ -506,20 +500,24 @@
     function readCurrentMicroEditorState() {
         const titleEl = document.getElementById('article-title-input');
         const localeEl = document.getElementById('form-locale-input');
-        const folderEl = document.getElementById('micro-folder-input');
+        const catEl = document.getElementById('micro-category-input');
         const tagsEl = document.getElementById('form-tags-input');
         const progressEl = document.getElementById('progress-input-field');
+        const sortOrderEl = document.getElementById('sort-order-input');
         const editorEl = document.getElementById('editor-core');
         const tags = tagsEl && tagsEl.value
             ? tagsEl.value.split(',').map(function(s) { return s.trim(); }).filter(Boolean)
             : [];
+        const rawSortVal = sortOrderEl ? String(sortOrderEl.value || '').trim() : '';
+        const hasSortOrder = Boolean(rawSortVal && Number.isFinite(Number(rawSortVal)));
         return {
             type: 'micro',
             title: titleEl ? titleEl.value.trim() : '',
             locale: localeEl ? localeEl.value.trim() : 'zh-CN',
-            ...(folderEl && folderEl.value.trim() ? { folder: folderEl.value.trim() } : {}),
+            ...(catEl && catEl.value.trim() ? { category: catEl.value.trim() } : {}),
             ...(tags.length > 0 ? { tags: tags } : {}),
             ...(progressEl && progressEl.value.trim() ? { progress: progressEl.value.trim() } : {}),
+            ...(hasSortOrder ? { sort_order: Math.trunc(Number(rawSortVal)) } : {}),
             content_markdown: editorEl ? String(editorEl.value || '') : ''
         };
     }
@@ -538,31 +536,48 @@
             const supportedLocales = Array.isArray(contractData.supportedLocales) && contractData.supportedLocales.length > 0
                 ? contractData.supportedLocales
                 : ['zh-CN', 'en-US'];
+            const rawMdComps = Array.isArray(contractData.mdComponents)
+                ? contractData.mdComponents
+                : (contractData.mdComponents && typeof contractData.mdComponents === 'object' ? Object.keys(contractData.mdComponents) : []);
+            const themeMdComponents = rawMdComps.map(function(c) {
+                if (typeof c === 'string') return c;
+                if (!c || typeof c !== 'object') return null;
+                const slug = String(c.slug || c.name || '').trim();
+                if (!slug) return null;
+                return c.label && c.label !== slug ? { slug: slug, label: String(c.label).slice(0, 40) } : slug;
+            }).filter(Boolean);
+            const rawRoutes = Array.isArray(contractData.existingRoutes) ? contractData.existingRoutes : [];
+            const compactRoutes = rawRoutes.slice(0, 25).map(function(r) {
+                const slug = String(r?.slug || '').trim();
+                const pathStr = String(r?.path || ('/' + slug.replace(/^\/+/, '')));
+                return [slug || pathStr.replace(/^\/+/, ''), pathStr, String(r?.title || '')];
+            });
             const payload = {
                 module: 'micro',
                 context_mode: isEditor ? 'editor' : 'list',
                 supported_locales: supportedLocales,
-                existing_folders: Array.isArray(contractData.folders) ? contractData.folders.slice(0, 30) : [],
+                theme_md_components: themeMdComponents,
+                existing_categories: Array.isArray(contractData.categories) ? contractData.categories.slice(0, 30) : [],
                 existing_tags: Array.isArray(contractData.tags) ? contractData.tags.slice(0, 30) : [],
-                theme_md_components: Array.isArray(contractData.mdComponents) ? contractData.mdComponents : [],
-                existing_routes: Array.isArray(contractData.existingRoutes) ? contractData.existingRoutes.slice(0, 60) : []
+                existing_routes_columns: ['slug', 'path', 'title'],
+                existing_routes: compactRoutes
             };
             if (includePayload) {
                 payload.current_micro = readCurrentMicroEditorState();
             }
             const rules = [
-                'Output a single JSON object `{ "title": "...", "locale": "' + supportedLocales[0] + '", "folder": "...", "progress": "...", "tags": ["..."], "status": "published|draft", "content_markdown": "..." }`, an array `[{...}]` (list batch mode), or clean Markdown text (editor mode).',
-                'Micro boundaries: Micro-content entries are consumed via `@api:micro:` / `@api:feed:` aggregations and have NO standalone public route or `seo` object (`slug` is auto-generated when omitted). Pick `locale` from `supported_locales`, and prefer reusing `existing_folders` / `existing_tags`.',
+                'Output JSON `{ "title", "locale", "category", "progress", "tags": [], "status": "draft|published", "content_markdown" }` (or array `[{...}]` in list mode; clean Markdown also allowed in editor mode).',
+                'Micro boundaries: Consumed via `@api:micro:` / `@api:feed:` with NO standalone public route or `seo` (`slug` auto-generated if omitted); pick `locale` from `supported_locales` and reuse `existing_categories` / `existing_tags` / `progress`.',
                 isEditor
-                    ? 'Editor mode (`writeMode` = `overwrite` or `append`) updates the current micro editor buffer (`content_markdown`, `title`, `locale`, `folder`, `progress`, `tags`) and stays unsaved until you click Save.'
-                    : 'List mode creates brand-new micro entries (`POST /admin/micros/api/batch-import`).',
-                'Markdown formatting: Supported in `content_markdown`: `#`–`######` headings (auto `#anchor` IDs), single line breaks -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__` for emphasis; underscores stay literal), `~~strike~~`, nested lists, `- [ ]`/`- [x]` task lists, GFM tables, fenced code blocks (```lang), ASCII backslash escapes (`\\*`, `\\#`), `[[slug]]` / `[[slug|label]]` wiki-links referencing `existing_routes`, and `:::<name> [optional title] ... :::` containers ONLY when `<name>` appears in `theme_md_components`. Unsupported (avoid): Setext `===` headings, 4-space indented code blocks, `[a][1]` reference links, footnotes (`[^1]`), `==highlight==`, and `> [!NOTE]`.'
+                    ? 'Editor mode (`overwrite`/`append`) updates editor buffer (`content_markdown`, `title`, `locale`, `category`, `progress`, `tags`) until Save.'
+                    : 'List mode creates new micro entries (`POST /admin/micros/api/batch-import`).',
+                'Markdown formatting in `content_markdown`: `#`–`######`, single newline -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__`), `~~strike~~`, nested/task lists, GFM tables, fenced code blocks, `\\` escapes, `[[slug]]` / `[[slug|label]]` from `existing_routes`, and `:::<name> [title] ... :::` ONLY from `theme_md_components`. Avoid: Setext `===`, 4-space code blocks, reference links, footnotes (`[^1]`), `==highlight==`, `> [!NOTE]`, and `@api:` / `{@api:...}` placeholders (never expanded in micro bodies).'
             ];
             return {
                 filename: (isEditor ? 'micro-editor' : 'micro-list') + '-ai-context.md',
                 markdown: '# Walnut Micro-Content AI Context\n\n## Output Rules\n' +
                     rules.map(function(r) { return '- ' + r; }).join('\n') +
-                    '\n\n```json\n' + JSON.stringify(payload, null, 2) + '\n```\n'
+                    '\n\n```json\n' + JSON.stringify(payload) + '\n```\n'
             };
         },
         submitImport: async function(rawText, ctxMode, writeMode) {
@@ -592,15 +607,21 @@
                 if (titleIn && firstMeta.title && (writeMode === 'overwrite' || !titleIn.value.trim())) {
                     titleIn.value = String(firstMeta.title).trim();
                 }
-                const folderIn = document.getElementById('micro-folder-input');
-                if (folderIn && firstMeta.folder && (writeMode === 'overwrite' || !folderIn.value.trim())) {
-                    folderIn.value = String(firstMeta.folder).trim();
+                const catIn = document.getElementById('micro-category-input');
+                const catVal = firstMeta.category !== undefined ? firstMeta.category : firstMeta.folder;
+                if (catIn && catVal && (writeMode === 'overwrite' || !catIn.value.trim())) {
+                    catIn.value = String(catVal).trim();
                 }
                 const progVal = firstMeta.progress !== undefined ? firstMeta.progress : first.progress;
                 const progIn = document.getElementById('progress-input-field');
                 if (progIn && progVal !== undefined && (writeMode === 'overwrite' || !progIn.value.trim())) {
                     progIn.value = String(progVal || '').trim();
                     progIn.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                const sortIn = document.getElementById('sort-order-input');
+                const sortVal = firstMeta.sort_order !== undefined ? firstMeta.sort_order : first.sort_order;
+                if (sortIn && sortVal !== undefined && (writeMode === 'overwrite' || !sortIn.value.trim())) {
+                    sortIn.value = (sortVal === null || sortVal === '') ? '' : (Number.isFinite(Number(sortVal)) ? String(Math.trunc(Number(sortVal))) : '');
                 }
                 const locVal = String(firstMeta.locale || first.locale || '').trim();
                 const locIn = document.getElementById('form-locale-input');
@@ -631,9 +652,11 @@
             const batchItems = items.map(function(it, idx) {
                 const m = (it.meta && typeof it.meta === 'object') ? it.meta : (it.metadata && typeof it.metadata === 'object' ? it.metadata : {});
                 const md = String(it.content_markdown ?? it.content_raw ?? it.content ?? it.markdown ?? '');
-                const folder = it.folder || m.folder || '';
+                const category = it.category || m.category || it.folder || m.folder || '';
                 const tags = Array.isArray(it.tags || m.tags) ? (it.tags || m.tags) : [];
                 const progress = it.progress !== undefined ? it.progress : m.progress;
+                const rawSortOrder = it.sort_order !== undefined ? it.sort_order : m.sort_order;
+                const hasValidSortOrder = rawSortOrder !== undefined && rawSortOrder !== null && String(rawSortOrder).trim() !== '' && Number.isFinite(Number(rawSortOrder));
                 const itemStatus = statusMode === 'draft'
                     ? 'draft'
                     : ((it.status === 'draft' || it.status === 'scheduled' || it.status === 'published') ? it.status : 'draft');
@@ -648,8 +671,9 @@
                     ...(it.published_at !== undefined ? { published_at: it.published_at } : {}),
                     ...(progress !== undefined ? { progress: String(progress || '').trim() } : {}),
                     metadata: Object.assign({}, m, {
-                        ...(folder ? { folder: folder } : {}),
-                        ...(tags.length > 0 ? { tags: tags } : {})
+                        ...(category ? { category: category } : {}),
+                        ...(tags.length > 0 ? { tags: tags } : {}),
+                        ...(hasValidSortOrder ? { sort_order: Math.trunc(Number(rawSortOrder)) } : {})
                     })
                 };
             });

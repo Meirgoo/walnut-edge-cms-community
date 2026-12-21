@@ -31,7 +31,7 @@ export const themesRouter = new Hono<AppHonoEnv>();
 themesRouter.get('/', async (c) => {
     const ctx = await getAdminRouteContext(c);
 
-    const [{ allThemes, deletedThemes, templateNodes, componentNodes, schemaNodes }, brokenDiagnostic] = await Promise.all([
+    const [{ allThemes, deletedThemes, templates, components, schemas }, brokenDiagnostic] = await Promise.all([
         getThemesManagementData(ctx.db, ctx.activeSiteId),
         findBrokenPageBlocksBySite(ctx.db, ctx.activeSiteId)
     ]);
@@ -42,9 +42,9 @@ themesRouter.get('/', async (c) => {
             themeNode={themeNode}
             allThemes={allThemes}
             deletedThemes={deletedThemes}
-            templateNodes={templateNodes}
-            componentNodes={componentNodes}
-            schemaNodes={schemaNodes}
+            templates={templates}
+            components={components}
+            schemas={schemas}
             brokenDiagnostic={brokenDiagnostic}
             {...ctx}
         />
@@ -377,7 +377,7 @@ themesRouter.post('/api/clone-template-page', async (c) => {
         : allThemes;
     for (const th of orderedThemes) {
         const meta = parseJson<Record<string, any>>(th.metadata, {});
-        const templates = meta.templates || meta.templateNodes || [];
+        const templates = meta.templates || [];
         const match = templates.find((t: any) =>
             t.id === sourceTemplateId || t.slug === sourceTemplateId || t.key === sourceTemplateId ||
             t.id === cleanSourceId || t.slug === cleanSourceId || t.key === cleanSourceId
@@ -403,13 +403,12 @@ themesRouter.post('/api/clone-template-page', async (c) => {
             metadata: {
                 page_type: 'single',
                 layout,
-                blocks,
                 og_title: title,
                 og_description: summary,
             }
         });
 
-        if (result && (result.success !== false && (result.id || result.nodeId || result.success))) {
+        if (result && (result.success !== false && (result.id || result.success))) {
             c.header('HX-Redirect', '/admin/pages');
             return c.text('OK');
         } else {

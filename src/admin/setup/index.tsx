@@ -85,7 +85,7 @@ setupRouter.get('/', async (c) => {
         );
     }
     if (!cfaEnabled && !resolveSetupMasterSecret(c)) {
-        return c.text(i18n.secret_missing_error || i18n.setup?.secret_missing_error || 'Forbidden: SESSION_SECRET or JWT_SECRET must be configured before initial setup', 403);
+        return c.text(i18n.secret_missing_error || i18n.setup?.secret_missing_error || 'Forbidden: SESSION_SECRET must be configured before initial setup', 403);
     }
 
     const host = c.get('host') || DEFAULT_DEV_HOST;

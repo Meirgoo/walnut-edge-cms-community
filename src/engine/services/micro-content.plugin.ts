@@ -10,6 +10,7 @@ import {
     findLatestMicroVersion,
     findMaxEntityVersionNumber,
     buildUpdateMicroMetadataOnlyStatement,
+    buildUpdateEntityVersionSnapshotStatement,
     buildInsertMicroVersionStatement,
     buildUpdateMicroWithVersionStatement,
     buildInsertMicroStatement,
@@ -17,29 +18,28 @@ import {
     findPublishedTheme,
     invalidateSiteMemoryCache,
     invalidateQueryCache,
-    purgeEdgeAndZoneCache,
-    CORE_SYSTEM_FEED_PATHS,
+    invalidateSiteCache,
     normalizeContentVisibility
 } from '../core/dal';
-import { processThemeMarkdownComponents } from '../render/markdown-parser';
 import { assertLocaleSupportedForSite, getUserTimezone } from '../core/i18n';
 import { parseJson } from '../core/utils';
 import {
     resolveActiveSiteId,
     assertSiteAdmin,
-    normalizePublishedAtInput,
-    resolveNormalizedPublishState,
-    isExplicitPublishedAtNull,
+    normalizeEntitySlug,
+    resolveEntityPersistPublishState,
+    preserveUntouchedCategoryMeta,
+    extractEntityTaxonomyTerms,
+    collectTaxonomyParamPurgePaths,
     assertExpectedVersionMatch,
     compileMicroMarkdownHtml,
     syncWikiRelationsBatch,
     syncSavedEntityCacheAfterHook,
     pruneEmptyOptionalMetaFields,
+    normalizeMetaForDiff,
     denyCrossSite,
     SaveEntityPayload,
-    SaveEntityResult,
-    SaveNodePayload,
-    SaveNodeResult
+    SaveEntityResult
 } from './common.helper';
 
 export async function persistMicroWithVcs(
@@ -58,17 +58,16 @@ export async function persistMicroWithVcs(
     const siteDefaultLocale = siteRow?.default_locale || 'zh-CN';
     const locale = assertLocaleSupportedForSite(siteRow, data.locale);
     const timeZone = String(data.timezone || '').trim() || getUserTimezone(user, siteRow);
-    const rawProg = data.progress !== undefined ? data.progress : data.maturity;
-    const progress = typeof rawProg === 'string' ? (rawProg.trim() === 'none' ? '' : rawProg.trim()) : '';
+    const progress = typeof data.progress === 'string' ? (data.progress.trim() === 'none' ? '' : data.progress.trim()) : '';
     const nowIso = new Date().toISOString();
-    const visibility = normalizeContentVisibility(data.visibility, data.metadata?.access_permission);
+    const visibility = normalizeContentVisibility(data.visibility);
     const explicitStatus = typeof data.status === 'string' && data.status.trim() ? (data.status.trim() as ArticleStatus) : undefined;
     let status: ArticleStatus = explicitStatus || 'draft';
     const contentRaw = data.contentRaw || '';
     const commitMessage = (data.commitMessage || '').trim();
     const rawMetaObj: Record<string, any> = { ...(data.metadata || {}) };
-    if ((data as any).folder !== undefined && rawMetaObj.folder === undefined) {
-        rawMetaObj.folder = (data as any).folder;
+    if ((data as any).category !== undefined && rawMetaObj.category === undefined) {
+        rawMetaObj.category = (data as any).category;
     }
     pruneEmptyOptionalMetaFields(rawMetaObj);
     let metadataStr = JSON.stringify(rawMetaObj);
@@ -80,14 +79,10 @@ export async function persistMicroWithVcs(
         title = contentRaw ? contentRaw.slice(0, 30).replace(/[\r\n#*`]/g, '').trim() || 'Micro Memo' : 'Micro Memo';
     }
 
-    let slug = (data.slug || '').trim().replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/').toLowerCase();
-    if (!slug) {
-        slug = nanoId('micro', 8);
-    }
+    const slug = normalizeEntitySlug(data.slug || '', 'micro');
 
-    const makeResult = (verId: string, verNum: number, unchanged: boolean, isEditMode: boolean): SaveEntityResult => ({
+    const makeResult = (verId: string, verNum: number, unchanged: boolean, isEditMode: boolean, extraPurgePaths?: string[]): SaveEntityResult => ({
         id: microId,
-        nodeId: microId,
         versionId: verId,
         versionNumber: verNum,
         isEdit: isEditMode,
@@ -97,7 +92,9 @@ export async function persistMicroWithVcs(
         title,
         type: 'micro',
         locale,
-        status
+        status,
+        metadata: rawMetaObj,
+        extraPurgePaths
     });
 
     if (isEdit) {
@@ -117,37 +114,32 @@ export async function persistMicroWithVcs(
 
         if (existing && latestVer) {
             assertExpectedVersionMatch(existing, data.expectedVersionId ?? data.expected_version_id);
-            const clearPub = isExplicitPublishedAtNull(data);
-            const explicitPublishedAt = clearPub ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, existing.published_at, timeZone);
-            const pubState = resolveNormalizedPublishState({
-                requestedStatus: explicitStatus || existing.status || 'draft',
-                explicitPublishedAt,
-                clearPublishedAt: clearPub,
+            const pubState = resolveEntityPersistPublishState({
+                data,
+                explicitStatus,
+                existingStatus: existing.status,
                 existingPublishedAt: existing.published_at,
-                nowIso
+                timeZone,
+                nowIso,
+                metaObj: rawMetaObj
             });
             status = pubState.status;
             const resolvedPublishedAt = pubState.publishedAt;
-            const resolvedClearPub = resolvedPublishedAt === null;
-            if (status === 'scheduled' && resolvedPublishedAt) {
-                rawMetaObj.scheduled_at = resolvedPublishedAt;
-            }
+            const resolvedClearPub = pubState.clearPublishedAt;
             const existingMetaStr = typeof existing.metadata === 'string' ? existing.metadata : JSON.stringify(existing.metadata || {});
             const existingMetaObj = parseJson<Record<string, any>>(existingMetaStr, {});
-            if (data.metadata?.folder === undefined && (data as any).folder === undefined && typeof existingMetaObj.folder === 'string' && existingMetaObj.folder.trim() && existingMetaObj.folder.trim() !== '/') {
-                rawMetaObj.folder = existingMetaObj.folder.trim();
-            }
+            preserveUntouchedCategoryMeta(data, existingMetaObj, rawMetaObj);
             metadataStr = JSON.stringify(rawMetaObj);
             const isContentUnchanged = (latestVer.content_raw || '') === contentRaw;
             const isTitleUnchanged = existing.title === title;
             const isSlugUnchanged = existing.slug === slug;
-            const existingProg = (existing.progress || existing.maturity || '').trim();
+            const existingProg = String(existing.progress || '').trim();
             const normExistingProg = existingProg === 'none' ? '' : existingProg;
             const isProgressUnchanged = normExistingProg === progress;
             const isStatusUnchanged = existing.status === status;
             const isVisibilityUnchanged = (existing.visibility || 'public') === visibility;
             const isLocaleUnchanged = (existing.locale || 'zh-CN') === locale;
-            const isMetaUnchanged = existingMetaStr === metadataStr;
+            const isMetaUnchanged = normalizeMetaForDiff(existingMetaObj) === normalizeMetaForDiff(rawMetaObj);
             const isPublishedAtUnchanged = (existing.published_at || null) === resolvedPublishedAt;
 
             if (isContentUnchanged && isTitleUnchanged && isSlugUnchanged && isProgressUnchanged && isStatusUnchanged && isVisibilityUnchanged && isLocaleUnchanged && isMetaUnchanged && isPublishedAtUnchanged) {
@@ -157,6 +149,14 @@ export async function persistMicroWithVcs(
             const slugDupPurge = (!isSlugUnchanged || !isLocaleUnchanged)
                 ? buildPurgeTrashedBySlugStatements(dal.db, 'micros', 'micro', siteId, slug, locale)
                 : [];
+            const oldTerms = extractEntityTaxonomyTerms(existingMetaObj);
+            const newTerms = extractEntityTaxonomyTerms(rawMetaObj);
+            const paramPurgePaths = await collectTaxonomyParamPurgePaths(
+                dal.db,
+                siteId,
+                [...oldTerms.tags, ...newTerms.tags],
+                [oldTerms.category, newTerms.category]
+            );
 
             if (isContentUnchanged) {
                 await dal.batch([
@@ -173,11 +173,17 @@ export async function persistMicroWithVcs(
                         clearPublishedAt: resolvedClearPub,
                         microId,
                         siteId
+                    }),
+                    buildUpdateEntityVersionSnapshotStatement(dal.db, {
+                        versionId: latestVer.id,
+                        title,
+                        summary: '',
+                        metadataSnapshot: metadataStr
                     })
                 ]);
                 invalidateSiteMemoryCache(siteId);
                 invalidateQueryCache(siteId);
-                return makeResult(latestVer.id, latestVer.version_number, false, true);
+                return makeResult(latestVer.id, latestVer.version_number, false, true, paramPurgePaths);
             }
 
             const maxVer = await findMaxEntityVersionNumber(dal.db, 'micro', microId);
@@ -221,24 +227,21 @@ export async function persistMicroWithVcs(
 
             await syncWikiRelationsBatch(dal, siteId, microId, 'micro', contentRaw, locale);
 
-            return makeResult(newVersionId, nextVersionNumber, false, true);
+            return makeResult(newVersionId, nextVersionNumber, false, true, paramPurgePaths);
         }
     }
 
     const newVersionId = nanoId('ver');
-    const clearPubNew = isExplicitPublishedAtNull(data);
-    const explicitPublishedAtNew = clearPubNew ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, undefined, timeZone);
-    const pubStateNew = resolveNormalizedPublishState({
-        requestedStatus: explicitStatus || 'draft',
-        explicitPublishedAt: explicitPublishedAtNew,
-        clearPublishedAt: clearPubNew,
-        existingPublishedAt: null,
-        nowIso
+    const pubStateNew = resolveEntityPersistPublishState({
+        data,
+        explicitStatus,
+        timeZone,
+        nowIso,
+        metaObj: rawMetaObj
     });
     status = pubStateNew.status;
     const publishedAt = pubStateNew.publishedAt;
     if (status === 'scheduled' && publishedAt) {
-        rawMetaObj.scheduled_at = publishedAt;
         metadataStr = JSON.stringify(rawMetaObj);
     }
 
@@ -287,26 +290,25 @@ export async function persistMicroWithVcs(
 export const microPlugin: WalnutPlugin = {
     name: 'micro',
     setup(engine) {
-        engine.tapBefore<SaveNodePayload>('MICRO_SAVE', (ctx) => {
+        engine.tapBefore<SaveEntityPayload>('MICRO_SAVE', (ctx) => {
             ctx.data.type = 'micro';
-            const rawProg = ctx.data.progress !== undefined ? ctx.data.progress : ctx.data.maturity;
+            const rawProg = ctx.data.progress;
             const progress = typeof rawProg === 'string' ? (rawProg.trim() === 'none' ? '' : rawProg.trim()) : '';
             ctx.data.progress = progress;
-            ctx.data.maturity = progress as any;
-            if (!ctx.data.slug) {
+            if (!ctx.data.slug && !ctx.data.isEdit && !ctx.data.id) {
                 ctx.data.slug = `micro-${Date.now().toString(36)}`;
             }
         });
 
-        engine.registerService<SaveNodePayload, SaveNodeResult>('MICRO_SAVE', async (ctx) => {
+        engine.registerService<SaveEntityPayload, SaveEntityResult>('MICRO_SAVE', async (ctx) => {
             return await persistMicroWithVcs(ctx);
         });
 
-        engine.tapAfter<SaveNodePayload, SaveNodeResult>('MICRO_SAVE', async (ctx) => {
+        engine.tapAfter<SaveEntityPayload, SaveEntityResult>('MICRO_SAVE', async (ctx) => {
             await syncSavedEntityCacheAfterHook(ctx);
         });
 
-        engine.registerService<{ id: string; siteId?: string }, { success: boolean; siteId?: string; slug?: string }>(
+        engine.registerService<{ id: string; siteId?: string }, { success: boolean; siteId?: string; slug?: string; deletedTags?: string[]; deletedCategory?: string }>(
             'MICRO_DELETE',
             async (ctx) => {
                 const microId = ctx.data.id;
@@ -315,26 +317,37 @@ export const microPlugin: WalnutPlugin = {
                 const isSuper = ctx.user?.global_role === 'superadmin';
                 const node = await findNodeSiteAndSlug(ctx.dal.db, microId, isSuper ? undefined : siteId);
                 if (!node || node.type !== 'micro') denyCrossSite();
+                const full = await findMicroForVcs(ctx.dal.db, microId);
+                const delTerms = extractEntityTaxonomyTerms(full?.metadata);
 
                 await ctx.dal.batch(buildSoftDeleteNodeStatements(ctx.dal.db, microId, 'micro', node.site_id));
 
                 return {
                     success: true,
                     siteId: node.site_id,
-                    slug: node.slug
+                    slug: node.slug,
+                    deletedTags: delTerms.tags,
+                    deletedCategory: delTerms.category
                 };
             }
         );
 
-        engine.tapAfter<{ id: string }, { success: boolean; siteId?: string; slug?: string }>(
+        engine.tapAfter<{ id: string }, { success: boolean; siteId?: string; slug?: string; deletedTags?: string[]; deletedCategory?: string }>(
             'MICRO_DELETE',
             async (ctx) => {
                 if (ctx.result?.siteId) {
                     const sId = ctx.result.siteId;
-                    invalidateQueryCache(sId);
-                    const aggPaths = [...CORE_SYSTEM_FEED_PATHS];
-                    await markRoutesDirtyByDependency(ctx.dal.db, sId, ['micro:*'], aggPaths);
-                    await purgeEdgeAndZoneCache(ctx.dal.db, sId, aggPaths);
+                    const paramPurge = await collectTaxonomyParamPurgePaths(ctx.dal.db, sId, ctx.result.deletedTags || [], ctx.result.deletedCategory ? [ctx.result.deletedCategory] : []);
+                    await invalidateSiteCache(ctx.dal.db, {
+                        siteId: sId,
+                        invalidateSiteMemory: false,
+                        invalidateQuery: true,
+                        dependencies: ['micro:*'],
+                        purgePaths: paramPurge,
+                        includeSystemFeeds: true,
+                        env: ctx.env,
+                        host: ctx.host
+                    });
                 }
             }
         );

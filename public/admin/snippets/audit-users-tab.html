@@ -1,29 +1,5 @@
 <div class="space-y-4">
-    <div class="flex items-center justify-between gap-4">
-        <div class="flex items-center flex-wrap gap-2">
-            <div id="users-folder-chips" class="flex items-center flex-wrap gap-2">
-                <button
-                    type="button"
-                    class="folder-chip folder-chip-active"
-                    data-folder="all"
-                    onclick="window.filterByFolder('users-table', 'all', 'users-folder-chips')"
-                >
-                    <span class="material-symbols-outlined text-[14px]">folder_open</span>
-                    <span>{{all_folders}}</span>
-                </button>
-                {{folder_chips_html}}
-            </div>
-            <button
-                type="button"
-                onclick="window.promptCreateFolder('users', 'users-folder-chips', 'users-table')"
-                class="h-7 px-2.5 rounded-lg text-xs font-medium bg-[var(--admin-surface)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] border border-[var(--admin-border)] transition cursor-pointer flex items-center space-x-1"
-                title="{{title_new_folder}}"
-            >
-                <span class="material-symbols-outlined text-[14px]">create_new_folder</span>
-                <span>{{btn_new_folder}}</span>
-            </button>
-        </div>
-
+    <div class="flex items-center justify-end gap-4">
         <div class="flex items-center flex-wrap gap-2.5">
             <div class="relative" id="column-picker-wrapper-users">
                 <button
@@ -40,10 +16,6 @@
                 >
                     <div class="font-bold text-stone-400 text-[10px] uppercase tracking-wider pb-1 border-b border-stone-100 dark:border-stone-700">{{custom_columns}}</div>
                     <div class="space-y-1.5">
-                        <label class="flex items-center space-x-2 text-stone-700 dark:text-stone-200 cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'folder', this.checked, 'users')" class="col-toggle-folder rounded text-amber-600 focus:ring-0" />
-                            <span>{{col_folder}}</span>
-                        </label>
                         <label class="flex items-center space-x-2 text-stone-700 dark:text-stone-200 cursor-pointer">
                             <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'email', this.checked, 'users')" class="col-toggle-email rounded text-amber-600 focus:ring-0" />
                             <span>{{col_email}}</span>
@@ -120,12 +92,6 @@
                             <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center user-col-folder" data-col="folder">
-                        <div class="flex items-center justify-center space-x-1">
-                            <span>{{col_folder}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'folder')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                        </div>
-                    </th>
                     <th class="px-6 py-3.5 text-left user-col-email" data-col="email">
                         <div class="flex items-center space-x-1">
                             <span>{{col_email}}</span>
@@ -144,7 +110,7 @@
                             <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'site-role')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center user-col-created cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="created" onclick="window.sortTableByColumn && window.sortTableByColumn('users-table', 6, 'date')">
+                    <th class="px-6 py-3.5 text-center user-col-created cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="created" onclick="window.sortTableByColumn && window.sortTableByColumn('users-table', 5, 'date')">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{users.col_created_at}}</span>
                             <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'created')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
@@ -155,7 +121,7 @@
                 </tr>
                 </thead>
                 <tbody class="divide-y divide-stone-100 dark:divide-stone-700/60 text-sm">
-                    {{users_table_body}}
+                    {{{users_table_body}}}
                 </tbody>
             </table>
         </div>
@@ -166,5 +132,5 @@
     </div>
 </div>
 
-{{user_modal_html}}
-{{edit_user_modal_html}}
+{{{user_modal_html}}}
+{{{edit_user_modal_html}}}

@@ -26,7 +26,7 @@ function maskEncryptedOrQuerySecretUrl(rawUrl: unknown): string {
     }
 }
 
-export function extractWebhookConfigsFromSettings(settingsJson?: string | null, dbWebhooks?: any[]): WebhookConfigItem[] {
+export function extractWebhookConfigsFromSettings(_settingsJson?: string | null, dbWebhooks?: any[]): WebhookConfigItem[] {
     if (Array.isArray(dbWebhooks) && dbWebhooks.length > 0) {
         return dbWebhooks.map((r: any) => ({
             id: r.id,
@@ -37,25 +37,6 @@ export function extractWebhookConfigsFromSettings(settingsJson?: string | null, 
             is_active: r.is_active !== 0 ? 1 : 0
         }));
     }
-    if (!settingsJson) return [];
-    const parsed = parseJson<Record<string, any>>(settingsJson, {});
-    if (Array.isArray(parsed.webhooks)) {
-        return parsed.webhooks.map((r: any) => ({
-            ...r,
-            form_webhook_url: maskEncryptedOrQuerySecretUrl(r?.form_webhook_url || r?.url),
-            form_webhook_secret: (r?.form_webhook_secret || r?.secret) ? '••••••••' : null
-        }));
-    }
-    if (parsed.form_webhook_url) {
-        return [{
-            id: 'whk_default',
-            form_id: 'default',
-            name: 'Default Form Forwarding',
-            form_webhook_url: maskEncryptedOrQuerySecretUrl(parsed.form_webhook_url),
-            form_webhook_secret: parsed.form_webhook_secret ? '••••••••' : null,
-            is_active: 1
-        }];
-    }
     return [];
 }
 
@@ -63,13 +44,11 @@ export async function resolveWebhookConfigsForAdmin(
     db: any,
     env: any,
     siteId: string,
-    settingsJson?: string | null,
+    _settingsJson?: string | null,
     dbWebhooks?: any[]
 ): Promise<WebhookConfigItem[]> {
-    const sourceRows = Array.isArray(dbWebhooks) && dbWebhooks.length > 0 ? dbWebhooks : null;
-    if (!sourceRows) {
-        return extractWebhookConfigsFromSettings(settingsJson, dbWebhooks);
-    }
+    const sourceRows = Array.isArray(dbWebhooks) && dbWebhooks.length > 0 ? dbWebhooks : [];
+    if (sourceRows.length === 0) return [];
     return Promise.all(sourceRows.map(async (r: any) => {
         const rawUrl = String(r.url || '');
         let decryptedUrl = rawUrl;

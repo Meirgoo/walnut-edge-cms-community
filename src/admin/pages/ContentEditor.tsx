@@ -1,30 +1,33 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser, Article, ArticleVersion } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, t, parseJson, isFeatureEnabled, getCommercialSnippet, escapeHtmlAttr, escapeJsAttr, ENGINE_CORE_VERSION, normalizeContentVisibility } from '../../engine';
+import type { Site, AuthenticatedUser, Article, EntityVersion } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, buildLocalizedRoutePath, t, parseJson, isFeatureEnabled, getCommercialSnippet, escapeHtmlAttr, escapeJsAttr, ENGINE_CORE_VERSION, normalizeContentVisibility, resolveLegacyCoverImageUrl } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { renderPastVersionsHtml, renderNewSchemaModalHtml, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, renderSchemaFieldsHtml, formatDatetimeLocalInput } from '../routes/common';
+import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, renderNewSchemaModalHtml, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, renderSchemaFieldsHtml, formatDatetimeLocalInput } from '../routes/common';
 
 export interface WikiRelationNode {
     id: string;
     title: string;
     slug: string;
     type: string;
-    maturity?: string;
+    locale?: string;
+    translation_group_id?: string | null;
+    progress?: string;
 }
 
 export const ContentEditorPage = async (props: {
     type: string;
     node?: Partial<Article> | any;
     article?: Partial<Article>;
-    latestVersion?: Partial<ArticleVersion>;
-    versions?: ArticleVersion[];
+    latestVersion?: Partial<EntityVersion>;
+    versions?: EntityVersion[];
     siteNodes?: WikiRelationNode[];
+    existingRoutes?: Array<{ slug: string; path: string; title: string; locale: string; type?: string; translation_group?: string }>;
     templatePages?: Array<{ id: string; title: string; slug: string }>;
-    schemaNodes?: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
+    schemas?: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
     translationGroups?: Array<{ id: string; name: string; locales?: string[]; isCustomName?: boolean }>;
     peerTranslations?: Array<{ id: string; title: string; slug: string; locale: string }>;
-    existingFolders?: string[];
+    existingCategories?: string[];
     backlinks?: WikiRelationNode[];
     isEdit?: boolean;
     mdComponents?: Record<string, string>;
@@ -78,35 +81,31 @@ export const ContentEditorPage = async (props: {
 
     const metaObj = parseJson<Record<string, any>>(node.metadata, {});
 
-    const existingTags: string[] = Array.isArray(metaObj.tags) 
-        ? metaObj.tags 
-        : (Array.isArray(metaObj.keywords) ? metaObj.keywords : (metaObj.tags || metaObj.keywords || '').split(',').map((s: string) => s.trim()).filter(Boolean));
+    const existingTags: string[] = Array.isArray(metaObj.tags)
+        ? metaObj.tags.map((s: any) => String(s || '').trim()).filter(Boolean)
+        : (typeof metaObj.tags === 'string' ? metaObj.tags.split(/[,，]+/).map((s: string) => s.trim()).filter(Boolean) : []);
 
     const keywords = Array.isArray(metaObj.keywords) ? metaObj.keywords.join(', ') : (metaObj.keywords || '');
     const metaSchemaType = metaObj.schema_type || 'default';
     const currentLocale = normalizeLocaleCode(node.locale || activeSite?.default_locale || 'zh-CN') || (activeSite?.default_locale || 'zh-CN');
     const siteSupportedLocales = getSiteSupportedLocales(activeSite);
-    const currentProgress = (node.progress && node.progress !== 'none') ? node.progress : (node.maturity && node.maturity !== 'none' ? node.maturity : '');
-    const currentMaturity = currentProgress;
-    const nodeVisibility = normalizeContentVisibility(node.visibility, metaObj.access_permission);
+    const currentProgress = (node.progress && node.progress !== 'none') ? node.progress : '';
+    const nodeVisibility = normalizeContentVisibility(node.visibility);
     const isPublicVis = nodeVisibility !== 'private';
     const sourceUrl = metaObj.source_url || '';
-    const selectedTemplateId = metaObj.template_id || '';
-    const selectedTemplateSlug = metaObj.template_slug || '';
-    const currentTemplateObj = templatePages.find(t => t.id === selectedTemplateId || t.slug === selectedTemplateSlug);
-    const ogImage = metaObj.og_image || node.cover_image_url || '';
+    const selectedTemplatePageId = metaObj.template_page_id || '';
+    const currentTemplateObj = templatePages.find(t => t.id === selectedTemplatePageId || t.slug === selectedTemplatePageId);
+    const coverImageUrl = resolveLegacyCoverImageUrl(node.cover_image_url, metaObj.cover_image_url);
+    const ogImage = metaObj.og_image || '';
     const currentTemplateLabel = currentTemplateObj ? currentTemplateObj.title : i18n.editor.default_site_template;
 
     const translationGroups = props.translationGroups || [];
     const peerTranslations = props.peerTranslations || [];
-    const translationGroupId = String(node.translation_group_id || metaObj.translation_group_id || '').trim();
+    const translationGroupId = String(node.translation_group_id || '').trim();
     const currentTransGroup = translationGroups.find(g => g.id === translationGroupId);
     const transGroupDisplayValue = resolveTranslationGroupDisplayValue(translationGroupId, peerTranslations.length, currentTransGroup?.isCustomName);
 
-    const vcsVersionsMap: Record<string, string> = {};
-    pastVersions.forEach(v => {
-        vcsVersionsMap[v.id] = v.content_raw || '';
-    });
+    const { vcsVersionsMap, vcsVersionsMetaMap } = buildVcsVersionsPayload(pastVersions, locale, timezone, '');
 
     const articleLocaleOptionsHtml = siteSupportedLocales.map(code => {
         const label = getLocaleDisplayLabel(code, locale);
@@ -118,23 +117,23 @@ export const ContentEditorPage = async (props: {
         return `<option value="${escapeHtmlAttr(code)}" ${code === currentLocale ? 'selected' : ''}>${escapeHtmlAttr(label)}</option>`;
     }).join('');
 
-    const schemaNodes = props.schemaNodes || [];
+    const schemasList = props.schemas || [];
     const schemaLabelMap: Record<string, string> = {
         'default': i18n.editor.schema_standard
     };
-    schemaNodes.forEach(s => {
+    schemasList.forEach(s => {
         schemaLabelMap[s.slug] = `${s.title} (${s.slug})`;
     });
 
-    const templateOptionsHtml = `<div data-value="" data-label="${escapeHtmlAttr(i18n.editor.default_site_template)}" onclick="selectTemplateOption('', '', '${escapeJsAttr(i18n.editor.default_site_template)}')" class="w-opt-sm font-bold text-amber-700 dark:text-amber-400">${escapeHtmlAttr(i18n.editor.default_site_template)}</div>`
-        + templatePages.map(tpl => `<div data-value="${escapeHtmlAttr(tpl.id)}" data-label="${escapeHtmlAttr(tpl.title)}" onclick="selectTemplateOption('${escapeJsAttr(tpl.id)}', '${escapeJsAttr(tpl.slug)}', '${escapeJsAttr(tpl.title)}')" class="w-opt-sm flex items-center justify-between"><span class="truncate">${escapeHtmlAttr(tpl.title)}</span><span class="text-[10px] font-mono text-stone-400">(${escapeHtmlAttr(tpl.slug)})</span></div>`).join('');
+    const templateOptionsHtml = `<div data-value="" data-label="${escapeHtmlAttr(i18n.editor.default_site_template)}" onclick="selectTemplateOption('', '${escapeJsAttr(i18n.editor.default_site_template)}')" class="w-opt-sm font-bold text-amber-700 dark:text-amber-400">${escapeHtmlAttr(i18n.editor.default_site_template)}</div>`
+        + templatePages.map(tpl => `<div data-value="${escapeHtmlAttr(tpl.id)}" data-label="${escapeHtmlAttr(tpl.title)}" onclick="selectTemplateOption('${escapeJsAttr(tpl.id)}', '${escapeJsAttr(tpl.title)}')" class="w-opt-sm flex items-center justify-between"><span class="truncate">${escapeHtmlAttr(tpl.title)}</span><span class="text-[10px] font-mono text-stone-400">(${escapeHtmlAttr(tpl.slug)})</span></div>`).join('');
 
     const tagChipsHtml = existingTags.map(tag =>
         `<span class="inline-flex items-center space-x-1 w-badge-accent px-2 py-0.5 rounded-md text-xs font-bold"><span>#${escapeHtmlAttr(tag)}</span><button type="button" onclick="removeTagChip('${escapeJsAttr(tag)}')" class="hover:text-red-600 ml-1">×</button></span>`
     ).join('');
 
     const schemaDropdownOptionsHtml = `<div data-value="default" data-label="${escapeHtmlAttr(schemaLabelMap['default'])}" onclick="selectSchemaOption('default', '${escapeJsAttr(schemaLabelMap['default'])}')" class="w-opt-sm">${escapeHtmlAttr(schemaLabelMap['default'])}</div>`
-        + schemaNodes.map(s =>
+        + schemasList.map(s =>
             `<div id="schema-item-${escapeHtmlAttr(s.id)}" data-value="${escapeHtmlAttr(s.slug)}" data-label="${escapeHtmlAttr(s.title)}" onclick="selectSchemaOption('${escapeJsAttr(s.slug)}', '${escapeJsAttr(s.title)} (${escapeJsAttr(s.slug)})')" class="w-opt-sm flex items-center justify-between gap-2"><span class="truncate font-medium">${escapeHtmlAttr(s.title)}</span><span class="text-[10px] text-[var(--admin-accent-text)] font-mono shrink-0">${escapeHtmlAttr(s.slug)}</span></div>`
         ).join('');
 
@@ -143,7 +142,7 @@ export const ContentEditorPage = async (props: {
         desc_default: i18n.editor.schema_standard_desc
     });
 
-    const customSchemasHtml = schemaNodes.map(s => {
+    const customSchemasHtml = schemasList.map(s => {
         const sMeta = parseJson<Record<string, any>>(s.metadata, {});
         const fields = Array.isArray(sMeta.fields) ? sMeta.fields : [];
         const isSelected = metaSchemaType === s.slug;
@@ -158,9 +157,9 @@ export const ContentEditorPage = async (props: {
         const isCustomSchema = Boolean(sMeta?.is_custom || sMeta?.source === 'custom');
         return renderTemplate(schemaCustomGroupTemplate, {
             safe_slug: safeSlug,
-            id: escapeHtmlAttr(s.id),
-            title: escapeHtmlAttr(s.title),
-            slug: escapeHtmlAttr(s.slug),
+            id: s.id,
+            title: s.title,
+            slug: s.slug,
             selected_class: isSelected ? '' : 'hidden',
             delete_btn_class: isCustomSchema ? 'inline-flex' : 'hidden',
             btn_delete_schema: i18n.editor.btn_delete_schema,
@@ -189,8 +188,8 @@ export const ContentEditorPage = async (props: {
     const siteNodesHtml = validSiteNodes.length === 0
         ? `<div class="text-stone-400 text-[11px] p-2 text-center">${i18n.editor.no_other_nodes}</div>`
         : validSiteNodes.map(sn => renderTemplate(siteNodeItemTemplate, {
-            slug: escapeHtmlAttr(sn.slug || sn.title),
-            title: escapeHtmlAttr((sn.title || '').trim() || sn.slug),
+            slug: sn.slug || sn.title,
+            title: (sn.title || '').trim() || sn.slug,
             quick_insert: i18n.editor.quick_insert_wiki
         })).join('');
 
@@ -198,20 +197,20 @@ export const ContentEditorPage = async (props: {
 
     const isMicro = initialType === 'micro';
     const backHref = isMicro ? '/admin/micros' : '/admin/articles';
-    const rawNodeFolder = metaObj.folder !== undefined ? String(metaObj.folder).trim() : '';
-    const nodeFolder = (rawNodeFolder && rawNodeFolder !== '/') ? rawNodeFolder : '';
-    const folderSet = new Set<string>(props.existingFolders || []);
-    if (nodeFolder) folderSet.add(nodeFolder);
-    const folderOptionsHtml = Array.from(folderSet)
-        .filter(f => f && f !== '/')
+    const rawNodeCat = metaObj.category !== undefined ? String(metaObj.category).trim() : '';
+    const nodeCategory = (rawNodeCat && rawNodeCat !== '/') ? rawNodeCat : '';
+    const catSet = new Set<string>(props.existingCategories || []);
+    if (nodeCategory) catSet.add(nodeCategory);
+    const categoryOptionsHtml = Array.from(catSet)
+        .filter(c => c && c !== '/')
         .sort((a, b) => a.localeCompare(b))
-        .map(f => {
-            const isActive = nodeFolder === f;
-            const safeVal = escapeHtmlAttr(f);
-            return `<div data-value="${safeVal}" data-search="${escapeHtmlAttr(f.toLowerCase())}" onclick="window.selectArticleFolder && window.selectArticleFolder(this.getAttribute('data-value') || '')" class="px-3 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs flex items-center justify-between gap-2 ${isActive ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] font-semibold' : 'text-[var(--admin-text)] font-medium'}"><span class="truncate">${safeVal}</span><span data-folder-check class="material-symbols-outlined text-[14px] shrink-0 ${isActive ? '' : 'hidden'}">check</span></div>`;
+        .map(c => {
+            const isActive = nodeCategory === c;
+            const safeVal = escapeHtmlAttr(c);
+            return `<div data-value="${safeVal}" data-search="${escapeHtmlAttr(c.toLowerCase())}" onclick="window.selectArticleCategory && window.selectArticleCategory(this.getAttribute('data-value') || '')" class="px-3 py-1.5 hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs flex items-center justify-between gap-2 ${isActive ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] font-semibold' : 'text-[var(--admin-text)] font-medium'}"><span class="truncate">${safeVal}</span><span data-category-check class="material-symbols-outlined text-[14px] shrink-0 ${isActive ? '' : 'hidden'}">check</span></div>`;
         })
         .join('');
-    const clearFolderBtnClass = nodeFolder ? '' : 'hidden';
+    const clearCategoryBtnClass = nodeCategory ? '' : 'hidden';
 
     const sidebarMicroTemplate = await fetchAsset('/admin/snippets/editor-sidebar-micro.html');
     const sidebarArticleTemplate = await fetchAsset('/admin/snippets/editor-sidebar-article.html');
@@ -219,7 +218,10 @@ export const ContentEditorPage = async (props: {
     const cleanArticleSummary = String(node.summary || '').trim();
     const metaRobots = String(metaObj.robots || metaObj.meta_robots || 'index, follow').trim() || 'index, follow';
     const publishedAtInput = formatDatetimeLocalInput((node as any).published_at, timezone);
-    const scheduledAtInput = formatDatetimeLocalInput(metaObj.scheduled_at || publishedAtInput, timezone);
+    const scheduledAtInput = publishedAtInput;
+    const sortOrderInput = (metaObj.sort_order !== undefined && metaObj.sort_order !== null && String(metaObj.sort_order).trim() !== '')
+        ? String(metaObj.sort_order)
+        : '';
     const metaAliasesText = Array.isArray(metaObj.aliases) ? metaObj.aliases.join('\n') : '';
 
     const canUseCommercialApi = props.canUseFeature ? props.canUseFeature('cms:api_token_bridge') : false;
@@ -230,9 +232,8 @@ export const ContentEditorPage = async (props: {
     const accessControlHtml = isMicro
         ? ''
         : await renderEditorAccessControlHtml({
-            status: node.status || 'published',
+            status: node.status || 'draft',
             visibility: nodeVisibility,
-            accessPermission: metaObj.access_permission,
             accessPassword: String(metaObj.access_password || ''),
             scheduledAt: scheduledAtInput,
             timezone,
@@ -243,27 +244,27 @@ export const ContentEditorPage = async (props: {
 
     const inspectorSidebarHtml = isMicro
         ? renderTemplate(sidebarMicroTemplate, {
-            node_id: node.id || '',
+            id: node.id || '',
             convert_article_class: props.isEdit && node.id ? '' : 'hidden',
-            node_status: node.status || 'published',
-            status_published_selected: (node.status || 'published') === 'published' ? 'selected' : '',
-            status_draft_selected: node.status === 'draft' ? 'selected' : '',
+            node_status: node.status || 'draft',
+            status_published_selected: node.status === 'published' ? 'selected' : '',
+            status_draft_selected: (node.status || 'draft') === 'draft' ? 'selected' : '',
             status_scheduled_selected: node.status === 'scheduled' ? 'selected' : '',
             scheduled_box_class: node.status === 'scheduled' ? '' : 'hidden',
-            scheduled_at: escapeHtmlAttr(scheduledAtInput),
-            node_visibility: escapeHtmlAttr(nodeVisibility),
+            scheduled_at: scheduledAtInput,
+            node_visibility: nodeVisibility,
             vis_public_selected: nodeVisibility === 'public' ? 'selected' : '',
             slot_micro_api_only_option: slotMicroApiOnly,
             vis_private_selected: nodeVisibility === 'private' ? 'selected' : '',
-            current_locale: escapeHtmlAttr(currentLocale),
+            current_locale: currentLocale,
             locale_options_html: microLocaleOptionsHtml,
-            published_at_input: escapeHtmlAttr(publishedAtInput),
-            node_folder: escapeHtmlAttr(nodeFolder),
-            folder_options_html: folderOptionsHtml,
-            clear_folder_btn_class: clearFolderBtnClass,
-            existing_tags_string: escapeHtmlAttr(existingTags.join(',')),
-            current_progress: escapeHtmlAttr(String(currentProgress ?? '')),
-            current_maturity: escapeHtmlAttr(String(currentMaturity ?? '')),
+            published_at_input: publishedAtInput,
+            sort_order_input: sortOrderInput,
+            node_category: nodeCategory,
+            category_options_html: categoryOptionsHtml,
+            clear_category_btn_class: clearCategoryBtnClass,
+            existing_tags_string: existingTags.join(','),
+            current_progress: String(currentProgress ?? ''),
             field_progress: i18n.articles?.field_progress || i18n.field_progress || '',
             progress_badge: i18n.articles?.progress_badge || i18n.progress_badge || '',
             progress_placeholder: i18n.articles?.progress_placeholder || i18n.progress_placeholder || '',
@@ -274,32 +275,36 @@ export const ContentEditorPage = async (props: {
         }, i18n)
         : renderTemplate(sidebarArticleTemplate, {
             access_control_html: accessControlHtml,
-            source_url: escapeHtmlAttr(sourceUrl),
-            current_template_label: escapeHtmlAttr(currentTemplateLabel),
+            source_url: sourceUrl,
+            current_template_label: currentTemplateLabel,
             template_options_html: templateOptionsHtml,
-            current_locale_label: escapeHtmlAttr(getLocaleDisplayLabel(currentLocale, locale)),
+            current_locale_label: getLocaleDisplayLabel(currentLocale, locale),
             article_locale_options_html: articleLocaleOptionsHtml,
-            node_slug: escapeHtmlAttr(node.slug || ''),
-            node_folder: escapeHtmlAttr(nodeFolder),
-            folder_options_html: folderOptionsHtml,
-            clear_folder_btn_class: clearFolderBtnClass,
-            published_at_input: escapeHtmlAttr(publishedAtInput),
-            meta_aliases_text: escapeHtmlAttr(metaAliasesText),
-            domain: escapeHtmlAttr(domain),
-            node_slug_preview: escapeHtmlAttr(node.slug || 'slug'),
+            node_slug: node.slug || '',
+            node_category: nodeCategory,
+            category_options_html: categoryOptionsHtml,
+            clear_category_btn_class: clearCategoryBtnClass,
+            published_at_input: publishedAtInput,
+            sort_order_input: sortOrderInput,
+            meta_aliases_text: metaAliasesText,
+            domain: domain,
+            node_slug_preview: node.slug || 'slug',
             tag_chips_html: tagChipsHtml,
-            node_summary: escapeHtmlAttr(cleanArticleSummary),
-            keywords: escapeHtmlAttr(keywords),
-            og_image: escapeHtmlAttr(ogImage),
-            og_image_preview_src: escapeHtmlAttr(ogImage || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'),
-            meta_robots: escapeHtmlAttr(metaRobots),
-            og_image_preview_class: ogImage ? '' : 'hidden',
+            node_summary: cleanArticleSummary,
+            keywords: keywords,
+            cover_image_url: coverImageUrl,
+            cover_image_preview_src: coverImageUrl || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+            cover_image_preview_class: coverImageUrl ? '' : 'hidden',
+            og_image: ogImage,
+            og_image_preview_src: ogImage || coverImageUrl || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+            meta_robots: metaRobots,
+            og_image_preview_class: (ogImage || coverImageUrl) ? '' : 'hidden',
             og_use_first_image_checked: (metaObj.og_use_first_image === true || metaObj.og_use_first_image === '1') ? 'checked' : '',
-            current_schema_label: escapeHtmlAttr(schemaLabelMap[metaSchemaType] || metaSchemaType),
+            current_schema_label: schemaLabelMap[metaSchemaType] || metaSchemaType,
             schema_dropdown_options_html: schemaDropdownOptionsHtml,
             schema_fields_html: schemaFieldsHtml,
-            current_trans_group_name: escapeHtmlAttr(currentTransGroup ? currentTransGroup.name : i18n.editor.trans_group_not_joined),
-            trans_group_display_value: escapeHtmlAttr(transGroupDisplayValue),
+            current_trans_group_name: currentTransGroup ? currentTransGroup.name : i18n.editor.trans_group_not_joined,
+            trans_group_display_value: transGroupDisplayValue,
             leave_trans_group_class: transGroupDisplayValue ? '' : 'hidden',
             trans_groups_options_html: transGroupsOptionsHtml,
             peer_translations_html: peerTranslationsHtml,
@@ -312,9 +317,8 @@ export const ContentEditorPage = async (props: {
             soft_delete_btn_class: (props.isEdit && node.id) ? '' : 'hidden',
             versions_count: i18n.t('editor.versions_count', { count: pastVersions.length }),
             past_versions_html: pastVersionsHtml,
-            current_locale: escapeHtmlAttr(currentLocale),
-            current_progress: escapeHtmlAttr(currentProgress),
-            current_maturity: escapeHtmlAttr(currentMaturity)
+            current_locale: currentLocale,
+            current_progress: currentProgress
         }, i18n);
 
     const modalNewSchemaHtml = isMicro
@@ -331,23 +335,33 @@ export const ContentEditorPage = async (props: {
     const editorMdCompModalHtml = renderTemplate(editorMdCompModalTemplate, {}, i18n);
     const hasThemeMdComponents = Object.keys(props.mdComponents || {}).length > 0;
 
+    const siteDefaultLocale = activeSite?.default_locale || 'zh-CN';
+    const fallbackArticleRoutes = (props.siteNodes || [])
+        .filter(n => n.type === 'article')
+        .slice(0, 40)
+        .map(n => {
+            const itemLocale = n.locale || siteDefaultLocale;
+            const cleanSlug = String(n.slug || '').replace(/^\/+/, '');
+            return {
+                slug: n.slug,
+                path: buildLocalizedRoutePath(cleanSlug ? `/${cleanSlug}` : '/', itemLocale, siteDefaultLocale),
+                title: n.title,
+                locale: itemLocale,
+                type: 'article',
+                ...(n.translation_group_id ? { translation_group: n.translation_group_id } : {})
+            };
+        });
+    const resolvedArticleRoutes = Array.isArray(props.existingRoutes) ? props.existingRoutes : fallbackArticleRoutes;
+
     const articleContractDataObj: Record<string, any> = isMicro
         ? {}
         : {
             availableTemplates: templatePages,
             supportedLocales: siteSupportedLocales,
-            existingRoutes: (props.siteNodes || []).filter(n => n.type === 'article').slice(0, 60).map(n => ({
-                slug: n.slug,
-                path: `/${String(n.slug || '').replace(/^\/+/, '')}`,
-                title: n.title,
-                locale: currentLocale,
-                type: 'article',
-                ...((n as any).translation_group_id ? { translation_group: (n as any).translation_group_id } : {})
-            })),
+            existingRoutes: resolvedArticleRoutes,
             siteTaxonomy: {
-                folders: props.existingFolders || [],
-                tags: existingTags,
-                categories: []
+                categories: props.existingCategories || [],
+                tags: existingTags
             },
             mdComponents: Object.keys(props.mdComponents || {}),
             recentMedia: []
@@ -356,10 +370,10 @@ export const ContentEditorPage = async (props: {
     const contentTransferDataObj = isMicro
         ? {
             supportedLocales: siteSupportedLocales,
-            folders: props.existingFolders || [],
+            categories: props.existingCategories || [],
             tags: existingTags,
             mdComponents: Object.keys(props.mdComponents || {}),
-            existingRoutes: (props.siteNodes || []).filter(n => n.type === 'article' || n.type === 'page').slice(0, 60).map(n => ({
+            existingRoutes: (props.siteNodes || []).filter(n => n.type === 'article' || n.type === 'page').slice(0, 25).map(n => ({
                 slug: n.slug,
                 path: `/${String(n.slug || '').replace(/^\/+/, '')}`,
                 title: n.title,
@@ -369,6 +383,10 @@ export const ContentEditorPage = async (props: {
         : articleContractDataObj;
 
     const previewLabel = i18n.articles?.preview || i18n.common?.preview || '';
+    const sharePreviewLabel = i18n.editor?.btn_share_preview || previewLabel;
+    const sharePreviewTopBtnHtml = isMicro
+        ? ''
+        : renderSharePreviewBtnHtml('article', node.id, props.isEdit, sharePreviewLabel, sharePreviewLabel);
     const previewTopBtnHtml = isMicro
         ? ''
         : `<button type="button" id="article-preview-top-btn" onclick="window.previewArticleInMemory && window.previewArticleInMemory()" class="h-8 bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] font-semibold text-[13px] px-2.5 md:px-3 rounded-lg border border-[var(--admin-border)] transition-colors duration-75 flex items-center space-x-1.5 cursor-pointer" title="${previewLabel}"><span class="material-symbols-outlined text-[16px]">visibility</span><span class="hidden sm:inline">${previewLabel}</span></button>`;
@@ -376,6 +394,7 @@ export const ContentEditorPage = async (props: {
     const pageHtml = renderTemplate(contentEditorTemplate, {
         back_href: backHref,
         nav_module_label: initialType === 'micro' ? (i18n.nav?.micros || i18n.nav?.micro || '') : (i18n.nav?.articles || ''),
+        share_preview_top_btn_html: sharePreviewTopBtnHtml,
         preview_top_btn_html: previewTopBtnHtml,
         inspector_sidebar_html: inspectorSidebarHtml,
         modal_new_schema: modalNewSchemaHtml,
@@ -387,29 +406,28 @@ export const ContentEditorPage = async (props: {
         content_transfer_json: safeJsonStringify(contentTransferDataObj),
         article_contract_json: safeJsonStringify(articleContractDataObj),
         engine_version: ENGINE_CORE_VERSION,
-        node_id: escapeHtmlAttr(node.id || ''),
-        expected_version_id: escapeHtmlAttr(node.current_version_id || latestVersion.id || ''),
-        site_id: escapeHtmlAttr(props.currentSiteId),
+        id: node.id || '',
+        expected_version_id: node.current_version_id || latestVersion.id || '',
+        site_id: props.currentSiteId,
         is_edit: props.isEdit ? 'true' : 'false',
-        initial_type: escapeHtmlAttr(initialType),
-        current_locale: escapeHtmlAttr(currentLocale),
-        current_progress: escapeHtmlAttr(String(currentProgress ?? '')),
-        current_maturity: escapeHtmlAttr(String(currentMaturity ?? '')),
-        selected_template_id: escapeHtmlAttr(selectedTemplateId),
-        selected_template_slug: escapeHtmlAttr(selectedTemplateSlug),
-        meta_schema_type: escapeHtmlAttr(metaSchemaType),
-        node_status: escapeHtmlAttr(node.status || 'published'),
-        status_published_selected: (node.status || 'published') === 'published' ? 'selected' : '',
-        status_draft_selected: node.status === 'draft' ? 'selected' : '',
-        node_visibility: escapeHtmlAttr(nodeVisibility),
-        meta_robots: escapeHtmlAttr(metaRobots),
-        existing_tags_string: escapeHtmlAttr(existingTags.join(',')),
-        translation_group_id: escapeHtmlAttr(node.translation_group_id || ''),
-        node_title: escapeHtmlAttr(node.title || ''),
-        latest_content_raw: escapeHtmlAttr(latestVersion.content_raw || ''),
+        initial_type: initialType,
+        current_locale: currentLocale,
+        current_progress: String(currentProgress ?? ''),
+        selected_template_page_id: selectedTemplatePageId,
+        meta_schema_type: metaSchemaType,
+        node_status: node.status || 'draft',
+        status_published_selected: node.status === 'published' ? 'selected' : '',
+        status_draft_selected: (node.status || 'draft') === 'draft' ? 'selected' : '',
+        node_visibility: nodeVisibility,
+        meta_robots: metaRobots,
+        existing_tags_string: existingTags.join(','),
+        translation_group_id: node.translation_group_id || '',
+        node_title: node.title || '',
+        latest_content_raw: latestVersion.content_raw || '',
         preview: i18n.articles?.preview || i18n.common?.preview || '',
         preview_label: i18n.t('editor.preview_label', { version: 1 }),
         vcs_versions_json: safeJsonStringify(vcsVersionsMap),
+        vcs_versions_meta_json: safeJsonStringify(vcsVersionsMetaMap),
         article_tags_json: safeJsonStringify(existingTags)
     }, i18n).replace('WALNUT_MD_COMPONENTS_JSON_PLACEHOLDER', () => safeJsonStringify(props.mdComponents || {}));
 
@@ -418,7 +436,7 @@ export const ContentEditorPage = async (props: {
             title={props.isEdit ? `${isMicro ? (i18n.editor.title_edit_micro || '') : i18n.editor.title_edit}: ${node.title || ''}` : `${isMicro ? (i18n.editor.title_new_micro || '') : i18n.editor.title_new}`}
             {...props}
             hideMobileTopbar={true}
-            clientI18nSections={['editor', 'articles', 'micro', 'schemas', 'media', 'content_transfer']}
+            clientI18nSections={['editor', 'articles', 'micro', 'schemas', 'media', 'themes', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

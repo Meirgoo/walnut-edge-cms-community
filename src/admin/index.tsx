@@ -23,7 +23,7 @@ import { mediaRouter } from './routes/media';
 import { datasetRouter } from './routes/datasets';
 import { settingsRouter, sitesRouter } from './routes/settings';
 import { uploadRouter } from './routes/upload';
-import { handleSaveNode, initAdminPluginEngine, checkSystemInstalledCached, getAdminRouteContext } from './routes/common';
+import { handleSaveEntity, initAdminPluginEngine, checkSystemInstalledCached, getAdminRouteContext, runAdminPipeline, resolveAdminErrorStatus } from './routes/common';
 import {
     createHookContext,
     clearSessionCookie,
@@ -41,7 +41,9 @@ import {
     resolveMasterSiteId,
     fetchAsset,
     renderTemplate,
+    resolveLegacyCoverImageUrl,
     getAdminI18nSlice,
+    t,
     ensureRelativePath,
     DEFAULT_DEV_HOST,
     sanitizeHostHeader,
@@ -54,8 +56,11 @@ import {
     forwardWorkerBridgeProxy,
     initRequestD1Session,
     getRequestDb,
+    escapeHtml,
     escapeHtmlAttr,
     isSecureContext,
+    listSiteEcosystemTokens,
+    MAX_ECOSYSTEM_TOKENS_PER_SITE,
     parseJson,
     checkQueryRateLimit,
     extractClientIp,
@@ -100,8 +105,8 @@ adminApp.use('*', async (c, next) => {
     }
 
     await loadAdminLocales(c.env);
-    c.header('Clear-Site-Data', '"cache"');
-    c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+    c.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    c.header('Pragma', 'no-cache');
 
     const cfIdentity = await extractCFAccessIdentity(c);
     if (cfIdentity?.email) {
@@ -454,9 +459,11 @@ adminApp.get('/connect/:app', async (c) => {
     const tpl = await fetchAsset('/admin/pages/connect-epub.html');
     const rawCallback = (c.req.query('callback') || '').trim();
     let safeCallback = '';
-    if (rawCallback) {
+    if (rawCallback && !/[\x00-\x1f\x7f<>'"]/.test(rawCallback)) {
         try {
             const parsed = new URL(rawCallback);
+            const protocol = parsed.protocol.toLowerCase();
+            const isGrainScheme = protocol === 'grain:';
             const hostname = parsed.hostname.toLowerCase();
             const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
             const reqHostOnly = String(c.get('host') || c.req.header('host') || '').toLowerCase().split(':')[0];
@@ -465,18 +472,26 @@ adminApp.get('/connect/:app', async (c) => {
                 ? siteSettings.ecosystem_allowed_origins.map((o: any) => String(o || '').trim().toLowerCase()).filter(Boolean)
                 : [];
             const isAllowedHost = isLocal || (reqHostOnly && hostname === reqHostOnly) || allowedList.includes(parsed.origin.toLowerCase()) || allowedList.includes(hostname);
-            if (!parsed.username && !parsed.password && isAllowedHost && (parsed.protocol === 'https:' || (isLocal && parsed.protocol === 'http:'))) {
+            if (!parsed.username && !parsed.password && (isGrainScheme || (isAllowedHost && (protocol === 'https:' || (isLocal && protocol === 'http:'))))) {
                 safeCallback = parsed.toString();
             }
         } catch {}
     }
+    const reqDb = getRequestDb(c, 'first-primary') ?? c.env.DB;
+    const existingTokens = (reqDb && ctx.activeSiteId)
+        ? await listSiteEcosystemTokens(reqDb, ctx.activeSiteId).catch(() => [])
+        : [];
     const htmlStr = renderTemplate(tpl, {
         site_id: ctx.activeSiteId,
         ecosystem_app: appParam,
-        callback_url: escapeHtmlAttr(safeCallback)
+        callback_url: safeCallback,
+        epub_token_quota_text: t(ctx.locale, 'connect.epub_token_quota', {
+            count: existingTokens.length,
+            max: MAX_ECOSYSTEM_TOKENS_PER_SITE
+        })
     }, i18n);
     return c.html(
-        <AdminLayout title={i18n.epub_title} {...ctx}>
+        <AdminLayout title={i18n.epub_title} clientI18nSections={['connect']} {...ctx}>
             {raw(htmlStr)}
         </AdminLayout>
     );
@@ -499,7 +514,47 @@ adminApp.get('/commercial-assets/:file', async (c) => {
     });
 });
 
-adminApp.post('/api/save', handleSaveNode);
+adminApp.post('/api/save', handleSaveEntity);
+
+adminApp.post('/api/preview-token', async (c) => {
+    const ctx = await getAdminRouteContext(c);
+    if (!ctx.isSuperAdmin && ctx.user?.site_role !== 'admin') {
+        return c.json({ success: false, error: 'Forbidden' }, 403);
+    }
+
+    let body: Record<string, any> = {};
+    try {
+        body = (await c.req.json()) || {};
+    } catch {
+        return c.json({ success: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const reqSiteId = String(body.site_id || '').trim();
+    if (reqSiteId && ctx.activeSiteId && reqSiteId !== ctx.activeSiteId && !ctx.isSuperAdmin) {
+        return c.json({ success: false, error: 'Forbidden cross-site access' }, 403);
+    }
+    const targetSiteId = reqSiteId || ctx.activeSiteId || ctx.siteId || '';
+    const entityId = String(body.entity_id || '').trim();
+    const rawType = String(body.entity_type || '').trim().toLowerCase();
+    const entityType = rawType === 'page' ? 'page' : (rawType === 'article' ? 'article' : '');
+    if (!targetSiteId || !entityId || !entityType) {
+        return c.json({ success: false, error: 'Missing required parameters' }, 400);
+    }
+
+    const ttlSeconds = body.ttl_seconds !== undefined ? Number(body.ttl_seconds) : undefined;
+    try {
+        const result = await runAdminPipeline(
+            c,
+            'PREVIEW_TOKEN_ISSUE',
+            { siteId: targetSiteId, entityType, entityId, ttlSeconds },
+            targetSiteId
+        );
+        return c.json({ success: true, ...result });
+    } catch (err: any) {
+        const status = resolveAdminErrorStatus(err);
+        return c.json({ success: false, error: String(err?.message || 'Failed to issue preview token') }, status as any);
+    }
+});
 
 // Stateless in-memory SSR preview endpoint: never mutates D1 or VCS history.
 adminApp.post('/preview/render', async (c) => {
@@ -537,20 +592,14 @@ adminApp.post('/preview/render', async (c) => {
     const rawMeta = (body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata))
         ? { ...body.metadata }
         : parseJson<Record<string, any>>(body.metadata, {});
-    if (nodeType === 'page' && !Array.isArray(rawMeta.blocks)) {
-        const parsedBlocks = parseJson<any>(contentRaw, null);
-        if (Array.isArray(parsedBlocks)) rawMeta.blocks = parsedBlocks;
-        else if (parsedBlocks && Array.isArray(parsedBlocks.blocks)) rawMeta.blocks = parsedBlocks.blocks;
-    }
-    if (body.template_id !== undefined && rawMeta.template_id === undefined) {
-        const cleanTpl = String(body.template_id || '').trim();
+    if (body.template_page_id !== undefined && rawMeta.template_page_id === undefined) {
+        const cleanTpl = String(body.template_page_id || '').trim();
         if (cleanTpl) {
-            rawMeta.template_id = cleanTpl;
             rawMeta.template_page_id = cleanTpl;
         }
     }
 
-    const visibility = normalizeContentVisibility(body.visibility, rawMeta.access_permission);
+    const visibility = normalizeContentVisibility(body.visibility);
     const bareRoutePath = normalizeRoutePath(cleanSlug);
     const localizedPreviewPath = buildLocalizedRoutePath(bareRoutePath, nodeLocale, siteDefaultLocale);
     const previewTitle = String(body.title || '').trim() || (nodeType === 'page' ? 'Untitled Page' : 'Untitled Article');
@@ -566,9 +615,9 @@ adminApp.post('/preview/render', async (c) => {
         visibility,
         title: previewTitle,
         summary: String(body.summary || ''),
-        cover_image_url: String(body.cover_image_url || rawMeta.cover_image_url || ''),
-        maturity: String(body.maturity || 'none'),
-        translation_group_id: String(body.translation_group_id || rawMeta.translation_group_id || '').trim() || null,
+        cover_image_url: resolveLegacyCoverImageUrl(body.cover_image_url, rawMeta.cover_image_url),
+        progress: String(body.progress || 'none'),
+        translation_group_id: String(body.translation_group_id || '').trim() || null,
         metadata: JSON.stringify(rawMeta),
         current_version_id: 'preview_mem_ver',
         published_at: body.published_at || nowIso,

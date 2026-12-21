@@ -23,7 +23,7 @@
             >
                 <span class="material-symbols-outlined text-[15px]">delete</span>
                 <span>{{btn_trash}}</span>
-                {{trash_badge_html}}
+                {{{trash_badge_html}}}
             </a>
 
             <div class="relative more-actions-wrapper" id="column-picker-wrapper-micro">
@@ -43,16 +43,16 @@
                     <div class="font-semibold text-[var(--admin-text-muted)] text-[10px] uppercase tracking-wider pb-1.5 border-b border-[var(--admin-border)]">{{custom_columns}}</div>
                     <div class="space-y-1.5">
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'folder', this.checked, 'micro')" class="col-toggle-folder rounded accent-[var(--admin-accent)] focus:ring-0" />
-                            <span>{{col_folder}}</span>
+                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'category', this.checked, 'micro')" class="col-toggle-category rounded accent-[var(--admin-accent)] focus:ring-0" />
+                            <span>{{col_category}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
                             <input type="checkbox" onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'status', this.checked, 'micro')" class="col-toggle-status rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_status}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'maturity', this.checked, 'micro')" class="col-toggle-maturity rounded accent-[var(--admin-accent)] focus:ring-0" />
-                            <span>{{col_maturity}}</span>
+                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'progress', this.checked, 'micro')" class="col-toggle-progress rounded accent-[var(--admin-accent)] focus:ring-0" />
+                            <span>{{col_progress}}</span>
                         </label>
                         <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
                             <input type="checkbox" onchange="window.toggleTableColumn && window.toggleTableColumn('micro-table', 'locale', this.checked, 'micro')" class="col-toggle-locale rounded accent-[var(--admin-accent)] focus:ring-0" />
@@ -96,26 +96,18 @@
             <span id="micro-filter-count" class="hidden text-[11px] font-mono text-[var(--admin-text-muted)] shrink-0"></span>
 
             <div class="flex items-center flex-wrap gap-1.5 flex-1 min-w-0 justify-start sm:justify-end">
-                <div id="micro-folder-chips" class="flex items-center flex-wrap gap-1">
+                <div id="micro-category-chips" class="flex items-center flex-wrap gap-1">
                     <button
                         type="button"
-                        class="folder-chip folder-chip-active"
-                        data-folder="all"
-                        onclick="window.filterByFolder('micro-table', 'all', 'micro-folder-chips')"
+                        class="folder-chip folder-chip-active category-chip"
+                        data-category="all"
+                        onclick="window.filterByCategory('micro-table', 'all', 'micro-category-chips')"
                     >
-                        <span class="material-symbols-outlined text-[13px] opacity-80">folder_open</span>
-                        <span>{{all_folders}}</span>
+                        <span class="material-symbols-outlined text-[13px] opacity-80">label</span>
+                        <span>{{all_categories}}</span>
                     </button>
-                    {{folder_chips_html}}
+                    {{{category_chips_html}}}
                 </div>
-                <button
-                    type="button"
-                    onclick="window.promptCreateFolder('micro', 'micro-folder-chips', 'micro-table')"
-                    class="h-7 w-7 rounded-lg text-xs bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] border border-[var(--admin-border)] transition cursor-pointer flex items-center justify-center shrink-0"
-                    title="{{title_new_folder}}"
-                >
-                    <span class="material-symbols-outlined text-[15px]">create_new_folder</span>
-                </button>
             </div>
         </div>
 
@@ -131,9 +123,9 @@
                     <span class="material-symbols-outlined text-[14px]">file_download</span>
                     <span>{{content_transfer.btn_export_selected}}</span>
                 </button>
-                <button type="button" onclick="window.batchMoveToFolder('micro-table', '/admin/articles/api/batch-folder', 'micro')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
-                    <span class="material-symbols-outlined text-[14px]">drive_file_move</span>
-                    <span>{{batch_move_folder}}</span>
+                <button type="button" onclick="window.batchSetCategory('micro-table', '/admin/micros/api/batch-category', 'micro')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
+                    <span class="material-symbols-outlined text-[14px]">label</span>
+                    <span>{{batch_set_category}}</span>
                 </button>
                 <button type="button" onclick="window.batchDeleteSelected('micro-table', '/admin/micros/api/batch-delete', '{{entity_name}}')" class="h-7 px-2.5 rounded-md bg-red-600 hover:bg-red-700 text-white font-medium flex items-center space-x-1 cursor-pointer transition">
                     <span class="material-symbols-outlined text-[14px]">delete</span>
@@ -142,71 +134,71 @@
             </div>
         </div>
 
-        <div class="overflow-x-auto flex-1">
-            <table id="micro-table" class="w-full border-collapse text-sm">
+        <div class="walnut-table-tray overflow-x-auto flex-1">
+            <table id="micro-table" class="walnut-data-table w-full text-sm">
                 <thead>
-                <tr class="bg-[var(--admin-chrome)]/60 border-b border-[var(--admin-border)] text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider whitespace-nowrap">
+                <tr class="text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider whitespace-nowrap">
                     <th class="w-12 px-4 py-3.5 text-center whitespace-nowrap">
-                        <input type="checkbox" onchange="window.toggleAllTableRows('micro-table', this.checked)" class="w-4 h-4 rounded border-stone-300 dark:border-stone-600 bg-[var(--admin-surface)] text-amber-600 focus:ring-amber-500 cursor-pointer accent-amber-600 dark:accent-amber-500" />
+                        <input type="checkbox" onchange="window.toggleAllTableRows('micro-table', this.checked)" class="w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]" />
                     </th>
-                    <th class="min-w-[200px] px-6 py-3.5 text-left cursor-pointer select-none hover:text-stone-900 dark:hover:text-white whitespace-nowrap" data-col="title" onclick="window.sortTableByColumn && window.sortTableByColumn('micro-table', 1, 'string')">
+                    <th class="min-w-[200px] px-6 py-3.5 text-left cursor-pointer select-none hover:text-[var(--admin-text)] whitespace-nowrap" data-col="title" onclick="window.sortTableByColumn && window.sortTableByColumn('micro-table', 1, 'string')">
                         <div class="flex items-center space-x-1">
                             <span>{{col_title}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'title')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                            <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'title')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span class="sort-icon material-symbols-outlined text-[15px] text-[var(--admin-text-muted)]">unfold_more</span>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-folder whitespace-nowrap" data-col="folder">
+                    <th class="px-6 py-3.5 text-center col-category whitespace-nowrap" data-priority="secondary" data-col="category">
                         <div class="flex items-center justify-center space-x-1">
-                            <span>{{col_folder}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'folder')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span>{{col_category}}</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'category')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-status hidden whitespace-nowrap" data-col="status">
+                    <th class="px-6 py-3.5 text-center col-status hidden whitespace-nowrap" data-priority="tertiary" data-col="status">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_status}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'status')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'status')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-maturity whitespace-nowrap" data-col="maturity">
+                    <th class="px-6 py-3.5 text-center col-progress whitespace-nowrap" data-priority="secondary" data-col="progress">
                         <div class="flex items-center justify-center space-x-1">
-                            <span>{{col_maturity}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'maturity')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span>{{col_progress}}</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'progress')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-locale hidden font-mono whitespace-nowrap" data-col="locale">
+                    <th class="px-6 py-3.5 text-center col-locale hidden font-mono whitespace-nowrap" data-priority="tertiary" data-col="locale">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_locale}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'locale')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'locale')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-tags" data-col="tags">
+                    <th class="px-6 py-3.5 text-center col-tags" data-priority="tertiary" data-col="tags">
                         <span>{{col_tags}}</span>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-updated cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="updated" onclick="window.sortTableByColumn && window.sortTableByColumn('micro-table', 7, 'date')">
+                    <th class="px-6 py-3.5 text-center col-updated cursor-pointer select-none hover:text-[var(--admin-text)]" data-priority="secondary" data-col="updated" onclick="window.sortTableByColumn && window.sortTableByColumn('micro-table', 7, 'date')">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_updated}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'updated')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                            <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'micro-table', 'updated')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span class="sort-icon material-symbols-outlined text-[15px] text-[var(--admin-text-muted)]">unfold_more</span>
                         </div>
                     </th>
                     <th class="px-6 py-3.5 text-center col-actions" data-col="actions">{{col_actions}}</th>
                 </tr>
                 </thead>
-                <tbody class="divide-y divide-stone-100 dark:divide-stone-700/60 text-sm">
-                    {{micro_table_body}}
+                <tbody class="text-sm">
+                    {{{micro_table_body}}}
                 </tbody>
             </table>
         </div>
 
-        <div id="micro-empty-state" class="hidden p-12 text-center text-stone-400 text-xs">
-            <span class="material-symbols-outlined text-[36px] text-stone-300 dark:text-stone-600 mb-2">filter_list_off</span>
+        <div id="micro-empty-state" class="hidden p-12 text-center text-[var(--admin-text-muted)] text-xs">
+            <span class="material-symbols-outlined text-[36px] text-[var(--admin-text-muted)] opacity-60 mb-2">filter_list_off</span>
             <p>{{no_matching_records}}</p>
         </div>
-        {{pagination_html}}
+        <div class="walnut-list-pagination-sticky">{{{pagination_html}}}</div>
     </div>
 </div>
-{{content_transfer_modal}}
-<script type="application/json" id="content-transfer-data">{{content_transfer_json}}</script>
+{{{content_transfer_modal}}}
+<script type="application/json" id="content-transfer-data">{{{content_transfer_json}}}</script>
 <script src="/admin/js/admin-tables.js?v={{engine_version}}" defer></script>
-<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}" defer></script>

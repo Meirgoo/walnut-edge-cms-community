@@ -16,6 +16,7 @@ import {
     type AuthenticatedUser,
     type AppHonoEnv
 } from '../../engine';
+import { hasTopLevelArticleContentSlot } from '../../shared/content-rules';
 
 export interface AdminListPaginationMeta {
     page: number;
@@ -105,11 +106,11 @@ export const renderTrashBadgeHtml = (count?: number) => {
         : '';
 };
 
-export const renderFolderChips = (folders: string[], tableId: string, chipsId: string) =>
-    folders.map(f => {
-        const safeF = escapeHtmlAttr(f);
-        const jsF = escapeJsAttr(f);
-        return `<button type="button" class="folder-chip folder-chip-inactive" data-folder="${safeF}" onclick="window.filterByFolder('${tableId}', '${jsF}', '${chipsId}')">${mi('folder', 'text-[13px] opacity-75')}<span>${safeF}</span></button>`;
+export const renderCategoryChips = (categories: string[], tableId: string, chipsId: string) =>
+    categories.map(cat => {
+        const safeCat = escapeHtmlAttr(cat);
+        const jsCat = escapeJsAttr(cat);
+        return `<button type="button" class="folder-chip folder-chip-inactive category-chip" data-category="${safeCat}" onclick="window.filterByCategory('${tableId}', '${jsCat}', '${chipsId}')">${mi('label', 'text-[13px] opacity-75')}<span>${safeCat}</span></button>`;
     }).join('');
 
 const STATUS_CLASSES: Record<string, string> = {
@@ -158,6 +159,45 @@ export function formatProgressBadgeHtml(progress: string | undefined, _i18n?: an
     return `<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border border-stone-200 dark:border-stone-700">${safeVal}</span>`;
 }
 
+export function buildVcsVersionsPayload(
+    pastVersions: any[],
+    locale: string,
+    timezone: string,
+    emptyContentFallback = ''
+): { vcsVersionsMap: Record<string, string>; vcsVersionsMetaMap: Record<string, Record<string, any>> } {
+    const vcsVersionsMap: Record<string, string> = {};
+    const vcsVersionsMetaMap: Record<string, Record<string, any>> = {};
+    for (const v of pastVersions || []) {
+        if (!v?.id) continue;
+        vcsVersionsMap[v.id] = v.content_raw || emptyContentFallback;
+        const snapMeta = parseJson<Record<string, any>>(v.metadata_snapshot, {});
+        vcsVersionsMetaMap[v.id] = {
+            version_number: v.version_number,
+            created_at: v.created_at ? formatSiteDateTime(v.created_at, locale, timezone) : '',
+            commit_message: v.commit_message || '',
+            title: v.title ?? snapMeta.title ?? '',
+            summary: v.summary ?? snapMeta.summary ?? '',
+            slug: snapMeta.slug ?? '',
+            status: snapMeta.status ?? '',
+            visibility: normalizeContentVisibility(snapMeta.visibility),
+            category: snapMeta.category ?? '',
+            tags: Array.isArray(snapMeta.tags) ? snapMeta.tags : []
+        };
+    }
+    return { vcsVersionsMap, vcsVersionsMetaMap };
+}
+
+export function renderSharePreviewBtnHtml(
+    entityType: 'article' | 'page',
+    entityId: string | undefined,
+    isEdit: boolean | undefined,
+    label: string,
+    titleAttr: string
+): string {
+    if (!isEdit || !entityId) return '';
+    return `<button type="button" id="${entityType}-share-preview-btn" data-entity-id="${escapeHtmlAttr(entityId)}" onclick="window.copyEntitySharePreviewUrl && window.copyEntitySharePreviewUrl('${entityType}', this.getAttribute('data-entity-id'))" class="h-8 bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] font-semibold text-xs px-2.5 rounded-lg border border-[var(--admin-border)] transition-colors duration-75 flex items-center space-x-1.5 cursor-pointer" title="${escapeHtmlAttr(titleAttr)}"><span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">link</span><span class="hidden xl:inline">${escapeHtml(label)}</span></button>`;
+}
+
 export function renderPastVersionsHtml(
     pastVersions: any[],
     versionItemTemplate: string,
@@ -170,11 +210,11 @@ export function renderPastVersionsHtml(
         return `<div class="text-xs text-stone-400 py-3 text-center bg-stone-50 dark:bg-stone-950 rounded-xl border border-stone-100 dark:border-stone-800">${editorI18n.versions_empty}</div>`;
     }
     return pastVersions.map((v: any) => renderTemplate(versionItemTemplate, {
-        id: escapeHtmlAttr(v.id),
+        id: v.id,
         version_number: v.version_number,
-        version_tag: escapeHtmlAttr(t(locale, 'editor.version_tag', { version: v.version_number })),
-        created_at: escapeHtmlAttr(formatSiteDateTime(v.created_at, locale, timezone)),
-        commit_message: escapeHtmlAttr(v.commit_message || editorI18n.default_commit),
+        version_tag: t(locale, 'editor.version_tag', { version: v.version_number }),
+        created_at: formatSiteDateTime(v.created_at, locale, timezone),
+        commit_message: v.commit_message || editorI18n.default_commit,
         btn_inspect: editorI18n.btn_inspect_snapshot,
         btn_rollback: editorI18n.btn_rollback_snapshot,
         delete_label: deleteLabel
@@ -205,7 +245,6 @@ export function formatDatetimeLocalInput(raw: unknown, timeZone = '+08:00'): str
 export async function renderEditorAccessControlHtml(opts: {
     status?: string | null;
     visibility?: string | null;
-    accessPermission?: string | null;
     accessPassword?: string | null;
     scheduledAt?: string | null;
     timezone?: string;
@@ -215,8 +254,8 @@ export async function renderEditorAccessControlHtml(opts: {
 }): Promise<string> {
     const tpl = await fetchAsset('/admin/snippets/editor-access-control.html');
     const i18n = getAdminI18nSlice(opts.locale, ['common', 'editor']);
-    const normStatus = (opts.status || 'published').trim().toLowerCase() || 'published';
-    const normVis = normalizeContentVisibility(opts.visibility, opts.accessPermission);
+    const normStatus = (opts.status || 'draft').trim().toLowerCase() || 'draft';
+    const normVis = normalizeContentVisibility(opts.visibility);
     const slotApiOnlyOption = opts.canUseApiOnly
         ? (() => {
             const apiOnlyTpl = getCommercialSnippet('editor-article-api-only.html', opts.commercialVfs);
@@ -235,9 +274,9 @@ export async function renderEditorAccessControlHtml(opts: {
         vis_password_selected: normVis === 'password' ? 'selected' : '',
         vis_private_selected: normVis === 'private' ? 'selected' : '',
         scheduled_box_class: normStatus === 'scheduled' ? '' : 'hidden',
-        scheduled_at: escapeHtmlAttr(formatDatetimeLocalInput(opts.scheduledAt, opts.timezone)),
+        scheduled_at: formatDatetimeLocalInput(opts.scheduledAt, opts.timezone),
         password_box_class: normVis === 'password' ? '' : 'hidden',
-        access_password: escapeHtmlAttr(String(opts.accessPassword || ''))
+        access_password: String(opts.accessPassword || '')
     }, i18n);
 }
 
@@ -317,7 +356,7 @@ export function serializePageContractContext(opts: {
     const componentsPayload = (opts.themeComponents || []).map((comp: any) => {
         const cMeta = parseJson<Record<string, any>>(comp.metadata, {});
         const tplHtml = String(cMeta.template_html || cMeta.templateHtml || comp.template_html || '');
-        const hasArticleSlot = /\{\{\{?\s*(?:content_html|page\.content)\s*\}?\}\}/.test(tplHtml);
+        const hasArticleSlot = hasTopLevelArticleContentSlot(tplHtml);
         const description = String(cMeta.description || comp.description || comp.summary || cMeta.summary || '').trim();
         const role = cMeta.role || comp.role || (hasArticleSlot ? 'article_content_slot' : undefined);
         const enrichedMeta: Record<string, any> = {
@@ -464,11 +503,11 @@ export async function renderContentTransferModalHtml(opts: {
         transfer_list_only_class: opts.context === 'list' ? '' : 'hidden',
         transfer_editor_only_class: opts.context === 'editor' ? '' : 'hidden',
         transfer_collection_options_html: opts.collectionOptionsHtml || '',
-        transfer_title_label: escapeHtml(titleLabel),
-        transfer_title_ph: escapeHtmlAttr(titlePh),
-        transfer_slug_label: escapeHtml(slugLabel),
-        transfer_slug_ph: escapeHtmlAttr(slugPh),
-        transfer_include_payload_label: escapeHtml(includePayloadLabel)
+        transfer_title_label: titleLabel,
+        transfer_title_ph: titlePh,
+        transfer_slug_label: slugLabel,
+        transfer_slug_ph: slugPh,
+        transfer_include_payload_label: includePayloadLabel
     }, i18n);
 }
 

@@ -1,6 +1,6 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import type { ScheduledTask, TaskType } from '../../types';
-import { purgeEdgeAndZoneCache, markTranslationGroupPeersDirty, markSiteRoutesDirty, markRoutesDirtyByDependency, buildMarkHomeAndSitemapRoutesDirtyStatement, buildSiteFeedAndSystemPaths } from './cache-index.dal';
+import { invalidateSiteCache, markTranslationGroupPeersDirty, buildMarkHomeAndSitemapRoutesDirtyStatement } from './cache-index.dal';
 import { findInboundRelationSourcePaths } from './relations.dal';
 import { findSiteById } from './sites.dal';
 import { buildPageTypeNotInSqlPredicate } from './content-common';
@@ -220,11 +220,11 @@ export function buildUpdateTaskStatement(
 
 export function buildPublishNodesByIdStatements(
     db: D1Database,
-    nodeId: string,
+    entityId: string,
     siteId?: string
 ): D1PreparedStatement[] {
     const s = siteId ? ' AND site_id = ?' : '';
-    const b: any[] = siteId ? [nodeId, siteId] : [nodeId];
+    const b: any[] = siteId ? [entityId, siteId] : [entityId];
     return (['articles', 'pages', 'micros'] as const).map((tbl) =>
         db.prepare(`UPDATE ${tbl} SET status = 'published', published_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?${s} AND deleted_at IS NULL`).bind(...b)
     );
@@ -239,10 +239,12 @@ export async function executePublishDueArticles(
         (['articles', 'pages', 'micros'] as const).map((tbl) =>
             db.prepare(`
                 UPDATE ${tbl}
-                SET status = 'published', published_at = COALESCE(published_at, ?), updated_at = ?
+                SET status = 'published',
+                    published_at = COALESCE(NULLIF(published_at, ''), ?),
+                    updated_at = ?
                 WHERE site_id = ? AND status = 'scheduled' AND deleted_at IS NULL
-                  AND COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')) IS NOT NULL
-                  AND REPLACE(COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')), ' ', 'T') <= ?
+                  AND NULLIF(published_at, '') IS NOT NULL
+                  AND REPLACE(published_at, ' ', 'T') <= ?
             `).bind(nowIso, nowIso, siteId, nowIso)
         )
     );
@@ -268,6 +270,7 @@ export async function hasUnindexedDuePublishedNodes(
             WHERE site_id = ? AND status = 'published' AND deleted_at IS NULL
               AND (visibility IS NULL OR visibility != 'api_only')
               AND ${buildPageTypeNotInSqlPredicate('', ['template'])}
+              AND (slug IS NULL OR slug NOT LIKE '%:%')
               AND published_at IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ?
               AND NOT EXISTS (SELECT 1 FROM site_routes sr WHERE sr.site_id = pages.site_id AND sr.entity_id = pages.id)
             LIMIT 1
@@ -278,11 +281,11 @@ export async function hasUnindexedDuePublishedNodes(
 
 export function buildUnpublishNodesByIdStatements(
     db: D1Database,
-    nodeId: string,
+    entityId: string,
     siteId?: string
 ): D1PreparedStatement[] {
     const s = siteId ? ' AND site_id = ?' : '';
-    const b: any[] = siteId ? [nodeId, siteId] : [nodeId];
+    const b: any[] = siteId ? [entityId, siteId] : [entityId];
     return [
         ...(['articles', 'pages', 'micros'] as const).map((tbl) =>
             db.prepare(`UPDATE ${tbl} SET status = 'draft', updated_at = CURRENT_TIMESTAMP WHERE id = ?${s}`).bind(...b)
@@ -319,23 +322,30 @@ export async function executeUnpublishDueContent(
     for (let i = 0; i < stmts.length; i += 45) {
         await db.batch(stmts.slice(i, i + 45));
     }
-    const sysPaths = buildSiteFeedAndSystemPaths(site);
-    const affectedSet = new Set<string>([
-        ...rows.map(r => buildLocalizedRoutePath(r.slug === '/' ? '/' : `/${String(r.slug || '').replace(/^\/+/, '')}`, r.locale || defaultLocale, defaultLocale)),
-        ...sysPaths
-    ]);
-    const depPaths = await markRoutesDirtyByDependency(db, siteId, ['article:*', 'page:*', 'micro:*'], sysPaths).catch(() => []);
-    depPaths.forEach(p => affectedSet.add(p));
+    const affectedSet = new Set<string>(
+        rows.map(r => buildLocalizedRoutePath(r.slug === '/' ? '/' : `/${String(r.slug || '').replace(/^\/+/, '')}`, r.locale || defaultLocale, defaultLocale))
+    );
+    const dirtySet = new Set<string>();
     for (const r of rows) {
         const peerPaths = await markTranslationGroupPeersDirty(db, siteId, r.id, r.translation_group_id);
         peerPaths.forEach(p => affectedSet.add(p));
         const inPaths = await findInboundRelationSourcePaths(db, siteId, r.id, r.slug ? [r.slug] : [], defaultLocale);
-        if (inPaths.length > 0) {
-            await markSiteRoutesDirty(db, siteId, inPaths);
-            inPaths.forEach(p => affectedSet.add(p));
-        }
+        inPaths.forEach(p => {
+            dirtySet.add(p);
+            affectedSet.add(p);
+        });
     }
-    await purgeEdgeAndZoneCache(db, siteId, Array.from(affectedSet), { env: explicitEnv, siteOverride: site });
+    await invalidateSiteCache(db, {
+        siteId,
+        invalidateSiteMemory: false,
+        invalidateQuery: true,
+        dependencies: ['article:*', 'page:*', 'micro:*'],
+        dirtyPaths: Array.from(dirtySet),
+        purgePaths: Array.from(affectedSet),
+        includeSystemFeeds: true,
+        siteOverride: site,
+        env: explicitEnv
+    });
     return rows.length;
 }
 
@@ -420,6 +430,44 @@ export async function hasDueOrScheduledWork(
     }
 }
 
+export const SCHEDULER_HEARTBEAT_KEY = 'cron_last_completed_at';
+export const SCHEDULER_HEARTBEAT_MIN_INTERVAL_MS = 120_000;
+export const SCHEDULER_STALE_AFTER_MS = 300_000;
+
+export type SchedulerHealthStatus = 'healthy' | 'stale' | 'unknown';
+
+export interface SchedulerHealthSummary {
+    status: SchedulerHealthStatus;
+    lastCompletedAt: string | null;
+}
+
+function buildScheduledWorkProbeStatements(
+    db: D1Database,
+    nowIso: string,
+    zombieCutoffIso: string
+) {
+    return [
+        db.prepare(`SELECT 1 FROM scheduled_tasks WHERE status = 'running' AND REPLACE(COALESCE(last_run_at, created_at), ' ', 'T') <= ? LIMIT 1`).bind(zombieCutoffIso),
+        db.prepare(`SELECT 1 FROM scheduled_tasks WHERE status IN ('pending', 'active', 'scheduled') AND (next_run_at IS NULL OR REPLACE(next_run_at, ' ', 'T') <= ?) LIMIT 1`).bind(nowIso),
+        db.prepare(`SELECT 1 FROM articles WHERE status = 'scheduled' AND deleted_at IS NULL AND NULLIF(published_at, '') IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
+        db.prepare(`SELECT 1 FROM pages WHERE status = 'scheduled' AND deleted_at IS NULL AND NULLIF(published_at, '') IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
+        db.prepare(`SELECT 1 FROM micros WHERE status = 'scheduled' AND deleted_at IS NULL AND NULLIF(published_at, '') IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
+        db.prepare(`SELECT 1 FROM articles WHERE status = 'published' AND deleted_at IS NULL AND (visibility IS NULL OR visibility != 'api_only') AND published_at IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? AND NOT EXISTS (SELECT 1 FROM site_routes sr WHERE sr.site_id = articles.site_id AND sr.entity_id = articles.id) LIMIT 1`).bind(nowIso),
+        db.prepare(`SELECT 1 FROM pages WHERE status = 'published' AND deleted_at IS NULL AND (visibility IS NULL OR visibility != 'api_only') AND ${buildPageTypeNotInSqlPredicate('', ['template'])} AND (slug IS NULL OR slug NOT LIKE '%:%') AND published_at IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? AND NOT EXISTS (SELECT 1 FROM site_routes sr WHERE sr.site_id = pages.site_id AND sr.entity_id = pages.id) LIMIT 1`).bind(nowIso),
+        db.prepare(`SELECT 1 FROM articles WHERE status = 'published' AND deleted_at IS NULL AND NULLIF(json_extract(metadata, '$.unpublish_at'), '') IS NOT NULL AND REPLACE(json_extract(metadata, '$.unpublish_at'), ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
+        db.prepare(`SELECT 1 FROM pages WHERE status = 'published' AND deleted_at IS NULL AND NULLIF(json_extract(metadata, '$.unpublish_at'), '') IS NOT NULL AND REPLACE(json_extract(metadata, '$.unpublish_at'), ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
+        db.prepare(`SELECT 1 FROM micros WHERE status = 'published' AND deleted_at IS NULL AND NULLIF(json_extract(metadata, '$.unpublish_at'), '') IS NOT NULL AND REPLACE(json_extract(metadata, '$.unpublish_at'), ' ', 'T') <= ? LIMIT 1`).bind(nowIso)
+    ];
+}
+
+function summarizeWorkProbeResults(rows: any[]): { hasZombie: boolean; hasWork: boolean } {
+    const hasResults = (res: any) => Boolean(res?.results && res.results.length > 0);
+    return {
+        hasZombie: hasResults(rows[0]),
+        hasWork: rows.slice(1, 10).some(hasResults)
+    };
+}
+
 // Single read-only batch probe for Worker scheduled(): avoids unconditional D1 writes and TaskPlugin loading on idle ticks.
 export async function probeScheduledCronWork(
     db: D1Database,
@@ -427,42 +475,92 @@ export async function probeScheduledCronWork(
     zombieCutoffIso: string
 ): Promise<{ hasZombie: boolean; hasWork: boolean }> {
     try {
-        const [zombieRow, dueTask, dueArt, duePage, dueMicro, duePubArt, duePubPage, dueUnpubArt, dueUnpubPage] = await db.batch([
-            db.prepare(`SELECT 1 FROM scheduled_tasks WHERE status = 'running' AND REPLACE(COALESCE(last_run_at, created_at), ' ', 'T') <= ? LIMIT 1`).bind(zombieCutoffIso),
-            db.prepare(`SELECT 1 FROM scheduled_tasks WHERE status IN ('pending', 'active', 'scheduled') AND (next_run_at IS NULL OR REPLACE(next_run_at, ' ', 'T') <= ?) LIMIT 1`).bind(nowIso),
-            db.prepare(`SELECT 1 FROM articles WHERE status = 'scheduled' AND deleted_at IS NULL AND COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')) IS NOT NULL AND REPLACE(COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')), ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
-            db.prepare(`SELECT 1 FROM pages WHERE status = 'scheduled' AND deleted_at IS NULL AND COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')) IS NOT NULL AND REPLACE(COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')), ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
-            db.prepare(`SELECT 1 FROM micros WHERE status = 'scheduled' AND deleted_at IS NULL AND COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')) IS NOT NULL AND REPLACE(COALESCE(NULLIF(json_extract(metadata, '$.scheduled_at'), ''), NULLIF(published_at, '')), ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
-            db.prepare(`SELECT 1 FROM articles WHERE status = 'published' AND deleted_at IS NULL AND (visibility IS NULL OR visibility != 'api_only') AND published_at IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? AND NOT EXISTS (SELECT 1 FROM site_routes sr WHERE sr.site_id = articles.site_id AND sr.entity_id = articles.id) LIMIT 1`).bind(nowIso),
-            db.prepare(`SELECT 1 FROM pages WHERE status = 'published' AND deleted_at IS NULL AND (visibility IS NULL OR visibility != 'api_only') AND ${buildPageTypeNotInSqlPredicate('', ['template'])} AND published_at IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? AND NOT EXISTS (SELECT 1 FROM site_routes sr WHERE sr.site_id = pages.site_id AND sr.entity_id = pages.id) LIMIT 1`).bind(nowIso),
-            db.prepare(`SELECT 1 FROM articles WHERE status = 'published' AND deleted_at IS NULL AND NULLIF(json_extract(metadata, '$.unpublish_at'), '') IS NOT NULL AND REPLACE(json_extract(metadata, '$.unpublish_at'), ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
-            db.prepare(`SELECT 1 FROM pages WHERE status = 'published' AND deleted_at IS NULL AND NULLIF(json_extract(metadata, '$.unpublish_at'), '') IS NOT NULL AND REPLACE(json_extract(metadata, '$.unpublish_at'), ' ', 'T') <= ? LIMIT 1`).bind(nowIso)
-        ]);
-        return {
-            hasZombie: Boolean(zombieRow.results && zombieRow.results.length > 0),
-            hasWork: Boolean(
-                (dueTask.results && dueTask.results.length > 0) ||
-                (dueArt.results && dueArt.results.length > 0) ||
-                (duePage.results && duePage.results.length > 0) ||
-                (dueMicro.results && dueMicro.results.length > 0) ||
-                (duePubArt.results && duePubArt.results.length > 0) ||
-                (duePubPage.results && duePubPage.results.length > 0) ||
-                (dueUnpubArt.results && dueUnpubArt.results.length > 0) ||
-                (dueUnpubPage.results && dueUnpubPage.results.length > 0)
-            )
-        };
+        const results = await db.batch(buildScheduledWorkProbeStatements(db, nowIso, zombieCutoffIso));
+        return summarizeWorkProbeResults(results);
     } catch {
         return { hasZombie: false, hasWork: false };
     }
 }
 
+export async function probeScheduledCronState(
+    db: D1Database,
+    nowIso: string,
+    zombieCutoffIso: string
+): Promise<{ hasZombie: boolean; hasWork: boolean; heartbeatNeeded: boolean }> {
+    try {
+        const results = await db.batch([
+            ...buildScheduledWorkProbeStatements(db, nowIso, zombieCutoffIso),
+            db.prepare(`SELECT value FROM system_runtime WHERE key = ? LIMIT 1`).bind(SCHEDULER_HEARTBEAT_KEY)
+        ]);
+        const base = summarizeWorkProbeResults(results);
+        const hbVal = String((results[10]?.results?.[0] as any)?.value || '').trim();
+        const nowMs = Date.parse(nowIso);
+        const hbMs = hbVal ? Date.parse(hbVal) : NaN;
+        const heartbeatNeeded = Number.isNaN(hbMs) || Number.isNaN(nowMs) || (nowMs - hbMs) >= SCHEDULER_HEARTBEAT_MIN_INTERVAL_MS;
+        return { ...base, heartbeatNeeded };
+    } catch {
+        return { hasZombie: false, hasWork: false, heartbeatNeeded: false };
+    }
+}
+
+export async function recordSchedulerHeartbeatIfDue(
+    db: D1Database,
+    nowMs: number = Date.now(),
+    force = false
+): Promise<boolean> {
+    try {
+        const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+        const nowIso = new Date(safeNowMs).toISOString();
+        const minPrevIso = new Date(safeNowMs - SCHEDULER_HEARTBEAT_MIN_INTERVAL_MS).toISOString();
+        const stmt = force
+            ? db.prepare(
+                `INSERT INTO system_runtime (key, value, updated_at) VALUES (?, ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+            ).bind(SCHEDULER_HEARTBEAT_KEY, nowIso, nowIso)
+            : db.prepare(
+                `INSERT INTO system_runtime (key, value, updated_at) VALUES (?, ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                 WHERE system_runtime.value <= ?`
+            ).bind(SCHEDULER_HEARTBEAT_KEY, nowIso, nowIso, minPrevIso);
+        const res = await stmt.run();
+        return Number(res?.meta?.changes || 0) > 0;
+    } catch {
+        return false;
+    }
+}
+
+export async function getSchedulerHealth(
+    db: D1Database,
+    nowMs: number = Date.now()
+): Promise<SchedulerHealthSummary> {
+    try {
+        const row = await db.prepare(`SELECT value FROM system_runtime WHERE key = ? LIMIT 1`)
+            .bind(SCHEDULER_HEARTBEAT_KEY)
+            .first<{ value: string }>();
+        const rawVal = String(row?.value || '').trim();
+        if (!rawVal) return { status: 'unknown', lastCompletedAt: null };
+        const ts = Date.parse(rawVal);
+        if (Number.isNaN(ts)) return { status: 'unknown', lastCompletedAt: null };
+        const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+        const isHealthy = (safeNowMs - ts) <= SCHEDULER_STALE_AFTER_MS;
+        return {
+            status: isHealthy ? 'healthy' : 'stale',
+            lastCompletedAt: new Date(ts).toISOString()
+        };
+    } catch {
+        return { status: 'unknown', lastCompletedAt: null };
+    }
+}
+
 export async function countFailedTasks(
     db: D1Database,
-    siteId: string
+    siteId: string,
+    includeGlobal = false
 ): Promise<number> {
     try {
+        const whereScope = includeGlobal ? '(site_id = ? OR site_id IS NULL)' : 'site_id = ?';
         const row = await db.prepare(
-            `SELECT COUNT(*) as total FROM scheduled_tasks WHERE (site_id = ? OR site_id IS NULL) AND status = 'failed'`
+            `SELECT COUNT(*) as total FROM scheduled_tasks WHERE ${whereScope} AND status = 'failed'`
         ).bind(siteId).first<{ total: number }>();
         return Number(row?.total || 0);
     } catch {
@@ -485,11 +583,12 @@ export async function findQuickActionStateBatch(
                  LIMIT 1`
             ).bind(userId),
             db.prepare(`SELECT role FROM site_members WHERE site_id = ? AND user_id = ? LIMIT 1`).bind(siteId, userId),
-            db.prepare(`SELECT COUNT(*) as total FROM scheduled_tasks WHERE (site_id = ? OR site_id IS NULL) AND status = 'failed'`).bind(siteId)
+            db.prepare(`SELECT SUM(CASE WHEN site_id = ? THEN 1 ELSE 0 END) as site_total, COUNT(*) as all_total FROM scheduled_tasks WHERE (site_id = ? OR site_id IS NULL) AND status = 'failed'`).bind(siteId, siteId)
         ]);
         const user = (uRes.results?.[0] as any) || null;
         const siteRole = (mRes.results?.[0] as any)?.role || null;
-        const failedTasksCount = Number((fRes.results?.[0] as any)?.total || 0);
+        const fRow = (fRes.results?.[0] as any) || {};
+        const failedTasksCount = Number(user?.global_role === 'superadmin' ? (fRow.all_total || 0) : (fRow.site_total || 0));
         return { user, siteRole, failedTasksCount };
     } catch {
         return { user: null, siteRole: null, failedTasksCount: 0 };

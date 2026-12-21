@@ -102,6 +102,9 @@ profileRouter.post('/api/change-password', async (c) => {
             c, 'USER_PASSWORD_CHANGE', { userId: currentUser.id, newPasswordHash }
         );
         await setSessionCookie(c, currentUser.id, 7, undefined, currentUser.auth_provider === 'cf_access' ? 'cf_access' : 'session');
+        if (c.req.header('HX-Request')) {
+            c.header('HX-Trigger', JSON.stringify({ 'walnut:session-sync': { type: 'session-updated', reason: 'password-changed' } }));
+        }
 
         const i18n = getAdminI18nSlice(locale, 'profile');
         return renderStatusMessage(c, i18n.profile.password_update_success, 'success');

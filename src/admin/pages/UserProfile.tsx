@@ -64,22 +64,22 @@ export const UserProfilePage = async (props: {
     const pageHtml = renderTemplate(userProfileTemplate, {
         page_title: i18n.user_settings,
         page_subtitle: i18n.user_settings_desc,
-        user_id: escapeHtmlAttr(user.id || ''),
-        avatar_initial: escapeHtmlAttr((user.username || user.email || 'A').slice(0, 1).toUpperCase()),
-        username: escapeHtmlAttr(user.username || user.email || 'Admin'),
+        user_id: user.id || '',
+        avatar_initial: (user.username || user.email || 'A').slice(0, 1).toUpperCase(),
+        username: user.username || user.email || 'Admin',
         role_badge_class: roleBadgeClass,
-        role_badge_text: escapeHtmlAttr(roleBadgeText),
-        email: escapeHtmlAttr(user.email || ''),
+        role_badge_text: roleBadgeText,
+        email: user.email || '',
         account_profile_title: i18n.profile.account_title,
         field_global_role: i18n.field_user_role,
-        global_role: escapeHtmlAttr(user.global_role || 'user'),
+        global_role: user.global_role || 'user',
         field_site_role: i18n.field_user_site_role,
-        site_role: escapeHtmlAttr(user.site_role || 'admin'),
-        cf_access_email: escapeHtmlAttr(cfAccessEmail || user.cf_access_sub || i18n.cf_not_detected),
-        cf_access_display: escapeHtmlAttr(cfAccessEmail || (user.cf_access_sub ? (i18n.users?.cfa_bound_badge || 'CFA Bound') : i18n.cf_not_linked)),
+        site_role: user.site_role || 'admin',
+        cf_access_email: cfAccessEmail || user.cf_access_sub || i18n.cf_not_detected,
+        cf_access_display: cfAccessEmail || (user.cf_access_sub ? (i18n.users?.cfa_bound_badge || 'CFA Bound') : i18n.cf_not_linked),
         unbind_cfa_btn_class: user.cf_access_sub ? '' : 'hidden',
         btn_unbind_cfa: i18n.users?.btn_unbind_cfa || 'Unbind CFA',
-        confirm_unbind_cfa: escapeHtmlAttr(i18n.format(i18n.users?.confirm_unbind_cfa || '', { username: user.username || user.email || '' })),
+        confirm_unbind_cfa: i18n.format(i18n.users?.confirm_unbind_cfa || '', { username: user.username || user.email || '' }),
         cf_quick_auth_class: hasVerifiedCfaSub ? '' : 'hidden',
         auth_mode_selector_class: hasVerifiedCfaSub ? '' : 'hidden',
         pref_tz_options_html: [
@@ -98,7 +98,7 @@ export const UserProfilePage = async (props: {
             ['monochrome', i18n.profile.palette_monochrome],
             ['cosmic', i18n.profile.palette_cosmic]
         ].map(([v, l]) => `<option value="${v}">${l}</option>`).join(''),
-        quick_action_shortcut: escapeHtmlAttr(quickActionShortcut),
+        quick_action_shortcut: quickActionShortcut,
         slot_recent_activity_section: isCommercial
             ? `<section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-4">
             <div class="space-y-1">

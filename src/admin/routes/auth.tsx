@@ -89,6 +89,8 @@ authRouter.get('/logout', async (c) => {
     if (isCFAccessBuildEnabled()) {
         setCookie(c, 'edge_no_auto_cfa', '1', { path: '/', httpOnly: true, sameSite: 'Lax', secure: isSecureContext(c) });
     }
+    // Clear origin cache only on explicit logout so normal admin navigation preserves immutable static/theme caches.
+    c.header('Clear-Site-Data', '"cache"');
     return c.redirect('/admin/login');
 });
 
@@ -127,6 +129,7 @@ authRouter.post('/api/login', async (c) => {
                 }
             }
         }
+        c.header('HX-Trigger', JSON.stringify({ 'walnut:session-sync': { type: 'login' } }));
         c.header('HX-Redirect', '/admin');
         if (!c.req.header('HX-Request')) {
             return c.redirect('/admin');
@@ -135,6 +138,19 @@ authRouter.post('/api/login', async (c) => {
     } else {
         return renderStatusMessage(c, i18n.login.auth_failed, 'error', 401);
     }
+});
+
+authRouter.get('/api/session', async (c) => {
+    const user = c.get('user');
+    if (!user) {
+        return c.json({ success: false, authenticated: false }, 401);
+    }
+    return c.json({
+        success: true,
+        authenticated: true,
+        userId: user.id,
+        siteId: c.get('siteId') || ''
+    });
 });
 
 export { authRouter };

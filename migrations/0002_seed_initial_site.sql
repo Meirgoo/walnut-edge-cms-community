@@ -1,4 +1,4 @@
--- Walnut CMS - Default Site & System Seeding
+-- Walnut Edge CMS - Default Site & System Seeding
 -- Provides baseline site, metadata, and default configuration
 
 -- 1. 系统版本与初始未安装状态 (完成 setup 向导后激活为 true)

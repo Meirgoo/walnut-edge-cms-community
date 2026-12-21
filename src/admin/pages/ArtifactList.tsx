@@ -3,7 +3,7 @@ import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
 import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { escapeHtmlAttr, formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
+import { escapeHtmlAttr, formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderCategoryChips, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
 
 export interface ArticleRow {
     id: string;
@@ -15,14 +15,13 @@ export interface ArticleRow {
     translation_group_name?: string;
     status: string;
     progress?: string;
-    maturity?: string;
     tags?: string[];
-    folder?: string;
+    category?: string;
     updated_at: string;
 }
 
 export const ArtifactListPage = async (props: {
-    nodes: ArticleRow[];
+    items: ArticleRow[];
     sites: Site[];
     currentSiteId: string;
     currentDomain?: string;
@@ -34,7 +33,7 @@ export const ArtifactListPage = async (props: {
     pagination?: { page: number; limit: number; total: number; totalRows?: number };
     templatePages?: Array<{ id: string; title: string; slug: string; locale?: string; status?: string }>;
     mdComponents?: string[];
-    siteTaxonomy?: { folders: string[]; tags: string[]; categories: string[] };
+    siteTaxonomy?: { categories: string[]; tags: string[] };
     recentMedia?: Array<{ url: string; filename: string; alt: string }>;
     existingRoutes?: Array<{ slug: string; path: string; title: string; locale: string; type?: string }>;
 }) => {
@@ -56,12 +55,12 @@ export const ArtifactListPage = async (props: {
         renderContentTransferModalHtml({ module: 'article', context: 'list', locale })
     ]);
 
-    const distinctFolders = Array.from(new Set(props.nodes.map(n => (n.folder || '').trim()).filter(f => f && f !== '/')));
+    const distinctCategories = Array.from(new Set(props.items.map(n => (n.category || '').trim()).filter(c => c && c !== '/')));
 
     const transGroupsMap: Record<string, ArticleRow[]> = {};
     const standAloneNodes: ArticleRow[] = [];
 
-    props.nodes.forEach(node => {
+    props.items.forEach(node => {
         if (node.translation_group_id) {
             if (!transGroupsMap[node.translation_group_id]) {
                 transGroupsMap[node.translation_group_id] = [];
@@ -88,7 +87,7 @@ export const ArtifactListPage = async (props: {
         ? `<span class="bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-400 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold">${trashCount}</span>`
         : '';
 
-    const folderChipsHtml = renderFolderChips(distinctFolders, 'articles-table', 'articles-folder-chips');
+    const categoryChipsHtml = renderCategoryChips(distinctCategories, 'articles-table', 'articles-category-chips');
 
     const renderArticleRow = (item: ArticleRow, groupItems?: ArticleRow[]) => {
         const displayTitle = escapeHtmlAttr(item.title || '');
@@ -97,7 +96,7 @@ export const ArtifactListPage = async (props: {
         const titleHtml = `<div class="flex items-center space-x-2 min-w-0"><a href="/admin/articles/edit/${encodeURIComponent(item.id)}" class="font-bold text-stone-900 dark:text-white hover:text-amber-700 dark:hover:text-amber-400 truncate">${displayTitle}</a><button type="button" data-preview-path="/${safeSlug}" data-preview-title="${displayTitle}" onclick="window.openSandboxedPreview(this.getAttribute('data-preview-path'), this.getAttribute('data-preview-title'))" class="text-[11px] text-stone-400 hover:text-amber-600 font-mono bg-stone-100 dark:bg-stone-800 px-1.5 py-0.5 rounded truncate max-w-[180px] shrink-0 cursor-pointer">/${safeSlug}</button></div>`;
 
         const tagsHtml = formatTagsHtml(item.tags);
-        const maturityHtml = formatProgressBadgeHtml(item.progress || item.maturity, i18n);
+        const progressHtml = formatProgressBadgeHtml(item.progress, i18n);
         const { badgeClass: statusBadgeClass, badgeText: statusBadgeText } = formatStatusBadgeInfo(item.status, i18n);
 
         const transGroupBadgeHtml = item.translation_group_name
@@ -117,28 +116,28 @@ export const ArtifactListPage = async (props: {
         }).join('')}</div>`;
 
         const ts = formatRelativeOrShortTime(item.updated_at, locale, timezone);
-        const folderVal = (item.folder && item.folder !== '/') ? item.folder.trim() : '';
-        const folderBadgeHtml = folderVal
-            ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap"><span class="material-symbols-outlined text-[13px] text-amber-500">folder</span><span>${escapeHtmlAttr(folderVal)}</span></span>`
+        const categoryVal = (item.category && item.category !== '/') ? item.category.trim() : '';
+        const categoryBadgeHtml = categoryVal
+            ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap"><span class="material-symbols-outlined text-[13px] text-amber-500">label</span><span>${escapeHtmlAttr(categoryVal)}</span></span>`
             : `<span class="text-stone-400 dark:text-stone-500 text-xs">${escapeHtmlAttr(i18n.common?.uncategorized || i18n.uncategorized || '')}</span>`;
 
         return renderTemplate(articleRowTemplate, {
-            id: safeId,
-            folder: escapeHtmlAttr(folderVal),
-            folder_badge_html: folderBadgeHtml,
-            title: displayTitle,
+            id: item.id || '',
+            category: categoryVal,
+            category_badge_html: categoryBadgeHtml,
+            title: item.title || '',
             title_html: titleHtml,
             trans_group_badge_html: transGroupBadgeHtml,
-            slug: safeSlug,
+            slug: item.slug || '',
             locale_badges_html: localeBadgesHtml,
             tags_html: tagsHtml,
-            maturity_html: maturityHtml,
+            progress_html: progressHtml,
             status_badge_class: statusBadgeClass,
             status_badge_text: statusBadgeText,
-            updated_at: escapeHtmlAttr(item.updated_at || ''),
-            updated_at_formatted: escapeHtmlAttr(ts.short),
-            updated_at_full: escapeHtmlAttr(ts.full),
-            domain: escapeHtmlAttr(domain),
+            updated_at: item.updated_at || '',
+            updated_at_formatted: ts.short,
+            updated_at_full: ts.full,
+            domain,
             preview: i18n.preview,
             edit: i18n.edit,
             confirm_delete: i18n.confirm_delete,
@@ -146,7 +145,7 @@ export const ArtifactListPage = async (props: {
         });
     };
 
-    const articlesTableBodyHtml = props.nodes.length === 0
+    const articlesTableBodyHtml = props.items.length === 0
         ? renderEmptyTableRow('11', i18n.empty)
         : groupedEntries.map(entry => {
             if (entry.isGroup && entry.items.length > 1) {
@@ -157,7 +156,7 @@ export const ArtifactListPage = async (props: {
         }).join('');
 
     const totalGroupsCount = props.pagination ? props.pagination.total : groupedEntries.length;
-    const totalRowsCount = props.pagination?.totalRows !== undefined ? props.pagination.totalRows : props.nodes.length;
+    const totalRowsCount = props.pagination?.totalRows !== undefined ? props.pagination.totalRows : props.items.length;
     const totalRecordsText = totalGroupsCount !== totalRowsCount
         ? i18n.format(i18n.total_grouped_records, { groups: totalGroupsCount, count: totalRowsCount })
         : i18n.format(i18n.total_records, { count: totalRowsCount });
@@ -175,14 +174,14 @@ export const ArtifactListPage = async (props: {
         availableTemplates: (props.templatePages || []).filter(tp => !tp.status || tp.status === 'published'),
         supportedLocales: getSiteSupportedLocales(activeSite),
         existingRoutes: props.existingRoutes || [],
-        siteTaxonomy: props.siteTaxonomy || { folders: [], tags: [], categories: [] },
+        siteTaxonomy: props.siteTaxonomy || { categories: [], tags: [] },
         mdComponents: props.mdComponents || [],
         recentMedia: props.recentMedia || []
     };
 
     const pageHtml = renderTemplate(artifactListTemplate, {
         trash_badge_html: trashBadgeHtml,
-        folder_chips_html: folderChipsHtml,
+        category_chips_html: categoryChipsHtml,
         total_records_text: totalRecordsText,
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         articles_table_body: articlesTableBodyHtml,

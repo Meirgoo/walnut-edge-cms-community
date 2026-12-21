@@ -9,7 +9,7 @@
     <div class="absolute top-2 left-2 z-10" onclick="event.stopPropagation()">
         <input
             type="checkbox"
-            class="media-select-box w-4 h-4 rounded border-stone-300 dark:border-stone-600 bg-[var(--admin-surface)] text-amber-600 focus:ring-amber-500 cursor-pointer accent-amber-600 dark:accent-amber-500"
+            class="media-select-box w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]"
             data-id="{{id}}"
             data-url="{{public_url}}"
             data-name="{{file_name}}"
@@ -17,16 +17,16 @@
         />
     </div>
 
-    <div class="h-36 bg-stone-100 dark:bg-stone-900 flex items-center justify-center overflow-hidden relative">
-        {{thumb_content}}
+    <div class="h-36 walnut-media-grid-bg walnut-img-edge flex items-center justify-center overflow-hidden relative">
+        {{{thumb_content}}}
         <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center space-x-2">
             <span class="text-white text-xs font-bold bg-black/50 px-2 py-1 rounded">{{click_to_zoom}}</span>
         </div>
     </div>
 
     <div class="p-2.5">
-        <div class="text-xs font-bold text-stone-800 dark:text-stone-200 truncate" title="{{file_name}}">{{file_name}}</div>
-        <div class="flex justify-between items-center mt-1 text-[10px] text-stone-400 font-mono">
+        <div class="text-xs font-bold text-[var(--admin-text)] truncate" title="{{file_name}}">{{file_name}}</div>
+        <div class="flex justify-between items-center mt-1 text-[10px] text-[var(--admin-text-muted)] font-mono tabular-nums">
             <span>{{file_size_formatted}}</span>
             <span class="uppercase">{{file_ext}}</span>
         </div>

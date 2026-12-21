@@ -5,6 +5,7 @@ import {
     processMarkdownComponentsCore,
     escapeHtmlAttr,
     sanitizeUrlAttr,
+    sanitizeSafeUrlRaw,
     type MarkdownRenderOptions
 } from './md-core';
 
@@ -12,9 +13,11 @@ export interface MarkdownWikiLinkOptions {
     currentLocale?: string;
     defaultLocale?: string;
     targetPathMap?: Record<string, string>;
+    preEscapedTokenPrefix?: string;
+    preEscapedTokens?: string[];
 }
 
-export { escapeHtmlAttr, sanitizeUrlAttr };
+export { escapeHtmlAttr, sanitizeUrlAttr, sanitizeSafeUrlRaw };
 
 // Escape HTML-significant characters so embedded JSON cannot break out of an inline <script> tag.
 export function safeJsonStringify(obj: any): string {
@@ -30,6 +33,10 @@ function buildServerRenderOptions(wikiOpts?: MarkdownWikiLinkOptions): MarkdownR
     return {
         skipJsonArray: true,
         externalLinkTarget: 'external',
+        ...(wikiOpts?.preEscapedTokenPrefix && wikiOpts?.preEscapedTokens ? {
+            preEscapedTokenPrefix: wikiOpts.preEscapedTokenPrefix,
+            preEscapedTokens: wikiOpts.preEscapedTokens
+        } : {}),
         resolveWikiLink: (rawTarget: string) => {
             const cleanRaw = String(rawTarget || '').trim();
             const mapped = wikiOpts?.targetPathMap?.[cleanRaw];

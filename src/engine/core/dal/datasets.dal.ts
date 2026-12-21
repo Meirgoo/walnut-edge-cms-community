@@ -5,6 +5,7 @@ import { findSiteById } from './sites.dal';
 import { parseJson } from '../utils';
 import { buildTrashCountStatement, normalizePagination, queryChunkedRowsByIds, updStmt } from './content-common';
 import { findMaxEntityVersionNumberByType, buildInsertEntityVersionStatement } from './versions.dal';
+import { extractApiProtocolReferences, normalizeTaxonomySlug } from '../../../shared/content-rules';
 
 export function mergeSiteAndThemeSchemas(themeSchemas: any[], siteSettings: any): any[] {
     const merged: any[] = [];
@@ -83,7 +84,7 @@ export async function findSchemaBySlug(
     schemaSlug: string
 ): Promise<ThemeSchemaItem | null> {
     const [theme, site] = await Promise.all([findPublishedTheme(db, siteId), findSiteById(db, siteId)]);
-    const themeSchemas: any[] = theme?.metadata?.schemas || theme?.metadata?.schemaNodes || [];
+    const themeSchemas: any[] = theme?.metadata?.schemas || [];
     const siteSettings = parseJson<Record<string, any>>(site?.settings, {});
     const schemas = mergeSiteAndThemeSchemas(themeSchemas, siteSettings);
     const found = schemas.find((s: any) => s.slug === schemaSlug || s.type === schemaSlug);
@@ -102,11 +103,13 @@ export async function findSchemaBySlug(
 export async function findDatasetById(
     db: D1Database,
     id: string,
-    siteId?: string
+    siteId?: string,
+    includeTrashed = false
 ): Promise<Dataset | null> {
     const b: any[] = siteId ? [id, siteId] : [id];
+    const trashClause = includeTrashed ? '' : ' AND deleted_at IS NULL';
     return (await db.prepare(
-        `SELECT * FROM datasets WHERE id = ?${siteId ? ' AND site_id = ?' : ''} AND deleted_at IS NULL LIMIT 1`
+        `SELECT * FROM datasets WHERE id = ?${siteId ? ' AND site_id = ?' : ''}${trashClause} LIMIT 1`
     ).bind(...b).first<Dataset>()) || null;
 }
 
@@ -212,6 +215,25 @@ export async function findDatasetCollectionBySlug(
     return (await db.prepare(
         `SELECT * FROM dataset_collections WHERE site_id = ? AND slug = ? AND deleted_at IS NULL LIMIT 1`
     ).bind(siteId, slug).first<DatasetCollection>()) || null;
+}
+
+export async function assertDatasetCollectionSlugFreeForRestore(
+    db: D1Database,
+    siteId: string,
+    datasetId: string
+): Promise<void> {
+    const col = await db.prepare(`
+        SELECT dc.id, dc.slug, dc.deleted_at
+        FROM datasets d
+        JOIN dataset_collections dc ON dc.id = d.collection_id AND dc.site_id = d.site_id
+        WHERE d.id = ? AND d.site_id = ?
+        LIMIT 1
+    `).bind(datasetId, siteId).first<{ id: string; slug: string; deleted_at?: string | null }>();
+    if (!col?.deleted_at) return;
+    const conflict = await findDatasetCollectionBySlug(db, siteId, col.slug);
+    if (conflict && conflict.id !== col.id) {
+        throw new Error(`SLUG_CONFLICT: Cannot restore dataset collection because an active collection already uses slug [${col.slug}]`);
+    }
 }
 
 export async function findDatasetsByCollectionId(
@@ -324,9 +346,10 @@ export async function findDatasetsListBundle(
         const hay = `${p.content_raw || ''}\n${p.metadata || ''}`;
         if (!hay.includes('@api:') && !hay.includes('dataset')) continue;
         const matchedKeys = new Set<string>();
-        for (const m of hay.matchAll(/@api:datasets?(?:[:?&]([a-zA-Z0-9_-]+)|[?&](?:collection|collection_slug|schema|schema_slug)=([a-zA-Z0-9_-]+))/gi)) {
-            const key = String(m[1] || m[2] || '').trim();
-            if (key) matchedKeys.add(key);
+        for (const ref of extractApiProtocolReferences(hay)) {
+            for (const target of ref.datasetTargets) {
+                matchedKeys.add(target);
+            }
         }
         for (const m of hay.matchAll(/["'](?:datasetSchemaSlug|dataset_schema_slug|collection_slug|collection|schema_slug)["']\s*:\s*["']([a-zA-Z0-9_-]+)["']/gi)) {
             if (m[1]) matchedKeys.add(m[1]);
@@ -339,7 +362,7 @@ export async function findDatasetsListBundle(
     if (themeRow?.metadata) {
         try {
             const meta = typeof themeRow.metadata === 'string' ? JSON.parse(themeRow.metadata) : themeRow.metadata;
-            themeSchemas = meta?.schemas || meta?.schemaNodes || [];
+            themeSchemas = Array.isArray(meta?.schemas) ? meta.schemas : [];
         } catch {}
     }
     const schemas: ThemeSchemaItem[] = mergeSiteAndThemeSchemas(themeSchemas, siteSettings).map((s: any) => ({
@@ -368,7 +391,7 @@ export async function findSchemasBySite(
     siteId: string
 ): Promise<ThemeSchemaItem[]> {
     const [theme, site] = await Promise.all([findPublishedTheme(db, siteId), findSiteById(db, siteId)]);
-    const themeSchemas: any[] = theme?.metadata?.schemas || theme?.metadata?.schemaNodes || [];
+    const themeSchemas: any[] = theme?.metadata?.schemas || [];
     const siteSettings = parseJson<Record<string, any>>(site?.settings, {});
     const schemas = mergeSiteAndThemeSchemas(themeSchemas, siteSettings);
     return schemas.map((s: any) => ({
@@ -404,10 +427,9 @@ export async function queryDatasetsJson1FromDb(
     offset: number,
     sortMode: 'order' | 'latest' | 'created' = 'order'
 ): Promise<{ items: Dataset[]; total: number }> {
-    const countRow = await db.prepare(`SELECT count(*) as total FROM datasets WHERE ${whereSql}`).bind(...bindValues).first<{ total: number }>();
-    const total = countRow?.total || 0;
+    // Honor semantic lastReadAt (e.g. Grain bookshelf) before HTTP sync updated_at so batch backfills do not scramble recency.
     const orderClause = sortMode === 'latest'
-        ? 'ORDER BY updated_at DESC, created_at DESC'
+        ? "ORDER BY COALESCE(datetime(json_extract(metadata, '$.fields.lastReadAt')), datetime(updated_at)) DESC, updated_at DESC, created_at DESC"
         : (sortMode === 'created'
             ? 'ORDER BY created_at DESC, updated_at DESC'
             : 'ORDER BY sort_order DESC, updated_at DESC, created_at DESC');
@@ -419,10 +441,14 @@ export async function queryDatasetsJson1FromDb(
         ${orderClause}
         LIMIT ? OFFSET ?
     `;
-    const { results } = await db.prepare(querySql).bind(...bindValues, limit, offset).all<Dataset>();
+    const [countRes, listRes] = await db.batch([
+        db.prepare(`SELECT count(*) as total FROM datasets WHERE ${whereSql}`).bind(...bindValues),
+        db.prepare(querySql).bind(...bindValues, limit, offset)
+    ]);
+    const total = Number(((countRes.results?.[0] as { total?: number } | undefined)?.total) || 0);
 
     return {
-        items: results || [],
+        items: (listRes.results || []) as Dataset[],
         total
     };
 }
@@ -437,7 +463,8 @@ export async function queryDatasetsWithJson1Filter(
     onlyPublished = false,
     excludeApiOnly = false,
     sortMode: 'order' | 'latest' | 'created' = 'order',
-    maxLimit = 100
+    maxLimit = 100,
+    updatedSince?: string
 ): Promise<{ items: Dataset[]; total: number }> {
     const safeLimit = Math.max(1, Math.min(maxLimit, Number(limit) || 50));
     const safeOffset = Math.max(0, Number(offset) || 0);
@@ -446,6 +473,10 @@ export async function queryDatasetsWithJson1Filter(
 
     if (onlyPublished) {
         whereParts.push(excludeApiOnly ? "status = 'published'" : "(status = 'published' OR status = 'api_only')");
+    }
+    if (updatedSince) {
+        whereParts.push("strftime('%Y-%m-%dT%H:%M:%fZ', updated_at) >= ?");
+        bindValues.push(updatedSince);
     }
 
     if (schemaSlug) {
@@ -522,6 +553,15 @@ export async function queryDatasetsWithJson1Filter(
                 // Match both numeric JSON scalars (e.g. 42) and stringified numbers ("42") cleanly under NONE affinity.
                 whereParts.push(`(json_extract(metadata, '$.fields.${key}') = ? OR json_extract(metadata, '$.fields.${key}') = ?)`);
                 bindValues.push(Number(value), value);
+            } else if (key === 'category') {
+                const normCat = normalizeTaxonomySlug(value);
+                if (normCat) {
+                    whereParts.push(`(LOWER(TRIM(COALESCE(json_extract(metadata, '$.fields.category'), json_extract(metadata, '$.category'), ''))) = ? OR LOWER(REPLACE(TRIM(COALESCE(json_extract(metadata, '$.fields.category'), json_extract(metadata, '$.category'), '')), ' ', '-')) = ?)`);
+                    bindValues.push(String(value).trim().toLowerCase(), normCat);
+                } else {
+                    whereParts.push(`json_extract(metadata, '$.fields.category') = ?`);
+                    bindValues.push(value);
+                }
             } else {
                 whereParts.push(`json_extract(metadata, '$.fields.${key}') = ?`);
                 bindValues.push(value);

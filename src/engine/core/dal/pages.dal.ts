@@ -5,15 +5,16 @@ import { findPublishedTheme, extractThemeTemplatesFromTheme, extractThemeCompone
 import { findSiteById } from './sites.dal';
 import { mergeSiteAndThemeSchemas, extractSchemaFields } from './datasets.dal';
 import {
-    Node,
+    ContentEntity,
     mapContentEntityRow,
     parseJson,
-    toVirtualNode,
+    toThemeResourceEntity,
     findEntityForVcs,
     findLatestEntityVersion,
     isRestrictedAccess,
     normalizePagination,
     buildUpdateContentEntityStatement,
+    buildPageTypeNotInSqlPredicate,
     resolveEntityTranslationGroup,
     buildTrashCountStatement,
     bindInsertVersion,
@@ -21,11 +22,12 @@ import {
 } from './content-common';
 import { buildUpdateEntityVersionSnapshotStatement } from './versions.dal';
 
-export async function findPageSlugById(db: D1Database, pageId: string): Promise<string | null> {
+export async function findPageSlugById(db: D1Database, pageId: string, siteId?: string): Promise<string | null> {
     if (!pageId) return null;
-    const row = await db.prepare(
-        `SELECT slug FROM pages WHERE id = ? AND deleted_at IS NULL AND status = 'published' LIMIT 1`
-    ).bind(pageId).first<{ slug: string }>();
+    const sql = siteId
+        ? `SELECT slug FROM pages WHERE id = ? AND site_id = ? AND deleted_at IS NULL AND status = 'published' LIMIT 1`
+        : `SELECT slug FROM pages WHERE id = ? AND deleted_at IS NULL AND status = 'published' LIMIT 1`;
+    const row = await (siteId ? db.prepare(sql).bind(pageId, siteId) : db.prepare(sql).bind(pageId)).first<{ slug: string }>();
     const cleanSlug = String(row?.slug || '').replace(/^\/+|\/+$/g, '');
     return cleanSlug && cleanSlug !== 'index' ? cleanSlug : null;
 }
@@ -83,7 +85,7 @@ export async function findActiveTemplateDependents(
     let referencingPageCount = 0;
     for (const row of results || []) {
         const m = parseJson<Record<string, any>>(row.metadata, {});
-        const refIds = [m.template_page_id, m.template_id, m.template_slug].filter(Boolean).map(String);
+        const refIds = [m.template_page_id].filter(Boolean).map(String);
         if (refIds.includes(templateId) || (templateSlug && refIds.includes(templateSlug))) {
             referencingPageCount++;
         }
@@ -95,8 +97,8 @@ export const buildInsertPageStatement = (db: D1Database, p: any) =>
     insEntity(db, 'pages', 'locale, translation_group_id, ', [p.locale, resolveEntityTranslationGroup(p)], p);
 
 export interface PageAiSiteTaxonomy {
-    articles: { total: number; folders: string[]; tags: string[] };
-    micros: { total: number; folders: string[]; tags: string[]; progress: string[] };
+    articles: { total: number; categories: string[]; tags: string[] };
+    micros: { total: number; categories: string[]; tags: string[]; progress: string[] };
 }
 
 const AI_SAMPLE_SYSTEM_KEYS = new Set([
@@ -106,9 +108,9 @@ const AI_SAMPLE_SYSTEM_KEYS = new Set([
 
 function truncateSampleValue(val: unknown): unknown {
     if (typeof val === 'string') {
-        return val.length > 200 ? val.slice(0, 200) + '...' : val;
+        return val.length > 100 ? val.slice(0, 100) + '...' : val;
     }
-    if (Array.isArray(val)) return val.slice(0, 5);
+    if (Array.isArray(val)) return val.slice(0, 2);
     return val;
 }
 
@@ -156,20 +158,20 @@ function buildTaxonomyAndDatasetStats(
         }
     };
 
-    const artFolders = new Set<string>();
+    const artCategories = new Set<string>();
     const artTags = new Set<string>();
     for (const r of articleRows || []) {
         const meta = parseJson<Record<string, any>>(r.metadata, {});
-        pushUnique(artFolders, meta.folder);
+        pushUnique(artCategories, meta.category);
         collectTags(artTags, meta.tags);
     }
 
-    const microFolders = new Set<string>();
+    const microCategories = new Set<string>();
     const microTags = new Set<string>();
     const microProgress = new Set<string>();
     for (const r of microRows || []) {
         const meta = parseJson<Record<string, any>>(r.metadata, {});
-        pushUnique(microFolders, meta.folder);
+        pushUnique(microCategories, meta.category);
         collectTags(microTags, meta.tags);
         if (r.progress && r.progress !== 'none') pushUnique(microProgress, r.progress);
     }
@@ -188,8 +190,8 @@ function buildTaxonomyAndDatasetStats(
 
     return {
         siteTaxonomy: {
-            articles: { total: (articleRows || []).length, folders: Array.from(artFolders), tags: Array.from(artTags) },
-            micros: { total: (microRows || []).length, folders: Array.from(microFolders), tags: Array.from(microTags), progress: Array.from(microProgress) }
+            articles: { total: (articleRows || []).length, categories: Array.from(artCategories), tags: Array.from(artTags) },
+            micros: { total: (microRows || []).length, categories: Array.from(microCategories), tags: Array.from(microTags), progress: Array.from(microProgress) }
         },
         colItemCountMap,
         colSampleMap
@@ -204,14 +206,13 @@ function extractPageContractResources(
     stats?: { colItemCountMap: Map<string, number>; colSampleMap: Map<string, Record<string, any>> }
 ) {
     const themeMeta = theme?.metadata || {};
-    const templates = extractThemeTemplatesFromTheme(theme, siteId).map(t => toVirtualNode(t, 'template', siteId));
-    const componentNodes = extractThemeComponentsFromTheme(theme, siteId).map(c => toVirtualNode(c, 'component', siteId));
+    const templates = extractThemeTemplatesFromTheme(theme, siteId).map(t => toThemeResourceEntity(t, 'template', siteId));
+    const components = extractThemeComponentsFromTheme(theme, siteId).map(c => toThemeResourceEntity(c, 'component', siteId));
 
-    const rawThemeSchemas = Array.isArray(themeMeta.schemas)
-        ? themeMeta.schemas
-        : (Array.isArray(themeMeta.schemaNodes) ? themeMeta.schemaNodes : []);
+    const rawThemeSchemas = Array.isArray(themeMeta.schemas) ? themeMeta.schemas : [];
     const siteSettings = parseJson<Record<string, any>>(siteRow?.settings, {});
     const mergedSchemas = mergeSiteAndThemeSchemas(rawThemeSchemas, siteSettings);
+    const schemaMap = new Map(mergedSchemas.map((s) => [s.slug, s]));
     const rawSchemaFieldMap = new Map(mergedSchemas.map((s) => [s.slug, extractSchemaFields(s)]));
 
     const schemaCountMap = new Map<string, number>();
@@ -220,6 +221,8 @@ function extractPageContractResources(
         const schemaKey = col.schema_key || '';
         const itemCount = stats?.colItemCountMap.get(col.id) || 0;
         const sampleItem = itemCount > 0 ? stats?.colSampleMap.get(col.id) : undefined;
+        const schemaObj = schemaKey ? schemaMap.get(schemaKey) : undefined;
+        const isApiOnly = Boolean(schemaObj?.api_only || schemaObj?.metadata?.api_only);
         if (schemaKey) {
             schemaCountMap.set(schemaKey, (schemaCountMap.get(schemaKey) || 0) + itemCount);
             if (sampleItem && !schemaSampleMap.has(schemaKey)) {
@@ -231,19 +234,21 @@ function extractPageContractResources(
             slug: col.slug,
             name: col.name,
             schema_key: schemaKey,
+            ...(isApiOnly ? { api_only: true } : {}),
             fields: schemaKey ? (rawSchemaFieldMap.get(schemaKey) || []) : [],
-            item_count: itemCount,
-            ...(sampleItem ? { sample_item: sampleItem } : {})
+            item_count: itemCount
         };
     });
 
     const datasetSchemas = mergedSchemas.map((s) => {
         const count = schemaCountMap.get(s.slug) || 0;
-        const sample = count > 0 ? schemaSampleMap.get(s.slug) : undefined;
+        const isApiOnly = Boolean(s.api_only || s.metadata?.api_only);
+        const sample = count > 0 && !isApiOnly ? schemaSampleMap.get(s.slug) : undefined;
         return {
             slug: s.slug,
             title: s.title || s.name || s.slug,
             is_custom: Boolean(s.is_custom),
+            ...(isApiOnly ? { api_only: true } : {}),
             fields: extractSchemaFields(s),
             item_count: count,
             ...(sample ? { sample_item: sample } : {})
@@ -253,7 +258,20 @@ function extractPageContractResources(
     const externalExtensions = (typeof __BUILD_EDITION__ === 'undefined' || __BUILD_EDITION__ !== 'community') && Array.isArray(siteSettings.external_workers)
         ? siteSettings.external_workers
             .filter((w: any) => w && w.is_active === true && w.allow_public_proxy === true && typeof w.slug === 'string' && w.slug.trim())
-            .map((w: any) => ({ slug: String(w.slug).trim().toLowerCase(), name: String(w.name || w.slug).trim() }))
+            .map((w: any) => ({
+                slug: String(w.slug).trim().toLowerCase(),
+                name: String(w.name || w.slug).trim(),
+                ...(Array.isArray(w.islands) && w.islands.length > 0
+                    ? {
+                        islands: w.islands.map((isl: any) => ({
+                            path: String(isl?.path || '').trim(),
+                            mode: isl?.mode === 'mount' ? 'mount' : 'html',
+                            ...(isl?.label ? { label: String(isl.label).trim() } : {}),
+                            ...(isl?.params_hint && typeof isl.params_hint === 'object' ? { params_hint: isl.params_hint } : {})
+                        })).filter((isl: any) => isl.path)
+                    }
+                    : {})
+            }))
         : [];
     const slotQuotas: Record<string, number | null> = {};
     const rawLayout = String(themeMeta.layout_html || themeMeta.layoutHtml || '');
@@ -266,7 +284,7 @@ function extractPageContractResources(
     return {
         themeMeta,
         templates,
-        componentNodes,
+        components,
         datasetCollections,
         datasetSchemas,
         externalExtensions,
@@ -324,12 +342,12 @@ export async function findPagesDataForEditor(
     siteId: string,
     excludePageId?: string
 ): Promise<{
-    templates: Node[];
-    existingPages: Node[];
+    templates: ContentEntity[];
+    existingPages: ContentEntity[];
     activeThemeId?: string;
     activeThemeSlug?: string;
     activeThemeMeta?: string;
-    componentNodes: Node[];
+    components: ContentEntity[];
     datasetCollections: Array<{ id: string; slug: string; name: string; schema_key: string; item_count?: number; sample_item?: Record<string, any>; fields: Array<{ key: string; label: string; type?: string }> }>;
     datasetSchemas: Array<{ slug: string; title: string; is_custom: boolean; item_count?: number; sample_item?: Record<string, any>; fields: Array<{ key: string; label: string; type?: string }> }>;
     siteTaxonomy: PageAiSiteTaxonomy;
@@ -367,7 +385,7 @@ export async function findPagesDataForEditor(
         activeThemeId: theme?.id,
         activeThemeSlug: theme?.slug,
         activeThemeMeta: theme ? JSON.stringify(resources.themeMeta) : undefined,
-        componentNodes: resources.componentNodes,
+        components: resources.components,
         datasetCollections: resources.datasetCollections,
         datasetSchemas: resources.datasetSchemas,
         siteTaxonomy: stats.siteTaxonomy,
@@ -382,9 +400,9 @@ export async function getPageEditorInitData(
     siteId: string,
     excludePageId?: string
 ): Promise<{
-    templates: Node[];
-    existingPages: Node[];
-    templatePages: Node[];
+    templates: ContentEntity[];
+    existingPages: ContentEntity[];
+    templatePages: ContentEntity[];
     activeThemeId?: string;
     activeThemeSlug?: string;
     themeComponents: any[];
@@ -400,7 +418,7 @@ export async function getPageEditorInitData(
         existingPages,
         activeThemeId,
         activeThemeSlug,
-        componentNodes,
+        components,
         datasetCollections,
         datasetSchemas,
         siteTaxonomy,
@@ -420,7 +438,7 @@ export async function getPageEditorInitData(
         templatePages,
         activeThemeId,
         activeThemeSlug,
-        themeComponents: componentNodes,
+        themeComponents: components,
         datasetCollections,
         datasetSchemas,
         siteTaxonomy,
@@ -433,7 +451,7 @@ export async function getPageEditorInitData(
 export async function getPagesListData(
     db: D1Database,
     siteId: string
-): Promise<{ pages: Array<Node & { templateTitle?: string }>; templates: Node[] }> {
+): Promise<{ pages: Array<ContentEntity & { templateTitle?: string }>; templates: ContentEntity[] }> {
     const { results } = await db.prepare(`
         SELECT p.*, 'page' as type, v.content_raw
         FROM pages p
@@ -441,7 +459,7 @@ export async function getPagesListData(
         WHERE p.site_id = ? AND p.deleted_at IS NULL
         ORDER BY p.updated_at DESC
     `).bind(siteId).all<any>();
-    const pages = (results || []).map((p: any) => mapContentEntityRow(p, 'page')) as Array<Node & { templateTitle?: string }>;
+    const pages = (results || []).map((p: any) => mapContentEntityRow(p, 'page')) as Array<ContentEntity & { templateTitle?: string }>;
     const templates = pages.filter((p: any) => p.metadata?.page_type === 'template');
     return { pages, templates };
 }
@@ -451,9 +469,9 @@ export async function findPagesListBundle(
     siteId: string,
     pagination?: { page?: number | string; limit?: number | string }
 ): Promise<{
-    pages: Array<Node & { templateTitle?: string }>;
-    templates: Node[];
-    publishedRoutePages: Node[];
+    pages: Array<ContentEntity & { templateTitle?: string }>;
+    templates: ContentEntity[];
+    publishedRoutePages: ContentEntity[];
     trashCount: number;
     totalCount: number;
     totalRows: number;
@@ -525,7 +543,7 @@ export async function findPagesListBundle(
     const sitesRes = batchRes[2];
     const collectionsRes = batchRes[3];
 
-    const allPages = (pagesRes.results || []).map((r: any) => mapContentEntityRow(r, 'page')) as Array<Node & { templateTitle?: string }>;
+    const allPages = (pagesRes.results || []).map((r: any) => mapContentEntityRow(r, 'page')) as Array<ContentEntity & { templateTitle?: string }>;
     const countRow = norm ? (batchRes[9]?.results?.[0] as { total_groups?: number; total_rows?: number } | undefined) : undefined;
     const auxPages = norm ? (batchRes[10]?.results || []).map((r: any) => mapContentEntityRow(r, 'page')) : allPages;
     const templates = auxPages.filter((p: any) => {
@@ -535,7 +553,7 @@ export async function findPagesListBundle(
     const tplTitleMap = new Map(templates.map(t => [t.id, t.title]));
     for (const p of allPages as any[]) {
         const meta = parseJson<Record<string, any>>(p.metadata, {});
-        const tplId = meta?.template_id || meta?.template_page_id;
+        const tplId = meta?.template_page_id;
         if (tplId && tplTitleMap.has(tplId)) {
             p.templateTitle = tplTitleMap.get(tplId);
         }
@@ -561,7 +579,7 @@ export async function findPagesListBundle(
         totalCount: countRow ? Number(countRow.total_groups || 0) : fallbackGroupCount,
         totalRows: countRow ? Number(countRow.total_rows || 0) : allPages.length,
         sites,
-        themeComponents: resources.componentNodes,
+        themeComponents: resources.components,
         datasetCollections: resources.datasetCollections,
         datasetSchemas: resources.datasetSchemas,
         siteTaxonomy: stats.siteTaxonomy,
@@ -577,7 +595,7 @@ export async function findTranslatedTemplatePage(
     translationGroupId: string,
     targetLocale: string,
     includeDrafts = false
-): Promise<Node | null> {
+): Promise<ContentEntity | null> {
     if (!translationGroupId || !targetLocale) return null;
     const statusFilter = includeDrafts ? `status IN ('published', 'draft', 'scheduled')` : `status = 'published'`;
     const rows = await db.prepare(
@@ -602,7 +620,7 @@ export async function findPageLookupTargetBySlug(
     slug: string,
     mode: 'template' | 'parent',
     locale?: string
-): Promise<Node | null> {
+): Promise<ContentEntity | null> {
     const raw = String(slug || '').trim();
     if (!raw || !siteId) return null;
     const clean = raw.replace(/^\/+|\/+$/g, '');
@@ -640,7 +658,7 @@ export async function findPreferredArticleTemplatePage(
     requestLocale?: string,
     siteDefaultLocale?: string,
     includeDrafts = false
-): Promise<Node | null> {
+): Promise<ContentEntity | null> {
     if (!siteId) return null;
     const statusFilter = includeDrafts ? `status IN ('published', 'draft', 'scheduled')` : `status = 'published'`;
     const rows = await db.prepare(
@@ -686,6 +704,32 @@ export async function findPreferredArticleTemplatePage(
     return bestRow ? mapContentEntityRow(bestRow, 'page') : null;
 }
 
+export async function findPublishedParameterizedPages(
+    db: D1Database,
+    siteId: string,
+    includeDrafts = false
+): Promise<Array<ContentEntity & { content_raw?: string }>> {
+    if (!siteId) return [];
+    const nowIso = new Date().toISOString();
+    const statusClause = includeDrafts
+        ? `p.status IN ('published', 'draft', 'scheduled')`
+        : `p.status = 'published' AND (p.published_at IS NULL OR REPLACE(p.published_at, ' ', 'T') <= ?)`;
+    const binds = includeDrafts ? [siteId] : [siteId, nowIso];
+    const { results } = await db.prepare(`
+        SELECT p.*, 'page' as type, COALESCE(v.content_raw, '') as content_raw
+        FROM pages p
+        LEFT JOIN entity_versions v ON v.id = p.current_version_id AND v.entity_type = 'page'
+        WHERE p.site_id = ?
+          AND p.slug LIKE '%:%'
+          AND p.deleted_at IS NULL
+          AND ${statusClause}
+          AND ${buildPageTypeNotInSqlPredicate('p', ['template', 'redirect'])}
+        ORDER BY p.updated_at DESC
+        LIMIT 100
+    `).bind(...binds).all<any>();
+    return (results || []).map((r: any) => mapContentEntityRow(r, 'page'));
+}
+
 export function buildExistingPageRoutesSummary(
     pages: Array<any>,
     defaultLocale: string
@@ -694,13 +738,12 @@ export function buildExistingPageRoutesSummary(
         if (!p || p.deleted_at || p.status !== 'published') return false;
         const meta = parseJson<Record<string, any>>(p.metadata, {});
         if (meta?.page_type === 'template') return false;
-        return !isRestrictedAccess(p.visibility, meta);
+        return !isRestrictedAccess(p.visibility);
     });
     return active.slice(0, 100).map((p: any) => {
-        const meta = parseJson<Record<string, any>>(p.metadata, {});
         const baseRoute = normalizeRoutePath(p.slug);
         const pageLocale = p.locale || defaultLocale || 'zh-CN';
-        const tg = String(p.translation_group_id || meta?.translation_group_id || '').trim();
+        const tg = String(p.translation_group_id || '').trim();
         return {
             slug: String(p.slug || ''),
             path: buildLocalizedRoutePath(baseRoute, pageLocale, defaultLocale || 'zh-CN'),

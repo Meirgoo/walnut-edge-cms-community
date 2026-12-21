@@ -1,9 +1,9 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import type { Site, SiteThemeConfigEntry } from '../../types';
 import { invalidateQueryCache } from './index';
-import { getRawD1Database } from './d1-session';
+import { getRawD1Database, runRequestScopedRead } from './d1-session';
 import { isLocalHost, sanitizeHostHeader, normalizeHostKey } from '../url';
-import { parseJson } from '../utils';
+import { parseJson, createSingleFlightState, runSingleFlightValue, type SingleFlightState } from '../utils';
 import { decodeBase64UrlText } from '../crypto/vault';
 
 const MAX_SITE_MEMORY_CACHE = 200;
@@ -33,40 +33,45 @@ export interface InstanceCommercialMeta {
 const siteMemoryCache = new Map<string, { site: Site; expiresAt: number }>();
 let masterSiteIdCache = new WeakMap<object, { id: string; expiresAt: number }>();
 let oemSealCacheByDb = new WeakMap<object, Map<string, { seal: Record<string, any> | null; expiresAt: number }>>();
-let instanceCommercialMetaCacheByDb = new WeakMap<object, { data: InstanceCommercialMeta; expiresAt: number }>();
+let instanceCommercialMetaCacheByDb = new WeakMap<object, SingleFlightState<InstanceCommercialMeta>>();
 
-export async function loadInstanceCommercialMeta(db: D1Database): Promise<InstanceCommercialMeta> {
-    const now = Date.now();
+export async function loadInstanceCommercialMeta(db: D1Database, bypassCache = false): Promise<InstanceCommercialMeta> {
     const rawKey = (getRawD1Database(db) || db) as object;
-    const cached = instanceCommercialMetaCacheByDb.get(rawKey);
-    if (cached && cached.expiresAt > now) {
-        return cached.data;
+    let state = instanceCommercialMetaCacheByDb.get(rawKey);
+    if (!state) {
+        state = createSingleFlightState<InstanceCommercialMeta>();
+        instanceCommercialMetaCacheByDb.set(rawKey, state);
     }
     const empty: InstanceCommercialMeta = { hasLicenseRow: false, licenseKey: '', whitelabel: null, oemSeal: null };
     try {
-        const { results } = await db.prepare(
-            `SELECT key, value FROM system_meta WHERE key IN (?, ?, ?)`
-        ).bind(INSTANCE_LICENSE_META_KEY, INSTANCE_WHITELABEL_META_KEY, INSTANCE_OEM_SEAL_KEY).all<{ key: string; value: string }>();
+        return await runSingleFlightValue(
+            state,
+            async () => {
+                const { results } = await db.prepare(
+                    `SELECT key, value FROM system_meta WHERE key IN (?, ?, ?)`
+                ).bind(INSTANCE_LICENSE_META_KEY, INSTANCE_WHITELABEL_META_KEY, INSTANCE_OEM_SEAL_KEY).all<{ key: string; value: string }>();
 
-        const data: InstanceCommercialMeta = { ...empty };
-        for (const row of results || []) {
-            if (row.key === INSTANCE_LICENSE_META_KEY) {
-                data.hasLicenseRow = true;
-                data.licenseKey = String(row.value || '').trim();
-            } else if (row.key === INSTANCE_WHITELABEL_META_KEY) {
-                const parsed = parseJson<Record<string, any> | null>(row.value, null);
-                if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
-                    data.whitelabel = parsed;
+                const data: InstanceCommercialMeta = { ...empty };
+                for (const row of results || []) {
+                    if (row.key === INSTANCE_LICENSE_META_KEY) {
+                        data.hasLicenseRow = true;
+                        data.licenseKey = String(row.value || '').trim();
+                    } else if (row.key === INSTANCE_WHITELABEL_META_KEY) {
+                        const parsed = parseJson<Record<string, any> | null>(row.value, null);
+                        if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+                            data.whitelabel = parsed;
+                        }
+                    } else if (row.key === INSTANCE_OEM_SEAL_KEY) {
+                        const parsed = parseJson<Record<string, any> | null>(row.value, null);
+                        if (parsed && typeof parsed === 'object' && parsed.isCommercial !== false && parsed.tier !== 'community') {
+                            data.oemSeal = parsed;
+                        }
+                    }
                 }
-            } else if (row.key === INSTANCE_OEM_SEAL_KEY) {
-                const parsed = parseJson<Record<string, any> | null>(row.value, null);
-                if (parsed && typeof parsed === 'object' && parsed.isCommercial !== false && parsed.tier !== 'community') {
-                    data.oemSeal = parsed;
-                }
-            }
-        }
-        instanceCommercialMetaCacheByDb.set(rawKey, { data, expiresAt: now + 60000 });
-        return data;
+                return data;
+            },
+            { ttlMs: 60_000, bypassCache }
+        );
     } catch {
         return empty;
     }
@@ -99,11 +104,7 @@ export function peekLicenseOemFromKey(licenseKey?: string | null): {
 } | null {
     if (!licenseKey || typeof licenseKey !== 'string') return null;
     const parts = licenseKey.trim().split('.');
-    const rawB64 = (parts.length === 5 && parts[0] === 'lic')
-        ? parts[3]
-        : ((parts.length === 4 && parts[0] === 'WLT')
-            ? parts[2]
-            : (parts.length === 2 ? parts[0] : null));
+    const rawB64 = (parts.length === 5 && parts[0] === 'lic' && parts[1] === 'v1') ? parts[3] : null;
     if (!rawB64) return null;
     try {
         const parsed = JSON.parse(decodeBase64UrlText(rawB64));
@@ -115,17 +116,9 @@ export function peekLicenseOemFromKey(licenseKey?: string | null): {
 }
 
 export function resolveEffectiveSiteLicenseKey(
-    site?: Partial<Site> | null,
-    settingsInput?: Record<string, any> | null
+    site?: Partial<Site> | null
 ): string {
-    const instanceLicenseKey = String((site as any)?.__instance_license_key || '').trim();
-    if ((site as any)?.__has_instance_license_row) {
-        return instanceLicenseKey;
-    }
-    const settings = settingsInput !== undefined
-        ? (settingsInput || {})
-        : (site?.settings ? (typeof site.settings === 'string' ? parseJson(site.settings, {}) : site.settings) : {});
-    return String(instanceLicenseKey || (site as any)?.license_key || (settings as any)?.license_key || '').trim();
+    return String((site as any)?.__instance_license_key || '').trim();
 }
 
 export interface ResolvedSiteBrandInfo {
@@ -156,7 +149,7 @@ export function resolveSiteBrandInfo(
     const settings: Record<string, any> = site?.settings
         ? (typeof site.settings === 'string' ? parseJson(site.settings, {}) : site.settings)
         : {};
-    const licenseKey = resolveEffectiveSiteLicenseKey(site, settings);
+    const licenseKey = resolveEffectiveSiteLicenseKey(site);
 
     let sealWl: Record<string, any> | null = null;
     const rawSeal = oemSealInput ?? (site as any)?.__oem_seal ?? null;
@@ -179,9 +172,7 @@ export function resolveSiteBrandInfo(
     const globalWl = allowCustomInstanceWl
         ? (instanceWhitelabelInput !== undefined ? instanceWhitelabelInput : ((site as any)?.__instance_whitelabel || null))
         : null;
-    const dbWl = (globalWl && typeof globalWl === 'object')
-        ? globalWl
-        : (allowCustomInstanceWl && settings.whitelabel && typeof settings.whitelabel === 'object' ? settings.whitelabel : null);
+    const dbWl = (globalWl && typeof globalWl === 'object') ? globalWl : null;
 
     const effectiveWhitelabel: Record<string, any> = {};
     const layers = peekOem?.mode === 'enforced'
@@ -197,7 +188,7 @@ export function resolveSiteBrandInfo(
         }
     }
 
-    const internalSiteName = String(site?.name || settings.site_name || '').trim();
+    const internalSiteName = String(site?.name || '').trim();
     const explicitPublicBrand = String(settings.brand_name || '').trim();
     const publicBaseName = explicitPublicBrand || internalSiteName;
     const wlBrand = effectiveWhitelabel.brand_name || effectiveWhitelabel.system_title || effectiveWhitelabel.provider_name || '';
@@ -263,6 +254,9 @@ export function resolveSitePublicName(site?: Partial<Site> | null): string {
 }
 
 async function loadOemSeal(db: D1Database, siteId?: string | null): Promise<Record<string, any> | null> {
+    if (typeof (globalThis as any).__BUILD_EDITION__ === 'string' && (globalThis as any).__BUILD_EDITION__ === 'community') {
+        return null;
+    }
     const now = Date.now();
     const rawKey = (getRawD1Database(db) || db) as object;
     const sealKey = await resolveOemSealKey(db, siteId);
@@ -287,7 +281,7 @@ export function invalidateSiteMemoryCache(siteIdOrDomain?: string): void {
     invalidateQueryCache(siteIdOrDomain);
     masterSiteIdCache = new WeakMap<object, { id: string; expiresAt: number }>();
     oemSealCacheByDb = new WeakMap<object, Map<string, { seal: Record<string, any> | null; expiresAt: number }>>();
-    instanceCommercialMetaCacheByDb = new WeakMap<object, { data: InstanceCommercialMeta; expiresAt: number }>();
+    instanceCommercialMetaCacheByDb = new WeakMap<object, SingleFlightState<InstanceCommercialMeta>>();
     if (!siteIdOrDomain) {
         siteMemoryCache.clear();
         return;
@@ -336,11 +330,8 @@ export async function resolveSiteWithMemoryCache(db: D1Database, host: string): 
 
         if (site) {
             site.settings = parseJson(site.settings, {});
-            const [instMeta, legacySeal] = await Promise.all([
-                loadInstanceCommercialMeta(db),
-                loadOemSeal(db, site.id)
-            ]);
-            const effectiveSeal = instMeta.oemSeal || legacySeal;
+            const instMeta = await loadInstanceCommercialMeta(db);
+            const effectiveSeal = instMeta.oemSeal || await loadOemSeal(db, site.id);
             if (effectiveSeal) (site as any).__oem_seal = effectiveSeal;
             if (instMeta.whitelabel) (site as any).__instance_whitelabel = instMeta.whitelabel;
             if (instMeta.hasLicenseRow) {
@@ -390,17 +381,20 @@ export async function findActiveSites(db: D1Database): Promise<Site[]> {
 }
 
 export async function findSiteById(db: D1Database, siteId: string): Promise<Site | null> {
-    try {
-        const site = await db.prepare(
-            `SELECT * FROM sites WHERE id = ? LIMIT 1`
-        ).bind(siteId).first<Site>();
-        if (site) {
-            await attachInstanceMetaToSites(db, [site]);
+    if (!siteId) return null;
+    return runRequestScopedRead(db, `site:${siteId}`, async () => {
+        try {
+            const site = await db.prepare(
+                `SELECT * FROM sites WHERE id = ? LIMIT 1`
+            ).bind(siteId).first<Site>();
+            if (site) {
+                await attachInstanceMetaToSites(db, [site]);
+            }
+            return site;
+        } catch {
+            return null;
         }
-        return site;
-    } catch {
-        return null;
-    }
+    });
 }
 
 export async function findSiteByPrimaryDomain(db: D1Database, domain: string): Promise<Site | null> {
@@ -554,8 +548,8 @@ export function resolveSiteThemeConfig(site?: Site | null): SiteThemeConfigEntry
     return {
         theme_mode: entry.theme_mode ?? appearance.theme_mode,
         brand_color: entry.brand_color ?? appearance.brand_color,
-        primary_color: entry.primary_color ?? settings.primary_color ?? appearance.primary_color,
-        primary_color_dark: entry.primary_color_dark ?? settings.primary_color_dark ?? appearance.primary_color_dark,
+        primary_color: entry.primary_color ?? appearance.primary_color,
+        primary_color_dark: entry.primary_color_dark ?? appearance.primary_color_dark,
         ...(entry.variants ? { variants: entry.variants } : {})
     };
 }
@@ -567,19 +561,23 @@ export function buildCreateSiteStatement(
         name: string;
         primaryDomain: string;
         defaultLocale: string;
+        themeId?: string;
+        themeConfigJson?: string;
         settingsJson: string;
         createdAt?: string;
     }
 ): D1PreparedStatement {
     const nowIso = site.createdAt || new Date().toISOString();
     return db.prepare(`
-        INSERT INTO sites (id, name, primary_domain, default_locale, settings, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
+        INSERT INTO sites (id, name, primary_domain, default_locale, theme_id, theme_config, settings, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
     `).bind(
         site.id,
         site.name,
         site.primaryDomain,
         site.defaultLocale,
+        site.themeId || 'theme_univers',
+        site.themeConfigJson || '{}',
         site.settingsJson,
         nowIso,
         nowIso
@@ -600,7 +598,6 @@ export function buildUpdateSiteSettingsStatement(
         name: string;
         primaryDomain: string;
         defaultLocale: string;
-        licenseKey?: string;
         themeConfigJson?: string;
         settingsJson: string;
         robotsTxt?: string | null;
@@ -609,7 +606,6 @@ export function buildUpdateSiteSettingsStatement(
     return db.prepare(`
         UPDATE sites 
         SET name = ?, primary_domain = ?, default_locale = ?,
-            license_key = COALESCE(?, license_key),
             theme_config = COALESCE(?, theme_config),
             settings = ?, robots_txt = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
@@ -617,7 +613,6 @@ export function buildUpdateSiteSettingsStatement(
         params.name,
         params.primaryDomain,
         params.defaultLocale,
-        params.licenseKey !== undefined ? params.licenseKey : null,
         params.themeConfigJson !== undefined ? params.themeConfigJson : null,
         params.settingsJson,
         params.robotsTxt ?? null,
@@ -973,7 +968,8 @@ export async function reencryptSiteVaultSecrets(
     env: Record<string, any> | undefined,
     opts: { siteId?: string; oldSessionSecret?: string } = {}
 ): Promise<VaultReencryptSummary> {
-    if (typeof env?.SESSION_SECRET !== 'string' || !env.SESSION_SECRET.trim()) {
+    const rawEnvSecret = env?.SESSION_SECRET;
+    if (typeof rawEnvSecret !== 'string' || !rawEnvSecret.trim()) {
         throw new Error('SESSION_SECRET_REQUIRED_FOR_REENCRYPT');
     }
     const res = await processVaultSecretsPass(db, env, {

@@ -17,9 +17,9 @@ export const ThemesListPage = async (props: {
     themeNode?: Theme | any;
     allThemes?: Theme[] | any[];
     deletedThemes?: Theme[] | any[];
-    templateNodes: any[];
-    componentNodes: any[];
-    schemaNodes?: any[];
+    templates: any[];
+    components: any[];
+    schemas?: any[];
     brokenDiagnostic?: BrokenComponentsDiagnostic;
     sites: Site[];
     currentSiteId: string;
@@ -28,7 +28,7 @@ export const ThemesListPage = async (props: {
     locale?: string;
 }) => {
     const locale = props.locale || 'zh-CN';
-    const schemaNodes = props.schemaNodes || [];
+    const schemas = props.schemas || [];
     const i18n = getAdminI18nSlice(locale, ['themes', 'common']);
 
     const [
@@ -73,7 +73,7 @@ export const ThemesListPage = async (props: {
         const isCurrent = th.id === activeTheme?.id || th.slug === activeTheme?.slug;
         const meta = parseJson<Record<string, any>>(th.metadata, {});
 
-        const hasComponents = (props.componentNodes && props.componentNodes.length > 0) || (Array.isArray(meta.components) && meta.components.length > 0);
+        const hasComponents = (props.components && props.components.length > 0) || (Array.isArray(meta.components) && meta.components.length > 0);
         const isProblematic = !hasComponents || !meta.version;
 
         const borderClass = isProblematic
@@ -94,16 +94,16 @@ export const ThemesListPage = async (props: {
         const rawAuthor = th.author || meta.author || '';
 
         return renderTemplate(themeCardTemplate, {
-            id: escapeHtmlAttr(th.id),
+            id: th.id,
             border_class: borderClass,
-            slug: escapeHtmlAttr(th.slug),
+            slug: th.slug,
             status_badge_html: statusBadge,
             repo_badge_class: isRepoTheme ? '' : 'hidden',
-            repo_url: escapeHtmlAttr(meta.repo_config?.url || ''),
-            version: escapeHtmlAttr(th.version || meta.version || '1.0.0'),
-            title: escapeHtmlAttr(rawTitle),
-            summary: escapeHtmlAttr(rawDesc),
-            author: escapeHtmlAttr(rawAuthor),
+            repo_url: meta.repo_config?.url || '',
+            version: th.version || meta.version || '1.0.0',
+            title: rawTitle,
+            summary: rawDesc,
+            author: rawAuthor,
             update_btn_class: isRepoTheme ? '' : 'hidden',
             activate_btn_class: !isCurrent ? '' : 'hidden',
             active_indicator_class: isCurrent ? '' : 'hidden',
@@ -121,18 +121,18 @@ export const ThemesListPage = async (props: {
         deletedThemes,
         renderEmptyBlock('delete_sweep', t(locale, 'themes.trash_empty_title'), t(locale, 'themes.trash_empty_desc')),
         th => renderTemplate(trashThemeCardTemplate, {
-            id: escapeHtmlAttr(th.id),
-            slug: escapeHtmlAttr(th.slug),
-            status_label: escapeHtmlAttr(i18n.themes?.tab_trash || t(locale, 'themes.tab_trash')),
-            title: escapeHtmlAttr(th.title || th.name || ''),
-            summary: escapeHtmlAttr(th.summary || th.description || ''),
-            confirm_purge: escapeHtmlAttr(`${i18n.themes?.btn_purge || i18n.common?.delete} 「${th.title || th.name || th.slug || ''}」?`)
+            id: th.id,
+            slug: th.slug,
+            status_label: i18n.themes?.tab_trash || t(locale, 'themes.tab_trash'),
+            title: th.title || th.name || '',
+            summary: th.summary || th.description || '',
+            confirm_purge: `${i18n.themes?.btn_purge || i18n.common?.delete} 「${th.title || th.name || th.slug || ''}」?`
         }, i18n),
         'md:grid-cols-3'
     );
 
     const compMap = new Map<string, any>();
-    for (const comp of props.componentNodes) {
+    for (const comp of props.components) {
         const cMeta = parseJson<Record<string, any>>(comp.metadata, {});
         const cSlug = comp.slug || cMeta.slug;
         if (cSlug) compMap.set(cSlug, { ...comp, meta: cMeta });
@@ -142,17 +142,17 @@ export const ThemesListPage = async (props: {
 
     const themeAssetPrefix = activeTheme?.slug ? `/theme/${activeTheme.slug}` : '';
     const activeThemeVer = String(themeMeta.version || activeTheme?.version || ENGINE_CORE_VERSION);
-    const buildTemplateIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, false, false, activeThemeVer);
-    const buildComponentIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, true, false, activeThemeVer);
+    const buildTemplateIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, false, true, activeThemeVer);
+    const buildComponentIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, true, true, activeThemeVer);
 
-    const templateNodesContentHtml = gridWrap(
-        props.templateNodes,
+    const templatesContentHtml = gridWrap(
+        props.templates,
         renderEmptyBlock('web', i18n.themes.empty_templates, i18n.themes.empty_templates_desc),
         tpl => {
             const meta = parseJson<Record<string, any>>(tpl.metadata, {});
             const blocksList = meta.blocks || [];
             const previewHtml = blocksList.map((b: any) => {
-                const compKey = b.component || b.type || '';
+                const compKey = b.component || '';
                 const comp = compMap.get(compKey);
                 const tplHtml = comp?.meta?.template_html || comp?.meta?.templateHtml || comp?.template_html || '';
                 const defaultProps = comp?.meta?.default_props || comp?.meta?.defaultProps || {};
@@ -164,11 +164,11 @@ export const ThemesListPage = async (props: {
             const safeSummary = escapeJsAttr(tpl.summary || tpl.description || '');
 
             return renderTemplate(templateCardTemplate, {
-                id: escapeHtmlAttr(tpl.id),
-                title: escapeHtmlAttr(tpl.title),
+                id: tpl.id,
+                title: tpl.title,
                 safe_title: safeTitle,
-                slug: escapeHtmlAttr(tpl.slug),
-                summary: escapeHtmlAttr(tpl.summary || i18n.themes.no_description),
+                slug: tpl.slug,
+                summary: tpl.summary || i18n.themes.no_description,
                 safe_summary: safeSummary,
                 preview_html: previewHtml,
                 safe_template_srcdoc: buildTemplateIframeSrcdoc(previewHtml)
@@ -193,8 +193,8 @@ export const ThemesListPage = async (props: {
         }).join('');
     };
 
-    const componentNodesContentHtml = gridWrap(
-        props.componentNodes,
+    const componentsContentHtml = gridWrap(
+        props.components,
         renderEmptyBlock('widgets', i18n.themes.empty_components, i18n.themes.empty_components_desc),
         comp => {
             const cMeta = parseJson<Record<string, any>>(comp.metadata, {});
@@ -216,14 +216,14 @@ export const ThemesListPage = async (props: {
             const safePropsSchemaJson = encodeURIComponent(JSON.stringify(cMeta.schema || cMeta.props_schema || {}, null, 2));
 
             return renderTemplate(componentCardTemplate, {
-                id: escapeHtmlAttr(comp.id),
-                theme_id: escapeHtmlAttr(activeTheme?.id || ''),
-                title: escapeHtmlAttr(comp.title),
+                id: comp.id,
+                theme_id: activeTheme?.id || '',
+                title: comp.title,
                 safe_title: safeTitle,
-                slug: escapeHtmlAttr(comp.slug),
-                version: escapeHtmlAttr(String(cMeta.version || 1)),
-                icon: escapeHtmlAttr(cMeta.icon || 'widgets'),
-                summary: escapeHtmlAttr(comp.summary || i18n.themes.no_description),
+                slug: comp.slug,
+                version: String(cMeta.version || 1),
+                icon: cMeta.icon || 'widgets',
+                summary: comp.summary || i18n.themes.no_description,
                 safe_summary: safeSummary,
                 slots_attr: safeSlotsAttr,
                 slots_badges_html: slotsBadgesHtml,
@@ -244,8 +244,8 @@ export const ThemesListPage = async (props: {
         key => {
             const rawSample = processThemeMarkdownComponents(`[[${key}: ${mdSampleText}]]`, themeMeta);
             return renderTemplate(mdComponentCardTemplate, {
-                key: escapeHtmlAttr(key),
-                theme_id: escapeHtmlAttr(activeTheme?.id || ''),
+                key,
+                theme_id: activeTheme?.id || '',
                 syntax_prefix: t(locale, 'themes.syntax_prefix'),
                 live_preview: t(locale, 'themes.live_preview'),
                 safe_md_srcdoc: buildComponentIframeSrcdoc(rawSample)
@@ -255,17 +255,17 @@ export const ThemesListPage = async (props: {
     );
 
     const datasetSchemasContentHtml = gridWrap(
-        schemaNodes,
+        schemas,
         renderEmptyBlock('data_object', i18n.themes.empty_schemas, i18n.themes.empty_schemas_desc),
         schema => {
             const sMeta = parseJson<Record<string, any>>(schema.metadata, {});
             const fields = sMeta.fields || (sMeta.schema?.fields) || [];
             return renderTemplate(schemaCardTemplate, {
-                id: escapeHtmlAttr(schema.id), title: escapeHtmlAttr(schema.title), safe_title: escapeJsAttr(schema.title || ''), slug: escapeHtmlAttr(schema.slug),
-                summary: escapeHtmlAttr(schema.summary || i18n.themes.schema_default_summary),
+                id: schema.id, title: schema.title, safe_title: escapeJsAttr(schema.title || ''), slug: schema.slug,
+                summary: schema.summary || i18n.themes.schema_default_summary,
                 safe_json_attr: encodeURIComponent(JSON.stringify(sMeta, null, 2)),
-                export_title: escapeHtmlAttr(i18n.themes?.export_schema_title || t(locale, 'themes.export_schema_title')),
-                btn_export: escapeHtmlAttr(t(locale, 'schemas.btn_export_short')),
+                export_title: i18n.themes?.export_schema_title || t(locale, 'themes.export_schema_title'),
+                btn_export: t(locale, 'schemas.btn_export_short'),
                 fields_count_label: t(locale, 'themes.schema_fields_count_def', { count: fields.length }),
                 fields_table_rows: renderFieldTableRows(fields)
             }, i18n);
@@ -292,14 +292,14 @@ export const ThemesListPage = async (props: {
     const pageHtml = renderTemplate(themesListTemplate, {
         broken_blocks_banner_html: brokenBannerHtml,
         tab_themes_label: `${i18n.tab_themes} (${allThemes.length})`,
-        tab_templates_label: `${i18n.tab_templates} (${props.templateNodes.length})`,
-        tab_components_label: `${i18n.tab_components} (${props.componentNodes.length})`,
+        tab_templates_label: `${i18n.tab_templates} (${props.templates.length})`,
+        tab_components_label: `${i18n.tab_components} (${props.components.length})`,
         tab_md_components_label: t(locale, 'themes.tab_md_components', { count: mdKeys.length }),
-        tab_dataset_schemas_label: t(locale, 'themes.tab_dataset_schemas', { count: schemaNodes.length }),
+        tab_dataset_schemas_label: t(locale, 'themes.tab_dataset_schemas', { count: schemas.length }),
         tab_themes_trash_label: `${t(locale, 'themes.tab_trash')} (${deletedThemes.length})`,
         all_themes_grid: allThemesGridHtml,
-        template_nodes_content: templateNodesContentHtml,
-        component_nodes_content: componentNodesContentHtml,
+        templates_content: templatesContentHtml,
+        components_content: componentsContentHtml,
         md_components_content: mdComponentsContentHtml,
         dataset_schemas_content: datasetSchemasContentHtml,
         themes_trash_content: themesTrashContentHtml,

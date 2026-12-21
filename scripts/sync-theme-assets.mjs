@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Walnut CMS - Preset Theme R2 Asset Synchronizer
+ * Walnut Edge CMS - Preset Theme R2 Asset Synchronizer
  * Collects preset theme static files under themes/<slug> (excluding manifest.json, tokens.json, and templates/)
  * and uploads them to the configured Cloudflare R2 bucket under keys theme/<slug>/<relPath>.
  */
@@ -107,9 +107,19 @@ export function resolveDefaultWranglerConfig(configArg = 'wrangler.jsonc', cwd =
 
 export function resolveWranglerInvocation(cwd = process.cwd()) {
     const binName = process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler';
+    const explicitBin = String(process.env.WRANGLER_BIN || '').trim();
+    if (explicitBin && fs.existsSync(explicitBin)) {
+        return { cmd: explicitBin, prefixArgs: [] };
+    }
     const localBin = resolveFromRoots(['node_modules', '.bin', binName], cwd);
     if (fs.existsSync(localBin)) {
         return { cmd: localBin, prefixArgs: [] };
+    }
+    for (const dir of String(process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+        const candidate = path.join(dir, binName);
+        if (fs.existsSync(candidate)) {
+            return { cmd: candidate, prefixArgs: [] };
+        }
     }
     return { cmd: 'npx', prefixArgs: ['wrangler'] };
 }

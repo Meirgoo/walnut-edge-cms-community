@@ -134,10 +134,7 @@
                 try {
                     const res = await fetch('/api/quick-actions/purge-cache', {
                         method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-Admin-CSRF-Token': 'edge-admin-csrf-valid-token'
-                        },
+                        headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ path: targetPath || undefined, siteId: this.state?.siteId })
                     });
                     const raw = await res.text();
@@ -161,10 +158,7 @@
                 try {
                     const res = await fetch('/admin/root/backups/create', {
                         method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-Admin-CSRF-Token': 'edge-admin-csrf-valid-token'
-                        },
+                        headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ siteId: this.state?.siteId })
                     });
                     if (!res.ok) {
@@ -215,24 +209,24 @@
                 }
             );
 
-            if (this.state?.isCommercial) {
-                if (Array.isArray(this.state.commercial_commands)) {
-                    for (const comm of this.state.commercial_commands) {
-                        if (!this.availableCommands.some(c => c.cmd === comm.cmd)) {
-                            const commLabel = comm.labelKey ? t(comm.labelKey) : (comm.label || comm.cmd);
-                            const commDesc = comm.descriptionKey ? t(comm.descriptionKey) : (comm.description || '');
-                            this.availableCommands.push({
-                                cmd: comm.cmd,
-                                label: commLabel,
-                                description: `${t('quick_actions.commercial_ext')} ${commDesc}`,
-                                category: catComm,
-                                icon: 'workspace_premium',
-                                handler: () => comm.action === 'D1_SNAPSHOT_EXPORT' ? triggerR2Backup() : this.dispatchCommercialAction(comm)
-                            });
-                        }
+            const caps = this.state?.capabilities || {};
+            if (Array.isArray(this.state?.commercial_commands) && this.state.commercial_commands.length > 0) {
+                for (const comm of this.state.commercial_commands) {
+                    if (!this.availableCommands.some(c => c.cmd === comm.cmd)) {
+                        const commLabel = comm.labelKey ? t(comm.labelKey) : (comm.label || comm.cmd);
+                        const commDesc = comm.descriptionKey ? t(comm.descriptionKey) : (comm.description || '');
+                        this.availableCommands.push({
+                            cmd: comm.cmd,
+                            label: commLabel,
+                            description: `${t('quick_actions.commercial_ext')} ${commDesc}`,
+                            category: catComm,
+                            icon: 'workspace_premium',
+                            handler: () => comm.action === 'D1_SNAPSHOT_EXPORT' ? triggerR2Backup() : this.dispatchCommercialAction(comm)
+                        });
                     }
                 }
-                const caps = this.state?.capabilities || {};
+            }
+            if (caps.bulkLanding || caps.backup || caps.topology || caps.audit || (Array.isArray(this.state?.commercial_commands) && this.state.commercial_commands.length > 0)) {
                 const extraCommercial = [
                     ...(caps.bulkLanding ? [['/bulk-landing', 'quick_actions.cmd_bulk_landing_label', 'quick_actions.cmd_bulk_landing_desc', 'auto_awesome', () => go('/admin/pages')]] : []),
                     ...(caps.backup ? [['/backup', 'quick_actions.cmd_d1_export_label', 'quick_actions.cmd_d1_export_desc', 'backup', triggerR2Backup]] : []),
@@ -454,7 +448,7 @@
 
             const modal = document.createElement('div');
             modal.id = 'edge-command-palette-modal';
-            modal.className = 'fixed inset-0 z-[100000] bg-black/60 backdrop-blur-sm flex items-start justify-center pt-20 px-4 select-none';
+            modal.className = 'fixed inset-0 z-[100000] bg-black/55 flex items-start justify-center pt-20 px-4 select-none';
 
             modal.innerHTML = `
                 <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden flex flex-col max-h-[75vh] animate-in fade-in zoom-in-95 duration-150">
@@ -467,7 +461,7 @@
                             class="flex-1 bg-transparent border-0 outline-none text-sm font-medium text-[var(--admin-text)] placeholder-[var(--admin-text-muted)]"
                             autocomplete="off"
                         />
-                        <span class="text-[10px] font-mono text-[var(--admin-text-muted)] bg-[var(--admin-surface)] border border-[var(--admin-border)] px-2 py-0.5 rounded-md">${t('quick_actions.esc_close')}</span>
+                        <kbd class="text-[10px] font-mono text-[var(--admin-text-muted)] bg-[var(--admin-surface)] border border-[var(--admin-border)] px-2 py-0.5 rounded-md shadow-xs">${t('quick_actions.esc_close')}</kbd>
                     </div>
 
                     <div id="edge-palette-results" class="overflow-y-auto p-2 space-y-1 divide-y divide-[var(--admin-border)]">
@@ -475,7 +469,7 @@
 
                     <div class="px-4 py-2 border-t border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between text-[11px] text-[var(--admin-text-muted)]">
                         <span>${t('quick_actions.footer_hint')}</span>
-                        <span class="font-mono text-[var(--admin-accent-text)] font-bold">Admin Active</span>
+                        <span class="font-mono text-[var(--admin-accent-text)] font-bold">Alt+K</span>
                     </div>
                 </div>
             `;
@@ -563,24 +557,17 @@
         }
 
         escapeHtml(str) {
-            return String(str || '')
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;');
+            return window.escapeAdminHtml(str);
         }
 
         async publishInlineMicro(contentRaw) {
             try {
                 const res = await fetch('/api/quick-actions/micro', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-Admin-CSRF-Token': 'edge-admin-csrf-valid-token'
-                    },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         contentRaw,
-                        status: 'published',
+                        status: 'draft',
                         type: 'micro',
                         siteId: this.state?.siteId
                     })
@@ -660,20 +647,20 @@
             this.paletteActiveIndex = 0;
             container.innerHTML = entries.map((cmd, i) => `
                 <div
-                    class="edge-palette-item px-3 py-2.5 rounded-xl cursor-pointer flex items-center justify-between text-xs transition ${i === 0 ? 'bg-stone-100 dark:bg-stone-800 font-semibold' : 'hover:bg-stone-50 dark:hover:bg-stone-800/60'}"
+                    class="edge-palette-item px-3 py-2.5 rounded-xl cursor-pointer flex items-center justify-between text-xs transition ${i === 0 ? 'bg-[var(--admin-surface-hover)] font-semibold' : 'hover:bg-[var(--admin-surface-hover)]'}"
                     data-index="${i}"
                 >
                     <div class="flex items-center space-x-3 min-w-0">
-                        <span class="material-symbols-outlined text-[18px] text-stone-500 dark:text-stone-400 shrink-0">${this.escapeHtml(cmd.icon || 'terminal')}</span>
+                        <span class="material-symbols-outlined text-[18px] text-[var(--admin-text-muted)] shrink-0">${this.escapeHtml(cmd.icon || 'terminal')}</span>
                         <div class="min-w-0">
-                            <div class="text-stone-800 dark:text-stone-100 font-medium flex items-center space-x-2">
-                                <span class="font-mono text-amber-600 dark:text-amber-400 font-bold shrink-0">${this.escapeHtml(cmd.cmd)}</span>
+                            <div class="text-[var(--admin-text)] font-medium flex items-center space-x-2">
+                                <span class="font-mono text-[var(--admin-accent-text)] font-bold shrink-0">${this.escapeHtml(cmd.cmd)}</span>
                                 <span class="truncate">${this.escapeHtml(cmd.label)}</span>
                             </div>
-                            ${cmd.description ? `<div class="text-[11px] text-stone-400 dark:text-stone-500 mt-0.5 truncate">${this.escapeHtml(cmd.description)}</div>` : ''}
+                            ${cmd.description ? `<div class="text-[11px] text-[var(--admin-text-muted)] mt-0.5 truncate">${this.escapeHtml(cmd.description)}</div>` : ''}
                         </div>
                     </div>
-                    <span class="text-[10px] text-stone-400 font-mono shrink-0 ml-2">${t('quick_actions.enter_exec')}</span>
+                    <kbd class="text-[10px] text-[var(--admin-text-muted)] font-mono shrink-0 ml-2 px-1.5 py-0.5 rounded border border-[var(--admin-border)] bg-[var(--admin-chrome)]">${t('quick_actions.enter_exec')}</kbd>
                 </div>
             `).join('');
 
@@ -783,7 +770,6 @@
                 const title = (document.getElementById('edge-quick-micro-title')?.value || '').trim();
                 const content = (textarea?.value || '').trim();
                 const progress = (document.getElementById('edge-quick-micro-progress')?.value || '').trim();
-                const maturity = progress;
 
                 if (!content) {
                     window.showToast(t('quick_actions.content_required'), 'warning');
@@ -797,15 +783,11 @@
                 try {
                     const res = await fetch('/api/quick-actions/micro', {
                         method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-Admin-CSRF-Token': 'edge-admin-csrf-valid-token'
-                        },
+                        headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             title,
                             contentRaw: content,
                             progress,
-                            maturity,
                             siteId: this.state?.siteId
                         })
                     });

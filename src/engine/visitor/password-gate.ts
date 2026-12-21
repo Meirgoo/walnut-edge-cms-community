@@ -82,13 +82,13 @@ export async function renderPasswordGateHtml(opts: {
     hasError?: boolean;
     env?: any;
 }): Promise<string> {
-    const lang = escapeHtml(opts.locale || 'zh-CN');
-    const siteName = escapeHtml(opts.siteName || 'Site');
+    const lang = opts.locale || 'zh-CN';
+    const siteName = opts.siteName || 'Site';
     const accent = /^#[0-9a-fA-F]{3,8}$/.test(opts.primaryColor || '') ? opts.primaryColor! : '#B45309';
-    const title = escapeHtml(t(opts.locale, 'editor.password_gate_title'));
-    const desc = escapeHtml(t(opts.locale, 'editor.password_gate_desc'));
-    const placeholder = escapeHtml(t(opts.locale, 'editor.password_gate_placeholder'));
-    const submitLabel = escapeHtml(t(opts.locale, 'editor.password_gate_submit'));
+    const title = t(opts.locale, 'editor.password_gate_title');
+    const desc = t(opts.locale, 'editor.password_gate_desc');
+    const placeholder = t(opts.locale, 'editor.password_gate_placeholder');
+    const submitLabel = t(opts.locale, 'editor.password_gate_submit');
     const errorHtml = opts.hasError ? `<p class="err">${escapeHtml(t(opts.locale, 'editor.password_gate_error'))}</p>` : '';
 
     const tpl = await fetchAsset('/shared/password-gate.html', opts.env);
@@ -98,8 +98,8 @@ export async function renderPasswordGateHtml(opts: {
         accent,
         title,
         desc,
-        node_id: escapeHtml(opts.nodeId),
-        target_path: escapeHtml(opts.targetPath),
+        id: opts.nodeId,
+        target_path: opts.targetPath,
         placeholder,
         error_html: errorHtml,
         submit_label: submitLabel

@@ -14,19 +14,19 @@
 
 </div>
 
-> **Beta 提示 (`v0.9.0-beta.4`)**：Walnut CMS 社区版当前处于公测阶段。核心引擎、多站点架构与官方 `Univers` 主题已在线上稳定运行，部分文档与交互细节仍在持续打磨中，欢迎试用并提交 Issue 反馈。
+> **Beta 提示 (`v0.9.0-beta.4`)**：Walnut Edge CMS 社区版当前处于公测阶段。核心引擎、多站点架构与官方 `Univers` 主题已在线上稳定运行，部分文档与交互细节仍在持续打磨中，欢迎试用并提交 Issue 反馈。
 >
-> **升级提示（`beta.3` → `beta.4` / Schema `0.9.4`）**：`beta.3`（`0.9.3`）存量实例可通过 `node deploy.mjs` 选择**增量升级**模式原地迁移（自动执行 `0004_upgrade_and_backfill.sql`）；`beta.2` 及更早版本仍需先导出数据，纯净重装后再导入。
+> **升级提示（`beta.3` / `beta.4` → 当前 `0.9.4`）**：`beta.3` 及早期 `beta.4` 存量实例可通过 `node deploy.mjs` 选择**增量升级**模式原地迁移（由 `deploy.mjs` 自动对表结构与索引执行幂等补齐，如 `articles.maturity -> progress`，并同步种子数据；仓库同时提供 `scripts/upgrade-beta4-to-current.sql` 作为手动 SQL 备用方案）；`beta.2` 及更早版本仍需先导出数据，纯净重装后再导入。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
   <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
-  <img alt="Walnut CMS 预览" src="./repo_static/exmaple.png">
+  <img alt="Walnut Edge CMS 预览" src="./repo_static/preview.png">
 </picture>
 
 ---
 
-## 什么是 Walnut CMS
+## 什么是 Walnut Edge CMS
 
 `walnut-edge-cms-community` 是一个部署在 Cloudflare Workers 上的边缘建站工具，深度贴合 Cloudflare 边缘生态，具备以下特点：
 
@@ -70,7 +70,7 @@ node deploy.mjs          # 自动识别系统语言 (zh / en)
 node deploy.mjs --lang=zh
 ```
 
-向导支持**纯净安装**与**增量升级**两种模式（`beta.3` 升级会自动应用 `0004_upgrade_and_backfill.sql` 升级至 `0.9.4`），会自动完成登录检查、D1/R2 资源创建或复用、已有密钥保留、增量数据库迁移与主题静态资产同步。*（注：`beta.2` 及更早版本仍需导出数据后执行纯净安装并重新导入。）*
+向导支持**纯净安装**与**增量升级**两种模式（`beta.3` / 早期 `beta.4` 升级会自动对齐至 `0.9.4` 结构），会自动完成登录检查、D1/R2 资源创建或复用、已有密钥保留、增量数据库迁移与主题静态资产同步。*（注：`beta.2` 及更早版本仍需导出数据后执行纯净安装并重新导入。）*
 
 #### 方式二：从源码启动本地开发
 

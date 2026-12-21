@@ -7,23 +7,26 @@
     <meta name="generator" content="{{provider_name}}">
     <title>{{title}} - {{system_title}}</title>
     <link rel="icon" href="{{favicon_url}}" />
-    <link rel="stylesheet" href="/shared/app.css?v={{engine_version}}" />
-    <link rel="stylesheet" href="/admin/palettes.css?v={{engine_version}}" />
-    <link rel="stylesheet" href="/shared/material-symbols.css?v={{engine_version}}" />
-    <link rel="preload" href="/shared/material-symbols-subset.woff2" as="font" type="font/woff2" crossorigin />
-    <script src="/shared/htmx.min.js?v={{engine_version}}"></script>
-    {{inline_i18n_script}}
+    <link rel="preload" href="/shared/material-symbols-subset.woff2?v=12655409" as="font" type="font/woff2" crossorigin />
+    {{{inline_i18n_script}}}
     <script src="/shared/theme-init.js?v={{engine_version}}"></script>
     <script src="/admin/js/admin-head-init.js?v={{engine_version}}"></script>
+    <link rel="stylesheet" href="/shared/material-symbols.css?v={{engine_version}}-12655409" />
+    <link rel="stylesheet" href="/shared/app.css?v={{engine_version}}" />
+    <link rel="stylesheet" href="/admin/palettes.css?v={{engine_version}}" />
+    <script src="/shared/htmx.min.js?v={{engine_version}}" defer></script>
+    <script src="/shared/content-rules.js?v={{engine_version}}" defer></script>
+    <script src="/shared/admin-utils.js?v={{engine_version}}" defer></script>
+    <script src="/admin/js/edge-select.js?v={{engine_version}}" defer></script>
 </head>
 <body data-active-site-id="{{current_site_id}}" data-user-tz="{{user_timezone}}" class="bg-[var(--admin-chrome)] flex flex-row h-screen w-full overflow-hidden font-sans text-[var(--admin-text)] antialiased" style="display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; width: 100vw !important; height: 100vh !important; overflow: hidden !important;">
 
-{{sidebar}}
+{{{sidebar}}}
 
 <main class="admin-ambient-canvas flex-1 flex flex-col h-full overflow-hidden bg-[var(--admin-canvas)] min-w-0 relative z-0" style="flex: 1 1 0%; min-width: 0; height: 100%; overflow: hidden;">
-    {{cross_site_banner_html}}
-    {{mobile_topbar_html}}
-    {{children}}
+    {{{cross_site_banner_html}}}
+    {{{mobile_topbar_html}}}
+    {{{children}}}
 
     <div id="global-confirm-modal" class="hidden fixed inset-0 z-[99998] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
         <div class="bg-[var(--admin-surface)] rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-[var(--admin-border)] space-y-4">
@@ -48,36 +51,36 @@
                     <span id="sandboxed-preview-url" class="hidden sm:inline-block text-[11px] font-mono text-[var(--admin-text-muted)] truncate max-w-xs"></span>
                 </div>
 
-                <div class="flex items-center space-x-1 bg-stone-200 dark:bg-stone-700 p-0.5 rounded-lg text-stone-600 dark:text-stone-300">
-                    <button type="button" onclick="window.setPreviewViewport('100%')" id="preview-vp-desktop" class="px-2.5 py-1 rounded text-[11px] font-semibold bg-white dark:bg-stone-800 shadow-sm flex items-center space-x-1 cursor-pointer" title="{{nav.preview_desktop}}">
+                <div class="flex items-center space-x-1 bg-[var(--admin-chrome)] border border-[var(--admin-border)] p-0.5 rounded-lg text-[var(--admin-text-muted)]">
+                    <button type="button" onclick="window.setPreviewViewport('100%')" id="preview-vp-desktop" class="px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--admin-surface)] text-[var(--admin-text)] shadow-sm flex items-center space-x-1 cursor-pointer" title="{{nav.preview_desktop}}">
                         <span class="material-symbols-outlined text-[14px]">desktop_windows</span>
                         <span class="hidden md:inline">{{nav.preview_desktop}}</span>
                     </button>
-                    <button type="button" onclick="window.setPreviewViewport('768px')" id="preview-vp-tablet" class="px-2.5 py-1 rounded text-[11px] font-semibold hover:bg-white/50 dark:hover:bg-stone-800/50 flex items-center space-x-1 cursor-pointer" title="{{nav.preview_tablet}}">
+                    <button type="button" onclick="window.setPreviewViewport('768px')" id="preview-vp-tablet" class="px-2.5 py-1 rounded text-[11px] font-semibold hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] flex items-center space-x-1 cursor-pointer" title="{{nav.preview_tablet}}">
                         <span class="material-symbols-outlined text-[14px]">tablet_mac</span>
                         <span class="hidden md:inline">{{nav.preview_tablet}}</span>
                     </button>
-                    <button type="button" onclick="window.setPreviewViewport('375px')" id="preview-vp-mobile" class="px-2.5 py-1 rounded text-[11px] font-semibold hover:bg-white/50 dark:hover:bg-stone-800/50 flex items-center space-x-1 cursor-pointer" title="{{nav.preview_mobile}}">
+                    <button type="button" onclick="window.setPreviewViewport('375px')" id="preview-vp-mobile" class="px-2.5 py-1 rounded text-[11px] font-semibold hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] flex items-center space-x-1 cursor-pointer" title="{{nav.preview_mobile}}">
                         <span class="material-symbols-outlined text-[14px]">smartphone</span>
                         <span class="hidden md:inline">{{nav.preview_mobile}}</span>
                     </button>
                 </div>
 
                 <div class="flex items-center space-x-2">
-                    <a id="sandboxed-preview-external-link" href="#" target="_blank" rel="noopener noreferrer" class="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-white hover:bg-stone-200 dark:hover:bg-stone-700 transition flex items-center justify-center cursor-pointer" title="{{nav.open_in_new_tab}}">
+                    <a id="sandboxed-preview-external-link" href="#" target="_blank" rel="noopener noreferrer" class="p-1.5 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition flex items-center justify-center cursor-pointer" title="{{nav.open_in_new_tab}}">
                         <span class="material-symbols-outlined text-[18px]">open_in_new</span>
                     </a>
-                    <button type="button" onclick="window.closeSandboxedPreview()" class="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-white hover:bg-stone-200 dark:hover:bg-stone-700 transition flex items-center justify-center cursor-pointer" title="{{nav.close_preview}}">
+                    <button type="button" onclick="window.closeSandboxedPreview()" class="p-1.5 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition flex items-center justify-center cursor-pointer" title="{{nav.close_preview}}">
                         <span class="material-symbols-outlined text-[20px]">close</span>
                     </button>
                 </div>
             </div>
 
-            <div class="flex-1 bg-stone-200/50 dark:bg-stone-950 flex justify-center items-center overflow-hidden p-2">
+            <div class="flex-1 bg-[var(--admin-canvas)] flex justify-center items-center overflow-hidden p-2">
                 <iframe
                     id="sandboxed-preview-iframe"
                     sandbox="allow-scripts"
-                    class="h-full w-full bg-white transition-all duration-300 rounded-lg shadow-sm border border-stone-300/80 dark:border-stone-800"
+                    class="h-full w-full bg-white transition-all duration-300 rounded-lg shadow-sm border border-[var(--admin-border)]"
                     src="about:blank"
                 ></iframe>
             </div>
@@ -85,12 +88,11 @@
     </div>
 </main>
 
-<script src="/shared/content-rules.js?v={{engine_version}}"></script>
-<script src="/shared/admin-utils.js?v={{engine_version}}"></script>
-<script src="/admin/js/edge-select.js?v={{engine_version}}"></script>
-<script src="/admin/js/admin.js?v={{engine_version}}"></script>
+<script src="/admin/js/qr-code.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/admin.js?v={{engine_version}}" defer></script>
+<script src="/shared/admin-session-sync.js?v={{engine_version}}" defer></script>
 <script src="/shared/quick-actions.js?v={{engine_version}}" defer></script>
-{{slot_commercial_scripts}}
+{{{slot_commercial_scripts}}}
 
 <div id="global-toast-container" class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[99999] flex flex-col items-center space-y-2 pointer-events-none"></div>
 </body>

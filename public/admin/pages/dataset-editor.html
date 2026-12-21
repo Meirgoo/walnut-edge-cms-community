@@ -13,7 +13,7 @@
 
         <div class="flex items-center space-x-2">
             <span id="editor-local-draft-status" class="hidden sm:inline-flex items-center text-[11px] font-mono text-[var(--admin-text-muted)] px-2 py-1 rounded-md bg-[var(--admin-surface)] border border-[var(--admin-border)]"></span>
-            {{version_badge_html}}
+            {{{version_badge_html}}}
         </div>
     </div>
 
@@ -67,7 +67,7 @@
                         id="dropdown-menu-dataset-schema"
                         class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-2xl py-1 z-30 text-xs divide-y divide-stone-100 dark:divide-stone-700 max-h-56 overflow-y-auto"
                     >
-                        {{schema_dropdown_options_html}}
+                        {{{schema_dropdown_options_html}}}
                     </div>
                 </edge-select>
             </div>
@@ -105,7 +105,7 @@
             </div>
 
             <div id="dynamic-schema-fields-container" class="space-y-4">
-                {{dynamic_fields_html}}
+                {{{dynamic_fields_html}}}
             </div>
         </div>
 
@@ -124,7 +124,7 @@
                     <span id="vcs-versions-count" class="text-[11px] font-mono text-stone-500 font-bold">{{versions_count}}</span>
                 </div>
                 <div id="vcs-versions-list" class="space-y-2 max-h-64 overflow-y-auto pr-1">
-                    {{past_versions_html}}
+                    {{{past_versions_html}}}
                 </div>
             </div>
         </div>
@@ -153,7 +153,7 @@
     </div>
 </div>
 
-{{modal_new_schema}}
-<script type="application/json" id="vcs-versions-data">{{vcs_versions_json}}</script>
-<script type="application/json" id="dataset-schemas-data">{{schemas_json}}</script>
+{{{modal_new_schema}}}
+<script type="application/json" id="vcs-versions-data">{{{vcs_versions_json}}}</script>
+<script type="application/json" id="dataset-schemas-data">{{{schemas_json}}}</script>
 <script src="/admin/js/datasets-schemas.js?v={{engine_version}}" defer></script>

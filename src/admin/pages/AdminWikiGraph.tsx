@@ -25,10 +25,11 @@ export interface WikiNodeItem {
     level?: number;
     path?: string;
     status?: string;
-    maturity?: string | null;
+    progress?: string | null;
     summary?: string | null;
     heat?: number;
     is_dirty?: boolean;
+    locales?: string[];
     entity_type?: string | null;
     entity_id?: string | null;
     created_at?: string | null;
@@ -57,7 +58,7 @@ export const AdminWikiGraphPage = async (props: {
     const proLocaleDict = proI18nMap[locale] || proI18nMap['zh-CN'] || {};
     const proVars = {
         ...proLocaleDict,
-        pro_i18n_json: JSON.stringify(proLocaleDict).replace(/</g, '\\u003c')
+        pro_i18n_json: safeJsonStringify(proLocaleDict)
     };
     const proToolbarTpl = canTopologyPro ? getCommercialSnippet('graph-pro-toolbar.html', props.commercialVfs) : '';
     const proInspectorTpl = canTopologyPro ? getCommercialSnippet('graph-pro-inspector.html', props.commercialVfs) : '';

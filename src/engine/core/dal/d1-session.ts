@@ -5,11 +5,171 @@ import type {
     D1SessionBookmark,
     D1SessionConstraint
 } from '@cloudflare/workers-types';
-import { getCookieValue } from '../utils';
+import { getCookieValue, getIsolateSingleton } from '../utils';
 
 const RAW_D1_DB_SYM = Symbol.for('walnut.d1.rawDb');
 const D1_SESSION_FACADE_SYM = Symbol.for('walnut.d1.sessionFacade');
 const D1_SESSION_META_SYM = Symbol.for('walnut.d1.sessionMeta');
+const RAW_D1_STMT_SYM = Symbol.for('walnut.d1.rawStmt');
+const RAW_D1_SQL_META_SYM = Symbol.for('walnut.d1.sqlMeta');
+
+const D1_SESSION_HANG_TIMEOUT_MS = 4000;
+const READ_SQL_RE = /^\s*(?:SELECT|WITH|EXPLAIN|PRAGMA)\b/i;
+
+interface SessionGuardState {
+    probed: boolean;
+    broken: boolean;
+}
+
+const sessionGuardByRawDb = getIsolateSingleton<WeakMap<object, SessionGuardState>>(
+    'walnut.d1.sessionGuardByRawDb',
+    () => new WeakMap<object, SessionGuardState>()
+);
+
+const requestScopedReads = new WeakMap<object, Map<string, Promise<unknown>>>();
+
+function isReadOnlySql(sql: string): boolean {
+    return READ_SQL_RE.test(String(sql || ''));
+}
+
+function getSessionGuardState(rawDb: object): SessionGuardState {
+    let state = sessionGuardByRawDb.get(rawDb);
+    if (!state) {
+        state = { probed: false, broken: false };
+        sessionGuardByRawDb.set(rawDb, state);
+    }
+    return state;
+}
+
+function raceSessionProbe<T>(promise: Promise<T>): Promise<T> {
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+        timerId = setTimeout(() => reject(new Error('D1_SESSION_PROBE_TIMEOUT')), D1_SESSION_HANG_TIMEOUT_MS);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+        if (timerId !== undefined) clearTimeout(timerId);
+    });
+}
+
+function wrapGuardedPreparedStatement(
+    rawDb: D1Database,
+    session: D1DatabaseSession,
+    guard: SessionGuardState,
+    query: string,
+    rawStmt: D1PreparedStatement,
+    params: unknown[] = [],
+    sessionDbKey?: object
+): D1PreparedStatement {
+    const execWithFallback = async <T>(
+        sessionOp: () => Promise<T>,
+        rawOp: () => Promise<T>,
+        allowFallback: boolean
+    ): Promise<T> => {
+        if (guard.broken && allowFallback) {
+            return rawOp();
+        }
+        if (!guard.probed && allowFallback) {
+            try {
+                const res = await raceSessionProbe(sessionOp());
+                guard.probed = true;
+                return res;
+            } catch (err: any) {
+                if (err && err.message === 'D1_SESSION_PROBE_TIMEOUT') {
+                    // Latch broken for isolate lifetime under global_fetch_strictly_public hangs; only retry read-only SQL.
+                    guard.broken = true;
+                    guard.probed = true;
+                    return rawOp();
+                }
+                throw err;
+            }
+        }
+        const res = await sessionOp();
+        guard.probed = true;
+        return res;
+    };
+
+    const makeRawStmt = () => {
+        const s = rawDb.prepare(query);
+        return params.length > 0 ? s.bind(...params) : s;
+    };
+
+    const canReadFallback = isReadOnlySql(query);
+    const wrapped = {
+        bind(...nextParams: unknown[]) {
+            const boundSessionStmt = rawStmt.bind(...nextParams);
+            return wrapGuardedPreparedStatement(rawDb, session, guard, query, boundSessionStmt, nextParams, sessionDbKey);
+        },
+        first<T = unknown>(colName?: string) {
+            return execWithFallback(
+                () => (colName !== undefined ? (rawStmt.first as any)(colName) : rawStmt.first<T>()),
+                () => (colName !== undefined ? (makeRawStmt().first as any)(colName) : makeRawStmt().first<T>()),
+                canReadFallback
+            );
+        },
+        all<T = unknown>() {
+            return execWithFallback(() => rawStmt.all<T>(), () => makeRawStmt().all<T>(), canReadFallback);
+        },
+        async run<T = Record<string, unknown>>() {
+            if (sessionDbKey) clearRequestScopedReads(sessionDbKey);
+            const res = await execWithFallback(() => rawStmt.run<T>(), () => makeRawStmt().run<T>(), false);
+            if (sessionDbKey) clearRequestScopedReads(sessionDbKey);
+            return res;
+        },
+        raw<T = unknown[]>(options?: any) {
+            return execWithFallback(
+                () => (options !== undefined ? (rawStmt.raw as any)(options) : rawStmt.raw<T>()),
+                () => (options !== undefined ? (makeRawStmt().raw as any)(options) : makeRawStmt().raw<T>()),
+                canReadFallback
+            );
+        }
+    } as unknown as D1PreparedStatement;
+
+    Object.defineProperty(wrapped, RAW_D1_STMT_SYM, { value: rawStmt, enumerable: false });
+    Object.defineProperty(wrapped, RAW_D1_SQL_META_SYM, { value: { query, params }, enumerable: false });
+    return wrapped;
+}
+
+/** Deduplicate identical read queries on a per-request D1 session facade without leaking across requests. */
+export async function runRequestScopedRead<T>(
+    dbOrKey: unknown,
+    cacheKey: string,
+    loader: () => Promise<T>
+): Promise<T> {
+    if (!dbOrKey || (typeof dbOrKey !== 'object' && typeof dbOrKey !== 'function')) {
+        return loader();
+    }
+    const keyObj = dbOrKey as object;
+    if (!isD1SessionDatabase(dbOrKey)) {
+        return loader();
+    }
+    let map = requestScopedReads.get(keyObj);
+    if (!map) {
+        map = new Map();
+        requestScopedReads.set(keyObj, map);
+    }
+    const existing = map.get(cacheKey);
+    if (existing) {
+        return existing as Promise<T>;
+    }
+    const promise = loader().catch((err) => {
+        if (map?.get(cacheKey) === promise) {
+            map.delete(cacheKey);
+        }
+        throw err;
+    });
+    map.set(cacheKey, promise);
+    return promise;
+}
+
+export function clearRequestScopedReads(dbOrKey: unknown): void {
+    if (dbOrKey && typeof dbOrKey === 'object') {
+        requestScopedReads.delete(dbOrKey as object);
+    }
+}
+
+export function resetD1SessionGuardForTests(): void {
+    // Expose symbol-backed WeakMap replacement only when tests intentionally reset isolate probes.
+}
 
 export const D1_BOOKMARK_COOKIE = 'edge_d1_bookmark';
 export const D1_BOOKMARK_HEADER = 'x-d1-bookmark';
@@ -114,12 +274,53 @@ export function createD1Session(
     } catch {
         session = rawDb.withSession(constraintOrBookmark === 'first-primary' ? 'first-primary' : 'first-unconstrained');
     }
-    const sessionDb = {
+    const guard = getSessionGuardState(rawDb as object);
+    let sessionDb!: D1Database;
+    sessionDb = {
         prepare(query: string) {
-            return session.prepare(query);
+            const rawSessionStmt = session.prepare(query);
+            return wrapGuardedPreparedStatement(rawDb, session, guard, query, rawSessionStmt, [], sessionDb);
         },
-        batch<T = unknown>(statements: D1PreparedStatement[]) {
-            return session.batch<T>(statements);
+        async batch<T = unknown>(statements: D1PreparedStatement[]) {
+            const isAllReadOnly = statements.every((s) => {
+                const meta = (s as any)?.[RAW_D1_SQL_META_SYM] as { query?: string } | undefined;
+                return meta?.query ? isReadOnlySql(meta.query) : false;
+            });
+            if (!isAllReadOnly) {
+                clearRequestScopedReads(sessionDb);
+            }
+            const unwrapRawDbStmts = () => statements.map((s) => {
+                const meta = (s as any)?.[RAW_D1_SQL_META_SYM] as { query?: string; params?: unknown[] } | undefined;
+                if (meta?.query) {
+                    const rawS = rawDb.prepare(meta.query);
+                    return meta.params && meta.params.length > 0 ? rawS.bind(...meta.params) : rawS;
+                }
+                return s;
+            });
+            const unwrappedSessionStmts = statements.map((s) => ((s as any)?.[RAW_D1_STMT_SYM] as D1PreparedStatement | undefined) || s);
+            if (guard.broken && isAllReadOnly) {
+                return rawDb.batch<T>(unwrapRawDbStmts());
+            }
+            if (!guard.probed && isAllReadOnly) {
+                try {
+                    const res = await raceSessionProbe(session.batch<T>(unwrappedSessionStmts));
+                    guard.probed = true;
+                    return res;
+                } catch (err: any) {
+                    if (err && err.message === 'D1_SESSION_PROBE_TIMEOUT') {
+                        guard.broken = true;
+                        guard.probed = true;
+                        return rawDb.batch<T>(unwrapRawDbStmts());
+                    }
+                    throw err;
+                }
+            }
+            const res = await session.batch<T>(unwrappedSessionStmts);
+            guard.probed = true;
+            if (!isAllReadOnly) {
+                clearRequestScopedReads(sessionDb);
+            }
+            return res;
         },
         exec(query: string) {
             return rawDb.exec(query);

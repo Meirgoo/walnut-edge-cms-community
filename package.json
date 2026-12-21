@@ -1,28 +1,25 @@
 {
   "name": "walnut",
+  "version": "0.9.0-beta.4",
   "description": "Walnut Edge CMS — Edge-native headless & slot-assembly CMS built on Cloudflare Workers, D1, and R2.",
+  "license": "MIT",
   "type": "module",
   "sideEffects": false,
   "scripts": {
-    "dev": "npm run build:md && npm run build:css && wrangler d1 migrations apply DB --local && node scripts/sync-theme-assets.mjs --local && wrangler dev --var ENVIRONMENT:development --var ALLOW_INSECURE_DEV_CF_ACCESS:true --var DEV_CF_ACCESS_EMAIL:admin@localhost",
-    "deploy": "npm run build:md && npm run build:css && node scripts/sync-theme-assets.mjs --remote && wrangler deploy --minify",
-    "package": "npm run build:md && npm run build:css && node scripts/package.js",
+    "typecheck": "tsc --noEmit",
+    "dev": "npm run build:icons && npm run build:md && npm run build:css && wrangler d1 migrations apply DB --local && node scripts/sync-theme-assets.mjs --local && wrangler dev --var ENVIRONMENT:development --var ALLOW_INSECURE_DEV_CF_ACCESS:true --var DEV_CF_ACCESS_EMAIL:admin@localhost",
+    "deploy": "npm run build:icons && npm run build:md && npm run build:css && node scripts/deploy.mjs",
+    "package": "npm run build:icons && npm run build:md && npm run build:css && node scripts/package.js",
+    "build:icons": "node scripts/sync-material-symbols-subset.mjs",
     "build:md": "node scripts/build-md-core.mjs",
-    "build:css": "tailwindcss -i public/styles/input.css -o public/shared/app.css --minify",
-    "test": "node scripts/run-tests.js",
-    "probe": "npx esbuild tests/probes/cli.ts --bundle --platform=node --format=esm --outfile=tests/.run/probe-cli.mjs '--external:@cloudflare/workers-types' '--external:node:*' '--external:playwright' --log-level=warning && node tests/.run/probe-cli.mjs",
-    "scan:sql": "node scripts/scan-raw-sql-leak.js",
-    "scan:leak": "node scripts/scan-community-leak.js",
-    "scan:i18n": "node scripts/scan-i18n-leak.js"
+    "build:css": "tailwindcss -i public/styles/input.css -o public/shared/app.css --minify"
   },
   "dependencies": {
-    "hono": "4.13.18",
-    "valibot": "^1.5.0"
+    "hono": "4.13.18"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260603.1",
     "esbuild": "^0.28.2",
-    "playwright": "^1.65.0",
     "tailwindcss": "^3.4.17",
     "typescript": "^7.0.2",
     "wrangler": "^4.4.0"

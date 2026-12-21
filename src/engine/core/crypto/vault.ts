@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { getSystemMetaValue, ensureSystemMetaValue } from '../dal';
+import { createSingleFlightState, runSingleFlightValue, type SingleFlightState } from '../utils';
 import * as commercialBundleMod from './commercial-bundle.enc';
 
 const LICENSE_PUBLIC_KEY_SPKI = commercialBundleMod.LICENSE_PUBLIC_KEY_SPKI;
@@ -8,7 +9,7 @@ const COMMERCIAL_BUNDLE_ENC = commercialBundleMod.COMMERCIAL_BUNDLE_ENC;
 const OBFUSCATION_FACTOR = 'walnut-cms-hkdf-core-salt-v2.2-fixed-factor';
 const subKeyCache = new Map<string, CryptoKey>();
 
-export type SubKeyPurpose = 'session' | 'vault' | 'webhook';
+export type SubKeyPurpose = 'session' | 'vault' | 'webhook' | 'preview';
 export type VaultKeyMode = 'env_session_secret' | 'db_system_salt' | 'dev_fallback' | 'unavailable';
 
 export interface VaultKeyStatus {
@@ -21,7 +22,7 @@ export async function resolveVaultKeyStatus(
     env?: Record<string, any>,
     db?: D1Database
 ): Promise<VaultKeyStatus> {
-    const hasEnvSessionSecret = Boolean((typeof env?.SESSION_SECRET === 'string' && env.SESSION_SECRET.trim()) || (typeof env?.JWT_SECRET === 'string' && env.JWT_SECRET.trim()));
+    const hasEnvSessionSecret = Boolean(typeof env?.SESSION_SECRET === 'string' && env.SESSION_SECRET.trim());
     let hasDbSystemSalt = false;
     if (db) {
         try {
@@ -42,7 +43,7 @@ export async function resolveVaultKeyStatus(
 
 // Auto-persist a generated salt in system_meta when SESSION_SECRET is unset so derived keys remain stable across restarts.
 export async function getRootSecret(env?: Record<string, any>, db?: D1Database): Promise<string> {
-    const envSecret = env?.SESSION_SECRET || env?.JWT_SECRET;
+    const envSecret = env?.SESSION_SECRET;
     if (typeof envSecret === 'string' && envSecret.trim()) {
         return envSecret.trim();
     }
@@ -270,7 +271,7 @@ export async function vaultEncrypt(
 export interface VaultDecryptResult {
     plaintext: string;
     ok: boolean;
-    source: 'plaintext' | 'primary' | 'legacy_system_salt' | 'legacy_extra_secret' | 'failed';
+    source: 'primary' | 'legacy_system_salt' | 'legacy_extra_secret' | 'failed';
 }
 
 async function tryDecryptWithSubKey(
@@ -300,7 +301,7 @@ export async function vaultDecryptDetailed(
     extraLegacySecret?: string
 ): Promise<VaultDecryptResult> {
     if (!ciphertext || !ciphertext.startsWith('enc:v1:')) {
-        return { plaintext: ciphertext, ok: true, source: 'plaintext' };
+        return { plaintext: '', ok: false, source: 'failed' };
     }
     const parts = ciphertext.split(':');
     if (parts.length !== 4) {
@@ -318,7 +319,8 @@ export async function vaultDecryptDetailed(
         }
 
         // Preserve read compatibility for ciphertexts sealed under D1 system_salt before SESSION_SECRET was configured.
-        const envSecret = typeof env?.SESSION_SECRET === 'string' ? env.SESSION_SECRET.trim() : '';
+        const rawEnvSecret = env?.SESSION_SECRET;
+        const envSecret = typeof rawEnvSecret === 'string' ? rawEnvSecret.trim() : '';
         if (envSecret && db) {
             const legacySalt = await getSystemMetaValue(db, 'system_salt').catch(() => null);
             if (legacySalt && legacySalt !== envSecret) {
@@ -344,7 +346,6 @@ export async function vaultDecryptDetailed(
     }
 }
 
-// Transparently pass through legacy plaintext values lacking the enc:v1: prefix.
 export async function vaultDecrypt(
     ciphertext: string,
     siteId: string,
@@ -367,7 +368,7 @@ export interface CommercialVfsBundle {
 }
 
 const MAX_VFS_CACHE_ENTRIES = 16;
-const vfsCacheByFingerprint = new Map<string, CommercialVfsBundle>();
+const vfsCacheByFingerprint = new Map<string, SingleFlightState<CommercialVfsBundle | null>>();
 let testVfsOverride: CommercialVfsBundle | null = null;
 
 export function getTestCommercialVfs(): CommercialVfsBundle | null {
@@ -406,73 +407,77 @@ export async function unlockCommercialVfs(
     }
 
     const fingerprint = `${token}:${bundleEnc.slice(0, 32)}`;
-    const existing = vfsCacheByFingerprint.get(fingerprint);
-    if (existing) {
-        return existing;
-    }
-
-    try {
-        const keyRingField = 'LICENSE_PUBLIC_KEYS';
-        const builtinKeys = (commercialBundleMod as Record<string, any>)[keyRingField] as Record<string, string> | undefined;
-        const spkiB64 = resolveLicensePublicKeyByKid(
-            kid,
-            publicKeySpkiB64,
-            builtinKeys,
-            LICENSE_PUBLIC_KEY_SPKI
-        );
-        if (!spkiB64) return null;
-
-        const isValid = await verifyEcdsaP384Signature(spkiB64, signatureB64, signingInput);
-        if (!isValid) return null;
-
-        const payloadRaw = decodeBase64UrlText(payloadB64);
-
-        const payload = JSON.parse(payloadRaw) as { cek?: string };
-        if (!payload?.cek || typeof payload.cek !== 'string') {
-            return testVfsOverride;
-        }
-
-        const [ivB64, cipherTagB64] = bundleEnc.split('.');
-        if (!ivB64 || !cipherTagB64) return testVfsOverride;
-
-        const cekBytes = decodeBase64UrlBytes(payload.cek);
-        const ivBytes = decodeBase64UrlBytes(ivB64);
-        const cipherTagBytes = decodeBase64UrlBytes(cipherTagB64);
-
-        const aesKey = await crypto.subtle.importKey(
-            'raw',
-            cekBytes,
-            { name: 'AES-GCM' },
-            false,
-            ['decrypt']
-        );
-        const plainBuf = await crypto.subtle.decrypt(
-            { name: 'AES-GCM', iv: ivBytes },
-            aesKey,
-            cipherTagBytes
-        );
-
-        const plainBytes = new Uint8Array(plainBuf);
-        let decodedJson: string;
-        if (plainBytes.length >= 2 && plainBytes[0] === 0x1f && plainBytes[1] === 0x8b) {
-            const ds = new DecompressionStream('gzip');
-            const decompressedStream = new Blob([plainBytes]).stream().pipeThrough(ds);
-            decodedJson = await new Response(decompressedStream).text();
-        } else {
-            decodedJson = new TextDecoder().decode(plainBytes);
-        }
-
-        const parsedVfs = JSON.parse(decodedJson) as CommercialVfsBundle;
-        if (!parsedVfs || typeof parsedVfs !== 'object' || !parsedVfs.ui) {
-            return null;
-        }
-
+    let state = vfsCacheByFingerprint.get(fingerprint);
+    if (!state) {
         if (vfsCacheByFingerprint.size >= MAX_VFS_CACHE_ENTRIES) {
             const oldestKey = vfsCacheByFingerprint.keys().next().value;
             if (oldestKey) vfsCacheByFingerprint.delete(oldestKey);
         }
-        vfsCacheByFingerprint.set(fingerprint, parsedVfs);
-        return parsedVfs;
+        state = createSingleFlightState<CommercialVfsBundle | null>();
+        vfsCacheByFingerprint.set(fingerprint, state);
+    }
+    if (state.hasValue) {
+        return state.value ?? null;
+    }
+
+    try {
+        return await runSingleFlightValue(state, async () => {
+            const keyRingField = 'LICENSE_PUBLIC_KEYS';
+            const builtinKeys = (commercialBundleMod as Record<string, any>)[keyRingField] as Record<string, string> | undefined;
+            const spkiB64 = resolveLicensePublicKeyByKid(
+                kid,
+                publicKeySpkiB64,
+                builtinKeys,
+                LICENSE_PUBLIC_KEY_SPKI
+            );
+            if (!spkiB64) return null;
+
+            const isValid = await verifyEcdsaP384Signature(spkiB64, signatureB64, signingInput);
+            if (!isValid) return null;
+
+            const payloadRaw = decodeBase64UrlText(payloadB64);
+
+            const payload = JSON.parse(payloadRaw) as { cek?: string };
+            if (!payload?.cek || typeof payload.cek !== 'string') {
+                return testVfsOverride;
+            }
+
+            const [ivB64, cipherTagB64] = bundleEnc.split('.');
+            if (!ivB64 || !cipherTagB64) return testVfsOverride;
+
+            const cekBytes = decodeBase64UrlBytes(payload.cek);
+            const ivBytes = decodeBase64UrlBytes(ivB64);
+            const cipherTagBytes = decodeBase64UrlBytes(cipherTagB64);
+
+            const aesKey = await crypto.subtle.importKey(
+                'raw',
+                cekBytes,
+                { name: 'AES-GCM' },
+                false,
+                ['decrypt']
+            );
+            const plainBuf = await crypto.subtle.decrypt(
+                { name: 'AES-GCM', iv: ivBytes },
+                aesKey,
+                cipherTagBytes
+            );
+
+            const plainBytes = new Uint8Array(plainBuf);
+            let decodedJson: string;
+            if (plainBytes.length >= 2 && plainBytes[0] === 0x1f && plainBytes[1] === 0x8b) {
+                const ds = new DecompressionStream('gzip');
+                const decompressedStream = new Blob([plainBytes]).stream().pipeThrough(ds);
+                decodedJson = await new Response(decompressedStream).text();
+            } else {
+                decodedJson = new TextDecoder().decode(plainBytes);
+            }
+
+            const parsedVfs = JSON.parse(decodedJson) as CommercialVfsBundle;
+            if (!parsedVfs || typeof parsedVfs !== 'object' || !parsedVfs.ui) {
+                return null;
+            }
+            return parsedVfs;
+        }, { reclaimMs: 15_000 });
     } catch {
         return testVfsOverride;
     }

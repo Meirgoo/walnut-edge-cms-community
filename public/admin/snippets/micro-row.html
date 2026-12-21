@@ -1,8 +1,8 @@
-<tr id="micro-row-{{id}}" data-folder="{{folder}}" class="hover:bg-stone-50/60 dark:hover:bg-stone-700/30 transition">
+<tr id="micro-row-{{id}}" data-category="{{category}}" class="transition">
     <td class="w-12 px-4 py-3.5 text-center">
         <input
             type="checkbox"
-            class="row-select-box w-4 h-4 rounded border-stone-300 dark:border-stone-600 bg-[var(--admin-surface)] text-amber-600 focus:ring-amber-500 cursor-pointer accent-amber-600 dark:accent-amber-500"
+            class="row-select-box w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]"
             data-id="{{id}}"
             onchange="window.updateTableBatchState('micro-table')"
         />
@@ -13,25 +13,28 @@
                 {{title}}
             </a>
         </div>
+        <div class="walnut-row-meta items-center gap-1.5 text-[11px] font-mono text-[var(--admin-text-muted)] mt-1 flex-wrap tabular-nums">
+            <span>{{updated_at_formatted}}</span>
+        </div>
     </td>
-    <td class="px-6 py-2.5 text-center col-folder whitespace-nowrap" data-col="folder">
-        {{folder_badge_html}}
+    <td class="px-6 py-2.5 text-center col-category whitespace-nowrap" data-priority="secondary" data-col="category">
+        {{{category_badge_html}}}
     </td>
-    <td class="px-6 py-2.5 text-center col-status hidden whitespace-nowrap" data-col="status">
+    <td class="px-6 py-2.5 text-center col-status hidden whitespace-nowrap" data-priority="tertiary" data-col="status">
         <span class="{{status_badge_class}}">
             {{status_badge_text}}
         </span>
     </td>
-    <td class="px-6 py-2.5 text-center col-maturity whitespace-nowrap" data-col="maturity">
-        {{maturity_html}}
+    <td class="px-6 py-2.5 text-center col-progress whitespace-nowrap" data-priority="secondary" data-col="progress">
+        {{{progress_html}}}
     </td>
-    <td class="px-6 py-2.5 text-center font-mono text-xs text-[var(--admin-text-muted)] col-locale hidden whitespace-nowrap" data-col="locale">
+    <td class="px-6 py-2.5 text-center font-mono text-xs text-[var(--admin-text-muted)] col-locale hidden whitespace-nowrap" data-priority="tertiary" data-col="locale">
         {{locale}}
     </td>
-    <td class="px-6 py-2.5 text-center col-tags whitespace-nowrap" data-col="tags">
-        {{tags_html}}
+    <td class="px-6 py-2.5 text-center col-tags whitespace-nowrap" data-priority="tertiary" data-col="tags">
+        {{{tags_html}}}
     </td>
-    <td class="px-6 py-2.5 text-center text-xs text-[var(--admin-text-muted)] col-updated whitespace-nowrap" data-col="updated" data-sort-val="{{updated_at}}" title="{{updated_at_full}}">
+    <td class="px-6 py-2.5 text-center text-xs text-[var(--admin-text-muted)] col-updated whitespace-nowrap tabular-nums" data-col="updated" data-priority="secondary" data-sort-val="{{updated_at}}" title="{{updated_at_full}}">
         {{updated_at_formatted}}
     </td>
     <td class="px-6 py-2.5 text-center space-x-2 col-actions whitespace-nowrap" data-col="actions">

@@ -288,7 +288,22 @@ export function isFeatureEnabled(flag: keyof FeatureFlags, env?: any): boolean {
     const envVal = targetEnv?.[FEATURE_ENV_KEY_MAP[flag]];
     if (envVal === 'true' || envVal === '1') return true;
     if (envVal === 'false' || envVal === '0') return false;
+    if (typeof __BUILD_EDITION__ !== 'undefined' && __BUILD_EDITION__ === 'pro') return true;
     return FEATURE_FLAGS[flag];
+}
+
+export function isLicenseFeatureGranted(grantedFeatures: string[] | undefined, requiredFeature: string): boolean {
+    if (!Array.isArray(grantedFeatures) || grantedFeatures.length === 0) {
+        return false;
+    }
+    if (grantedFeatures.includes('*')) {
+        return true;
+    }
+    if (!requiredFeature || requiredFeature === 'cms:*') {
+        return grantedFeatures.includes('cms:*') || grantedFeatures.some((f) => f.startsWith('cms:'));
+    }
+    const [domain] = requiredFeature.split(':');
+    return grantedFeatures.includes(requiredFeature) || Boolean(domain && grantedFeatures.includes(`${domain}:*`));
 }
 
 export async function forwardWorkerBridgeProxy(

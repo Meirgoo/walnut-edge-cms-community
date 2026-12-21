@@ -7,12 +7,12 @@
 >
     <div class="h-14 flex items-center justify-between px-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] shrink-0 sidebar-header-box relative z-10 overflow-hidden">
         <div class="flex items-center space-x-1.5 overflow-hidden sidebar-text whitespace-nowrap">
-            {{brand_logo_html}}
+            {{{brand_logo_html}}}
             <span class="text-sm font-black text-[var(--admin-text)] tracking-wider uppercase truncate">{{sidebar_brand_title}}<span class="text-[var(--admin-accent)]">.</span></span>
         </div>
 
         <a href="/admin" class="sidebar-collapsed-only hidden w-8 h-8 rounded-lg bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] text-[var(--admin-accent-text)] font-black text-xs items-center justify-center shrink-0" title="{{sidebar_brand_title}}">
-            {{collapsed_brand_html}}
+            {{{collapsed_brand_html}}}
         </a>
 
         <button
@@ -37,7 +37,7 @@
     </div>
 
     <div class="px-3 py-2 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] sidebar-expanded-only shrink-0">
-        {{active_site_block}}
+        {{{active_site_block}}}
     </div>
 
     <div class="sidebar-collapsed-only hidden py-1.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex-col items-center justify-center gap-1.5 shrink-0">
@@ -165,11 +165,11 @@
                 <span class="sidebar-text truncate">{{audit}}</span>
             </a>
 
-            {{slot_commercial_sidebar_menu}}
+            {{{slot_commercial_sidebar_menu}}}
         </nav>
 
         <div class="pt-2 border-t border-[var(--admin-border)] space-y-0.5">
-            {{support_link_html}}
+            {{{support_link_html}}}
             <a
                 href="/admin/profile"
                 class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
@@ -203,7 +203,7 @@
                     onchange="window.location.href='/admin/switch-locale?locale=' + this.value + '&redirect=' + encodeURIComponent(window.location.pathname + window.location.search)"
                     class="edge-select-compact h-6 shrink-0 inline-flex items-center font-mono font-medium bg-transparent hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-[11px] leading-none rounded px-1.5 outline-none cursor-pointer transition-colors duration-75 whitespace-nowrap"
                 >
-                    {{sidebar_locale_options_html}}
+                    {{{sidebar_locale_options_html}}}
                 </edge-select>
             </div>
 

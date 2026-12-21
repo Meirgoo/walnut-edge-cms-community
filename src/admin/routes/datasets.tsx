@@ -13,7 +13,9 @@ import {
     findDatasetsByCollectionId,
     getAdminLocale,
     getAdminI18nSlice,
-    getRequestDb
+    t,
+    getRequestDb,
+    normalizeContentSlug
 } from '../../engine';
 import { DatasetListPage } from '../pages/DatasetList';
 import { DatasetEditorPage } from '../pages/DatasetEditor';
@@ -58,7 +60,7 @@ datasetRouter.post('/api/collections/create', async (c) => {
             {
                 siteId,
                 name: String(body.name || '').trim(),
-                slug: String(body.slug || '').trim().toLowerCase(),
+                slug: normalizeContentSlug(String(body.slug || ''), 'dataset'),
                 schemaKey: String(body.schema_key || body.schemaKey || '').trim(),
                 description: String(body.description || '').trim()
             },
@@ -81,7 +83,7 @@ datasetRouter.post('/api/collections/update', async (c) => {
                 siteId,
                 id: String(body.id || '').trim(),
                 name: String(body.name || '').trim(),
-                slug: body.slug ? String(body.slug).trim().toLowerCase() : undefined,
+                slug: body.slug ? normalizeContentSlug(String(body.slug), 'dataset') : undefined,
                 description: body.description !== undefined ? String(body.description) : undefined
             },
             siteId
@@ -98,7 +100,7 @@ datasetRouter.post('/api/collections/batch-delete', async (c) => {
         const body = await c.req.json();
         const ids = Array.isArray(body.ids) ? body.ids.filter(Boolean) : [];
         if (ids.length > 20) {
-            return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 20 items per batch' }, 422);
+            return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: t(getAdminLocale(c), 'common.batch_limit_exceeded', { max: 20 }) }, 422);
         }
         const result = await runAdminPipeline(
             c,
@@ -134,7 +136,7 @@ datasetRouter.get('/api/collections/export-selected', async (c) => {
     const siteId = c.get('siteId') || '';
     const idsQuery = c.req.query('ids') || '';
     const ids = idsQuery.split(',').filter(Boolean);
-    if (ids.length === 0) return c.text('No collections selected', 400);
+    if (ids.length === 0) return c.text(t(getAdminLocale(c), 'datasets.no_collections_selected'), 400);
 
     const cols = await findDatasetCollectionsByIdsForExport(db, ids, siteId);
     const payload = await Promise.all(cols.map(async (col) => {
@@ -146,7 +148,7 @@ datasetRouter.get('/api/collections/export-selected', async (c) => {
             schema_key: col.schema_key,
             items: items.map(d => {
                 const meta = parseNodeMetadata(d.metadata);
-                return { id: d.id, slug: d.slug, status: d.status || 'published', title: d.title, summary: d.summary, sort_order: Number(d.sort_order) || 0, fields: meta.fields || meta };
+                return { id: d.id, slug: d.slug, status: d.status || 'draft', title: d.title, summary: d.summary, sort_order: Number(d.sort_order) || 0, fields: meta.fields || meta };
             })
         };
     }));
@@ -204,7 +206,7 @@ datasetRouter.post('/api/collection-save', async (c) => {
             return c.json({ success: false, error: i18n.datasets.error_title_schema_required }, 400);
         }
         if (rows.length > 15 || deletedIds.length > 15) {
-            return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 15 items per batch' }, 422);
+            return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: t(locale, 'common.batch_limit_exceeded', { max: 15 }) }, 422);
         }
 
         const result = await runAdminPipeline(
@@ -221,8 +223,8 @@ datasetRouter.post('/api/collection-save', async (c) => {
 
 datasetRouter.get('/api/export-collection/:collectionRef', async (c) => {
     const { ctx, col, invalidParam } = await resolveCollectionFromParam(c);
-    if (invalidParam) return c.json({ error: 'Invalid collection reference' }, 400);
-    if (!col) return c.json({ error: 'Collection not found' }, 404);
+    if (invalidParam) return c.json({ error: t(ctx.locale, 'datasets.invalid_collection_ref') }, 400);
+    if (!col) return c.json({ error: t(ctx.locale, 'datasets.collection_not_found') }, 404);
 
     const items = await findDatasetsByCollectionId(ctx.db, ctx.activeSiteId, col.id);
     const filtered = items.map(d => {
@@ -230,7 +232,7 @@ datasetRouter.get('/api/export-collection/:collectionRef', async (c) => {
         return {
             id: d.id,
             slug: d.slug,
-            status: d.status || 'published',
+            status: d.status || 'draft',
             title: d.title,
             summary: d.summary,
             sort_order: Number(d.sort_order) || 0,
@@ -368,7 +370,7 @@ datasetRouter.delete('/api/delete/:id', async (c) => {
         c.header('HX-Trigger', 'walnut:refresh-list');
         return c.text('OK');
     } catch (err: any) {
-        return c.json({ success: false, error: err?.message || 'Delete failed' }, resolveAdminErrorStatus(err));
+        return c.json({ success: false, error: err?.message || t(getAdminLocale(c), 'common.delete_failed') }, resolveAdminErrorStatus(err));
     }
 });
 
@@ -392,7 +394,7 @@ datasetRouter.post('/api/batch-import', async (c) => {
             return c.json({ success: false, error: i18n.datasets.error_import_empty }, 400);
         }
         if (items.length > 15) {
-            return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 15 items per batch' }, 422);
+            return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: t(locale, 'common.batch_limit_exceeded', { max: 15 }) }, 422);
         }
 
         const { count, skippedCount } = await runAdminPipeline<
@@ -422,7 +424,7 @@ datasetRouter.get('/api/export-selected', async (c) => {
     const ids = idsQuery.split(',').filter(Boolean);
 
     if (ids.length === 0) {
-        return c.text('No items selected', 400);
+        return c.text(t(getAdminLocale(c), 'common.no_items_selected'), 400);
     }
 
     const results = await findDatasetsByIdsForExport(db, ids, siteId);
@@ -432,7 +434,7 @@ datasetRouter.get('/api/export-selected', async (c) => {
         return {
             id: r.id,
             slug: r.slug,
-            status: r.status || 'published',
+            status: r.status || 'draft',
             title: r.title,
             summary: r.summary,
             sort_order: Number(r.sort_order) || 0,

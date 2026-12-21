@@ -3,13 +3,16 @@ import type { WalnutPlugin, HookContext, ArticleStatus } from '../types';
 import { nanoId } from '../kernel';
 import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone } from '../core/i18n';
 import { isValidRedirectTarget, sanitizeRedirectTarget } from '../core/utils';
+import { validatePageSlugParams, isParameterizedPageSlug } from '../../shared/content-rules';
+import { extractLegacyCoverImageInput, stripLegacyCoverImageField } from '../../shared/legacy-adapters';
+import { inspectBlockApiRouteParams } from '../render/api-protocol';
 import {
     normalizeRoutePath,
     removeEntityFromSiteRoutes,
     markTranslationGroupPeersDirty,
     markDescendantRoutesDirty,
     rebuildSiteSitemapRoute,
-    purgeEdgeAndZoneCache,
+    invalidateSiteCache,
     buildSiteFeedAndSystemPaths,
     findNodeSiteAndSlug,
     buildSoftDeleteNodeStatements,
@@ -18,39 +21,35 @@ import {
     buildUpdateSiteSettingsOnlyStatement,
     assertSiteRouteUnique,
     assertAliasRoutesAvailable,
-    buildUpsertSiteRouteStatement,
-    buildDeleteOtherSiteRoutesStatement,
+    buildEntitySiteRouteSyncStatementsInDb,
     buildDeleteEntitySiteRoutesStatement,
-    buildMarkHomeAndSitemapRoutesDirtyStatement,
-    buildMarkSitemapRouteDirtyStatement,
     buildMarkAllNonRedirectSiteRoutesDirtyStatement,
-    buildTouchSiteUpdatedAtStatement,
+    buildPurgeTrashedBySlugStatements,
     findPageLookupTargetBySlug,
     findPageForVcs,
     findEntityVersionById,
     findLatestPageVersion,
     findMaxEntityVersionNumber,
     findActiveTemplateDependents,
-    isRestrictedAccess,
     normalizeContentVisibility,
     buildUpdatePageMetadataOnlyStatement,
     buildUpdatePageVersionSnapshotStatement,
     buildInsertPageVersionStatement,
     buildUpdatePageWithVersionStatement,
-    buildPurgeTrashedBySlugStatements,
     buildInsertPageStatement,
     findPublishedTheme,
     invalidateSiteMemoryCache,
     findInboundRelationSourcePaths,
-    markSiteRoutesDirty
+    markSiteRoutesDirty,
+    detectRedirectCycleForSite
 } from '../core/dal';
 import {
     resolveActiveSiteId,
     assertSiteAdmin,
     normalizeEntitySlug,
     normalizePublishedAtInput,
-    resolveNormalizedPublishState,
-    isExplicitPublishedAtNull,
+    resolveEntityPersistPublishState,
+    parseJsonContractEnvelope,
     assertExpectedVersionMatch,
     normalizeAliasesList,
     syncWikiRelationsBatch,
@@ -58,11 +57,12 @@ import {
     resolveAndValidateEntityTranslationGroup,
     resolveTemplateRefFromJsonContract,
     pruneEmptyOptionalMetaFields,
+    sortJsonValue,
+    normalizeMetaForDiff,
+    isJsonSemanticallyEqual,
     denyCrossSite,
     SaveEntityPayload,
-    SaveEntityResult,
-    SaveNodePayload,
-    SaveNodeResult
+    SaveEntityResult
 } from './common.helper';
 
 export interface SetDefaultTemplatePayload {
@@ -83,39 +83,11 @@ function collectStringsFromBlocks(val: unknown, out: string[] = []): string {
     return out.join('\n\n');
 }
 
-function sortJsonValue(val: unknown): unknown {
-    if (Array.isArray(val)) return val.map(sortJsonValue);
-    if (val && typeof val === 'object') {
-        const sorted: Record<string, unknown> = {};
-        for (const k of Object.keys(val as Record<string, unknown>).sort()) {
-            const v = (val as Record<string, unknown>)[k];
-            if (v !== undefined) sorted[k] = sortJsonValue(v);
-        }
-        return sorted;
-    }
-    return val;
-}
-
 function normalizePageMetaForDiff(meta: Record<string, any>): string {
-    const out: Record<string, unknown> = {};
     const pageType = String(meta?.page_type || 'single');
-    for (const [k, rawV] of Object.entries(meta || {})) {
-        if (rawV === undefined || rawV === null || rawV === '') continue;
-        if (k === 'robots' && rawV === 'index, follow') continue;
-        if (k === 'access_permission' && rawV === 'public') continue;
-        if (k === 'redirect_code' && pageType !== 'redirect' && (String(rawV) === '301' || String(rawV) === '302')) continue;
-        if (Array.isArray(rawV) && rawV.length === 0 && (k === 'aliases' || k === 'tags' || k === 'keywords')) continue;
-        out[k] = sortJsonValue(rawV);
-    }
-    return JSON.stringify(sortJsonValue(out));
-}
-
-function isPageContentSemanticallyEqual(rawA: string, rawB: string): boolean {
-    if (rawA === rawB) return true;
-    const parsedA = parseJson<unknown>(rawA, null);
-    const parsedB = parseJson<unknown>(rawB, null);
-    if (parsedA === null || parsedB === null) return false;
-    return JSON.stringify(sortJsonValue(parsedA)) === JSON.stringify(sortJsonValue(parsedB));
+    return normalizeMetaForDiff(meta, (k, rawV) =>
+        k === 'blocks' || (k === 'redirect_code' && pageType !== 'redirect' && (String(rawV) === '301' || String(rawV) === '302'))
+    );
 }
 
 export function stripDisallowedBlockCustomJs(blocks: any[], allowCustomJsSlugs: Set<string>): boolean {
@@ -123,7 +95,7 @@ export function stripDisallowedBlockCustomJs(blocks: any[], allowCustomJsSlugs: 
     let stripped = false;
     for (const block of blocks) {
         if (!block || typeof block !== 'object') continue;
-        const compSlug = String(block.component || block.componentSlug || block.componentType || block.type || '').trim().toLowerCase();
+        const compSlug = String(block.component || '').trim().toLowerCase();
         if (allowCustomJsSlugs.has(compSlug)) continue;
         if ('custom_js' in block) {
             delete block.custom_js;
@@ -131,10 +103,6 @@ export function stripDisallowedBlockCustomJs(blocks: any[], allowCustomJsSlugs: 
         }
         if (block.props && typeof block.props === 'object' && 'custom_js' in block.props) {
             delete block.props.custom_js;
-            stripped = true;
-        }
-        if (block.data && typeof block.data === 'object' && 'custom_js' in block.data) {
-            delete block.data.custom_js;
             stripped = true;
         }
     }
@@ -165,59 +133,58 @@ export async function persistPageWithVcs(
     const pageType = data.metadata?.page_type || 'single';
     const isTemplatePage = pageType === 'template';
     const isRedirectPage = pageType === 'redirect';
-    const visibility = normalizeContentVisibility(data.visibility, data.metadata?.access_permission);
+    const visibility = normalizeContentVisibility(data.visibility);
     if (isRedirectPage && data.metadata?.redirect_url && !isValidRedirectTarget(data.metadata.redirect_url)) {
         throw new Error('INVALID_REDIRECT_URL');
     }
 
     const isPageContentSlotBlock = (b: any) =>
-        b && typeof b === 'object' && (b.component === '@slot:page_content' || b.component === 'slot:page_content' || b.id === '@slot:page_content');
+        b && typeof b === 'object' && b.component === '@slot:page_content';
 
     const metaObj: Record<string, any> = { ...(data.metadata || {}) };
-    if ((data as any).folder !== undefined && metaObj.folder === undefined) {
-        metaObj.folder = (data as any).folder;
-    }
+    const covInput = extractLegacyCoverImageInput({
+        coverImageUrl: data.coverImageUrl,
+        cover_image_url: (data as any).cover_image_url,
+        metadata: data.metadata
+    });
+    const hasExplicitCoverInput = covInput.hasExplicitInput;
+    const explicitCoverImageUrl = covInput.value || null;
+    stripLegacyCoverImageField(metaObj);
+    delete metaObj.folder;
+    delete metaObj.blocks;
     pruneEmptyOptionalMetaFields(metaObj);
-    if (data.visibility !== undefined && data.metadata?.access_permission === undefined) {
-        delete metaObj.access_permission;
-    }
     if (visibility === 'password' && !String(metaObj.access_password || '').trim()) {
         metaObj.access_password = String(Math.floor(100000 + Math.random() * 900000));
     }
     const parsedBlocks = parseJson<any>(contentRaw, null);
     let effectiveContentRaw = contentRaw;
+    let workingBlocks: any[] = [];
     if (Array.isArray(parsedBlocks)) {
         const filtered = isTemplatePage ? parsedBlocks : parsedBlocks.filter((b: any) => !isPageContentSlotBlock(b));
-        metaObj.blocks = filtered;
+        workingBlocks = filtered;
         if (!isTemplatePage && filtered.length !== parsedBlocks.length) {
             effectiveContentRaw = JSON.stringify(filtered);
         }
     } else if (parsedBlocks && Array.isArray(parsedBlocks.blocks)) {
         const filtered = isTemplatePage ? parsedBlocks.blocks : parsedBlocks.blocks.filter((b: any) => !isPageContentSlotBlock(b));
-        metaObj.blocks = filtered;
-        if (!isTemplatePage && filtered.length !== parsedBlocks.blocks.length) {
-            effectiveContentRaw = JSON.stringify({ ...parsedBlocks, blocks: filtered });
-        }
-    } else if (!Array.isArray(metaObj.blocks)) {
-        metaObj.blocks = [];
-    } else if (!isTemplatePage) {
-        metaObj.blocks = metaObj.blocks.filter((b: any) => !isPageContentSlotBlock(b));
+        workingBlocks = filtered;
+        effectiveContentRaw = JSON.stringify(filtered);
     }
 
     // Default newly created master templates to include @slot:page_content so single pages can expand into them out of the box.
-    if (!isEdit && isTemplatePage && metaObj.blocks.length === 0) {
-        metaObj.blocks = [{ id: '@slot:page_content', component: '@slot:page_content', target_slot: 'main' }];
-        effectiveContentRaw = JSON.stringify(metaObj.blocks);
+    if (!isEdit && isTemplatePage && workingBlocks.length === 0) {
+        workingBlocks = [{ id: '@slot:page_content', component: '@slot:page_content', target_slot: 'main' }];
+        effectiveContentRaw = JSON.stringify(workingBlocks);
     }
 
     // Strip custom_js unless the component explicitly opts in via allow_custom_js === true in the active theme.
-    const hasIncomingCustomJs = Array.isArray(metaObj.blocks) && metaObj.blocks.some((b: any) =>
-        b && typeof b === 'object' && (b.custom_js !== undefined || b.props?.custom_js !== undefined || b.data?.custom_js !== undefined)
+    const hasIncomingCustomJs = workingBlocks.some((b: any) =>
+        b && typeof b === 'object' && (b.custom_js !== undefined || b.props?.custom_js !== undefined)
     );
     if (hasIncomingCustomJs) {
         const theme = await findPublishedTheme(dal.db, siteId);
         const allowCustomJsSlugs = new Set<string>();
-        const themeComps: any[] = theme?.metadata?.components || theme?.metadata?.componentNodes || [];
+        const themeComps: any[] = theme?.metadata?.components || [];
         for (const comp of themeComps) {
             const cMeta = parseJson<Record<string, any>>(comp?.metadata, {});
             if (comp?.allow_custom_js === true || cMeta?.allow_custom_js === true) {
@@ -225,28 +192,39 @@ export async function persistPageWithVcs(
                 if (s) allowCustomJsSlugs.add(s);
             }
         }
-        if (stripDisallowedBlockCustomJs(metaObj.blocks, allowCustomJsSlugs)) {
-            if (Array.isArray(parsedBlocks)) {
-                effectiveContentRaw = JSON.stringify(metaObj.blocks);
-            } else if (parsedBlocks && typeof parsedBlocks === 'object' && Array.isArray(parsedBlocks.blocks)) {
-                parsedBlocks.blocks = metaObj.blocks;
-                effectiveContentRaw = JSON.stringify(parsedBlocks);
-            }
+        if (stripDisallowedBlockCustomJs(workingBlocks, allowCustomJsSlugs)) {
+            effectiveContentRaw = JSON.stringify(workingBlocks);
         }
     }
 
-    if (metaObj.folder !== undefined) {
-        const cleanFolder = String(metaObj.folder || '').trim();
-        if (!cleanFolder || cleanFolder === '/') delete metaObj.folder;
-        else metaObj.folder = cleanFolder;
+    const blockParamStats = inspectBlockApiRouteParams(workingBlocks);
+    if (blockParamStats.pageBindBlockCount > 1) {
+        throw new Error('MULTIPLE_PAGE_PAGINATION_BLOCKS_FORBIDDEN');
     }
 
     let title = (data.title || '').trim() || 'Untitled Page';
     const slug = normalizeEntitySlug(data.slug, 'page');
+    const paramCheck = validatePageSlugParams(slug, pageType);
+    if (!paramCheck.ok) {
+        throw new Error(paramCheck.errorCode || 'INVALID_PAGE_PARAM');
+    }
+    const isParamPage = isParameterizedPageSlug(slug);
     const routePath = normalizeRoutePath(slug);
     const localizedPath = !isTemplatePage
         ? await assertSiteRouteUnique(dal.db, siteId, routePath, isEdit ? pageId : null, locale, siteDefaultLocale)
         : routePath;
+    if (isRedirectPage && data.metadata?.redirect_url) {
+        const hasLoop = await detectRedirectCycleForSite(
+            dal.db,
+            siteId,
+            [routePath, localizedPath],
+            String(data.metadata.redirect_url),
+            isEdit ? pageId : null
+        );
+        if (hasLoop) {
+            throw new Error('REDIRECT_LOOP_DETECTED');
+        }
+    }
 
     const normalizedAliases = (!isTemplatePage && !isRedirectPage)
         ? normalizeAliasesList(metaObj.aliases, localizedPath)
@@ -267,15 +245,12 @@ export async function persistPageWithVcs(
         : '{}';
     const existingMetaObj = existing ? parseJson<Record<string, any>>(existingMetaStr, {}) : {};
 
-    const hasExplicitTgField = data.translationGroupId !== undefined
-        || metaObj.translation_group !== undefined
-        || metaObj.translation_group_id !== undefined;
-    const rawExplicitTg = data.translationGroupId !== undefined
-        ? data.translationGroupId
-        : (metaObj.translation_group !== undefined ? metaObj.translation_group : metaObj.translation_group_id);
+    const hasExplicitTgField = data.translationGroupId !== undefined;
+    const rawExplicitTg = data.translationGroupId;
     delete metaObj.translation_group;
+    delete metaObj.translation_group_id;
 
-    const existingTgId = existing ? String(existing.translation_group_id || existingMetaObj.translation_group_id || '').trim() : '';
+    const existingTgId = existing ? String(existing.translation_group_id || '').trim() : '';
     const resolvedTgId = await resolveAndValidateEntityTranslationGroup(dal, {
         siteId,
         entityType: 'page',
@@ -287,87 +262,38 @@ export async function persistPageWithVcs(
         locale,
         pageType: isTemplatePage ? 'template' : (isRedirectPage ? 'redirect' : 'single')
     });
-    metaObj.translation_group_id = resolvedTgId;
 
-    const metadataStr = JSON.stringify(metaObj);
     const pageMeta = metaObj;
-    const normalizedVis = normalizeContentVisibility(visibility, metaObj.access_permission);
+    const normalizedVis = normalizeContentVisibility(visibility);
     const isPageRestricted = normalizedVis !== 'public';
-    const isSpecialStatusPage = routePath === '/404' || routePath === '/500' || routePath === '/503' || routePath === '/maintenance';
-    const effectiveRouteVis = isSpecialStatusPage ? 'unlisted' : normalizedVis;
-    const resolvedStatusCode = isRedirectPage
-        ? (String(data.metadata?.redirect_code) === '301' ? 301 : 302)
-        : (routePath === '/404' ? 404 : (routePath === '/500' ? 500 : ((routePath === '/503' || routePath === '/maintenance') ? 503 : 200)));
-
     const buildPageRouteStmts = (effectiveStatus: ArticleStatus, resolvedPublishedAt?: string | null): D1PreparedStatement[] => {
-        const nowTs = Date.now();
         const rawSchedAt = String(
             resolvedPublishedAt !== undefined
                 ? (resolvedPublishedAt || '')
-                : (data.publishedAt || data.published_at || metaObj.scheduled_at || '')
+                : (data.publishedAt || data.published_at || '')
         ).trim();
-        const normSchedIso = rawSchedAt ? (normalizePublishedAtInput(rawSchedAt, undefined, timeZone) || rawSchedAt.replace(' ', 'T')) : '';
-        const schedTs = normSchedIso ? Date.parse(normSchedIso) : NaN;
-        const isFutureScheduled = Boolean(normSchedIso && (!Number.isNaN(schedTs) ? schedTs > nowTs : normSchedIso > nowIso));
-        const isLiveRoute = !isTemplatePage && effectiveStatus === 'published' && normalizedVis !== 'api_only' && !isFutureScheduled;
-        const keepPaths = (isLiveRoute && !isRedirectPage) ? [localizedPath, ...normalizedAliases] : [localizedPath];
-        const stmts: D1PreparedStatement[] = [
-            buildDeleteOtherSiteRoutesStatement(dal.db, siteId, pageId, keepPaths)
-        ];
-        if (isLiveRoute) {
-            stmts.push(
-                buildUpsertSiteRouteStatement(dal.db, {
-                    siteId,
-                    path: localizedPath,
-                    entityType: isRedirectPage ? 'redirect' : 'page',
-                    entityId: pageId,
-                    locale,
-                    translationGroupId: pageMeta.translation_group_id || null,
-                    title,
-                    renderedHtml: null,
-                    statusCode: resolvedStatusCode,
-                    visibility: effectiveRouteVis,
-                    redirectTarget: isRedirectPage ? sanitizeRedirectTarget(data.metadata?.redirect_url) : null,
-                    isDirty: isRedirectPage ? 0 : 1,
-                    changefreq: routePath === '/' ? 'daily' : 'weekly',
-                    priority: routePath === '/' ? 1.0 : 0.6
-                })
-            );
-            if (!isRedirectPage && !isSpecialStatusPage) {
-                for (const aliasPath of normalizedAliases) {
-                    stmts.push(
-                        buildUpsertSiteRouteStatement(dal.db, {
-                            siteId,
-                            path: aliasPath,
-                            entityType: 'redirect',
-                            entityId: pageId,
-                            locale,
-                            translationGroupId: pageMeta.translation_group_id || null,
-                            title,
-                            renderedHtml: null,
-                            statusCode: 301,
-                            visibility: effectiveRouteVis,
-                            redirectTarget: localizedPath,
-                            isDirty: 0
-                        })
-                    );
-                }
-            }
-        } else {
-            stmts.push(
-                buildDeleteEntitySiteRoutesStatement(dal.db, siteId, pageId)
-            );
-        }
-
-        if (isTemplatePage) {
-            stmts.push(buildMarkAllNonRedirectSiteRoutesDirtyStatement(dal.db, siteId, nowIso));
-        } else if (localizedPath !== '/') {
-            stmts.push(buildMarkHomeAndSitemapRoutesDirtyStatement(dal.db, siteId, nowIso));
-        } else {
-            stmts.push(buildMarkSitemapRouteDirtyStatement(dal.db, siteId, nowIso));
-        }
-        stmts.push(buildTouchSiteUpdatedAtStatement(dal.db, siteId, nowIso));
-        return stmts;
+        const normSchedIso = rawSchedAt ? (normalizePublishedAtInput(rawSchedAt, undefined, timeZone) || rawSchedAt.replace(' ', 'T')) : null;
+        return buildEntitySiteRouteSyncStatementsInDb(dal.db, {
+            siteId,
+            entityId: pageId,
+            entityType: 'page',
+            localizedPath,
+            barePath: routePath,
+            locale,
+            translationGroupId: resolvedTgId || null,
+            title,
+            visibility: normalizedVis,
+            status: effectiveStatus,
+            publishedAt: normSchedIso,
+            meta: pageMeta,
+            normalizedAliases,
+            purgeOtherRoutes: true,
+            changefreq: routePath === '/' ? 'daily' : 'weekly',
+            priority: routePath === '/' ? 1.0 : 0.6,
+            dirtyMode: isTemplatePage ? 'template' : (!isParamPage && localizedPath !== '/' ? 'home_sitemap' : (!isParamPage ? 'sitemap' : 'none')),
+            touchSiteUpdatedAt: true,
+            nowIso
+        }).statements;
     };
 
     const makeResult = (
@@ -378,7 +304,6 @@ export async function persistPageWithVcs(
         extra?: { extraDirtyPaths?: string[]; extraPurgePaths?: string[]; oldTranslationGroupId?: string | null; publishedAt?: string | null }
     ): SaveEntityResult => ({
         id: pageId,
-        nodeId: pageId,
         versionId: verId,
         versionNumber: verNum,
         isEdit: isEditMode,
@@ -389,7 +314,7 @@ export async function persistPageWithVcs(
         type: 'page',
         locale,
         status,
-        translationGroupId: pageMeta.translation_group_id || null,
+        translationGroupId: resolvedTgId || null,
         oldTranslationGroupId: extra?.oldTranslationGroupId ?? null,
         extraDirtyPaths: extra?.extraDirtyPaths,
         extraPurgePaths: extra?.extraPurgePaths,
@@ -409,34 +334,27 @@ export async function persistPageWithVcs(
             throw new Error('ENTITY_VERSION_NOT_FOUND');
         }
 
-        // Preserve fields omitted by the PageEditor HTML form (e.g. AI-seeded seo_title, seo_description, template_slug) when untouched.
+        // Preserve fields omitted by the PageEditor HTML form when untouched.
         if (metaObj.seo_title === undefined && data.metadata?.seo_title === undefined && existingMetaObj.seo_title) {
             metaObj.seo_title = existingMetaObj.seo_title;
         }
         if (metaObj.seo_description === undefined && data.metadata?.seo_description === undefined && existingMetaObj.seo_description && existingMetaObj.seo_description === summary) {
             metaObj.seo_description = existingMetaObj.seo_description;
         }
-        if (metaObj.template_slug === undefined && data.metadata?.template_slug === undefined && existingMetaObj.template_slug && (metaObj.template_page_id || '') === (existingMetaObj.template_page_id || '')) {
-            metaObj.template_slug = existingMetaObj.template_slug;
-        }
-        if (data.metadata?.folder === undefined && (data as any).folder === undefined && typeof existingMetaObj.folder === 'string' && existingMetaObj.folder.trim() && existingMetaObj.folder.trim() !== '/') {
-            metaObj.folder = existingMetaObj.folder.trim();
-        }
-        const clearPub = isExplicitPublishedAtNull(data);
-        const explicitPublishedAt = clearPub ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, existing.published_at || null, timeZone);
-        const pubState = resolveNormalizedPublishState({
-            requestedStatus: explicitStatus || existing.status || 'draft',
-            explicitPublishedAt,
-            clearPublishedAt: clearPub,
+        const pubState = resolveEntityPersistPublishState({
+            data,
+            explicitStatus,
+            existingStatus: existing.status,
             existingPublishedAt: existing.published_at || null,
-            nowIso
+            timeZone,
+            nowIso,
+            metaObj
         });
         status = pubState.status;
-        if (status === 'scheduled' && pubState.publishedAt) {
-            metaObj.scheduled_at = pubState.publishedAt;
-        }
+        const resolvedCoverImageUrl = hasExplicitCoverInput ? explicitCoverImageUrl : (existing.cover_image_url || null);
+        const isCoverUnchanged = (existing.cover_image_url || null) === resolvedCoverImageUrl;
         const effectiveMetaStr = JSON.stringify(metaObj);
-        const oldTgId = existing.translation_group_id || existingMetaObj.translation_group_id || null;
+        const oldTgId = existing.translation_group_id || null;
         const isTgColUnchanged = (existing.translation_group_id || null) === resolvedTgId;
             const isTitleUnchanged = existing.title === title;
             const isSlugUnchanged = existing.slug === slug;
@@ -464,15 +382,19 @@ export async function persistPageWithVcs(
             };
 
             if (latestVer) {
-                assertExpectedVersionMatch(existing, data.expectedVersionId ?? data.expected_version_id);
-                const isContentUnchanged = isPageContentSemanticallyEqual(latestVer.content_raw || '', effectiveContentRaw);
+                assertExpectedVersionMatch(
+                    existing,
+                    data.expectedVersionId ?? data.expected_version_id,
+                    data.expectedUpdatedAt ?? data.expected_updated_at ?? data._rev
+                );
+                const isContentUnchanged = isJsonSemanticallyEqual(latestVer.content_raw || '', effectiveContentRaw);
                 const resolvedPublishedAt = pubState.publishedAt;
                 const resolvedClearPub = resolvedPublishedAt === null;
                 const isPublishedAtUnchanged = (existing.published_at || null) === resolvedPublishedAt;
                 const oldAliases = normalizeAliasesList(existingMetaObj.aliases);
                 const aliasPurgePaths = Array.from(new Set([...oldAliases, ...normalizedAliases]));
 
-                if (isContentUnchanged && isTitleUnchanged && isSlugUnchanged && isLocaleUnchanged && isStatusUnchanged && isVisibilityUnchanged && isSummaryUnchanged && isMetaUnchanged && isTgColUnchanged && isPublishedAtUnchanged) {
+                if (isContentUnchanged && isTitleUnchanged && isSlugUnchanged && isLocaleUnchanged && isStatusUnchanged && isVisibilityUnchanged && isSummaryUnchanged && isCoverUnchanged && isMetaUnchanged && isTgColUnchanged && isPublishedAtUnchanged) {
                     return makeResult(latestVer.id, latestVer.version_number, true, true);
                 }
 
@@ -489,10 +411,11 @@ export async function persistPageWithVcs(
                             title,
                             slug,
                             locale,
-                            translationGroupId: pageMeta.translation_group_id || null,
+                            translationGroupId: resolvedTgId || null,
                             status,
                             visibility,
                             summary,
+                            coverImageUrl: resolvedCoverImageUrl,
                             metadataStr: effectiveMetaStr,
                             publishedAt: resolvedPublishedAt,
                             clearPublishedAt: resolvedClearPub,
@@ -540,10 +463,11 @@ export async function persistPageWithVcs(
                         title,
                         slug,
                         locale,
-                        translationGroupId: pageMeta.translation_group_id || null,
+                        translationGroupId: resolvedTgId || null,
                         status,
                         visibility,
                         summary,
+                        coverImageUrl: resolvedCoverImageUrl,
                         metadataStr: effectiveMetaStr,
                         versionId: newVersionId,
                         publishedAt: resolvedPublishedAt,
@@ -567,20 +491,15 @@ export async function persistPageWithVcs(
     }
 
     const newVersionId = nanoId('ver');
-    const clearPubNew = isExplicitPublishedAtNull(data);
-    const explicitPublishedAtNew = clearPubNew ? null : normalizePublishedAtInput(data.publishedAt ?? data.published_at, undefined, timeZone);
-    const pubStateNew = resolveNormalizedPublishState({
-        requestedStatus: explicitStatus || 'draft',
-        explicitPublishedAt: explicitPublishedAtNew,
-        clearPublishedAt: clearPubNew,
-        existingPublishedAt: null,
-        nowIso
+    const pubStateNew = resolveEntityPersistPublishState({
+        data,
+        explicitStatus,
+        timeZone,
+        nowIso,
+        metaObj
     });
     status = pubStateNew.status;
     const publishedAt = pubStateNew.publishedAt;
-    if (status === 'scheduled' && publishedAt) {
-        metaObj.scheduled_at = publishedAt;
-    }
     const finalNewMetadataStr = JSON.stringify(metaObj);
 
     await dal.batch([
@@ -590,10 +509,12 @@ export async function persistPageWithVcs(
             siteId,
             slug,
             locale,
+            translationGroupId: resolvedTgId || null,
             status,
             visibility,
             title,
             summary,
+            coverImageUrl: explicitCoverImageUrl,
             metadataStr: finalNewMetadataStr,
             currentVersionId: newVersionId,
             curatorId: authorId,
@@ -634,35 +555,18 @@ export interface CreatePageFromJsonResult extends SaveEntityResult {
     editUrl: string;
 }
 
-function normalizePageGrantDomains(raw?: string[] | Record<string, boolean>): { meta: boolean; seo: boolean; blocks: boolean } {
-    if (!raw) return { meta: true, seo: true, blocks: true };
-    if (Array.isArray(raw)) {
-        const set = new Set(raw.map(v => String(v || '').trim().toLowerCase()));
-        return {
-            meta: set.has('meta'),
-            seo: set.has('seo'),
-            blocks: set.has('blocks')
-        };
-    }
-    return {
-        meta: Boolean(raw.meta),
-        seo: Boolean(raw.seo),
-        blocks: Boolean(raw.blocks)
-    };
-}
-
 export const pagePlugin: WalnutPlugin = {
     name: 'page',
     setup(engine) {
-        engine.tapBefore<SaveNodePayload>('PAGE_SAVE', (ctx) => {
+        engine.tapBefore<SaveEntityPayload>('PAGE_SAVE', (ctx) => {
             ctx.data.type = 'page';
         });
 
-        engine.registerService<SaveNodePayload, SaveNodeResult>('PAGE_SAVE', async (ctx) => {
+        engine.registerService<SaveEntityPayload, SaveEntityResult>('PAGE_SAVE', async (ctx) => {
             return await persistPageWithVcs(ctx);
         });
 
-        engine.tapAfter<SaveNodePayload, SaveNodeResult>('PAGE_SAVE', async (ctx) => {
+        engine.tapAfter<SaveEntityPayload, SaveEntityResult>('PAGE_SAVE', async (ctx) => {
             await syncSavedEntityCacheAfterHook(ctx);
         });
 
@@ -673,47 +577,27 @@ export const pagePlugin: WalnutPlugin = {
 
             const siteRow = await dal.findSiteById(siteId);
             const siteDefaultLocale = siteRow?.default_locale || 'zh-CN';
-            const grants = normalizePageGrantDomains(data.grantedDomains);
-            const raw = (data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)) ? data.payload : {};
-            const rawMeta = (raw.meta && typeof raw.meta === 'object' && !Array.isArray(raw.meta)) ? raw.meta : {};
-            const rawSeo = (raw.seo && typeof raw.seo === 'object' && !Array.isArray(raw.seo)) ? raw.seo : {};
-            const rawLegacyMeta = (raw.metadata && typeof raw.metadata === 'object' && !Array.isArray(raw.metadata)) ? raw.metadata : {};
-
-            const title = grants.meta
-                ? (String(rawMeta.title ?? raw.title ?? '').trim() || 'Untitled Page')
-                : 'Untitled Page';
-            const rawSlug = grants.meta
-                ? String(rawMeta.slug ?? raw.slug ?? '').trim()
-                : '';
-            const slug = rawSlug || ('page-' + Date.now().toString(36));
+            const env = parseJsonContractEnvelope({
+                rawPayload: data.payload,
+                grantedDomains: data.grantedDomains,
+                thirdDomainKey: 'blocks',
+                siteRow,
+                fallbackTitle: 'Untitled Page',
+                slugPrefix: 'page'
+            });
+            const { grants, raw, rawMeta, rawLegacyMeta, title, slug, locale, summary, seoTitle, canonicalUrl, ogImage, aliases } = env;
+            const resolvedTranslationGroup = env.resolvedTranslationGroup;
 
             const rawType = grants.meta
                 ? String(rawMeta.page_type ?? raw.page_type ?? rawLegacyMeta.page_type ?? 'single').trim()
                 : 'single';
             const pageType = (rawType === 'template' || rawType === 'redirect') ? rawType : 'single';
-            const rawInputLocale = grants.meta
-                ? String(rawMeta.locale ?? raw.locale ?? '').trim()
-                : '';
-            const locale = assertLocaleSupportedForSite(siteRow, rawInputLocale);
-            const folder = grants.meta
-                ? String(rawMeta.folder ?? rawLegacyMeta.folder ?? '').trim()
-                : '';
 
             let resolvedTemplatePageId = '';
-            let resolvedTemplateSlug = '';
-            let resolvedTranslationGroup = '';
-
-            if (grants.meta) {
-                const rawTgRef = rawMeta.translation_group ?? rawMeta.translationGroup ?? rawMeta.translation_group_id ?? raw.translation_group ?? rawLegacyMeta.translation_group ?? rawLegacyMeta.translation_group_id;
-                if (rawTgRef !== undefined && String(rawTgRef).trim() !== '') {
-                    resolvedTranslationGroup = String(rawTgRef).trim();
-                }
-            }
 
             if (grants.meta && pageType === 'single') {
                 const tplRef = await resolveTemplateRefFromJsonContract(dal.db, siteId, locale, rawMeta, raw, rawLegacyMeta);
                 resolvedTemplatePageId = tplRef.id;
-                resolvedTemplateSlug = tplRef.slug;
             }
 
             const redirectUrl = (grants.meta && pageType === 'redirect')
@@ -723,43 +607,25 @@ export const pagePlugin: WalnutPlugin = {
                 ? String(rawMeta.redirect_code ?? rawLegacyMeta.redirect_code ?? '302').trim()
                 : '';
 
-            const summary = grants.seo
-                ? String(rawSeo.description ?? rawSeo.summary ?? raw.summary ?? rawLegacyMeta.seo_description ?? '').trim()
+            const rawBlocks = grants.blocks && Array.isArray(raw.blocks) ? raw.blocks : [];
+            const coverImageUrl = grants.meta
+                ? extractLegacyCoverImageInput({
+                    cover_image_url: raw.cover_image_url,
+                    metadata: rawMeta,
+                    legacyMetadata: rawLegacyMeta
+                }).value
                 : '';
-            const seoTitle = grants.seo
-                ? String(rawSeo.title ?? rawSeo.seo_title ?? rawLegacyMeta.seo_title ?? '').trim()
-                : '';
-            const canonicalUrl = grants.seo
-                ? String(rawSeo.canonical_url ?? rawSeo.canonical ?? rawLegacyMeta.canonical_url ?? '').trim()
-                : '';
-            const ogImage = grants.seo
-                ? String(rawSeo.og_image ?? rawSeo.ogImage ?? rawLegacyMeta.og_image ?? '').trim()
-                : '';
-            const aliases = grants.seo
-                ? (Array.isArray(rawSeo.aliases) ? rawSeo.aliases : (Array.isArray(rawLegacyMeta.aliases) ? rawLegacyMeta.aliases : undefined))
-                : undefined;
-
-            const rawBlocks = grants.blocks
-                ? (Array.isArray(raw.blocks)
-                    ? raw.blocks
-                    : (Array.isArray(raw.page_payload)
-                        ? raw.page_payload
-                        : (Array.isArray(rawLegacyMeta.blocks) ? rawLegacyMeta.blocks : [])))
-                : [];
 
             // Hard-lock security-sensitive fields so AI JSON payloads cannot publish or bypass site/access/robots guardrails.
             const metadata: Record<string, any> = {
                 page_type: pageType,
-                ...(folder ? { folder } : {}),
-                ...(resolvedTemplatePageId ? { template_page_id: resolvedTemplatePageId, template_id: resolvedTemplatePageId } : {}),
-                ...(resolvedTemplateSlug ? { template_slug: resolvedTemplateSlug } : {}),
+                ...(resolvedTemplatePageId ? { template_page_id: resolvedTemplatePageId } : {}),
                 ...(redirectUrl ? { redirect_url: redirectUrl, redirect_code: redirectCode || '302' } : {}),
                 ...(seoTitle ? { seo_title: seoTitle } : {}),
                 ...(summary ? { seo_description: summary } : {}),
                 ...(canonicalUrl ? { canonical_url: canonicalUrl } : {}),
                 ...(ogImage ? { og_image: ogImage } : {}),
-                ...(aliases ? { aliases } : {}),
-                blocks: rawBlocks
+                ...(aliases ? { aliases } : {})
             };
 
             const saveCtx: HookContext<SaveEntityPayload, SaveEntityResult> = {
@@ -773,6 +639,7 @@ export const pagePlugin: WalnutPlugin = {
                     title,
                     slug,
                     summary,
+                    ...(coverImageUrl ? { coverImageUrl } : {}),
                     locale,
                     status: 'draft',
                     visibility: 'public',
@@ -817,7 +684,7 @@ export const pagePlugin: WalnutPlugin = {
                 const site = await ctx.dal.findSiteById(node.site_id);
                 const siteDefaultLocale = site?.default_locale || 'zh-CN';
                 const localizedPath = buildLocalizedRoutePath(normalizeRoutePath(node.slug), pageRow?.locale || siteDefaultLocale, siteDefaultLocale);
-                const translationGroupId = (pageRow as any)?.translation_group_id || pageMeta.translation_group_id || null;
+                const translationGroupId = (pageRow as any)?.translation_group_id || null;
 
                 await ctx.dal.batch([
                     ...buildSoftDeleteNodeStatements(ctx.dal.db, pageId, 'page', node.site_id),
@@ -849,16 +716,19 @@ export const pagePlugin: WalnutPlugin = {
                     const site = await ctx.dal.findSiteById(sId);
                     const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, sId, ctx.data.id, ctx.result.slug ? [ctx.result.slug] : [], site?.default_locale || 'zh-CN');
                     const extraDirty = Array.from(new Set([...buildSiteFeedAndSystemPaths(site), ...inboundPaths]));
-                    await markRoutesDirtyByDependency(ctx.dal.db, sId, ['page:*'], extraDirty);
-                    if (ctx.result.isTemplate) {
-                        await buildMarkAllNonRedirectSiteRoutesDirtyStatement(ctx.dal.db, sId).run();
-                    }
-                    await purgeEdgeAndZoneCache(
-                        ctx.dal.db,
-                        sId,
-                        [ctx.result.localizedPath || '/', ...(ctx.result.descendantPurgePaths || []), ...descendantPaths, ...peerPaths, ...extraDirty],
-                        { purgeEverything: Boolean(ctx.result.isTemplate) }
-                    );
+                    const isTpl = Boolean(ctx.result.isTemplate);
+                    await invalidateSiteCache(ctx.dal.db, {
+                        siteId: sId,
+                        invalidateSiteMemory: true,
+                        dependencies: ['page:*'],
+                        dirtyPaths: extraDirty,
+                        purgePaths: [ctx.result.localizedPath || '/', ...(ctx.result.descendantPurgePaths || []), ...descendantPaths, ...peerPaths],
+                        markAllNonRedirectDirty: isTpl,
+                        purgeEverything: isTpl,
+                        siteOverride: site,
+                        host: ctx.host,
+                        env: ctx.env
+                    });
                     if (site) {
                         await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
                     }
@@ -895,7 +765,13 @@ export const pagePlugin: WalnutPlugin = {
             'PAGE_SET_DEFAULT_TEMPLATE',
             async (ctx) => {
                 if (ctx.data?.siteId) {
-                    await purgeEdgeAndZoneCache(ctx.dal.db, ctx.data.siteId, ['/', '/sitemap.xml'], { purgeEverything: true });
+                    await invalidateSiteCache(ctx.dal.db, {
+                        siteId: ctx.data.siteId,
+                        purgePaths: ['/', '/sitemap.xml'],
+                        purgeEverything: true,
+                        env: ctx.env,
+                        host: ctx.host
+                    });
                 }
             }
         );

@@ -11,29 +11,29 @@
         id="inspector-tab-seo"
         data-tab="seo"
         onclick="window.switchInspectorTab && window.switchInspectorTab('seo')"
-        class="py-1.5 px-2 rounded-md text-xs font-bold transition-colors cursor-pointer text-[var(--admin-text-muted)] hover:text-[#1C1917] dark:hover:text-white border border-transparent"
+        class="py-1.5 px-2 rounded-md text-xs font-bold transition-colors cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] border border-transparent"
     >{{tab_seo}}</button>
     <button
         type="button"
         id="inspector-tab-links"
         data-tab="links"
         onclick="window.switchInspectorTab && window.switchInspectorTab('links')"
-        class="py-1.5 px-2 rounded-md text-xs font-bold transition-colors cursor-pointer text-[var(--admin-text-muted)] hover:text-[#1C1917] dark:hover:text-white border border-transparent"
+        class="py-1.5 px-2 rounded-md text-xs font-bold transition-colors cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] border border-transparent"
     >{{tab_links}}</button>
     <button
         type="button"
         id="inspector-tab-versions"
         data-tab="versions"
         onclick="window.switchInspectorTab && window.switchInspectorTab('versions')"
-        class="py-1.5 px-2 rounded-md text-xs font-bold transition-colors cursor-pointer text-[var(--admin-text-muted)] hover:text-[#1C1917] dark:hover:text-white border border-transparent"
+        class="py-1.5 px-2 rounded-md text-xs font-bold transition-colors cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] border border-transparent"
     >{{tab_versions}}</button>
 </div>
 
 <div id="editor-inspector-scroll" class="flex-1 overflow-y-auto overflow-x-hidden no-scrollbar [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden p-4 text-[13px]">
     <div id="inspector-panel-props" class="space-y-4">
-        {{access_control_html}}
+        {{{access_control_html}}}
 
-        <edge-select class="block space-y-1.5 relative" id="dropdown-box-template" data-menu-id="dropdown-menu-template" data-input-id="form-template-id-input" data-label-id="template-selected-label">
+        <edge-select class="block space-y-1.5 relative" id="dropdown-box-template" data-menu-id="dropdown-menu-template" data-input-id="form-template-page-id-input" data-label-id="template-selected-label">
             <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{field_template}}</label>
             <button
                 type="button"
@@ -47,7 +47,7 @@
                 id="dropdown-menu-template"
                 class="edge-select-menu hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-[13px] divide-y divide-[var(--admin-border)] max-h-48 overflow-y-auto"
             >
-                {{template_options_html}}
+                {{{template_options_html}}}
             </div>
         </edge-select>
 
@@ -65,7 +65,7 @@
                 id="dropdown-menu-locale"
                 class="edge-select-menu hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-[13px] max-h-48 overflow-y-auto divide-y divide-[var(--admin-border)]"
             >
-                {{article_locale_options_html}}
+                {{{article_locale_options_html}}}
             </div>
         </edge-select>
 
@@ -104,7 +104,7 @@
                         <span>{{editor.trans_group_create_prefix}}</span>
                         <code id="article-tg-create-key" class="font-mono font-bold"></code>
                     </div>
-                    {{trans_groups_options_html}}
+                    {{{trans_groups_options_html}}}
                 </div>
             </div>
             <button
@@ -116,7 +116,7 @@
                 <span class="material-symbols-outlined text-[14px] text-[var(--admin-accent-text)]">link</span>
                 <span>{{editor.btn_trans_group_from_slug}}</span>
             </button>
-            {{peer_translations_html}}
+            {{{peer_translations_html}}}
         </div>
 
         <div class="space-y-1.5 pt-3 border-t border-[var(--admin-border)]">
@@ -127,53 +127,53 @@
                 name="progress"
                 value="{{current_progress}}"
                 placeholder="{{progress_placeholder}}"
-                oninput="const val = this.value; const matInput = document.getElementById('form-maturity-input'); if (matInput) matInput.value = val; const progInput = document.getElementById('form-progress-input'); if (progInput) progInput.value = val;"
+                oninput="const progInput = document.getElementById('form-progress-input'); if (progInput) progInput.value = this.value;"
                 class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
             />
         </div>
 
         <div class="space-y-1.5">
-            <label class="block font-bold text-[var(--admin-text)] text-[11px]" for="article-folder-input">{{field_folder}}</label>
-            <div id="folder-combobox-wrap" class="relative">
+            <label class="block font-bold text-[var(--admin-text)] text-[11px]" for="article-category-input">{{field_category}}</label>
+            <div id="category-combobox-wrap" class="relative">
                 <div class="flex items-center bg-[var(--admin-surface)] border border-[var(--admin-border)] focus-within:border-[var(--admin-accent)] rounded-lg h-8 transition">
                     <input
                         type="text"
-                        id="article-folder-input"
-                        name="meta_folder"
-                        value="{{node_folder}}"
-                        placeholder="{{folder_placeholder}}"
+                        id="article-category-input"
+                        name="meta_category"
+                        value="{{node_category}}"
+                        placeholder="{{category_placeholder}}"
                         autocomplete="off"
                         role="combobox"
                         aria-expanded="false"
-                        aria-controls="dropdown-menu-folder"
-                        onfocus="window.openFolderMenu && window.openFolderMenu()"
-                        oninput="window.onFolderComboboxInput && window.onFolderComboboxInput(this.value)"
-                        onkeydown="if(event.key==='Enter'){event.preventDefault();window.commitFolderCombobox && window.commitFolderCombobox();}else if(event.key==='Escape'){window.closeFolderMenu && window.closeFolderMenu();}"
+                        aria-controls="dropdown-menu-category"
+                        onfocus="window.openCategoryMenu && window.openCategoryMenu()"
+                        oninput="window.onCategoryComboboxInput && window.onCategoryComboboxInput(this.value)"
+                        onkeydown="if(event.key==='Enter'){event.preventDefault();window.commitCategoryCombobox && window.commitCategoryCombobox();}else if(event.key==='Escape'){window.closeCategoryMenu && window.closeCategoryMenu();}"
                         class="flex-1 min-w-0 h-full bg-transparent px-2.5 text-[13px] text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none font-medium"
                     />
                     <button
                         type="button"
-                        id="btn-clear-folder"
-                        onclick="window.selectArticleFolder && window.selectArticleFolder('')"
-                        class="h-full px-1 text-[var(--admin-text-muted)] hover:text-red-500 inline-flex items-center justify-center shrink-0 cursor-pointer {{clear_folder_btn_class}}"
+                        id="btn-clear-category"
+                        onclick="window.selectArticleCategory && window.selectArticleCategory('')"
+                        class="h-full px-1 text-[var(--admin-text-muted)] hover:text-red-500 inline-flex items-center justify-center shrink-0 cursor-pointer {{clear_category_btn_class}}"
                         title="{{common.clear}}"
                     >
                         <span class="material-symbols-outlined text-[15px]">close</span>
                     </button>
                     <button
                         type="button"
-                        onclick="window.toggleFolderMenu && window.toggleFolderMenu()"
+                        onclick="window.toggleCategoryMenu && window.toggleCategoryMenu()"
                         class="h-full px-1.5 text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] inline-flex items-center justify-center shrink-0 cursor-pointer"
                     >
                         <span class="material-symbols-outlined text-[16px]">expand_more</span>
                     </button>
                 </div>
-                <div id="dropdown-menu-folder" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs max-h-48 overflow-y-auto divide-y divide-[var(--admin-border)]">
-                    <div id="folder-create-row" class="hidden px-3 py-1.5 bg-[var(--admin-accent-soft)] hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs font-semibold text-[var(--admin-accent-text)] flex items-center gap-1.5" onclick="window.commitFolderCombobox && window.commitFolderCombobox()">
+                <div id="dropdown-menu-category" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs max-h-48 overflow-y-auto divide-y divide-[var(--admin-border)]">
+                    <div id="category-create-row" class="hidden px-3 py-1.5 bg-[var(--admin-accent-soft)] hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs font-semibold text-[var(--admin-accent-text)] flex items-center gap-1.5" onclick="window.commitCategoryCombobox && window.commitCategoryCombobox()">
                         <span class="material-symbols-outlined text-[14px]">add</span>
-                        <span id="folder-create-label" class="truncate font-mono"></span>
+                        <span id="category-create-label" class="truncate font-mono"></span>
                     </div>
-                    {{folder_options_html}}
+                    {{{category_options_html}}}
                 </div>
             </div>
         </div>
@@ -194,9 +194,9 @@
                 type="button"
                 id="preview-url-box"
                 onclick="window.copyArticlePreviewUrl && window.copyArticlePreviewUrl()"
-                class="w-full text-left text-[11px] text-[var(--admin-text-muted)] hover:text-[#1C1917] dark:hover:text-stone-200 font-mono truncate cursor-pointer transition-colors"
+                class="w-full text-left text-[11px] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] font-mono truncate cursor-pointer transition-colors"
                 title="{{copied_url}}"
-            >https://{{domain}}/<span id="preview-slug-text" class="text-[#92400E] dark:text-amber-400">{{node_slug_preview}}</span></button>
+            >https://{{domain}}/<span id="preview-slug-text" class="text-[var(--admin-accent-text)]">{{node_slug_preview}}</span></button>
             <div id="article-slug-special-hint" class="hidden text-[11px] px-2.5 py-1.5 rounded-lg border font-medium leading-relaxed"></div>
         </div>
 
@@ -206,6 +206,19 @@
                 type="datetime-local"
                 name="published_at"
                 value="{{published_at_input}}"
+                class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[12px] font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+            />
+        </div>
+
+        <div class="space-y-1.5">
+            <label class="block font-bold text-[var(--admin-text)] text-[11px]" for="sort-order-input">{{field_sort_order}}</label>
+            <input
+                type="number"
+                step="1"
+                id="sort-order-input"
+                name="meta_sort_order"
+                value="{{sort_order_input}}"
+                placeholder="{{sort_order_placeholder}}"
                 class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[12px] font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
             />
         </div>
@@ -226,10 +239,10 @@
         <div class="space-y-2">
             <div class="flex justify-between items-center">
                 <label class="font-bold text-[var(--admin-text)] text-[11px]">{{field_tags}}</label>
-                <span class="text-[10px] text-[#78716C] font-mono">{{tag_tip}}</span>
+                <span class="text-[10px] text-[var(--admin-text-muted)] font-mono">{{tag_tip}}</span>
             </div>
             <div id="tag-chips-container" class="flex flex-wrap gap-1.5 min-h-[1.5rem]">
-                {{tag_chips_html}}
+                {{{tag_chips_html}}}
             </div>
             <input
                 type="text"
@@ -252,7 +265,7 @@
                 <button
                     type="button"
                     onclick="window.autoExtractTdk && window.autoExtractTdk()"
-                    class="text-[10px] font-bold text-[var(--admin-accent-text)] hover:text-[#92400E] dark:hover:text-amber-300 flex items-center space-x-0.5 cursor-pointer bg-[var(--admin-accent-soft)] px-1.5 py-0.5 rounded border border-[var(--admin-accent-border)]"
+                    class="text-[10px] font-bold text-[var(--admin-accent-text)] hover:opacity-80 flex items-center space-x-0.5 cursor-pointer bg-[var(--admin-accent-soft)] px-1.5 py-0.5 rounded border border-[var(--admin-accent-border)]"
                     title="{{auto_extract_tdk_title}}"
                 >
                     <span class="material-symbols-outlined text-[13px]">auto_awesome</span>
@@ -280,12 +293,38 @@
 
         <div class="space-y-2 pt-3 border-t border-[var(--admin-border)]">
             <div class="flex justify-between items-center">
+                <label class="font-bold text-[var(--admin-text)] text-[11px]">{{field_cover_image}}</label>
+                <button
+                    type="button"
+                    onclick="window.openMediaPickerForInput('article-cover-image-input', 'article-cover-image-preview')"
+                    class="text-[10px] font-bold text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] flex items-center space-x-0.5 cursor-pointer bg-[var(--admin-surface)] border border-[var(--admin-border)] px-1.5 py-0.5 rounded"
+                    title="{{btn_pick_media_title}}"
+                >
+                    <span class="material-symbols-outlined text-[13px]">perm_media</span>
+                    <span>{{btn_pick_media}}</span>
+                </button>
+            </div>
+            <input
+                type="text"
+                id="article-cover-image-input"
+                name="cover_image_url"
+                value="{{cover_image_url}}"
+                placeholder="https://.../cover.webp"
+                class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+            />
+            <div id="article-cover-image-preview-wrapper" class="pt-1">
+                <img id="article-cover-image-preview" src="{{cover_image_preview_src}}" alt="{{editor.cover_preview_alt}}" class="w-full h-24 object-cover rounded-lg border border-[var(--admin-border)] {{cover_image_preview_class}}" onerror="this.classList.add('hidden')" />
+            </div>
+        </div>
+
+        <div class="space-y-2 pt-3 border-t border-[var(--admin-border)]">
+            <div class="flex justify-between items-center">
                 <label class="font-bold text-[var(--admin-text)] text-[11px]">{{field_og_image}}</label>
                 <div class="flex items-center space-x-1">
                     <button
                         type="button"
                         onclick="window.openMediaPickerForInput('article-og-image-input', 'article-og-image-preview')"
-                        class="text-[10px] font-bold text-[var(--admin-text-muted)] hover:text-[#1C1917] dark:hover:text-white flex items-center space-x-0.5 cursor-pointer bg-[var(--admin-surface)] border border-[var(--admin-border)] px-1.5 py-0.5 rounded"
+                        class="text-[10px] font-bold text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] flex items-center space-x-0.5 cursor-pointer bg-[var(--admin-surface)] border border-[var(--admin-border)] px-1.5 py-0.5 rounded"
                         title="{{btn_pick_media_title}}"
                     >
                         <span class="material-symbols-outlined text-[13px]">perm_media</span>
@@ -294,7 +333,7 @@
                     <button
                         type="button"
                         onclick="window.openOgCardGeneratorModal({ targetInputId: 'article-og-image-input', previewImgId: 'article-og-image-preview', titleInputId: 'article-title-input', summaryInputId: 'summary-input' })"
-                        class="text-[10px] font-bold text-[var(--admin-accent-text)] hover:text-[#92400E] dark:hover:text-amber-300 flex items-center space-x-0.5 cursor-pointer bg-[var(--admin-accent-soft)] px-1.5 py-0.5 rounded border border-[var(--admin-accent-border)]"
+                        class="text-[10px] font-bold text-[var(--admin-accent-text)] hover:opacity-80 flex items-center space-x-0.5 cursor-pointer bg-[var(--admin-accent-soft)] px-1.5 py-0.5 rounded border border-[var(--admin-accent-border)]"
                         title="{{btn_gen_og_card_title}}"
                     >
                         <span class="material-symbols-outlined text-[13px]">palette</span>
@@ -367,11 +406,11 @@
                     id="dropdown-menu-schema"
                     class="edge-select-menu hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-[13px] divide-y divide-[var(--admin-border)] max-h-48 overflow-y-auto"
                 >
-                    {{schema_dropdown_options_html}}
+                    {{{schema_dropdown_options_html}}}
                 </div>
             </edge-select>
             <div id="schema-fields-container" class="space-y-2 pt-1 text-xs">
-                {{schema_fields_html}}
+                {{{schema_fields_html}}}
             </div>
         </div>
     </div>
@@ -383,7 +422,7 @@
                 <span id="wiki-outgoing-count" class="text-[10px] text-[var(--admin-accent-text)] font-mono font-bold">{{outgoing_count_tag}}</span>
             </div>
             <div id="wiki-outgoing-list" class="space-y-1 max-h-36 overflow-y-auto bg-[var(--admin-surface)] p-2.5 rounded-lg border border-[var(--admin-border)]">
-                <span class="text-[#78716C] text-[11px]">{{no_outgoing_links}}</span>
+                <span class="text-[var(--admin-text-muted)] text-[11px]">{{no_outgoing_links}}</span>
             </div>
         </div>
 
@@ -393,7 +432,7 @@
                 <span class="text-[10px] text-[var(--admin-text-muted)] font-mono font-bold">{{backlinks_count_tag}}</span>
             </div>
             <div class="space-y-1 max-h-36 overflow-y-auto bg-[var(--admin-surface)] p-2.5 rounded-lg border border-[var(--admin-border)]">
-                {{backlinks_list_html}}
+                {{{backlinks_list_html}}}
             </div>
         </div>
 
@@ -403,7 +442,7 @@
                 <a href="/admin/graph" target="_blank" class="text-[10px] text-[var(--admin-accent-text)] hover:underline {{topology_link_class}}">{{view_global_wiki}}</a>
             </div>
             <div class="space-y-1 max-h-44 overflow-y-auto bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg p-1 divide-y divide-[var(--admin-border)]">
-                {{site_nodes_html}}
+                {{{site_nodes_html}}}
             </div>
         </div>
     </div>
@@ -422,10 +461,10 @@
         <div class="pt-3 border-t border-[var(--admin-border)] space-y-2">
             <div class="flex items-center justify-between">
                 <label class="font-bold text-[var(--admin-text)] text-[11px]">{{versions_title}}</label>
-                <span id="vcs-versions-count" class="text-[11px] font-mono text-[#78716C] font-bold">{{versions_count}}</span>
+                <span id="vcs-versions-count" class="text-[11px] font-mono text-[var(--admin-text-muted)] font-bold tabular-nums">{{versions_count}}</span>
             </div>
             <div id="vcs-versions-list" class="space-y-2 max-h-64 overflow-y-auto pr-1">
-                {{past_versions_html}}
+                {{{past_versions_html}}}
             </div>
         </div>
 

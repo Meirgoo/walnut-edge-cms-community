@@ -9,10 +9,7 @@
     const previewRenderOpts = {
         externalLinkTarget: 'external',
         skipJsonArray: false,
-        resolveWikiLink: function(slug) {
-            const cleanSlug = String(slug || '').trim().replace(/^\/+/, '');
-            return core.sanitizeUrlAttr('/' + cleanSlug);
-        }
+        resolveWikiLink: core.defaultWikiLinkResolver
     };
 
     window.__EDGE_SANITIZE_PREVIEW_HTML__ = core.sanitizePreviewHtml;

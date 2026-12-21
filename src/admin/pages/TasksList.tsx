@@ -1,12 +1,13 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser, ScheduledTask } from '../../engine';
+import type { Site, AuthenticatedUser, ScheduledTask, SchedulerHealthSummary } from '../../engine';
 import { renderTemplate, fetchAsset, getAdminI18nSlice, getSiteTimezone, getCommercialSnippet } from '../../engine';
-import { renderFolderChips } from '../routes/common';
 import { buildTaskRowsHtml } from './AuditList';
+import { buildSchedulerHealthBadgeHtml } from './audit-rows';
 
 export const TasksListPage = async (props: {
     tasks: ScheduledTask[];
+    schedulerHealth?: SchedulerHealthSummary;
     sites: Site[];
     currentSiteId: string;
     currentUser?: AuthenticatedUser;
@@ -20,7 +21,6 @@ export const TasksListPage = async (props: {
     const i18n = getAdminI18nSlice(locale, ['tasks', 'common']);
     const activeSite = props.sites.find(s => s.id === props.currentSiteId) || props.sites[0];
     const timezone = getSiteTimezone(activeSite);
-    const distinctFolders = Array.from(new Set(props.tasks.map(t => t.task_type || 'default'))).filter(Boolean);
 
     const [
         tasksListTemplate,
@@ -34,7 +34,6 @@ export const TasksListPage = async (props: {
         fetchAsset('/admin/snippets/task-row.html')
     ]);
 
-    const folderChipsHtml = renderFolderChips(distinctFolders, 'tasks-table', 'tasks-folder-chips');
     const tasksTableBodyHtml = buildTaskRowsHtml(props.tasks, i18n, locale, timezone, taskRowTemplate);
 
     let commercialTaskTypesHtml = '';
@@ -51,7 +50,7 @@ export const TasksListPage = async (props: {
     }, i18n);
 
     const tasksTabContentHtml = renderTemplate(tasksTabTemplate, {
-        folder_chips_html: folderChipsHtml,
+        scheduler_health_badge_html: buildSchedulerHealthBadgeHtml(props.schedulerHealth, locale, timezone),
         total_records_text: i18n.format(i18n.total_records, { count: props.tasks.length }),
         tasks_table_body: tasksTableBodyHtml,
         task_modal: taskModalHtml

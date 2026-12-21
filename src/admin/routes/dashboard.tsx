@@ -15,7 +15,7 @@ dashboardRouter.get('/', async (c) => {
         const hasR2Bucket = Boolean((c.env as any)?.BUCKET);
 
         const [{ stats, recentFeed, recentContent, recentSystem, actionAlerts }, brokenDiagnostic, vaultSecurity] = await Promise.all([
-            getDashboardOverviewData(ctx.db, activeSiteId, siteName, ctx.locale, timezone, hasR2Bucket),
+            getDashboardOverviewData(ctx.db, activeSiteId, siteName, ctx.locale, timezone, hasR2Bucket, ctx.isSuperAdmin),
             findBrokenPageBlocksBySite(ctx.db, activeSiteId),
             inspectSiteVaultSecurity(ctx.db, c.env, activeSiteId)
         ]);

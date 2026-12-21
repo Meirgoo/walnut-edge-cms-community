@@ -31,7 +31,7 @@ export function sanitizeHostHeader(host?: string | null): string {
   const trimmed = host.trim();
   if (!trimmed || trimmed === '*') return '';
   const sanitized = trimmed.replace(/[\r\n\t\s<>"'`\\/]/g, '');
-  if (!/^[a-zA-Z0-9.-]+(?::\d+)?$/.test(sanitized)) {
+  if (!/^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d+)?$/.test(sanitized)) {
     return '';
   }
   return sanitized;
@@ -67,7 +67,8 @@ export function resolveEffectiveDomain(siteDomain?: string | null, reqHost?: str
 function hasTrustedProxySignal(context?: { req?: { header?: (name: string) => string | undefined }; env?: Record<string, any> } | null): boolean {
   if (!context) return false;
   if (context.req?.header?.('cf-ray')) return true;
-  return String(context.env?.TRUST_PROXY || '').trim().toLowerCase() === 'true';
+  const flag = context.env?.TRUST_PROXY;
+  return flag === true || String(flag || '').trim().toLowerCase() === 'true' || String(flag || '').trim() === '1';
 }
 
 export function resolveHostProtocol(
@@ -263,4 +264,39 @@ export function buildContentVariantUrl(
   }
   if (/[?&](?:w|size)=/i.test(trimmed)) return trimmed;
   return `${trimmed}${trimmed.includes('?') ? '&' : '?'}w=${width}`;
+}
+
+export function buildForceHttpsRedirectUrl(
+  c?: { req?: { url?: string; method?: string; header?: (name: string) => string | undefined }; env?: Record<string, any> } | null,
+  site?: { primary_domain?: string | null; settings?: unknown } | null,
+  overridePath?: string
+): string | null {
+  if (!c?.req?.url || !site) return null;
+  const method = (c.req.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') return null;
+  if (isSecureContext(c)) return null;
+
+  let parsedSettings: Record<string, any> = {};
+  if (site.settings && typeof site.settings === 'object') {
+    parsedSettings = site.settings as Record<string, any>;
+  } else if (typeof site.settings === 'string' && site.settings.trim()) {
+    try { parsedSettings = JSON.parse(site.settings); } catch { parsedSettings = {}; }
+  }
+  if (parsedSettings?.routing?.force_https === false) return null;
+
+  let reqUrl: URL;
+  try {
+    reqUrl = new URL(c.req.url);
+  } catch {
+    return null;
+  }
+  const rawReqHost = sanitizeHostHeader(c.req.header?.('host')) || sanitizeHostHeader(reqUrl.host);
+  if (isLocalHost(reqUrl.hostname) || isLocalHost(rawReqHost)) return null;
+
+  const targetHost = resolveEffectiveDomain(site.primary_domain, rawReqHost).replace(/:80$/, '');
+  if (!targetHost || isLocalHost(targetHost)) return null;
+
+  const rawPath = overridePath || reqUrl.pathname || '/';
+  const safePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  return `https://${targetHost}${safePath}${reqUrl.search || ''}`;
 }

@@ -3,7 +3,7 @@
     class="flex-1 flex flex-col h-full w-full min-h-0 bg-[var(--admin-canvas)] overflow-hidden"
     onsubmit="event.preventDefault(); window.submitPageWithStatus();"
 >
-    <input type="hidden" id="form-page-id" name="id" value="{{node_id}}" />
+    <input type="hidden" id="form-page-id" name="id" value="{{id}}" />
     <input type="hidden" id="form-expected-version-id" name="expected_version_id" value="{{expected_version_id}}" />
     <input type="hidden" name="type" value="page" />
     <input type="hidden" name="site_id" value="{{site_id}}" />
@@ -15,7 +15,7 @@
     <input type="hidden" id="form-status-input" name="status" value="{{page_status}}" />
     <input type="hidden" id="form-robots-input" name="meta_robots" value="{{meta_robots}}" />
     <input type="hidden" id="form-visibility-input" name="visibility" value="{{node_visibility}}" />
-    <input type="hidden" id="form-page-trans-group-id" name="meta_translation_group_id" value="{{translation_group_id}}" />
+    <input type="hidden" id="form-page-trans-group-id" name="translation_group_id" value="{{translation_group_id}}" />
 
     <header class="h-14 bg-[var(--admin-chrome)] border-b border-[var(--admin-border)] px-3 md:px-6 flex items-center justify-between shrink-0 z-10 gap-2 md:gap-4">
         <div class="flex items-center space-x-2 md:space-x-2.5 flex-1 min-w-0">
@@ -59,6 +59,8 @@
                 <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">auto_awesome</span>
                 <span class="hidden md:inline">{{content_transfer.btn_entry}}</span>
             </button>
+
+            {{{share_preview_top_btn_html}}}
 
             <button
                 type="button"
@@ -143,9 +145,9 @@
 
             <div id="pane-visual-editor" class="flex-1 flex flex-col min-w-0 overflow-y-auto space-y-2 pr-1 thin-scrollbar">
                 <div id="visual-blocks-container" class="space-y-2"></div>
-                <div id="visual-blocks-empty" class="hidden bg-[var(--admin-surface)] p-12 rounded-2xl border border-dashed border-stone-300 dark:border-stone-700 text-center text-stone-400 space-y-2">
-                    <span class="material-symbols-outlined text-[36px] text-stone-300 dark:text-stone-600">widgets</span>
-                    <p class="text-xs font-bold text-stone-500 dark:text-stone-400">
+                <div id="visual-blocks-empty" class="hidden bg-[var(--admin-surface)] p-12 rounded-2xl border border-dashed border-[var(--admin-border)] text-center text-[var(--admin-text-muted)] space-y-2">
+                    <span class="material-symbols-outlined text-[36px] text-[var(--admin-text-muted)] opacity-60">widgets</span>
+                    <p class="text-xs font-bold text-[var(--admin-text-muted)]">
                         {{visual_empty_tip}}
                     </p>
                 </div>
@@ -161,7 +163,7 @@
                     name="content_raw"
                     placeholder="{{payload_placeholder}}"
                     class="w-full flex-1 p-4 font-mono text-xs leading-relaxed border border-[var(--admin-border)] rounded-xl outline-none resize-none bg-stone-900 text-amber-400 focus:ring-1 focus:ring-stone-900 overflow-y-auto thin-scrollbar"
-                >{{page_summary}}</textarea>
+                >{{{page_blocks_json}}}</textarea>
             </div>
         </div>
 
@@ -240,7 +242,7 @@
                             id="dropdown-menu-template-page"
                             class="edge-select-menu hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs divide-y divide-[var(--admin-border)] max-h-48 overflow-y-auto"
                         >
-                            {{template_page_options_html}}
+                            {{{template_page_options_html}}}
                         </div>
                     </edge-select>
 
@@ -259,23 +261,9 @@
                                 id="dropdown-menu-locale"
                                 class="edge-select-menu hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs divide-y divide-[var(--admin-border)]"
                             >
-                                {{page_locale_options_html}}
+                                {{{page_locale_options_html}}}
                             </div>
                         </edge-select>
-
-                        <div id="field-box-page-folder" class="space-y-1.5 {{folder_box_class}}">
-                            <label class="block font-bold text-[var(--admin-text)] text-[11px] truncate">{{field_folder}}</label>
-                            <input
-                                type="text"
-                                id="page-folder-input"
-                                name="meta_folder"
-                                list="page-folder-options"
-                                value="{{page_folder}}"
-                                placeholder="{{folder_placeholder}}"
-                                class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[12px] text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
-                            />
-                            <datalist id="page-folder-options">{{page_folder_options_html}}</datalist>
-                        </div>
                     </div>
 
                     <div id="field-box-page-slug" class="space-y-1.5 pt-2 border-t border-[var(--admin-border)] {{slug_box_class}}">
@@ -415,7 +403,33 @@
 
                     <div class="space-y-1.5">
                         <div class="flex justify-between items-center">
-                            <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{field_og_image_full}}</label>
+                            <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{editor.field_cover_image}}</label>
+                            <button
+                                type="button"
+                                onclick="window.openMediaPickerForInput('page-cover-image-input', 'page-cover-image-preview')"
+                                class="text-[11px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] flex items-center space-x-0.5 cursor-pointer bg-[var(--admin-surface)] border border-[var(--admin-border)] px-1.5 py-0.5 rounded-md transition"
+                                title="{{btn_pick_media_title}}"
+                            >
+                                <span class="material-symbols-outlined text-[13px]">perm_media</span>
+                                <span>{{btn_pick_media}}</span>
+                            </button>
+                        </div>
+                        <input
+                            type="text"
+                            id="page-cover-image-input"
+                            name="cover_image_url"
+                            value="{{cover_image_url}}"
+                            placeholder="https://.../cover.webp"
+                            class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-mono text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none focus:border-[var(--admin-accent)]"
+                        />
+                        <div class="pt-1">
+                            <img id="page-cover-image-preview" src="{{cover_image_preview_src}}" alt="{{editor.cover_preview_alt}}" class="w-full h-24 object-cover rounded-lg border border-[var(--admin-border)] {{cover_image_preview_class}}" onerror="this.classList.add('hidden')" />
+                        </div>
+                    </div>
+
+                    <div class="space-y-1.5">
+                        <div class="flex justify-between items-center">
+                            <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{field_og_image}}</label>
                             <div class="flex items-center space-x-1">
                                 <button
                                     type="button"
@@ -481,7 +495,7 @@
                                     <span>{{editor.trans_group_create_prefix}}</span>
                                     <code id="page-tg-create-key" class="font-mono font-bold"></code>
                                 </div>
-                                {{trans_groups_options_html}}
+                                {{{trans_groups_options_html}}}
                             </div>
                         </div>
                         <button
@@ -493,7 +507,7 @@
                             <span class="material-symbols-outlined text-[14px] text-[var(--admin-accent-text)]">link</span>
                             <span>{{editor.btn_trans_group_from_slug}}</span>
                         </button>
-                        <div class="space-y-1.5">{{peer_translations_html}}</div>
+                        <div class="space-y-1.5">{{{peer_translations_html}}}</div>
                         <a id="btn-add-page-translation" href="{{add_translation_url}}" class="w-full h-8 px-3 rounded-lg bg-[var(--admin-accent-soft)] hover:bg-[var(--admin-accent-border)]/40 text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] font-semibold text-xs flex items-center justify-center space-x-1.5 transition-colors duration-75 {{add_translation_btn_class}}">
                             <span class="material-symbols-outlined text-[15px]">add</span>
                             <span>{{editor.btn_add_translation}}</span>
@@ -502,7 +516,7 @@
                 </div>
 
                 <div id="page-inspector-panel-vcs" class="hidden space-y-4">
-                    {{access_control_html}}
+                    {{{access_control_html}}}
 
                     <div class="space-y-1.5 pt-3 border-t border-[var(--admin-border)]">
                         <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{editor.field_commit}}</label>
@@ -520,7 +534,7 @@
                             <span id="vcs-versions-count" class="text-[11px] font-mono text-[#78716C] font-bold">{{versions_count}}</span>
                         </div>
                         <div id="vcs-versions-list" class="space-y-2 max-h-64 overflow-y-auto pr-1">
-                            {{past_versions_html}}
+                            {{{past_versions_html}}}
                         </div>
                     </div>
 
@@ -541,8 +555,8 @@
     </div>
 </form>
 
-{{nested_comp_picker_modal}}
-{{content_transfer_modal}}
+{{{nested_comp_picker_modal}}}
+{{{content_transfer_modal}}}
 
 <div id="add-component-gallery-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onclick="if(event.target===this) closeAddComponentGallery()">
     <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-2xl shadow-2xl w-full max-w-5xl h-[85vh] max-h-[88vh] min-h-0 flex flex-col overflow-hidden">
@@ -563,13 +577,15 @@
     </div>
 </div>
 
-<template id="commercial-ext-island-slot">{{slot_ext_island_card}}</template>
-<script id="vcs-versions-data" type="application/json">{{vcs_versions_json}}</script>
-<script id="theme-components-data" type="application/json">{{theme_components_json}}</script>
-<script id="theme-templates-data" type="application/json">{{theme_templates_json}}</script>
-<script id="page-datasets-data" type="application/json">{{page_datasets_json}}</script>
-<script src="/admin/js/page-editor-fields.js?v={{engine_version}}"></script>
-<script src="/admin/js/page-editor-gallery.js?v={{engine_version}}"></script>
-<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
-<script src="/admin/js/page-contract-modal.js?v={{engine_version}}"></script>
-<script src="/admin/js/page-editor.js?v={{engine_version}}"></script>
+<template id="commercial-ext-island-slot">{{{slot_ext_island_card}}}</template>
+<script id="vcs-versions-data" type="application/json">{{{vcs_versions_json}}}</script>
+<script id="vcs-versions-meta-data" type="application/json">{{{vcs_versions_meta_json}}}</script>
+<script id="theme-components-data" type="application/json">{{{theme_components_json}}}</script>
+<script id="theme-templates-data" type="application/json">{{{theme_templates_json}}}</script>
+<script id="page-datasets-data" type="application/json">{{{page_datasets_json}}}</script>
+<script src="/admin/js/page-editor-fields.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/page-editor-gallery.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/page-contract-modal.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/vcs-diff.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/page-editor.js?v={{engine_version}}" defer></script>

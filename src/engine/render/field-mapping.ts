@@ -3,8 +3,10 @@ import { renderTemplate, sweepTemplateVariables } from './template';
 import { DEFAULT_DEV_HOST, buildAbsoluteUrl, buildCanonicalUrl, buildContentVariantUrl, resolveEffectiveDomain } from '../core/url';
 import { resolveSiteBrandInfo, resolveSitePublicName } from '../core/dal/sites.dal';
 import { t, formatSafeLocaleDate, buildLocalizedRoutePath, parseUtcDate } from '../core/i18n';
-import { escapeHtmlAttr, parseJson, countReadableWords, extractPlainSummary, estimateReadingMinutes, isForbiddenProtoKey } from '../core/utils';
-import { sanitizeUrlAttr, safeJsonStringify } from './markdown-parser';
+import { parseJson, countReadableWords, extractPlainSummary, estimateReadingMinutes, isForbiddenProtoKey, resolveMostRestrictiveRobots } from '../core/utils';
+import { escapeHtmlText } from './md-core';
+import { sanitizeSafeUrlRaw, safeJsonStringify } from './markdown-parser';
+import { resolveLegacyCoverImageUrl } from '../../shared/legacy-adapters';
 
 export { renderTemplate, sweepTemplateVariables };
 
@@ -93,22 +95,21 @@ export interface ArticleNavItem {
     url: string;
     summary: string;
     cover_image: string;
-    folder?: string;
+    category?: string;
     tags?: string[];
     published_at: string;
     locale?: string;
 }
 
-export interface ArchivePaginationMeta {
-    current_page: number;
+export interface ApiPaginationMeta {
+    page: number;
+    limit: number;
+    total: number;
     total_pages: number;
-    per_page: number;
-    total_items: number;
     has_prev: boolean;
     has_next: boolean;
     prev_url: string;
     next_url: string;
-    pages: Array<{ number: number; url: string; is_current: boolean }>;
 }
 
 export interface BuiltinPageFields {
@@ -139,10 +140,8 @@ export interface BuiltinPageFields {
     prev_article?: ArticleNavItem | null;
     next_article?: ArticleNavItem | null;
     related_articles?: ArticleNavItem[];
-    pagination?: ArchivePaginationMeta | null;
-    archive_type?: 'tag' | 'category' | 'paginated';
-    archive_term?: string;
-    archive_items?: any[];
+    pagination?: ApiPaginationMeta | null;
+    params?: { tag?: string; category?: string; page: number };
     year: number;
     type: string;
     status: string;
@@ -172,27 +171,27 @@ export function resolveBuiltinSiteFields(
     const currentYear = new Date().getFullYear();
 
     const rawName = resolveSitePublicName(site);
-    const name = escapeHtmlAttr(rawName);
+    const name = rawName;
     const defaultLocale = site.default_locale || 'zh-CN';
     const home_url = buildLocalizedRoutePath('/', locale || defaultLocale, defaultLocale);
-    const slogan = escapeHtmlAttr(settings.subtitle || settings.slogan || '');
-    const description = escapeHtmlAttr(settings.description || settings.seo?.description || '');
-    const logo = sanitizeUrlAttr(settings.logo_url || whitelabel.logo_url || (brandInfo.isCustomWhitelabel ? '' : '/shared/logo.png'));
-    const favicon = sanitizeUrlAttr(settings.favicon_url || whitelabel.favicon_url || '/favicon.ico');
-    const domain = escapeHtmlAttr(site.primary_domain || host || DEFAULT_DEV_HOST);
+    const slogan = String(settings.subtitle || settings.slogan || '');
+    const description = String(settings.description || settings.seo?.description || '');
+    const logo = sanitizeSafeUrlRaw(settings.logo_url || whitelabel.logo_url || (brandInfo.isCustomWhitelabel ? '' : '/shared/logo.png'));
+    const favicon = sanitizeSafeUrlRaw(settings.favicon_url || whitelabel.favicon_url || '/favicon.ico');
+    const domain = String(site.primary_domain || host || DEFAULT_DEV_HOST);
 
     const defaultCopyright = `© ${currentYear} ${rawName}. All rights reserved.`;
-    const copyright = escapeHtmlAttr(settings.copyright || whitelabel.copyright_text || whitelabel.copyright || defaultCopyright);
+    const copyright = String(settings.copyright || whitelabel.copyright_text || whitelabel.copyright || defaultCopyright);
 
-    const email = escapeHtmlAttr(settings.contact_email || settings.email || settings.admin_email || `contact@${domain}`);
+    const email = String(settings.contact_email || settings.email || settings.admin_email || `contact@${domain}`);
 
     const socials: Array<{ name: string; url: string; icon?: string }> = [];
     if (Array.isArray(settings.socials) && settings.socials.length > 0) {
         for (const item of settings.socials) {
             if (item && item.url) {
                 socials.push({
-                    name: escapeHtmlAttr(item.name || 'Link'),
-                    url: sanitizeUrlAttr(item.url),
+                    name: String(item.name || 'Link'),
+                    url: sanitizeSafeUrlRaw(item.url),
                     icon: item.icon || inferSocialIcon(item.name || item.url)
                 });
             }
@@ -206,8 +205,8 @@ export function resolveBuiltinSiteFields(
                 const link = parts[1];
                 if (isSocialLink(link, label)) {
                     socials.push({
-                        name: escapeHtmlAttr(label),
-                        url: sanitizeUrlAttr(link),
+                        name: label,
+                        url: sanitizeSafeUrlRaw(link),
                         icon: inferSocialIcon(label)
                     });
                 }
@@ -222,14 +221,14 @@ export function resolveBuiltinSiteFields(
         ? String(brandInfo.customPoweredBy).replace(/<[^>]*>/g, '').trim()
         : `Powered by ${defaultPoweredBrand}`;
     const isThirdPartyWhitelabel = Boolean(brandInfo.poweredByBrand && !/walnut/i.test(brandInfo.poweredByBrand));
-    // Keep canonical walnutcms.com for community/Walnut branding while avoiding brand leakage under third-party white-label.
-    const rawPoweredUrl = brandInfo.supportUrl || (isThirdPartyWhitelabel ? '#powered-by' : 'https://walnutcms.com');
+    // Keep canonical project repository URL for community/Walnut branding while avoiding brand leakage under third-party white-label.
+    const rawPoweredUrl = brandInfo.supportUrl || (isThirdPartyWhitelabel ? '#powered-by' : 'https://github.com/Meirgoo/walnut-edge-cms-community');
     const powered_by: PoweredByInfo = hidePoweredBy
         ? { enabled: false, label: '', url: '' }
         : {
             enabled: true,
-            label: escapeHtmlAttr(rawPoweredLabel || `Powered by ${defaultPoweredBrand}`),
-            url: sanitizeUrlAttr(rawPoweredUrl)
+            label: rawPoweredLabel || `Powered by ${defaultPoweredBrand}`,
+            url: sanitizeSafeUrlRaw(rawPoweredUrl)
         };
 
     return {
@@ -264,10 +263,8 @@ export function resolveBuiltinPageFields(
         prevArticle?: ArticleNavItem | null;
         nextArticle?: ArticleNavItem | null;
         relatedArticles?: ArticleNavItem[];
-        pagination?: ArchivePaginationMeta | null;
-        archiveType?: 'tag' | 'category' | 'paginated';
-        archiveTerm?: string;
-        archiveItems?: any[];
+        pagination?: ApiPaginationMeta | null;
+        params?: { tag?: string; category?: string; page: number };
     }
 ): BuiltinPageFields {
     const node = targetNodeData?.node;
@@ -276,8 +273,8 @@ export function resolveBuiltinPageFields(
     const meta = parseJson<Record<string, any>>(node?.metadata, {});
 
     const publicSiteName = resolveSitePublicName(site);
-    const title = escapeHtmlAttr(node?.title || (rawPath === '/' ? publicSiteName : 'Untitled'));
-    const slug = escapeHtmlAttr(node?.slug || rawPath.replace(/^\//, '') || 'home');
+    const title = String(node?.title || (rawPath === '/' ? publicSiteName : 'Untitled'));
+    const slug = String(node?.slug || rawPath.replace(/^\//, '') || 'home');
     const path = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
     const targetDomain = resolveEffectiveDomain(site.primary_domain, host);
     const url = buildCanonicalUrl(path, targetDomain);
@@ -289,12 +286,21 @@ export function resolveBuiltinPageFields(
     if (typeof summary === 'string' && (summary.trim().startsWith('[{') || summary.trim() === '[]')) {
         summary = meta.description || '';
     }
-    summary = escapeHtmlAttr(summary);
+    summary = String(summary || '');
 
     const rawVerContent = version?.content_raw || '';
-    const isJsonBlocks = isPageNode || (typeof rawVerContent === 'string' && (rawVerContent.trim().startsWith('[') || rawVerContent.trim().startsWith('{')));
+    const trimmedVerContent = typeof rawVerContent === 'string' ? rawVerContent.trim() : '';
+    let isJsonBlocks = isPageNode;
+    if (!isJsonBlocks && (trimmedVerContent.startsWith('[') || trimmedVerContent.startsWith('{'))) {
+        try {
+            const parsedVer = JSON.parse(trimmedVerContent);
+            isJsonBlocks = Array.isArray(parsedVer) || Boolean(parsedVer && typeof parsedVer === 'object' && Array.isArray(parsedVer.blocks));
+        } catch {
+            isJsonBlocks = false;
+        }
+    }
 
-    const content = isJsonBlocks ? '' : (processedContent || (rawVerContent ? escapeHtmlAttr(rawVerContent) : ''));
+    const content = isJsonBlocks ? '' : (processedContent || (rawVerContent ? escapeHtmlText(rawVerContent) : ''));
     const content_raw = isJsonBlocks ? '' : rawVerContent;
 
     const now = new Date();
@@ -307,21 +313,21 @@ export function resolveBuiltinPageFields(
     const published_at = publishedAtDate.toISOString();
     const updated_at = updatedAtDate.toISOString();
 
-    const author = escapeHtmlAttr(meta.author || meta.author_name || resolveSitePublicName(site) || 'Editorial Team');
+    const author = String(meta.author || meta.author_name || resolveSitePublicName(site) || 'Editorial Team');
     const curator_name = author;
 
     // Combine CJK char rate (~300/min) and non-CJK word rate (~200/min); themes append localized units via {{i18n.reading_unit}}.
     const minutes = estimateReadingMinutes(content_raw);
     const reading_time = String(minutes);
 
-    const rawCover = node?.cover_image_url || meta.cover_image || meta.og_image || meta.preview_image || '';
-    const cover_image = rawCover ? sanitizeUrlAttr(rawCover) : '';
+    const rawCover = resolveLegacyCoverImageUrl(node?.cover_image_url, meta.cover_image_url);
+    const cover_image = rawCover ? sanitizeSafeUrlRaw(rawCover) : '';
     const tags = Array.isArray(meta.tags)
-        ? meta.tags.map((x: any) => escapeHtmlAttr(String(x ?? '').trim())).filter(Boolean)
+        ? meta.tags.map((x: any) => String(x ?? '').trim()).filter(Boolean)
         : (typeof meta.tags === 'string'
-            ? meta.tags.split(',').map((s: string) => escapeHtmlAttr(s.trim())).filter(Boolean)
+            ? meta.tags.split(',').map((s: string) => s.trim()).filter(Boolean)
             : []);
-    const category = meta.category ? escapeHtmlAttr(String(meta.category).trim()) : '';
+    const category = meta.category ? String(meta.category).trim() : '';
 
     const type = node?.type || 'single';
     const status = node?.status || 'published';
@@ -330,21 +336,21 @@ export function resolveBuiltinPageFields(
     const rawBreadcrumbs = Array.isArray(localeFlags?.breadcrumbs) ? localeFlags!.breadcrumbs : [];
     const breadcrumbs = rawBreadcrumbs.map((b) => ({
         ...b,
-        title: escapeHtmlAttr(b.title || ''),
-        slug: escapeHtmlAttr(b.slug || ''),
-        url: b.url ? sanitizeUrlAttr(b.url) : ''
+        title: String(b.title || ''),
+        slug: String(b.slug || ''),
+        url: b.url ? sanitizeSafeUrlRaw(b.url) : ''
     }));
     const sanitizeNavItem = (item?: ArticleNavItem | null): ArticleNavItem | null => {
         if (!item) return null;
         return {
             ...item,
-            title: escapeHtmlAttr(item.title || ''),
-            slug: escapeHtmlAttr(item.slug || ''),
-            summary: escapeHtmlAttr(item.summary || ''),
-            ...(item.folder !== undefined ? { folder: escapeHtmlAttr(String(item.folder || '')) } : {}),
-            url: item.url ? sanitizeUrlAttr(item.url) : '',
-            cover_image: item.cover_image ? sanitizeUrlAttr(item.cover_image) : '',
-            tags: Array.isArray(item.tags) ? item.tags.map(t => escapeHtmlAttr(t)) : []
+            title: String(item.title || ''),
+            slug: String(item.slug || ''),
+            summary: String(item.summary || ''),
+            ...(item.category !== undefined ? { category: String(item.category || '') } : {}),
+            url: item.url ? sanitizeSafeUrlRaw(item.url) : '',
+            cover_image: item.cover_image ? sanitizeSafeUrlRaw(item.cover_image) : '',
+            tags: Array.isArray(item.tags) ? item.tags.map(t => String(t ?? '')) : []
         };
     };
     const sanitizeArchiveItem = (item: Record<string, any>) => {
@@ -352,16 +358,15 @@ export function resolveBuiltinPageFields(
         const { content_raw: _dropRaw, content: _dropContent, ...rest } = item;
         return {
             ...rest,
-            title: escapeHtmlAttr(item.title || ''),
-            slug: escapeHtmlAttr(item.slug || ''),
-            summary: escapeHtmlAttr(item.summary || ''),
-            ...(item.author !== undefined ? { author: escapeHtmlAttr(String(item.author || '')) } : {}),
-            ...(item.curator_name !== undefined ? { curator_name: escapeHtmlAttr(String(item.curator_name || '')) } : {}),
-            ...(item.category !== undefined ? { category: escapeHtmlAttr(String(item.category || '')) } : {}),
-            ...(item.folder !== undefined ? { folder: escapeHtmlAttr(String(item.folder || '')) } : {}),
-            url: item.url ? sanitizeUrlAttr(String(item.url)) : '',
-            cover_image: item.cover_image ? sanitizeUrlAttr(String(item.cover_image)) : '',
-            ...(Array.isArray(item.tags) ? { tags: item.tags.map((t: any) => escapeHtmlAttr(String(t ?? ''))) } : {})
+            title: String(item.title || ''),
+            slug: String(item.slug || ''),
+            summary: String(item.summary || ''),
+            ...(item.author !== undefined ? { author: String(item.author || '') } : {}),
+            ...(item.curator_name !== undefined ? { curator_name: String(item.curator_name || '') } : {}),
+            ...(item.category !== undefined ? { category: String(item.category || '') } : {}),
+            url: item.url ? sanitizeSafeUrlRaw(String(item.url)) : '',
+            cover_image: item.cover_image ? sanitizeSafeUrlRaw(String(item.cover_image)) : '',
+            ...(Array.isArray(item.tags) ? { tags: item.tags.map((t: any) => String(t ?? '')) } : {})
         };
     };
     const prev_article = sanitizeNavItem(localeFlags?.prevArticle);
@@ -398,9 +403,7 @@ export function resolveBuiltinPageFields(
         next_article,
         related_articles,
         pagination: localeFlags?.pagination || null,
-        archive_type: localeFlags?.archiveType,
-        archive_term: localeFlags?.archiveTerm ? escapeHtmlAttr(localeFlags.archiveTerm) : undefined,
-        archive_items: Array.isArray(localeFlags?.archiveItems) ? localeFlags!.archiveItems.map(sanitizeArchiveItem) : undefined,
+        params: localeFlags?.params || { page: 1 },
         year,
         type,
         status
@@ -449,7 +452,7 @@ export function buildTemplateScope(
         content_raw: page.content_raw,
         published_date: page.published_date,
         updated_date: page.updated_date,
-        published_at: page.published_date,
+        published_at: page.published_at,
         author: page.author,
         author_name: page.author,
         curator_name: page.curator_name,
@@ -518,7 +521,7 @@ export function shapeHeadlessContentItem(item: any, opts: ShapedEntityOutputOpti
     const summaryText = String(item.summary || meta.seo_description || extractPlainSummary(rawText) || '');
     const wordCount = countReadableWords(rawText);
     const readingTime = estimateReadingMinutes(rawText);
-    const coverImageUrl = String(item.cover_image_url || meta.cover_image_url || meta.cover_image || meta.og_image || '');
+    const coverImageUrl = resolveLegacyCoverImageUrl(item.cover_image_url, meta.cover_image_url);
     const thumbnailUrl = coverImageUrl ? buildContentVariantUrl(coverImageUrl, 'sm') : '';
 
     const sanitizedItem: Record<string, any> = { ...item };
@@ -538,17 +541,15 @@ export function shapeHeadlessContentItem(item: any, opts: ShapedEntityOutputOpti
             name: meta.author || meta.author_name || (site ? resolveSitePublicName(site) : '') || 'Admin'
         },
         seo: {
-            title: meta.seo_title || item.title || '',
-            description: meta.seo_description || summaryText,
-            og_image: meta.og_image || coverImageUrl || siteSeo.og_image || null,
+            title: meta.meta_title || meta.seo_title || item.title || '',
+            description: meta.meta_description || meta.seo_description || summaryText,
+            og_image: meta.og_image || coverImageUrl || siteSeo.og_image || settings.logo_url || null,
             keywords: meta.keywords || meta.tags || [],
             robots: visibility === 'api_only' || visibility === 'private' || visibility === 'password'
                 ? 'noindex, nofollow'
                 : (visibility === 'unlisted'
-                    ? (String(meta.robots || siteSeo.robots || '').toLowerCase().includes('noindex')
-                        ? (meta.robots || siteSeo.robots)
-                        : 'noindex, follow')
-                    : (meta.robots || siteSeo.robots || 'index, follow')),
+                    ? resolveMostRestrictiveRobots(meta.robots || meta.meta_robots, siteSeo.robots, 'noindex, follow')
+                    : resolveMostRestrictiveRobots(meta.robots || meta.meta_robots, siteSeo.robots)),
             canonical_url: url
         },
         stats: {

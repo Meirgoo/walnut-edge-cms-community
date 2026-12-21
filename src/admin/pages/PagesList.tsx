@@ -3,7 +3,7 @@ import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
 import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION, t, getCommercialSnippet, isFeatureEnabled, escapeJsAttr } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { escapeHtmlAttr, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml, serializePageContractContext, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
+import { escapeHtmlAttr, formatStatusBadgeInfo, renderEmptyTableRow, renderTrashBadgeHtml, serializePageContractContext, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
 
 export interface PageRow {
     id: string;
@@ -15,7 +15,6 @@ export interface PageRow {
     template_title?: string;
     locale: string;
     status: string;
-    folder?: string;
     translation_group_id?: string;
     updated_at: string;
 }
@@ -58,10 +57,6 @@ export const PagesListPage = async (props: {
         fetchAsset('/admin/snippets/page-row.html'),
         renderContentTransferModalHtml({ module: 'page', context: 'list', locale })
     ]);
-
-    const distinctFolders = Array.from(new Set(props.pages.map(p => (p.folder || '').trim()).filter(f => f && f !== '/')));
-
-    const folderChipsHtml = renderFolderChips(distinctFolders, 'pages-table', 'pages-folder-chips');
 
     const transGroupsMap: Record<string, PageRow[]> = {};
     const groupedEntries: Array<{ isGroup: boolean; groupId?: string; items: PageRow[] }> = [];
@@ -133,10 +128,6 @@ export const PagesListPage = async (props: {
         const searchText = Array.from(searchTokens).join(' ');
 
         const ts = formatRelativeOrShortTime(page.updated_at, locale, timezone);
-        const folderVal = (page.folder && page.folder !== '/') ? page.folder.trim() : '';
-        const folderBadgeHtml = folderVal
-            ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap"><span class="material-symbols-outlined text-[13px] text-amber-500">folder</span><span>${escapeHtmlAttr(folderVal)}</span></span>`
-            : `<span class="text-stone-400 dark:text-stone-500 text-xs">${escapeHtmlAttr(i18n.common?.uncategorized || i18n.uncategorized || '')}</span>`;
 
         const treeDepth = treeOpts?.depth || 0;
         const barePath = treeOpts?.barePath || '';
@@ -149,24 +140,22 @@ export const PagesListPage = async (props: {
         const treeIndentStyle = treeDepth > 0 ? `padding-left: ${treeDepth * 18}px;` : '';
 
         return renderTemplate(pageRowTemplate, {
-            id: escapeHtmlAttr(page.id),
-            folder: escapeHtmlAttr(folderVal),
-            folder_badge_html: folderBadgeHtml,
-            bare_path: escapeHtmlAttr(barePath),
-            parent_path: escapeHtmlAttr(parentPath),
-            self_group_attr: hasChildren ? escapeHtmlAttr(barePath) : '',
+            id: page.id,
+            bare_path: barePath,
+            parent_path: parentPath,
+            self_group_attr: hasChildren ? barePath : '',
             tree_depth: String(treeDepth),
             tree_indent_style: treeIndentStyle,
             tree_toggle_html: treeToggleHtml,
-            title: escapeHtmlAttr(page.title || ''),
-            slug: escapeHtmlAttr(page.slug || ''),
-            route_path: escapeHtmlAttr(normRoute),
+            title: page.title || '',
+            slug: page.slug || '',
+            route_path: normRoute,
             route_path_html: routePathHtml,
             preview_html: previewHtml,
-            template_name: escapeHtmlAttr(displayTpl),
-            locale: escapeHtmlAttr(page.locale || ''),
+            template_name: displayTpl,
+            locale: page.locale || '',
             translation_pills_html: translationPillsHtml,
-            search_text: escapeHtmlAttr(searchText),
+            search_text: searchText,
             status_badge_class: statusClass,
             status_text: statusText,
             updated_at: page.updated_at,
@@ -175,7 +164,7 @@ export const PagesListPage = async (props: {
             domain,
             preview: i18n.preview,
             edit: i18n.edit,
-            confirm_delete: escapeHtmlAttr(i18n.format(i18n.confirm_delete, { title: page.title })),
+            confirm_delete: i18n.format(i18n.confirm_delete, { title: page.title }),
             delete: i18n.delete,
             btn_move_to_trash: i18n.btn_move_to_trash
         });
@@ -239,7 +228,6 @@ export const PagesListPage = async (props: {
             + `<code class="text-[11px] font-mono text-[var(--admin-text-muted)] bg-[var(--admin-chrome)] px-1.5 py-0.5 rounded shrink-0">/${escapeHtmlAttr(node.prefix)}</code>`
             + `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-stone-200/80 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap shrink-0">${virtualGroupBadge}</span>`
             + `</div></td>`
-            + `<td class="px-6 py-2 text-center col-folder hidden whitespace-nowrap" data-col="folder"></td>`
             + `<td class="px-6 py-2 text-center col-template" data-col="template"></td>`
             + `<td class="px-6 py-2 text-center col-locale" data-col="locale"></td>`
             + `<td class="px-6 py-2 text-center col-status" data-col="status"></td>`
@@ -328,7 +316,6 @@ export const PagesListPage = async (props: {
     const pageHtml = renderTemplate(pagesListTemplate, {
         trash_badge_html: renderTrashBadgeHtml(props.trashCount),
         slot_bulk_landing_button: bulkLandingButtonHtml,
-        folder_chips_html: folderChipsHtml,
         total_records_text: totalRecordsText,
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         entity_name: t(locale, 'nav.pages'),

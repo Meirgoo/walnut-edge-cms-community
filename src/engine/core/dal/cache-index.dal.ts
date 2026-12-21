@@ -2,8 +2,9 @@ import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import type { Site } from '../../types';
 import { findSiteById, resolveSitePublicName } from './sites.dal';
 import { resolveEffectiveDomain } from '../url';
-import { t, buildLocalizedRoutePath, normalizeLocaleCode, getLocaleShortPrefix, resolveLocaleFromPathSegment } from '../i18n';
-import { parseJson, normalizeSitemapChangefreq } from '../utils';
+import { t, buildLocalizedRoutePath, normalizeLocaleCode, getLocaleShortPrefix, resolveLocaleFromPathSegment, isFutureUtcTimestamp } from '../i18n';
+import { parseJson, normalizeSitemapChangefreq, sanitizeRedirectTarget } from '../utils';
+import { isReservedSystemPath, isParameterizedPageSlug, EDITABLE_ERROR_ROUTE_PATHS } from '../../../shared/content-rules';
 import { isRestrictedAccess, normalizeContentVisibility, buildPageTypeNotInSqlPredicate } from './content-common';
 import {
     normalizeRoutePath,
@@ -33,14 +34,17 @@ import {
     recordEdgeCacheOrigin,
     persistEdgeOriginIfNeeded,
     purgeEdgeAndZoneCache,
+    invalidateSiteCache,
     markSiteRoutesDirty,
     markRoutesDirtyByDependency,
     markDescendantRoutesDirty,
-    markTranslationGroupPeersDirty
+    markTranslationGroupPeersDirty,
+    type SiteCacheInvalidationIntent
 } from './cache-purge.dal';
 
 export {
     normalizeRoutePath,
+    normalizeAliasesList,
     inspectSpecialRoute,
     buildSpecialRouteCacheRequest,
     putSpecialRouteToEdgeCache,
@@ -62,12 +66,35 @@ export {
     recordEdgeCacheOrigin,
     persistEdgeOriginIfNeeded,
     purgeEdgeAndZoneCache,
+    invalidateSiteCache,
     markSiteRoutesDirty,
     markRoutesDirtyByDependency,
     markDescendantRoutesDirty,
     markTranslationGroupPeersDirty,
+    type SiteCacheInvalidationIntent,
     type SpecialRouteCheckResult
 };
+
+function normalizeAliasesList(raw: unknown, canonicalPath?: string): string[] {
+    const rawItems: string[] = Array.isArray(raw)
+        ? raw.map(v => String(v ?? ''))
+        : (typeof raw === 'string' ? raw.split(/[\r\n,]+/) : []);
+    const normCanonical = canonicalPath ? normalizeRoutePath(canonicalPath) : '';
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of rawItems) {
+        const trimmed = item.trim();
+        if (!trimmed) continue;
+        const norm = normalizeRoutePath(trimmed);
+        if (isReservedSystemPath(norm, { includeErrorPages: true, includeRoot: true })) continue;
+        if (normCanonical && norm === normCanonical) continue;
+        if (!seen.has(norm)) {
+            seen.add(norm);
+            out.push(norm);
+        }
+    }
+    return out;
+}
 
 export interface CacheIndexRebuildNodeRow {
     id: string;
@@ -94,7 +121,7 @@ export interface SiteCacheEntry {
     path: string;
     version: number;
     updated_at: string;
-    node_id?: string;
+    entity_id?: string;
     type?: string;
     title?: string;
     locale?: string;
@@ -366,11 +393,210 @@ export async function removeEntityFromSiteRoutes(
     await mutateAndFlushRoutes(db, siteId, [buildDeleteEntitySiteRoutesStatement(db, siteId, entityId)], true);
 }
 
+export interface EntitySiteRouteSyncParams {
+    siteId: string;
+    entityId: string;
+    entityType: string;
+    localizedPath: string;
+    barePath?: string;
+    locale: string;
+    translationGroupId?: string | null;
+    title?: string;
+    visibility?: string | null;
+    status?: string | null;
+    publishedAt?: string | null;
+    meta?: Record<string, any>;
+    normalizedAliases?: string[];
+    purgeOtherRoutes?: boolean;
+    changefreq?: string;
+    priority?: number;
+    dirtyMode?: 'none' | 'sitemap' | 'home_sitemap' | 'template';
+    touchSiteUpdatedAt?: boolean;
+    nowIso?: string;
+}
+
+/** Single-source entity save/restore sync pipeline for `site_routes`, 301 aliases, and dirty markers. */
+export function buildEntitySiteRouteSyncStatementsInDb(
+    db: D1Database,
+    params: EntitySiteRouteSyncParams
+): { statements: D1PreparedStatement[]; aliasPaths: string[]; isLive: boolean; isRedirect: boolean } {
+    const metaObj = params.meta || {};
+    const nowIso = params.nowIso || new Date().toISOString();
+    const normBare = params.barePath ? normalizeRoutePath(params.barePath) : normalizeRoutePath(params.localizedPath);
+    const vis = normalizeContentVisibility(params.visibility);
+    const isTemplate = params.entityType === 'page' && metaObj.page_type === 'template';
+    const isParamPage = params.entityType === 'page' && isParameterizedPageSlug(params.localizedPath);
+    const isRedirect = params.entityType === 'page' && metaObj.page_type === 'redirect';
+    const isSpecialStatusPage = params.entityType === 'page' && EDITABLE_ERROR_ROUTE_PATHS.has(normBare.toLowerCase());
+    const effectiveVis = isSpecialStatusPage ? 'unlisted' : vis;
+    const isFuture = isFutureUtcTimestamp(params.publishedAt, nowIso);
+    const isLive = params.status === 'published' && !isTemplate && !isParamPage && vis !== 'api_only' && !isFuture;
+
+    const aliasPaths = (isLive && !isRedirect && !isSpecialStatusPage)
+        ? (params.normalizedAliases !== undefined ? params.normalizedAliases : normalizeAliasesList(metaObj.aliases, params.localizedPath))
+        : [];
+    const keepPaths = (isLive && !isRedirect) ? [params.localizedPath, ...aliasPaths] : [params.localizedPath];
+    const statements: D1PreparedStatement[] = [];
+    if (params.purgeOtherRoutes) {
+        statements.push(buildDeleteOtherSiteRoutesStatement(db, params.siteId, params.entityId, keepPaths));
+    }
+
+    if (!isLive) {
+        statements.push(buildDeleteEntitySiteRoutesStatement(db, params.siteId, params.entityId));
+    } else {
+        const tgId = params.translationGroupId || null;
+        const resolvedStatusCode = isRedirect
+            ? (String(metaObj.redirect_code) === '301' ? 301 : 302)
+            : (normBare === '/404' ? 404 : (normBare === '/500' ? 500 : ((normBare === '/503' || normBare === '/maintenance') ? 503 : 200)));
+
+        statements.push(buildUpsertSiteRouteStatement(db, {
+            siteId: params.siteId,
+            path: params.localizedPath,
+            entityType: isRedirect ? 'redirect' : params.entityType,
+            entityId: params.entityId,
+            locale: params.locale,
+            translationGroupId: tgId,
+            title: params.title || 'Untitled',
+            renderedHtml: null,
+            statusCode: resolvedStatusCode,
+            visibility: effectiveVis,
+            redirectTarget: isRedirect ? sanitizeRedirectTarget(metaObj.redirect_url) : null,
+            isDirty: isRedirect ? 0 : 1,
+            changefreq: params.changefreq || (normBare === '/' ? 'daily' : 'weekly'),
+            priority: params.priority ?? (normBare === '/' ? 1.0 : (params.entityType === 'article' ? 0.8 : 0.6))
+        }));
+
+        for (const aliasPath of aliasPaths) {
+            statements.push(buildUpsertSiteRouteStatement(db, {
+                siteId: params.siteId,
+                path: aliasPath,
+                entityType: 'redirect',
+                entityId: params.entityId,
+                locale: params.locale,
+                translationGroupId: tgId,
+                title: params.title || 'Untitled',
+                renderedHtml: null,
+                statusCode: 301,
+                visibility: effectiveVis,
+                redirectTarget: params.localizedPath,
+                isDirty: 0
+            }));
+        }
+    }
+
+    const dirtyMode = params.dirtyMode || 'none';
+    if (dirtyMode === 'template') {
+        statements.push(buildMarkAllNonRedirectSiteRoutesDirtyStatement(db, params.siteId, nowIso));
+    } else if (dirtyMode === 'home_sitemap') {
+        statements.push(buildMarkHomeAndSitemapRoutesDirtyStatement(db, params.siteId, nowIso));
+    } else if (dirtyMode === 'sitemap') {
+        statements.push(buildMarkSitemapRouteDirtyStatement(db, params.siteId, nowIso));
+    }
+    if (params.touchSiteUpdatedAt) {
+        statements.push(buildTouchSiteUpdatedAtStatement(db, params.siteId, nowIso));
+    }
+
+    return { statements, aliasPaths, isLive, isRedirect };
+}
+
+export interface CompiledRoutePersistInput {
+    siteId: string;
+    siteName: string;
+    path: string;
+    existingRoute?: SiteRouteRow | null;
+    fallbackLocale: string;
+    allowPersist?: boolean;
+    forceDelete404?: boolean;
+    preserveExistingMeta?: boolean;
+    renderResult: {
+        html?: string | null;
+        status: number;
+        redirectUrl?: string | null;
+        entityId?: string | null;
+        entityType?: string | null;
+        visibility?: string | null;
+        title?: string | null;
+        locale?: string | null;
+        translationGroupId?: string | null;
+        dependencies?: string[];
+        skipSiteRoutesPersist?: boolean;
+    };
+}
+
+/** Single-source compiled-route persistence decision shared by precompiler and visitor SWR/MISS writers. */
+export function buildCompiledSiteRoutePersistStatement(
+    db: D1Database,
+    input: CompiledRoutePersistInput
+): {
+    action: 'delete' | 'upsert' | 'skip';
+    statement: D1PreparedStatement | null;
+    targetStatusCode: number;
+    isSpecial404: boolean;
+    isSpecial500: boolean;
+    isSpecial503: boolean;
+} {
+    const normPath = normalizeRoutePath(input.path);
+    const isSpecial404 = normPath === '/404';
+    const isSpecial500 = normPath === '/500';
+    const isSpecial503 = normPath === '/503' || normPath === '/maintenance';
+    const isSpecialRoute = isSpecial404 || isSpecial500 || isSpecial503;
+    const rr = input.renderResult;
+    const existing = input.existingRoute;
+    const targetStatusCode = isSpecial404 ? 404 : (isSpecial500 ? 500 : (isSpecial503 ? 503 : rr.status));
+
+    if (rr.status === 404 && !isSpecialRoute) {
+        const shouldDel = Boolean(existing || input.forceDelete404);
+        return {
+            action: 'delete',
+            statement: shouldDel ? buildDeleteSiteRouteByPathStatement(db, input.siteId, normPath) : null,
+            targetStatusCode,
+            isSpecial404,
+            isSpecial500,
+            isSpecial503
+        };
+    }
+
+    if (input.allowPersist === false || rr.skipSiteRoutesPersist || rr.entityType === 'micro') {
+        return { action: 'skip', statement: null, targetStatusCode, isSpecial404, isSpecial500, isSpecial503 };
+    }
+
+    const rawVis = input.preserveExistingMeta
+        ? (rr.visibility || existing?.visibility || (isSpecialRoute ? 'unlisted' : 'public'))
+        : (rr.visibility || existing?.visibility || (isSpecialRoute ? 'unlisted' : 'public'));
+    const resolvedVis = normalizeContentVisibility(rawVis);
+    const isSensitive = resolvedVis === 'password' || resolvedVis === 'private' || resolvedVis === 'api_only';
+    if (!rr.html || isSensitive || (targetStatusCode !== 200 && targetStatusCode !== 301 && targetStatusCode !== 302 && !isSpecialRoute)) {
+        return { action: 'skip', statement: null, targetStatusCode, isSpecial404, isSpecial500, isSpecial503 };
+    }
+
+    const stmt = buildUpsertSiteRouteStatement(db, {
+        id: existing?.id,
+        siteId: input.siteId,
+        path: normPath,
+        entityType: rr.redirectUrl ? 'redirect' : (rr.entityType || (existing?.entity_type && existing.entity_type !== 'home' ? existing.entity_type : 'page')),
+        entityId: rr.entityId || (existing?.entity_id && existing.entity_id !== 'home' ? existing.entity_id : null),
+        locale: (input.preserveExistingMeta ? (existing?.locale || rr.locale) : (rr.locale || existing?.locale)) || input.fallbackLocale,
+        translationGroupId: (input.preserveExistingMeta ? existing?.translation_group_id : (rr.translationGroupId || existing?.translation_group_id)) || null,
+        title: rr.title || existing?.title || input.siteName,
+        renderedHtml: rr.html,
+        statusCode: targetStatusCode,
+        visibility: isSpecialRoute ? 'unlisted' : resolvedVis,
+        redirectTarget: rr.redirectUrl || null,
+        isDirty: 0,
+        changefreq: existing?.changefreq || (normPath === '/' ? 'daily' : 'weekly'),
+        priority: existing?.priority ?? (normPath === '/' ? 1.0 : (isSpecialRoute ? 0.2 : 0.8)),
+        dependencies: Array.isArray(rr.dependencies) ? rr.dependencies : []
+    });
+
+    return { action: 'upsert', statement: stmt, targetStatusCode, isSpecial404, isSpecial500, isSpecial503 };
+}
+
 export async function compileAndSaveSiteRoute(
     db: D1Database,
     site: Site,
     rawPath: string,
-    host?: string
+    host?: string,
+    env?: any
 ): Promise<{ html: string; status: number; redirectUrl?: string }> {
     const normPath = normalizeRoutePath(rawPath);
     const targetHost = resolveEffectiveDomain(site.primary_domain, host);
@@ -391,63 +617,43 @@ export async function compileAndSaveSiteRoute(
     const { renderDynamicVisitorPage } = await import('../../render');
     const renderResult = await renderDynamicVisitorPage(db, site, renderPath, targetHost, locale, undefined, false, undefined, {
         requestPath: normPath,
-        hasExplicitLocalePrefix: hasExpectedPrefix
+        hasExplicitLocalePrefix: hasExpectedPrefix,
+        env
     });
 
-    const isSpecial404 = normPath === '/404';
-    const isSpecial500 = normPath === '/500';
-    const isSpecial503 = normPath === '/503' || normPath === '/maintenance';
-    const isSpecialRoute = isSpecial404 || isSpecial500 || isSpecial503;
+    const persisted = buildCompiledSiteRoutePersistStatement(db, {
+        siteId: site.id,
+        siteName: resolveSitePublicName(site),
+        path: normPath,
+        existingRoute: existing,
+        fallbackLocale: locale,
+        allowPersist: true,
+        forceDelete404: true,
+        preserveExistingMeta: true,
+        renderResult
+    });
 
-    if (renderResult.status === 404 && !isSpecialRoute) {
-        await mutateAndFlushRoutes(db, site.id, [
-            db.prepare(`DELETE FROM site_routes WHERE site_id = ? AND path = ?`).bind(site.id, normPath)
-        ], false);
+    if (persisted.action === 'delete' && persisted.statement) {
+        await mutateAndFlushRoutes(db, site.id, [persisted.statement], false);
         return renderResult;
     }
 
-    const targetStatusCode = isSpecial404 ? 404 : (isSpecial500 ? 500 : (isSpecial503 ? 503 : renderResult.status));
-    if ((renderResult as any).skipSiteRoutesPersist) {
-        return { ...renderResult, status: targetStatusCode };
-    }
-    const resolvedVis = (renderResult as any).visibility || existing?.visibility || (isSpecialRoute ? 'unlisted' : 'public');
-    const isSensitive = resolvedVis === 'password' || resolvedVis === 'private' || resolvedVis === 'api_only';
-
-    if (renderResult.html && !isSensitive && (targetStatusCode === 200 || targetStatusCode === 301 || targetStatusCode === 302 || isSpecialRoute)) {
+    if (persisted.action === 'upsert' && persisted.statement) {
         try {
-            const upsertStmt = buildUpsertSiteRouteStatement(db, {
-                id: existing?.id,
-                siteId: site.id,
-                path: normPath,
-                entityType: renderResult.redirectUrl ? 'redirect' : (renderResult.entityType || existing?.entity_type || 'page'),
-                entityId: renderResult.entityId || existing?.entity_id || null,
-                locale: existing?.locale || locale,
-                translationGroupId: existing?.translation_group_id || null,
-                title: renderResult.title || existing?.title || resolveSitePublicName(site),
-                renderedHtml: renderResult.html,
-                statusCode: targetStatusCode,
-                visibility: isSpecialRoute ? 'unlisted' : resolvedVis,
-                redirectTarget: renderResult.redirectUrl || null,
-                isDirty: 0,
-                changefreq: existing?.changefreq || (normPath === '/' ? 'daily' : 'weekly'),
-                priority: existing?.priority ?? (normPath === '/' ? 1.0 : (isSpecialRoute ? 0.2 : 0.8)),
-                dependencies: Array.isArray(renderResult.dependencies) ? renderResult.dependencies : []
-            });
-            await mutateAndFlushRoutes(db, site.id, [upsertStmt], false);
-
-            if (isSpecial404) {
-                await putSpecialRouteToEdgeCache(site.id, '404', renderResult.html, 404);
-            } else if (isSpecial500) {
-                await putSpecialRouteToEdgeCache(site.id, '500', renderResult.html, 500);
-            } else if (isSpecial503) {
-                await putSpecialRouteToEdgeCache(site.id, '503', renderResult.html, 503);
+            await mutateAndFlushRoutes(db, site.id, [persisted.statement], false);
+            if (persisted.isSpecial404 && renderResult.html) {
+                await putSpecialRouteToEdgeCache(site.id, '404', renderResult.html, 404, undefined, env);
+            } else if (persisted.isSpecial500 && renderResult.html) {
+                await putSpecialRouteToEdgeCache(site.id, '500', renderResult.html, 500, undefined, env);
+            } else if (persisted.isSpecial503 && renderResult.html) {
+                await putSpecialRouteToEdgeCache(site.id, '503', renderResult.html, 503, undefined, env);
             }
         } catch (e) {
             console.warn(`[SiteRoutes] Failed to persist compiled HTML for ${normPath}:`, e);
         }
     }
 
-    return { ...renderResult, status: targetStatusCode };
+    return { ...renderResult, status: persisted.targetStatusCode };
 }
 
 export async function fetchNodesForCacheIndexRebuild(
@@ -487,7 +693,7 @@ export async function getOrBuildSiteCacheIndex(
             db.prepare(`
                 SELECT (
                     (SELECT COUNT(*) FROM articles WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND deleted_at IS NULL) +
-                    (SELECT COUNT(*) FROM pages WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND ${buildPageTypeNotInSqlPredicate('', ['template', 'redirect'])} AND deleted_at IS NULL)
+                    (SELECT COUNT(*) FROM pages WHERE site_id = ? AND status = 'published' AND (visibility = 'public' OR visibility IS NULL) AND (published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?) AND ${buildPageTypeNotInSqlPredicate('', ['template', 'redirect'])} AND LOWER(TRIM(slug, '/')) NOT IN ('404', '500', '503', 'maintenance') AND deleted_at IS NULL)
                 ) as published_total
             `).bind(siteId, nowIso, siteId, nowIso).first<{ published_total: number }>()
         ]);
@@ -529,7 +735,7 @@ function buildCacheIndexFromRouteRows(rows: SiteRouteRow[]): SiteCacheIndex {
             path: row.path,
             version: row.version || 1,
             updated_at: row.updated_at || new Date().toISOString(),
-            node_id: row.entity_id || undefined,
+            entity_id: row.entity_id || undefined,
             type: row.entity_type,
             title: row.title || 'Untitled',
             locale: row.locale || 'zh-CN',
@@ -539,10 +745,11 @@ function buildCacheIndexFromRouteRows(rows: SiteRouteRow[]): SiteCacheIndex {
         };
 
         if (row.translation_group_id) {
-            rowTgMap.set(row.path, row.translation_group_id);
-            const list = tgMap.get(row.translation_group_id) || [];
+            const tgKey = `${row.entity_type}:${row.translation_group_id}`;
+            rowTgMap.set(row.path, tgKey);
+            const list = tgMap.get(tgKey) || [];
             list.push({ locale: row.locale || 'zh-CN', path: row.path });
-            tgMap.set(row.translation_group_id, list);
+            tgMap.set(tgKey, list);
         }
     }
 
@@ -576,8 +783,8 @@ export async function rebuildFullSiteCacheIndex(
 
     for (const row of results) {
         const meta = parseJson<Record<string, any>>(row.metadata, {});
-        if (row.type === 'page' && meta.page_type === 'template') continue;
-        const nodeVis = normalizeContentVisibility(row.visibility, meta.access_permission);
+        if (row.type === 'page' && (meta.page_type === 'template' || String(row.slug || '').includes(':'))) continue;
+        const nodeVis = normalizeContentVisibility(row.visibility);
         if (nodeVis === 'api_only') continue;
 
         const bareNormPath = normalizeRoutePath(row.slug);
@@ -608,7 +815,7 @@ export async function rebuildFullSiteCacheIndex(
         }
 
         const existing = existingByPath.get(normPath);
-        const tgId = row.translation_group_id || meta.translation_group_id || null;
+        const tgId = row.translation_group_id || null;
         const keepCompiled = !isSensitive
             && existing
             && existing.is_dirty === 0
@@ -654,12 +861,7 @@ export async function rebuildFullSiteCacheIndex(
                     aliasPath === '/' ||
                     aliasPath === normPath ||
                     validPaths.has(aliasPath) ||
-                    RESERVED_SYSTEM_EXACT_SET.has(aliasPath) ||
-                    aliasPath.startsWith('/admin') ||
-                    aliasPath.startsWith('/api/') ||
-                    aliasPath.startsWith('/theme/') ||
-                    aliasPath.startsWith('/content/') ||
-                    aliasPath.startsWith('/shared/')
+                    inspectSpecialRoute(aliasPath).level === 'forbidden'
                 ) continue;
                 validPaths.add(aliasPath);
                 const existingAlias = existingByPath.get(aliasPath);
@@ -695,7 +897,7 @@ export async function rebuildFullSiteCacheIndex(
                 path: normPath,
                 version: (existing?.version || 0) + (keepCompiled ? 0 : 1),
                 updated_at: row.updated_at || new Date().toISOString(),
-                node_id: row.id,
+                entity_id: row.id,
                 type: row.type,
                 title: row.title || 'Untitled',
                 locale: nodeLocale,
@@ -705,23 +907,19 @@ export async function rebuildFullSiteCacheIndex(
             };
 
             if (tgId) {
-                nodeTgMap.set(normPath, tgId);
-                const list = tgMap.get(tgId) || [];
+                const tgKey = `${row.type}:${tgId}`;
+                nodeTgMap.set(normPath, tgKey);
+                const list = tgMap.get(tgKey) || [];
                 list.push({ locale: nodeLocale, path: normPath });
-                tgMap.set(tgId, list);
+                tgMap.set(tgKey, list);
             }
         }
     }
 
     for (const [pathKey, row] of existingByPath.entries()) {
         const isFallbackErrorRoute = row.entity_type === 'error' && ['/404', '/500', '/503', '/maintenance'].includes(pathKey);
-        const isArchiveRoute = row.entity_type === 'archive'
-            || /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:tags?|category|categories)\//i.test(pathKey)
-            || /\/page\/\d+$/i.test(pathKey);
-        if (isArchiveRoute) {
-            batchStmts.push(
-                db.prepare(`UPDATE site_routes SET is_dirty = 1, rendered_html = NULL, version = version + 1 WHERE id = ?`).bind(row.id)
-            );
+        if (row.entity_type === 'archive') {
+            batchStmts.push(db.prepare(`DELETE FROM site_routes WHERE id = ?`).bind(row.id));
         } else if (!validPaths.has(pathKey) && row.entity_type !== 'sitemap' && !isAggregateSystemRoutePath(pathKey) && !isFallbackErrorRoute) {
             batchStmts.push(db.prepare(`DELETE FROM site_routes WHERE id = ?`).bind(row.id));
         }
@@ -739,7 +937,8 @@ export async function rebuildFullSiteCacheIndex(
 export async function recompileDirtySiteRoutes(
     db: D1Database,
     siteId: string,
-    limit = 25
+    limit = 25,
+    env?: any
 ): Promise<{ compiledCount: number; syncedCount: number; sitemapUpdated: boolean }> {
     let site: Site | null = null;
     try {
@@ -766,7 +965,7 @@ export async function recompileDirtySiteRoutes(
     let compiledCount = 0;
     for (const route of dirtyRoutesRes.results || []) {
         try {
-            const res = await compileAndSaveSiteRoute(db, site, route.path, site.primary_domain);
+            const res = await compileAndSaveSiteRoute(db, site, route.path, site.primary_domain, env);
             if (res.status === 200) compiledCount++;
         } catch (e) {
             console.warn(`[SiteRoutes] Failed to recompile dirty route ${route.path}:`, e);
@@ -851,4 +1050,59 @@ export function buildDeleteSiteRouteByPathStatement(
     path: string
 ): D1PreparedStatement {
     return db.prepare(`DELETE FROM site_routes WHERE site_id = ? AND path = ?`).bind(siteId, path);
+}
+
+/**
+ * Walk site_routes redirect hops to reject self-loops and multi-hop redirect cycles
+ * (`/a -> /b -> /a`) before saving redirect pages or path aliases.
+ */
+export async function detectRedirectCycleForSite(
+    db: D1Database,
+    siteId: string,
+    sourcePaths: string[],
+    rawTargetUrl: string,
+    excludeEntityId?: string | null
+): Promise<boolean> {
+    const cleanTarget = String(rawTargetUrl || '').trim();
+    if (!cleanTarget || /^https?:\/\//i.test(cleanTarget)) {
+        return false;
+    }
+    const normalizeLocalRedirectPath = (val: string): string => {
+        const pathOnly = val.split(/[?#]/)[0] || '/';
+        return normalizeRoutePath(pathOnly);
+    };
+    const sources = new Set(sourcePaths.map((p) => normalizeRoutePath(p)));
+    let cursor = normalizeLocalRedirectPath(cleanTarget);
+    if (sources.has(cursor)) {
+        return true;
+    }
+
+    const visited = new Set<string>(sources);
+    const MAX_REDIRECT_HOPS = 10;
+    for (let hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
+        if (visited.has(cursor)) {
+            return true;
+        }
+        visited.add(cursor);
+        const nextRow = await db.prepare(`
+            SELECT entity_id, redirect_target, status_code FROM site_routes
+            WHERE site_id = ? AND path = ? AND status_code IN (301, 302) AND redirect_target IS NOT NULL
+            LIMIT 1
+        `).bind(siteId, cursor).first<{ entity_id?: string | null; redirect_target?: string | null; status_code?: number }>();
+        if (!nextRow || !nextRow.redirect_target) {
+            return false;
+        }
+        if (excludeEntityId && nextRow.entity_id === excludeEntityId) {
+            return false;
+        }
+        const nextTarget = String(nextRow.redirect_target).trim();
+        if (!nextTarget || /^https?:\/\//i.test(nextTarget)) {
+            return false;
+        }
+        cursor = normalizeLocalRedirectPath(nextTarget);
+        if (sources.has(cursor)) {
+            return true;
+        }
+    }
+    return false;
 }

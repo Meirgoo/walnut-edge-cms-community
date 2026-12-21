@@ -72,9 +72,8 @@ function expandLoopItemScope(parentValues: Record<string, any>, item: any, idx: 
         const itemText = item.text || item.label || item.title || item.name || itemSlug || '';
         const itemLocale = String(parentValues.locale || 'zh-CN');
         const publishedDate = item.published_date || (item.published_at ? formatSafeLocaleDate(item.published_at, itemLocale) : '');
-        const rawProg = item.progress !== undefined ? item.progress : (safeMeta.progress !== undefined ? safeMeta.progress : (item.maturity || safeMeta.maturity || ''));
+        const rawProg = item.progress !== undefined ? item.progress : (safeMeta.progress !== undefined ? safeMeta.progress : '');
         const itemProgress = (rawProg && rawProg !== 'none') ? String(rawProg).trim() : '';
-        const itemFolder = item.folder || safeMeta.folder || safeFields.folder || '';
         const resolvedTitle = item.title !== undefined ? item.title : (item.text || item.label || item.name || '');
         const itemAuthor = item.author || safeMeta.author || safeFields.author || '';
         const itemTags = item.tags ?? safeMeta.tags ?? [];
@@ -92,13 +91,12 @@ function expandLoopItemScope(parentValues: Record<string, any>, item: any, idx: 
             description: item.description || item.summary || '',
             summary: item.summary || item.description || '',
             published_date: publishedDate,
+            published_at: item.published_at || safeItem.published_at || safeMeta.published_at || '',
             author: itemAuthor,
             tags: itemTags,
             category: itemCategory,
-            maturity: item.maturity || safeMeta.maturity || 'none',
             progress: itemProgress,
-            folder: itemFolder,
-            this: { ...safeMeta, ...safeFields, ...safeItem, url: itemUrl, text: itemText, progress: itemProgress, folder: itemFolder },
+            this: { ...safeMeta, ...safeFields, ...safeItem, url: itemUrl, text: itemText, progress: itemProgress },
             '@index': idx,
             index: idx
         };
@@ -249,11 +247,12 @@ function renderTemplateInternal(
         return (typeof val === 'object' || typeof val === 'function') ? '' : encodeLiteralBraces(String(val));
     });
 
-    const escapeI18nHtml = (str: string) => str
-        .replace(/&(?!(?:amp|lt|gt|quot|#39);)/g, '&amp;')
+    const escapeTemplateHtml = (str: string) => str
+        .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
 
     return processedTpl.replace(/\{\{([\w@.-]+)\}\}/g, (match, key) => {
         let val = resolvePath(values, key);
@@ -297,10 +296,10 @@ function renderTemplateInternal(
                 return '';
             }
             const strVal = String(val);
-            if (fromI18n && !key.endsWith('preview_prompt')) {
-                return encodeLiteralBraces(escapeI18nHtml(strVal));
+            if (fromI18n && key.endsWith('preview_prompt')) {
+                return encodeLiteralBraces(strVal);
             }
-            return encodeLiteralBraces(strVal);
+            return encodeLiteralBraces(escapeTemplateHtml(strVal));
         }
         return sweep ? '' : match;
     });

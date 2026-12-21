@@ -178,7 +178,7 @@
                 ? (typeof window.formatDateTimeLocal === 'function' ? window.formatDateTimeLocal(task.next_run_at) : String(task.next_run_at).slice(0, 16))
                 : '';
         }
-        if (targetNode) targetNode.value = isEdit ? (payload.node_id || '') : '';
+        if (targetNode) targetNode.value = isEdit ? (payload.entity_id || '') : '';
         if (retDays) retDays.value = isEdit ? (payload.retention_days || 30) : '30';
         if (retCount) retCount.value = isEdit ? (payload.retention_count || 7) : '7';
         window.syncTaskModalFields(taskType);

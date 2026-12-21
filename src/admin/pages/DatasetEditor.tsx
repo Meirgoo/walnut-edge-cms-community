@@ -98,20 +98,20 @@ export const DatasetEditorPage = async (props: {
 
     const pageHtml = renderTemplate(editorTemplate, {
         modal_new_schema: modalNewSchemaHtml,
-        editor_title: escapeHtmlAttr(isEdit ? i18n.format(i18n.editor_edit_title, { title: props.dataset?.title || '' }) : i18n.editor_new_title),
+        editor_title: isEdit ? i18n.format(i18n.editor_edit_title, { title: props.dataset?.title || '' }) : i18n.editor_new_title,
         version_badge_html: versionBadgeHtml,
-        dataset_id: escapeHtmlAttr(props.dataset?.id || ''),
-        expected_version_id: escapeHtmlAttr(props.dataset?.current_version_id || latestVer?.id || ''),
+        dataset_id: props.dataset?.id || '',
+        expected_version_id: props.dataset?.current_version_id || latestVer?.id || '',
         is_edit: isEdit ? 'true' : 'false',
-        dataset_title: escapeHtmlAttr(props.dataset?.title || ''),
-        dataset_slug: escapeHtmlAttr(props.dataset?.slug || ''),
-        dataset_status: escapeHtmlAttr(props.dataset?.status || 'published'),
-        status_published_selected: (props.dataset?.status || 'published') !== 'draft' ? 'selected' : '',
-        status_draft_selected: props.dataset?.status === 'draft' ? 'selected' : '',
-        dataset_summary: escapeHtmlAttr(props.dataset?.summary || ''),
+        dataset_title: props.dataset?.title || '',
+        dataset_slug: props.dataset?.slug || '',
+        dataset_status: props.dataset?.status || 'draft',
+        status_published_selected: props.dataset?.status === 'published' ? 'selected' : '',
+        status_draft_selected: (props.dataset?.status || 'draft') === 'draft' ? 'selected' : '',
+        dataset_summary: props.dataset?.summary || '',
         dataset_sort_order: String(props.dataset?.sort_order ?? 0),
-        current_schema_slug: escapeHtmlAttr(currentSchemaSlug),
-        current_schema_label: escapeHtmlAttr(currentSchemaLabel),
+        current_schema_slug: currentSchemaSlug,
+        current_schema_label: currentSchemaLabel,
         schema_dropdown_options_html: schemaDropdownOptionsHtml,
         schema_selector_disabled: isEdit ? 'pointer-events-none opacity-80' : '',
         dynamic_fields_html: dynamicFieldsHtml,
@@ -127,7 +127,7 @@ export const DatasetEditorPage = async (props: {
         <AdminLayout
             title={isEdit ? `${i18n.edit} - ${i18n.title}` : i18n.btn_new}
             {...props}
-            clientI18nSections={['datasets', 'schemas', 'editor']}
+            clientI18nSections={['datasets', 'schemas', 'editor', 'articles']}
             locale={locale}
         >
             {raw(pageHtml)}

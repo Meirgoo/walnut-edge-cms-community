@@ -24,7 +24,7 @@
             >
                 <option value="public" {{vis_public_selected}}>{{common.vis_public}}</option>
                 <option value="unlisted" {{vis_unlisted_selected}}>{{common.vis_unlisted}}</option>
-                {{slot_api_only_option}}
+                {{{slot_api_only_option}}}
                 <option value="password" {{vis_password_selected}}>{{common.vis_password}}</option>
                 <option value="private" {{vis_private_selected}}>{{common.vis_private}}</option>
             </edge-select>
@@ -35,7 +35,7 @@
         <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{common.field_scheduled_time}}</label>
         <input
             type="datetime-local"
-            name="meta_scheduled_at"
+            name="scheduled_at_display"
             value="{{scheduled_at}}"
             oninput="window.handleScheduledTimeChange && window.handleScheduledTimeChange(this.value)"
             onchange="window.handleScheduledTimeChange && window.handleScheduledTimeChange(this.value)"

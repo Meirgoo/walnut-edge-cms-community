@@ -6,9 +6,9 @@
         return typeof fn === 'function' ? fn(k, params) : k;
     };
 
-    window.toggleVersionAccordion = function(nodeId) {
-        const box = document.getElementById('versions-box-' + nodeId);
-        const arrow = document.getElementById('arrow-icon-' + nodeId);
+    window.toggleVersionAccordion = function(id) {
+        const box = document.getElementById('versions-box-' + id);
+        const arrow = document.getElementById('arrow-icon-' + id);
         if (box && box.classList.contains('hidden')) {
             box.classList.remove('hidden');
             if (arrow) arrow.classList.add('rotate-180');
@@ -43,12 +43,12 @@
     window.batchRestoreSelectedArticles = async function() {
         const checked = Array.from(document.querySelectorAll('.trash-group-checkbox:checked'));
         if (checked.length === 0) return;
-        const nodeIds = checked.map(function(cb) {
-            return cb.getAttribute('data-node-id');
+        const ids = checked.map(function(cb) {
+            return cb.getAttribute('data-id');
         }).filter(Boolean);
-        for (let i = 0; i < nodeIds.length; i += 10) {
+        for (let i = 0; i < ids.length; i += 10) {
             const fd = new FormData();
-            fd.append('node_ids', JSON.stringify(nodeIds.slice(i, i + 10)));
+            fd.append('ids', JSON.stringify(ids.slice(i, i + 10)));
             const r = await window.walnutFetchJson('/admin/trash/api/batch-restore', { method: 'POST', body: fd }, t('common.error'));
             if (!r.ok) {
                 if (window.showToast) window.showToast(r.error || t('common.error'), 'error');
@@ -67,12 +67,12 @@
             message: t('trash.confirm_batch_hard_delete', { count: checked.length }),
             icon: 'delete_forever',
             onConfirm: async function() {
-                const nodeIds = checked.map(function(cb) {
-                    return cb.getAttribute('data-node-id');
+                const ids = checked.map(function(cb) {
+                    return cb.getAttribute('data-id');
                 }).filter(Boolean);
-                for (let i = 0; i < nodeIds.length; i += 10) {
+                for (let i = 0; i < ids.length; i += 10) {
                     const fd = new FormData();
-                    fd.append('node_ids', JSON.stringify(nodeIds.slice(i, i + 10)));
+                    fd.append('ids', JSON.stringify(ids.slice(i, i + 10)));
                     const r = await window.walnutFetchJson('/admin/trash/api/batch-hard-delete', { method: 'POST', body: fd }, t('common.error'));
                     if (!r.ok) {
                         if (window.showToast) window.showToast(r.error || t('common.error'), 'error');

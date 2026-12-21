@@ -1,6 +1,6 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import {
-    Node,
+    ContentEntity,
     mapContentEntityRow,
     findEntityForVcs,
     findLatestEntityVersion,
@@ -39,7 +39,7 @@ export async function findMicrosAndTrashCount(
     db: D1Database,
     siteId: string,
     pagination?: { page?: number | string; limit?: number | string }
-): Promise<{ nodes: Node[]; trashCount: number; totalCount: number }> {
+): Promise<{ items: ContentEntity[]; trashCount: number; totalCount: number }> {
     const usePagination = Boolean(pagination && (pagination.page !== undefined || pagination.limit !== undefined));
     const norm = usePagination ? normalizePagination({ page: pagination?.page, limit: pagination?.limit, maxLimit: 200 }) : null;
     const nodesStmt = norm
@@ -71,12 +71,12 @@ export async function findMicrosAndTrashCount(
     const nodesRes = batchRes[0];
     const trashRes = batchRes[1];
     const totalRes = norm ? batchRes[2] : undefined;
-    const nodes = (nodesRes.results || []).map(r => mapContentEntityRow(r, 'micro'));
+    const items = (nodesRes.results || []).map(r => mapContentEntityRow(r, 'micro'));
 
     return {
-        nodes,
+        items,
         trashCount: Number((trashRes.results?.[0] as any)?.total || 0),
-        totalCount: totalRes ? Number((totalRes.results?.[0] as any)?.total || 0) : nodes.length
+        totalCount: totalRes ? Number((totalRes.results?.[0] as any)?.total || 0) : items.length
     };
 }
 

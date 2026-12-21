@@ -294,15 +294,18 @@ function ensureNodeSyncFallback(locale: string) {
     }
 }
 
-export function t(locale: string, path: string, params?: Record<string, any>): string {
+function getLoadedLocaleDict(locale: string): Record<string, any> {
     if (!ADMIN_LOCALES['zh-CN'] || Object.keys(ADMIN_LOCALES['zh-CN']).length === 0) {
         ensureNodeSyncFallback('zh-CN');
     }
     if (locale && (!ADMIN_LOCALES[locale] || Object.keys(ADMIN_LOCALES[locale]).length === 0)) {
         ensureNodeSyncFallback(locale);
     }
+    return ADMIN_LOCALES[locale] || ADMIN_LOCALES['zh-CN'] || {};
+}
 
-    const dict = ADMIN_LOCALES[locale] || ADMIN_LOCALES['zh-CN'] || {};
+export function t(locale: string, path: string, params?: Record<string, any>): string {
+    const dict = getLoadedLocaleDict(locale);
     const parts = path.split('.');
     let current: any = dict;
 
@@ -341,14 +344,7 @@ export function t(locale: string, path: string, params?: Record<string, any>): s
 }
 
 export function getAdminI18nSlice(locale: string = 'zh-CN', sectionOrSections?: string | string[]): Record<string, any> {
-    if (!ADMIN_LOCALES['zh-CN'] || Object.keys(ADMIN_LOCALES['zh-CN']).length === 0) {
-        ensureNodeSyncFallback('zh-CN');
-    }
-    if (locale && (!ADMIN_LOCALES[locale] || Object.keys(ADMIN_LOCALES[locale]).length === 0)) {
-        ensureNodeSyncFallback(locale);
-    }
-
-    const dict = ADMIN_LOCALES[locale] || ADMIN_LOCALES['zh-CN'] || {};
+    const dict = getLoadedLocaleDict(locale);
     const sanitizeDictObj = (obj: Record<string, any>): Record<string, any> => {
         const out: Record<string, any> = {};
         for (const [k, v] of Object.entries(obj)) {
@@ -418,13 +414,7 @@ export function getClientJsI18nSlice(
     locale: string = 'zh-CN',
     extraSections: string[] = []
 ): Record<string, any> {
-    if (!ADMIN_LOCALES['zh-CN'] || Object.keys(ADMIN_LOCALES['zh-CN']).length === 0) {
-        ensureNodeSyncFallback('zh-CN');
-    }
-    if (locale && (!ADMIN_LOCALES[locale] || Object.keys(ADMIN_LOCALES[locale]).length === 0)) {
-        ensureNodeSyncFallback(locale);
-    }
-    const dict = ADMIN_LOCALES[locale] || ADMIN_LOCALES['zh-CN'] || {};
+    const dict = getLoadedLocaleDict(locale);
     const clientDict: Record<string, any> = {
         common: dict.common || {},
         preview: dict.preview || {},
@@ -609,6 +599,16 @@ export function parseUtcDate(dateStrOrNum?: string | number | Date | null): Date
     }
     const d = new Date(raw);
     return isNaN(d.getTime()) ? null : d;
+}
+
+export function isFutureUtcTimestamp(
+    raw?: string | number | Date | null,
+    refNow?: string | number | Date
+): boolean {
+    const dt = parseUtcDate(raw);
+    if (!dt) return false;
+    const refMs = refNow !== undefined ? (parseUtcDate(refNow)?.getTime() ?? Date.now()) : Date.now();
+    return dt.getTime() > refMs;
 }
 
 export function formatSiteDateTime(

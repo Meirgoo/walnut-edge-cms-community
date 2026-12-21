@@ -1,5 +1,5 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
-import type { ArticleStatus, ArticleVersion } from '../../types';
+import type { ArticleStatus, EntityVersion } from '../../types';
 import { parseUtcDate } from '../i18n';
 import {
     VersionEntityType,
@@ -26,13 +26,8 @@ export interface ContentEntity {
     published_at?: string | null;
     deleted_at?: string | null;
     progress?: string;
-    maturity?: string;
     [key: string]: any;
 }
-
-export type Node = ContentEntity;
-export type NodeVersion = ArticleVersion | any;
-export type GardenMaturity = 'none' | 'seedling' | 'budding' | 'evergreen';
 
 import { parseJson } from '../utils';
 export { parseJson };
@@ -71,12 +66,8 @@ export function buildTrashCountStatement(
     `).bind(siteId);
 }
 
-export function resolveEntityTranslationGroup(params: { translationGroupId?: string | null; metadataStr?: string }): string | null {
-    if (params.translationGroupId !== undefined) {
-        return params.translationGroupId ? String(params.translationGroupId).trim() : null;
-    }
-    const meta = parseJson<Record<string, any>>(params.metadataStr, {});
-    return meta?.translation_group_id ? String(meta.translation_group_id).trim() : null;
+export function resolveEntityTranslationGroup(params: { translationGroupId?: string | null }): string | null {
+    return params.translationGroupId ? String(params.translationGroupId).trim() : null;
 }
 
 export async function queryChunkedRowsByIds<T = any>(
@@ -113,26 +104,25 @@ export function normalizeContentVisibility(visibility?: unknown, accessPermissio
     return visNorm || 'public';
 }
 
-export function isRestrictedAccess(visibility?: string | null, metadata?: unknown): boolean {
-    const meta = typeof metadata === 'string'
-        ? parseJson<Record<string, any>>(metadata, {})
-        : ((metadata && typeof metadata === 'object') ? (metadata as Record<string, any>) : {});
-    return normalizeContentVisibility(visibility, meta?.access_permission) !== 'public';
+export function isRestrictedAccess(visibility?: string | null): boolean {
+    return normalizeContentVisibility(visibility) !== 'public';
 }
 
 export function mapContentEntityRow(row: any, defaultType = 'article'): ContentEntity {
     if (!row) return row;
-    const rawProg = row.progress !== undefined ? row.progress : row.maturity;
-    const progress = (rawProg && rawProg !== 'none') ? String(rawProg).trim() : '';
+    const type = row.type || defaultType;
     const metadata = parseJson<Record<string, any>>(row.metadata, {});
-    return {
+    const category = String(metadata.category || '').trim();
+    const rawProg = row.progress;
+    const progress = (rawProg && rawProg !== 'none') ? String(rawProg).trim() : '';
+    const mapped: ContentEntity = {
         ...row,
-        type: row.type || defaultType,
+        type,
         progress,
-        maturity: progress,
-        folder: row.folder || metadata.folder || '',
+        category,
         metadata
     };
+    return mapped;
 }
 
 export function normalizePagination(params: { page?: number | string; limit?: number | string; maxLimit?: number }): {
@@ -147,7 +137,7 @@ export function normalizePagination(params: { page?: number | string; limit?: nu
     return { page, limit, offset };
 }
 
-export const toVirtualNode = (item: any, type: string, siteId: string, keyField = 'slug'): Node => {
+export const toThemeResourceEntity = (item: any, type: string, siteId: string, keyField = 'slug'): ContentEntity => {
     const rawKey = item.slug || (keyField !== 'type' ? item[keyField] : undefined) || item.key || item.id || item.type || '';
     const slug = String(rawKey || `${type}_${Math.random().toString(36).slice(2, 8)}`);
     return {
@@ -208,9 +198,13 @@ export function bindInsertVersion(db: D1Database, entityType: VersionEntityType,
     });
 }
 
-export const insEntity = (db: D1Database, tbl: string, midCols: string, midVals: any[], p: any) =>
-    insStmt(db, tbl, `id, site_id, slug, ${midCols}status, visibility, title, summary, metadata, current_version_id, curator_id, published_at, created_at, updated_at`,
-        [p.id, p.siteId, p.slug, ...midVals, p.status, p.visibility || 'public', p.title, p.summary, p.metadataStr, p.currentVersionId, p.curatorId, p.publishedAt, p.createdAt, p.updatedAt]);
+export const insEntity = (db: D1Database, tbl: string, midCols: string, midVals: any[], p: any) => {
+    const coverImageUrl = p.coverImageUrl !== undefined
+        ? (String(p.coverImageUrl || '').trim() || null)
+        : (parseJson<Record<string, any>>(p.metadataStr, {}).cover_image_url || null);
+    return insStmt(db, tbl, `id, site_id, slug, ${midCols}status, visibility, title, summary, cover_image_url, metadata, current_version_id, curator_id, published_at, created_at, updated_at`,
+        [p.id, p.siteId, p.slug, ...midVals, p.status, p.visibility || 'public', p.title, p.summary, coverImageUrl, p.metadataStr, p.currentVersionId, p.curatorId, p.publishedAt, p.createdAt, p.updatedAt]);
+};
 
 // Purge soft-deleted entities (and their versions) occupying a UNIQUE(site_id, slug, locale) tuple before reuse.
 export function buildPurgeTrashedBySlugStatements(
@@ -311,12 +305,15 @@ export function buildUpdateContentEntityStatement(
         return updStmt(db, 'micros', setFields, vals, params.microId, params.siteId);
     }
     const isArt = table === 'articles';
+    const coverImageUrl = params.coverImageUrl !== undefined
+        ? (String(params.coverImageUrl || '').trim() || null)
+        : (parseJson<Record<string, any>>(params.metadataStr, {}).cover_image_url || null);
     const baseCols = isArt
-        ? `title = ?, slug = ?, locale = ?, translation_group_id = ?, maturity = ?, status = ?, visibility = ?, summary = ?, metadata = ?`
-        : `title = ?, slug = ?, locale = ?, translation_group_id = ?, status = ?, visibility = ?, summary = ?, metadata = ?`;
+        ? `title = ?, slug = ?, locale = ?, translation_group_id = ?, progress = ?, status = ?, visibility = ?, summary = ?, cover_image_url = ?, metadata = ?`
+        : `title = ?, slug = ?, locale = ?, translation_group_id = ?, status = ?, visibility = ?, summary = ?, cover_image_url = ?, metadata = ?`;
     const baseVals = isArt
-        ? [params.title, params.slug, params.locale, resolveEntityTranslationGroup(params), params.maturity, params.status, params.visibility || 'public', params.summary, params.metadataStr]
-        : [params.title, params.slug, params.locale, resolveEntityTranslationGroup(params), params.status, params.visibility || 'public', params.summary, params.metadataStr];
+        ? [params.title, params.slug, params.locale, resolveEntityTranslationGroup(params), params.progress ?? 'none', params.status, params.visibility || 'public', params.summary, coverImageUrl, params.metadataStr]
+        : [params.title, params.slug, params.locale, resolveEntityTranslationGroup(params), params.status, params.visibility || 'public', params.summary, coverImageUrl, params.metadataStr];
     const setClause = includeVersionId
         ? `${baseCols}, current_version_id = ?, ${pub.sql}`
         : `${baseCols}, ${pub.sql}`;

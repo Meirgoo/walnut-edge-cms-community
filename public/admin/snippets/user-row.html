@@ -1,4 +1,4 @@
-<tr id="user-row-{{id}}" data-folder="{{folder}}" class="hover:bg-stone-50/60 dark:hover:bg-stone-700/30 transition">
+<tr id="user-row-{{id}}" class="hover:bg-stone-50/60 dark:hover:bg-stone-700/30 transition">
     <td class="w-12 px-4 py-3.5 text-center">
         <input
             type="checkbox"
@@ -15,17 +15,11 @@
             <div>
                 <div class="font-bold text-stone-900 dark:text-white flex items-center space-x-1.5">
                     <span>{{username}}</span>
-                    {{current_user_badge_html}}
+                    {{{current_user_badge_html}}}
                 </div>
                 <div class="text-[11px] text-stone-400 font-mono">ID: {{id}}</div>
             </div>
         </div>
-    </td>
-    <td class="px-6 py-3.5 text-center user-col-folder" data-col="folder">
-        <span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300">
-            <span class="material-symbols-outlined text-[13px] text-amber-500">folder</span>
-            <span>{{folder}}</span>
-        </span>
     </td>
     <td class="px-6 py-3.5 text-left font-mono text-xs text-stone-600 dark:text-stone-300 user-col-email" data-col="email" data-sort-val="{{email}}">
         {{email}}
@@ -44,6 +38,6 @@
         {{created_at_formatted}}
     </td>
     <td class="px-6 py-3.5 text-center user-col-actions" data-col="actions">
-        {{actions_html}}
+        {{{actions_html}}}
     </td>
 </tr>

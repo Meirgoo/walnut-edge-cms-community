@@ -1,6 +1,6 @@
 import type { WalnutPlugin, IPluginEngine, HookContext } from '../types';
 import {
-    findNodesByIdsForExport,
+    findContentEntitiesByIdsForExport,
     findActiveNodeIdBySlugInTable,
     rebuildSiteSitemapRoute,
     purgeEdgeAndZoneCache,
@@ -8,7 +8,8 @@ import {
     markRoutesDirtyByDependency,
     normalizeContentVisibility
 } from '../core/dal';
-import { normalizeContentSlug } from '../../shared/content-rules';
+import { normalizeContentSlug, normalizeOptionalSortOrder } from '../../shared/content-rules';
+import { extractLegacyCoverImageInput, resolveLegacyCoverImageUrl, resolveLegacyMaturityToProgress, stripLegacyCoverImageField } from '../../shared/legacy-adapters';
 import { parseUtcDate } from '../core/i18n';
 import { resolveActiveSiteId, assertAdminUser, assertSiteAdmin } from './common.helper';
 
@@ -78,7 +79,20 @@ function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defa
     if (raw.template_slug && !rawMeta.template_slug) rawMeta.template_slug = raw.template_slug;
     if (raw.seo && typeof raw.seo === 'object' && !rawMeta.seo) rawMeta.seo = raw.seo;
     if (raw.page_type && !rawMeta.page_type) rawMeta.page_type = raw.page_type;
-    if (raw.folder && !rawMeta.folder) rawMeta.folder = raw.folder;
+    // Outer import boundary: migrate legacy folder -> category on articles/micros and strip folder from pages.
+    if (itemType === 'article' || itemType === 'micro') {
+        const legacyCategory = String(rawMeta.category ?? raw.category ?? rawMeta.folder ?? raw.folder ?? '').trim();
+        if (legacyCategory && legacyCategory !== '/') rawMeta.category = legacyCategory;
+    }
+    delete rawMeta.folder;
+    const rawSortOrder = rawMeta.sort_order !== undefined
+        ? rawMeta.sort_order
+        : (raw.sort_order ?? raw.sortOrder ?? rawMeta.sortOrder);
+    if (rawSortOrder !== undefined) {
+        const cleanSortOrder = normalizeOptionalSortOrder(rawSortOrder);
+        if (cleanSortOrder !== undefined) rawMeta.sort_order = cleanSortOrder;
+        else delete rawMeta.sort_order;
+    }
     if (Array.isArray(raw.tags) && !rawMeta.tags) rawMeta.tags = raw.tags;
 
     const status = raw.status === 'published' || raw.status === 'scheduled' || raw.status === 'draft'
@@ -93,12 +107,21 @@ function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defa
         delete rawMeta.access_permission;
     }
     const translationGroupId = raw.translation_group_id ?? raw.translationGroupId ?? rawMeta.translation_group_id ?? rawMeta.translation_group;
-    const rawProg = raw.progress ?? raw.maturity ?? rawMeta.progress ?? rawMeta.maturity;
-    const progress = itemType === 'micro'
-        ? (rawProg !== undefined && rawProg !== null && String(rawProg).trim() !== 'none' ? String(rawProg).trim() : '')
-        : (String(rawProg ?? 'none').trim() || 'none');
+    const progress = resolveLegacyMaturityToProgress(
+        raw.progress ?? rawMeta.progress,
+        raw.maturity ?? rawMeta.maturity,
+        itemType === 'micro' ? 'micro' : 'article'
+    );
     const rawPub = raw.published_at !== undefined ? raw.published_at : raw.publishedAt;
     const publishedAt = normalizeNaiveUtcIso(rawPub);
+
+    const covInput = extractLegacyCoverImageInput({
+        coverImageUrl: raw.coverImageUrl,
+        cover_image_url: raw.cover_image_url,
+        cover_image: raw.cover_image,
+        metadata: rawMeta
+    });
+    stripLegacyCoverImageField(rawMeta);
 
     return {
         itemType,
@@ -110,10 +133,10 @@ function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defa
         status,
         visibility,
         publishedAt,
-        maturity: progress || 'none',
         progress,
         translationGroupId: translationGroupId ? String(translationGroupId).trim() : undefined,
         pageType: rawMeta.page_type || 'single',
+        ...(covInput.hasExplicitInput ? { coverImageUrl: covInput.value } : {}),
         meta: rawMeta
     };
 }
@@ -131,24 +154,26 @@ export const ContentPorterPlugin: WalnutPlugin = {
             if (!ctx.data?.ids || !Array.isArray(ctx.data.ids) || ctx.data.ids.length === 0) {
                 throw new Error('EXPORT_IDS_EMPTY');
             }
+            if (ctx.data.ids.length > 200) {
+                throw new Error('EXPORT_LIMIT_EXCEEDED');
+            }
         });
 
         engine.registerService<ContentBatchExportInput, ContentBatchExportResult>(
             'CONTENT_BATCH_EXPORT',
             async (ctx) => {
-                const ids = ctx.data.ids;
+                const ids = ctx.data.ids.map(id => String(id || '').trim()).filter(Boolean).slice(0, 200);
                 const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
-                const isSuperAdmin = ctx.user?.global_role === 'superadmin';
 
-                // Enforce tenant isolation in both the query and result filter to prevent cross-site data leakage.
+                // Always lock single-site exports to the requested siteId, even for superadmins.
                 const [site, rows] = await Promise.all([
                     ctx.dal.findSiteById(siteId),
-                    findNodesByIdsForExport(ctx.dal.db, ids, isSuperAdmin ? undefined : siteId)
+                    findContentEntitiesByIdsForExport(ctx.dal.db, ids, siteId)
                 ]);
                 const siteDefLocale = site?.default_locale || 'zh-CN';
-                const validRows = (rows || []).filter((r: any) => isSuperAdmin || !r.site_id || r.site_id === siteId);
+                const validRows = (rows || []).filter((r: any) => !r.site_id || r.site_id === siteId);
 
-                const items = validRows.map((r) => {
+                const items = validRows.map((r: any) => {
                     let meta: Record<string, any> = {};
                     if (typeof r.metadata === 'string') {
                         try {
@@ -157,8 +182,13 @@ export const ContentPorterPlugin: WalnutPlugin = {
                             meta = {};
                         }
                     } else if (r.metadata && typeof r.metadata === 'object') {
-                        meta = r.metadata;
+                        meta = { ...r.metadata };
                     }
+                    delete meta.access_password;
+                    delete meta.password;
+                    delete meta.password_hash;
+                    const coverImageUrl = resolveLegacyCoverImageUrl((r as any).cover_image_url, meta.cover_image_url);
+                    stripLegacyCoverImageField(meta);
 
                     const hasDbVis = Boolean(r.visibility && String(r.visibility).trim());
                     const expVis = normalizeContentVisibility(
@@ -173,14 +203,12 @@ export const ContentPorterPlugin: WalnutPlugin = {
                         locale: r.locale || siteDefLocale,
                         status: r.status || 'draft',
                         visibility: expVis,
-                        progress: r.type === 'micro'
-                            ? ((r as any).progress || '')
-                            : ((r as any).progress || (r as any).maturity || 'none'),
-                        maturity: r.type === 'micro'
-                            ? ((r as any).progress || 'none')
-                            : ((r as any).maturity || (r as any).progress || 'none'),
+                        progress: (r.type === 'micro' || r.type === 'article')
+                            ? resolveLegacyMaturityToProgress((r as any).progress, (r as any).maturity, r.type)
+                            : undefined,
                         translation_group_id: (r as any).translation_group_id || meta.translation_group_id || null,
                         summary: r.summary || '',
+                        ...(coverImageUrl ? { cover_image_url: coverImageUrl } : {}),
                         content: r.content_raw || '',
                         metadata: meta,
                         published_at: normalizeNaiveUtcIso(r.published_at) ?? null,
@@ -230,7 +258,7 @@ export const ContentPorterPlugin: WalnutPlugin = {
 
                 const norm = normalizeLegacyPorterItem(item, i, defaultType, siteDefaultLocale);
                 const effectiveStatus = forceDraftStatus ? 'draft' : norm.status;
-                const { itemType, title, baseSlug, contentRaw, summary, locale, visibility, publishedAt, maturity, progress, translationGroupId, pageType, meta } = norm;
+                const { itemType, title, baseSlug, contentRaw, summary, locale, visibility, publishedAt, progress, translationGroupId, pageType, coverImageUrl, meta } = norm;
                 const status = effectiveStatus;
                 if (!title || !baseSlug) {
                     failedCount++;
@@ -239,7 +267,7 @@ export const ContentPorterPlugin: WalnutPlugin = {
                 }
 
                 const table = itemType === 'page' ? 'pages' : (itemType === 'micro' ? 'micros' : 'articles');
-                const existing = await findActiveNodeIdBySlugInTable(ctx.dal.db, table, siteId, baseSlug, locale);
+                const existing = await findActiveNodeIdBySlugInTable(ctx.dal.db, table, siteId, baseSlug, itemType === 'micro' ? undefined : locale);
                 if (existing && conflictStrategy === 'skip') {
                     skippedCount++;
                     continue;
@@ -259,6 +287,7 @@ export const ContentPorterPlugin: WalnutPlugin = {
                                 title,
                                 contentRaw,
                                 summary,
+                                ...(coverImageUrl !== undefined ? { coverImageUrl } : {}),
                                 locale,
                                 status,
                                 visibility,
@@ -286,7 +315,6 @@ export const ContentPorterPlugin: WalnutPlugin = {
                                 visibility,
                                 publishedAt,
                                 progress,
-                                maturity,
                                 metadata: meta,
                                 commitMessage: 'Bulk imported micro content'
                             }
@@ -303,9 +331,10 @@ export const ContentPorterPlugin: WalnutPlugin = {
                                 type: 'article',
                                 title,
                                 summary,
+                                ...(coverImageUrl !== undefined ? { coverImageUrl } : {}),
                                 contentRaw,
                                 locale,
-                                maturity,
+                                progress: progress || 'none',
                                 status,
                                 visibility,
                                 publishedAt,
@@ -341,12 +370,10 @@ export const ContentPorterPlugin: WalnutPlugin = {
             };
         };
 
-        for (const action of ['CONTENT_BATCH_IMPORT', 'ARTICLE_BATCH_IMPORT'] as const) {
-            engine.tapBefore(action, checkImportLicense);
-            engine.registerService<ContentBatchImportInput, ContentBatchImportResult>(
-                action,
-                executeBatchImport
-            );
-        }
+        engine.tapBefore('CONTENT_BATCH_IMPORT', checkImportLicense);
+        engine.registerService<ContentBatchImportInput, ContentBatchImportResult>(
+            'CONTENT_BATCH_IMPORT',
+            executeBatchImport
+        );
     }
 };

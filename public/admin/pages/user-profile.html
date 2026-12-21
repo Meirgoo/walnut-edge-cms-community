@@ -83,25 +83,25 @@
                             onchange="window.setAdminPalette && window.setAdminPalette(this.value)"
                             class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block"
                         >
-                            {{pref_palette_options_html}}
+                            {{{pref_palette_options_html}}}
                         </edge-select>
                     </div>
                     <div>
                         <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_timezone}}</label>
                         <edge-select name="timezone" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block">
-                            {{pref_tz_options_html}}
+                            {{{pref_tz_options_html}}}
                         </edge-select>
                     </div>
                     <div>
                         <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_editor_mode}}</label>
                         <edge-select name="editor_split_mode" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block">
-                            {{pref_split_options_html}}
+                            {{{pref_split_options_html}}}
                         </edge-select>
                     </div>
                     <div>
                         <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_page_size}}</label>
                         <edge-select name="list_page_size" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block">
-                            {{pref_size_options_html}}
+                            {{{pref_size_options_html}}}
                         </edge-select>
                     </div>
                 </div>
@@ -254,7 +254,7 @@
             </form>
         </section>
 
-        {{slot_recent_activity_section}}
+        {{{slot_recent_activity_section}}}
     </div>
 </div>
 <script src="/admin/js/shortcut-recorder.js?v={{engine_version}}" defer></script>

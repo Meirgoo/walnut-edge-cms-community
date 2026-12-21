@@ -100,7 +100,7 @@ export function buildInsertEntityVersionStatement(
     }
 ): D1PreparedStatement {
     const conflictClause = params.upsertContentOnConflict
-        ? ` ON CONFLICT(id) DO UPDATE SET content_raw = excluded.content_raw`
+        ? ` ON CONFLICT(id) DO UPDATE SET content_raw = excluded.content_raw WHERE entity_versions.site_id = excluded.site_id AND entity_versions.entity_id = excluded.entity_id`
         : (params.ignoreConflict ? ` ON CONFLICT(id) DO NOTHING` : '');
     const createdExpr = params.createdAt ? '?' : 'CURRENT_TIMESTAMP';
     const sql = `

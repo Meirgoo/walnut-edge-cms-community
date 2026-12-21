@@ -5,17 +5,17 @@ import { fetchAsset } from './template';
 import { renderFallbackErrorHtml, resolveSitePublicName, normalizeRoutePath } from '../core/dal';
 import { buildAbsoluteUrl, buildCanonicalUrl, resolveEffectiveDomain } from '../core/url';
 import { sanitizeRedirectTarget, isSiteAdminUser } from '../core/utils';
-import { normalizeTaxonomySlug } from '../../shared/content-rules';
-import { buildLocalizedRoutePath, normalizeLocaleCode, resolveThemeLocaleDict, getSiteSupportedLocales, parseUtcDate } from '../core/i18n';
+import { matchParameterizedPagePattern } from '../../shared/content-rules';
+import { buildLocalizedRoutePath, normalizeLocaleCode, resolveThemeLocaleDict, parseUtcDate } from '../core/i18n';
 import {
-    findPublishedNodeBySlug,
+    findPublishedEntityBySlug,
+    findPublishedParameterizedPages,
     findLatestActiveVersion,
     findPublishedThemeBundle,
     getPeerTranslationLinks,
     getNodeBacklinks,
     getArticleNavigationAndRelated,
-    queryNodesWithFilters,
-    findNodeById,
+    findContentEntityById,
     findSiteRouteByPath,
     findTranslatedTemplatePage,
     findPageLookupTargetBySlug,
@@ -41,15 +41,17 @@ import {
     escapeHtmlAttr,
     safeJsonStringify,
     sanitizeUrlAttr,
+    sanitizeSafeUrlRaw,
     renderMarkdownToHtml,
     processThemeMarkdownComponents
 } from './markdown-parser';
-import { resolveApiProtocolValue } from './api-protocol';
+import { resolveApiProtocolValue, inspectBlockApiRouteParams } from './api-protocol';
 
 export {
     escapeHtmlAttr,
     safeJsonStringify,
     sanitizeUrlAttr,
+    sanitizeSafeUrlRaw,
     renderMarkdownToHtml,
     processThemeMarkdownComponents,
     resolveApiProtocolValue
@@ -58,8 +60,7 @@ import {
     resolveBuiltinSiteFields,
     resolveBuiltinPageFields,
     applyBlockFieldMap,
-    type BuiltinRenderContext,
-    type ArchivePaginationMeta
+    type BuiltinRenderContext
 } from './field-mapping';
 import { resolveActivePublicExtensionsMap, finalizeDocumentHtml } from './dynamic-head';
 
@@ -68,7 +69,7 @@ function getSeoPlugin(): SeoPlugin {
     return _seoPlugin || (_seoPlugin = new SeoPlugin());
 }
 
-const DEFAULT_LAYOUT_SKELETON = `{{edge_head}}\n{{slot:header:1}}\n{{slot:subnav:2}}\n{{slot:main}}\n{{slot:sidebar:3}}\n{{slot:footer:1}}\n{{edge_foot}}`;
+const DEFAULT_LAYOUT_SKELETON = `{{{edge_head}}}\n{{slot:header:1}}\n{{slot:subnav:2}}\n{{slot:main}}\n{{slot:sidebar:3}}\n{{slot:footer:1}}\n{{{edge_foot}}}`;
 
 function parseMeta(val: unknown): Record<string, any> {
     if (!val) return {};
@@ -101,198 +102,56 @@ type DynamicRenderResult = {
     skipSiteRoutesPersist?: boolean;
     preserveQuery?: boolean;
     translationGroupId?: string;
+    isTranslationFallback?: boolean;
+    isTokenPreview?: boolean;
 };
 
-interface VirtualArchiveState {
-    archiveContext: {
-        type: 'tag' | 'category' | 'paginated';
-        term?: string;
-        page: number;
-        perPage: number;
-    };
-    pagination: ArchivePaginationMeta;
-    items: any[];
-    baseNode?: any;
-    baseVersion?: any;
+interface RouteParamsState {
+    tag?: string;
+    category?: string;
+    page: number;
 }
 
-async function resolveVirtualArchiveRoute(
+async function renderCustom404OrFallback(
     db: D1Database,
     site: Site,
-    cleanSlug: string,
+    host: string,
     locale: string,
-    siteDefaultLocale: string,
-    isPreview: boolean
-): Promise<{ earlyRedirect?: DynamicRenderResult; node?: any; version?: any; archiveState?: VirtualArchiveState } | null> {
-    if (!cleanSlug) return null;
-    const pgMatch = cleanSlug.match(/^(?:(.+)\/)?page\/(\d+)$/i);
-    const pageNum = pgMatch ? parseInt(pgMatch[2], 10) : 1;
-    if (pgMatch && (!Number.isFinite(pageNum) || pageNum < 1)) return null;
-    const basePart = (pgMatch ? (pgMatch[1] || '') : cleanSlug).replace(/^\/+|\/+$/g, '');
-
-    const tagMatch = basePart.match(/^(?:tags|tag)\/([^/]+)$/i);
-    const catMatch = basePart.match(/^(?:category|categories)\/([^/]+)$/i);
-    if (!pgMatch && !tagMatch && !catMatch) return null;
-
-    const siteSettings = parseMeta(site.settings);
-    const pageLoc = locale || siteDefaultLocale;
-    const supportedSet = new Set(getSiteSupportedLocales(site).map(l => normalizeLocaleCode(l).toLowerCase()));
-    if (!supportedSet.has(normalizeLocaleCode(pageLoc).toLowerCase())) return null;
-    const archiveType: 'tag' | 'category' | 'paginated' = tagMatch ? 'tag' : (catMatch ? 'category' : 'paginated');
-    let term: string | undefined;
-    let rawTerm = '';
-    let canonicalBasePart = basePart;
-    let baseNode: any = null;
-    let baseVersion: any = null;
-    let perPage = Math.max(1, Math.min(50, Number(siteSettings?.routing?.archive_per_page) || 12));
-
-    if (tagMatch || catMatch) {
+    user: AuthenticatedUser | undefined,
+    isPreview: boolean,
+    verifyPasswordUnlock?: (nodeId: string, accessPassword: string) => Promise<boolean>,
+    renderOptions?: {
+        requestPath?: string;
+        hasExplicitLocalePrefix?: boolean;
+        env?: any;
+        previewOverride?: { node: any; contentRaw: string };
+    },
+    skipCustomProbe = false
+): Promise<DynamicRenderResult> {
+    if (!skipCustomProbe) {
         try {
-            rawTerm = decodeURIComponent((tagMatch || catMatch)![1]).trim();
-        } catch {
-            return null;
-        }
-        const canonicalTerm = normalizeTaxonomySlug(rawTerm);
-        if (!rawTerm || rawTerm.length > 80 || !canonicalTerm) return null;
-        term = canonicalTerm;
-        canonicalBasePart = `${tagMatch ? 'tags' : 'category'}/${canonicalTerm}`;
-        const tplRef = siteSettings?.routing?.archive_template_page_id || 'archive';
-        const byId = siteSettings?.routing?.archive_template_page_id
-            ? await findNodeById(db, tplRef, undefined, site.id)
-            : null;
-        const cand = (byId && byId.type === 'page' ? byId : null)
-            || await findPageLookupTargetBySlug(db, site.id, tplRef, 'template', pageLoc)
-            || await findPublishedNodeBySlug(db, site.id, tplRef, pageLoc, 'all', false, false, siteDefaultLocale, true);
-        const candPubMs = cand?.published_at ? (parseUtcDate(cand.published_at)?.getTime() ?? NaN) : NaN;
-        const candMeta = cand ? parseMeta(cand.metadata) : {};
-        if (
-            cand
-            && cand.site_id === site.id
-            && !cand.deleted_at
-            && (isPreview || cand.status === 'published')
-            && (isPreview || Number.isNaN(candPubMs) || candPubMs <= Date.now())
-            && (isPreview || !isRestrictedAccess(cand.visibility, candMeta))
-        ) {
-            baseNode = cand;
-            baseVersion = await findLatestActiveVersion(db, cand.id);
-        }
-    } else {
-        baseNode = await findPublishedNodeBySlug(db, site.id, basePart || '/', pageLoc, 'all', isPreview, false, siteDefaultLocale, true);
-        if (!baseNode || isTemplateNode(baseNode)) return null;
-        const baseMeta = parseMeta(baseNode.metadata);
-        if (baseMeta.page_type === 'redirect' || isRestrictedAccess(baseNode.visibility, baseMeta)) return null;
-        baseVersion = await findLatestActiveVersion(db, baseNode.id);
-        const rawVerText = String(baseVersion?.content_raw || '') + JSON.stringify(baseMeta);
-        const supportsPag = Boolean(baseMeta.paginated === true || Number(baseMeta.per_page) > 0 || /@api:(?:articles?|feed)/i.test(rawVerText));
-        if (!supportsPag) return null;
-        const limitMatch = rawVerText.match(/@api:(?:articles?|feed)[^"'\s]*[?&]limit=(\d+)/i);
-        perPage = Math.max(1, Math.min(50, Number(baseMeta.per_page) || (limitMatch ? Number(limitMatch[1]) : 12)));
-        if (pageNum === 1) {
-            return {
-                earlyRedirect: {
-                    html: '',
-                    status: 302,
-                    redirectUrl: buildLocalizedRoutePath(basePart ? `/${basePart}` : '/', baseNode.locale || pageLoc, siteDefaultLocale),
-                    noCache: true,
-                    preserveQuery: true
+            const c404 = await findPublishedEntityBySlug(db, site.id, '404', locale, 'all', isPreview, false, site.default_locale || 'zh-CN', false);
+            if (c404 && !isTemplateNode(c404)) {
+                const c404Vis = normalizeContentVisibility(c404.visibility);
+                if (c404Vis === 'public' || c404Vis === 'unlisted') {
+                    const res = await renderDynamicVisitorPage(db, site, '/404', host, locale, user, isPreview, verifyPasswordUnlock, {
+                        ...(renderOptions || {}),
+                        requestPath: '/404'
+                    });
+                    if (res.html) return { html: res.html, status: 404, noCache: true, skipSiteRoutesPersist: true };
                 }
-            };
-        }
-    }
-
-    const filterLoc = archiveType === 'paginated' ? (baseNode?.locale || pageLoc) : pageLoc;
-    const baseMetaObj = parseMeta(baseNode?.metadata);
-    const listRes = await queryNodesWithFilters(db, {
-        siteId: site.id,
-        type: 'article',
-        status: 'published',
-        excludeApiOnly: true,
-        locale: filterLoc,
-        tag: archiveType === 'tag' ? term : (archiveType === 'paginated' ? (baseMetaObj.filter_tag || baseMetaObj.tag) : undefined),
-        folder: archiveType === 'category' ? term : (archiveType === 'paginated' ? (baseMetaObj.filter_folder || baseMetaObj.category) : undefined),
-        page: pageNum,
-        limit: perPage
-    }, false);
-
-    const total = Number(listRes.total || 0);
-    const totalPages = Math.max(1, Math.ceil(total / perPage));
-    if (total === 0 || pageNum > totalPages) return null;
-
-    if ((tagMatch || catMatch) && ((pgMatch && pageNum === 1) || basePart !== canonicalBasePart)) {
-        const canonRel = pageNum > 1 ? `/${canonicalBasePart}/page/${pageNum}` : `/${canonicalBasePart}`;
-        return {
-            earlyRedirect: {
-                html: '',
-                status: 302,
-                redirectUrl: buildLocalizedRoutePath(canonRel, pageLoc, siteDefaultLocale),
-                noCache: true,
-                preserveQuery: true
             }
-        };
+        } catch {}
     }
+    return { html: renderFallbackErrorHtml(404, resolveSitePublicName(site), locale), status: 404, noCache: true, skipSiteRoutesPersist: true };
+}
 
-    const baseRoutePrefix = canonicalBasePart ? `/${canonicalBasePart}` : '/';
-    const pageUrl = (n: number) => buildLocalizedRoutePath(
-        n === 1 ? baseRoutePrefix : `${baseRoutePrefix === '/' ? '' : baseRoutePrefix}/page/${n}`,
-        filterLoc,
-        siteDefaultLocale
-    );
-    const pages = Array.from({ length: Math.min(totalPages, 20) }, (_, idx) => ({
-        number: idx + 1,
-        url: pageUrl(idx + 1),
-        is_current: idx + 1 === pageNum
-    }));
-    const pagination: ArchivePaginationMeta = {
-        current_page: pageNum,
-        total_pages: totalPages,
-        per_page: perPage,
-        total_items: total,
-        has_prev: pageNum > 1,
-        has_next: pageNum < totalPages,
-        prev_url: pageNum > 1 ? pageUrl(pageNum - 1) : '',
-        next_url: pageNum < totalPages ? pageUrl(pageNum + 1) : '',
-        pages
-    };
-    const items = (listRes.nodes || []).map((r: any) => {
-        const cleanItemSlug = String(r.slug || '').replace(/^\/+/, '');
-        return {
-            ...r,
-            url: buildLocalizedRoutePath(cleanItemSlug ? `/${cleanItemSlug}` : '/', r.locale || filterLoc, siteDefaultLocale)
-        };
-    });
-
-    const baseTitle = baseNode?.title || (term ? `${archiveType === 'tag' ? '#' : ''}${term}` : 'Archive');
-    const pageTitle = pageNum > 1 ? `${baseTitle} (${pageNum}/${totalPages})` : baseTitle;
-    const virtualNode = {
-        ...(baseNode || {}),
-        id: baseNode?.id || `arc_${archiveType}_${term || basePart || 'root'}`,
-        site_id: site.id,
-        type: 'archive',
-        slug: cleanSlug,
-        locale: filterLoc,
-        title: pageTitle,
-        summary: baseNode?.summary || `${baseTitle} - ${total}`,
-        status: 'published',
-        visibility: 'public',
-        metadata: JSON.stringify({
-            ...(baseMetaObj || {}),
-            page_type: 'archive',
-            archive_type: archiveType,
-            archive_term: term || ''
-        })
-    };
-
-    return {
-        node: virtualNode,
-        version: baseVersion,
-        archiveState: {
-            archiveContext: { type: archiveType, term, page: pageNum, perPage },
-            pagination,
-            items,
-            baseNode,
-            baseVersion
-        }
-    };
+function replaceRouteParamPlaceholders(text: string, rp: RouteParamsState): string {
+    if (!text) return '';
+    let out = text;
+    if (rp.tag !== undefined) out = out.replace(/\{tag\}/gi, rp.tag);
+    if (rp.category !== undefined) out = out.replace(/\{category\}/gi, rp.category);
+    return out;
 }
 
 async function resolveVisitorNodeWithGates(
@@ -308,6 +167,7 @@ async function resolveVisitorNodeWithGates(
         requestPath?: string;
         hasExplicitLocalePrefix?: boolean;
         previewOverride?: { node: any; contentRaw: string };
+        previewTarget?: { entityType: 'article' | 'page'; entityId: string };
     }
 ): Promise<
     | { earlyResult: DynamicRenderResult }
@@ -318,6 +178,7 @@ async function resolveVisitorNodeWithGates(
         isPasswordProtected: boolean;
         isRestrictedNode: boolean;
         isUnlistedNode: boolean;
+        isTokenPreview: boolean;
         effectiveNodeVisibility: string;
         canonicalLocalizedPath: string;
         cleanSlug: string;
@@ -325,7 +186,10 @@ async function resolveVisitorNodeWithGates(
         siteDefaultLocale: string;
         requestedLocale: string;
         isTranslationFallback: boolean;
-        archiveState?: VirtualArchiveState;
+        routeParams: RouteParamsState;
+        isParameterizedPage: boolean;
+        baseCanonicalPath: string;
+        pendingCanonicalRedirect?: string;
     }
 > {
     const siteDefaultLocale = site.default_locale || 'zh-CN';
@@ -338,22 +202,26 @@ async function resolveVisitorNodeWithGates(
         const pMeta = parseMeta(pNode.metadata);
         const pLoc = pNode.locale || locale || siteDefaultLocale;
         const barePath = normalizeRoutePath(pNode.slug || '/');
-        const vis = normalizeContentVisibility(pNode.visibility, pMeta.access_permission);
+        const vis = normalizeContentVisibility(pNode.visibility);
+        const localizedBase = buildLocalizedRoutePath(barePath, pLoc, siteDefaultLocale);
         return {
             matchedNode: pNode,
             matchedVersion: pVer,
             matchedNodeMeta: pMeta,
             isPasswordProtected: false,
-            isRestrictedNode: isRestrictedAccess(vis, pMeta),
+            isRestrictedNode: isRestrictedAccess(vis),
             isUnlistedNode: vis === 'unlisted',
+            isTokenPreview: false,
             effectiveNodeVisibility: vis,
-            canonicalLocalizedPath: buildLocalizedRoutePath(barePath, pLoc, siteDefaultLocale),
+            canonicalLocalizedPath: localizedBase,
             cleanSlug: barePath === '/' ? '' : barePath.replace(/^\/+/, ''),
             routePath: barePath,
             siteDefaultLocale,
             requestedLocale: pLoc,
             isTranslationFallback: false,
-            archiveState: undefined
+            routeParams: { page: 1 },
+            isParameterizedPage: false,
+            baseCanonicalPath: localizedBase
         };
     }
 
@@ -367,63 +235,190 @@ async function resolveVisitorNodeWithGates(
 
     let matchedNode: any = null;
     let matchedVersion: any = null;
-    let archiveState: VirtualArchiveState | undefined = undefined;
+    const routeParams: RouteParamsState = { page: 1 };
+    let isParameterizedPage = false;
+    let concreteBarePath = '';
+    let pendingCanonicalRedirect = '';
 
-    try {
-        const routeRow = await findSiteRouteByPath(db, site.id, localizedLookupPath);
-        if (routeRow && routeRow.entity_id && routeRow.entity_id !== 'home' && normalizeLocaleCode(routeRow.locale || siteDefaultLocale) === normalizeLocaleCode(locale || siteDefaultLocale)) {
-            matchedNode = await findNodeById(db, routeRow.entity_id, routeRow.entity_type as any);
-            const pubTs = matchedNode?.published_at ? (parseUtcDate(matchedNode.published_at)?.getTime() ?? NaN) : NaN;
-            if (matchedNode && (matchedNode.deleted_at || (!isPreview && (matchedNode.status !== 'published' || isTemplateNode(matchedNode) || (!Number.isNaN(pubTs) && pubTs > Date.now()))))) {
-                matchedNode = null;
-            }
-            if (matchedNode && normalizeLocaleCode(matchedNode.locale || siteDefaultLocale) !== normalizeLocaleCode(locale || siteDefaultLocale)) {
-                matchedNode = null;
-            }
-            if (matchedNode) {
-                matchedVersion = await findLatestActiveVersion(db, matchedNode.id);
-            }
-        }
-    } catch {}
-
-    if (!matchedNode) {
-        if (!isHomePage) {
-            matchedNode = await findPublishedNodeBySlug(db, site.id, cleanSlug, locale, 'all', isPreview, false, siteDefaultLocale, true);
-            if (!matchedNode && isPreview) {
-                matchedNode = await findPublishedNodeBySlug(db, site.id, cleanSlug, locale, 'all', true, false, siteDefaultLocale, false);
-            }
-            if (isTemplateNode(matchedNode) && !isPreview) matchedNode = null;
-        } else {
-            // Root path MUST prioritize exact normalized locale match so an earlier-published non-default homepage cannot hijack '/'.
-            const targetLoc = locale || siteDefaultLocale;
-            const exactHome = await findPublishedNodeBySlug(db, site.id, '/', targetLoc, 'all', isPreview, true);
-            if (exactHome && (!isTemplateNode(exactHome) || isPreview)) {
-                matchedNode = exactHome;
-            } else if (renderOptions?.hasExplicitLocalePrefix && normalizeLocaleCode(targetLoc) !== normalizeLocaleCode(siteDefaultLocale)) {
-                const defaultHome = await findPublishedNodeBySlug(db, site.id, '/', siteDefaultLocale, 'all', isPreview, true);
-                if (defaultHome && (!isTemplateNode(defaultHome) || isPreview)) {
-                    matchedNode = defaultHome;
+    const probeStaticTarget = async (targetSlug: string, targetBarePath: string) => {
+        const isRootTarget = !targetSlug || targetSlug === '/';
+        const locLookup = buildLocalizedRoutePath(targetBarePath, locale || siteDefaultLocale, siteDefaultLocale);
+        let hit: any = null;
+        let hitVer: any = null;
+        try {
+            const routeRow = await findSiteRouteByPath(db, site.id, locLookup);
+            if (routeRow && routeRow.entity_id && routeRow.entity_id !== 'home' && normalizeLocaleCode(routeRow.locale || siteDefaultLocale) === normalizeLocaleCode(locale || siteDefaultLocale)) {
+                hit = await findContentEntityById(db, routeRow.entity_id, routeRow.entity_type as any);
+                const pubTs = hit?.published_at ? (parseUtcDate(hit.published_at)?.getTime() ?? NaN) : NaN;
+                if (hit && (hit.deleted_at || (!isPreview && (hit.status !== 'published' || isTemplateNode(hit) || (!Number.isNaN(pubTs) && pubTs > Date.now()))))) {
+                    hit = null;
                 }
-            } else if (!renderOptions?.hasExplicitLocalePrefix && !isPreview) {
-                // Only when the default-locale homepage is unpublished, issue a temporary 302 (never 301) to avoid SEO cache poisoning.
-                const fallbackHome = await findPublishedNodeBySlug(db, site.id, '/', targetLoc, 'all', false, false);
-                if (fallbackHome && !isTemplateNode(fallbackHome)) {
-                    const fbLocale = fallbackHome.locale || siteDefaultLocale;
-                    if (normalizeLocaleCode(fbLocale) !== normalizeLocaleCode(siteDefaultLocale)) {
-                        return {
-                            earlyResult: {
-                                html: '',
-                                status: 302,
-                                redirectUrl: buildLocalizedRoutePath('/', fbLocale, siteDefaultLocale),
-                                noCache: true,
-                                preserveQuery: true
-                            }
-                        };
+                if (hit && normalizeLocaleCode(hit.locale || siteDefaultLocale) !== normalizeLocaleCode(locale || siteDefaultLocale)) {
+                    hit = null;
+                }
+                if (hit) {
+                    hitVer = await findLatestActiveVersion(db, hit.id);
+                }
+            }
+        } catch {}
+
+        if (!hit) {
+            if (!isRootTarget) {
+                hit = await findPublishedEntityBySlug(db, site.id, targetSlug, locale, 'all', isPreview, false, siteDefaultLocale, true);
+                if (!hit && isPreview) {
+                    hit = await findPublishedEntityBySlug(db, site.id, targetSlug, locale, 'all', true, false, siteDefaultLocale, false);
+                }
+                if (isTemplateNode(hit) && !isPreview) hit = null;
+            } else {
+                const targetLoc = locale || siteDefaultLocale;
+                const exactHome = await findPublishedEntityBySlug(db, site.id, '/', targetLoc, 'all', isPreview, true);
+                if (exactHome && (!isTemplateNode(exactHome) || isPreview)) {
+                    hit = exactHome;
+                } else if (renderOptions?.hasExplicitLocalePrefix && normalizeLocaleCode(targetLoc) !== normalizeLocaleCode(siteDefaultLocale)) {
+                    const defaultHome = await findPublishedEntityBySlug(db, site.id, '/', siteDefaultLocale, 'all', isPreview, true);
+                    if (defaultHome && (!isTemplateNode(defaultHome) || isPreview)) {
+                        hit = defaultHome;
+                    }
+                } else if (!renderOptions?.hasExplicitLocalePrefix && !isPreview) {
+                    const fallbackHome = await findPublishedEntityBySlug(db, site.id, '/', targetLoc, 'all', false, false);
+                    if (fallbackHome && !isTemplateNode(fallbackHome)) {
+                        const fbLocale = fallbackHome.locale || siteDefaultLocale;
+                        if (normalizeLocaleCode(fbLocale) !== normalizeLocaleCode(siteDefaultLocale)) {
+                            return {
+                                redirectResult: {
+                                    html: '',
+                                    status: 302,
+                                    redirectUrl: buildLocalizedRoutePath('/', fbLocale, siteDefaultLocale),
+                                    noCache: true,
+                                    preserveQuery: true
+                                } as DynamicRenderResult
+                            };
+                        }
                     }
                 }
             }
         }
+        return { hit, hitVer };
+    };
+
+    let isTokenPreview = false;
+    const previewTarget = !isPreview ? renderOptions?.previewTarget : undefined;
+    if (previewTarget) {
+        try {
+            const targetHit = await findContentEntityById(db, previewTarget.entityId, previewTarget.entityType, site.id);
+            if (targetHit && !targetHit.deleted_at && !isTemplateNode(targetHit)) {
+                const targetBare = normalizeRoutePath(targetHit.slug || '/');
+                const targetLoc = normalizeLocaleCode(targetHit.locale || siteDefaultLocale);
+                const reqLoc = normalizeLocaleCode(locale || siteDefaultLocale);
+                if (targetBare === normalizeRoutePath(routePath) && targetLoc === reqLoc) {
+                    matchedNode = targetHit;
+                    matchedVersion = await findLatestActiveVersion(db, targetHit.id);
+                    isTokenPreview = true;
+                }
+            }
+        } catch {}
     }
+
+    if (!matchedNode) {
+        const initialStatic = await probeStaticTarget(isHomePage ? '/' : cleanSlug, routePath);
+        if (initialStatic.redirectResult) {
+            return { earlyResult: initialStatic.redirectResult };
+        }
+        matchedNode = initialStatic.hit || null;
+        matchedVersion = initialStatic.hitVer || null;
+    }
+
+    if (!matchedNode) {
+        const pgMatch = strippedSlashes.match(/^(?:(.+)\/)?page\/(\d+)$/i);
+        const pageNum = pgMatch ? parseInt(pgMatch[2], 10) : 1;
+        const baseCleanSlug = pgMatch ? (pgMatch[1] || '').replace(/^\/+|\/+$/g, '') : cleanSlug;
+        const baseLookupBarePath = baseCleanSlug ? `/${baseCleanSlug}` : '/';
+
+        if (pgMatch) {
+            if (!Number.isFinite(pageNum) || pageNum < 1) {
+                return { earlyResult: await renderCustom404OrFallback(db, site, host, locale, user, isPreview, verifyPasswordUnlock, renderOptions, cleanSlug === '404') };
+            }
+            if (pageNum === 1) {
+                let targetNormBase = baseLookupBarePath;
+                if (baseCleanSlug) {
+                    const paramPages = await findPublishedParameterizedPages(db, site.id, isPreview);
+                    for (const cand of paramPages) {
+                        const m = matchParameterizedPagePattern(cand.slug, baseLookupBarePath);
+                        if (m.matched && m.canonicalPath) {
+                            targetNormBase = m.canonicalPath;
+                            break;
+                        }
+                    }
+                }
+                const redirectUrl = buildLocalizedRoutePath(targetNormBase, locale || siteDefaultLocale, siteDefaultLocale);
+                return {
+                    earlyResult: {
+                        html: '',
+                        status: 302,
+                        redirectUrl,
+                        noCache: true,
+                        preserveQuery: true
+                    }
+                };
+            }
+            routeParams.page = pageNum;
+            const pagedStatic = await probeStaticTarget(baseCleanSlug || '/', baseLookupBarePath);
+            if (pagedStatic.redirectResult) {
+                return { earlyResult: pagedStatic.redirectResult };
+            }
+            if (pagedStatic.hit && !isTemplateNode(pagedStatic.hit) && parseMeta(pagedStatic.hit.metadata).page_type !== 'redirect') {
+                matchedNode = pagedStatic.hit;
+                matchedVersion = pagedStatic.hitVer || null;
+                concreteBarePath = baseLookupBarePath;
+            }
+        }
+
+        if (!matchedNode && (!pgMatch || pageNum > 1) && baseCleanSlug) {
+            const paramPages = await findPublishedParameterizedPages(db, site.id, isPreview);
+            const normReqLoc = normalizeLocaleCode(locale || siteDefaultLocale).toLowerCase();
+            const normDefLoc = normalizeLocaleCode(siteDefaultLocale).toLowerCase();
+            const candidates = paramPages
+                .map((p) => ({ page: p, match: matchParameterizedPagePattern(p.slug, baseLookupBarePath) }))
+                .filter((x) => x.match.matched);
+            candidates.sort((a, b) => {
+                const aLoc = normalizeLocaleCode(a.page.locale || siteDefaultLocale).toLowerCase();
+                const bLoc = normalizeLocaleCode(b.page.locale || siteDefaultLocale).toLowerCase();
+                const rank = (loc: string) => (loc === normReqLoc ? 0 : (loc === normDefLoc ? 1 : 2));
+                const rDiff = rank(aLoc) - rank(bLoc);
+                if (rDiff !== 0) return rDiff;
+                return String(b.page.slug || '').length - String(a.page.slug || '').length;
+            });
+            const best = candidates[0];
+            if (best && best.match.matched && best.match.canonicalPath && best.match.paramName && best.match.normalizedValue) {
+                const decodedRawBare = '/' + baseCleanSlug.split('/').map((seg) => {
+                    try { return decodeURIComponent(seg); } catch { return seg; }
+                }).filter(Boolean).join('/');
+                if (decodedRawBare !== best.match.canonicalPath && !isPreview) {
+                    const bareWithPage = routeParams.page > 1
+                        ? `${best.match.canonicalPath}/page/${routeParams.page}`
+                        : best.match.canonicalPath;
+                    // Defer 302 redirect until target term is verified non-empty so non-canonical ghost tags return direct 404.
+                    pendingCanonicalRedirect = buildLocalizedRoutePath(bareWithPage, best.page.locale || siteDefaultLocale, siteDefaultLocale);
+                }
+                matchedNode = best.page;
+                isParameterizedPage = true;
+                concreteBarePath = best.match.canonicalPath;
+                routeParams[best.match.paramName] = best.match.normalizedValue;
+            }
+        }
+    }
+
+    if (matchedNode && routeParams.page > 1) {
+        if (!matchedVersion) {
+            matchedVersion = await findLatestActiveVersion(db, matchedNode.id);
+        }
+        const candidateBlocks = extractBlocksFromNode(matchedNode, matchedVersion);
+        if (inspectBlockApiRouteParams(candidateBlocks).pageBindBlockCount < 1) {
+            matchedNode = null;
+            matchedVersion = null;
+        }
+    }
+    void localizedLookupPath;
 
     let isPasswordProtected = false;
     let isRestrictedNode = false;
@@ -431,14 +426,14 @@ async function resolveVisitorNodeWithGates(
     let effectiveNodeVisibility = 'public';
     if (matchedNode) {
         const nodeMeta = parseMeta(matchedNode.metadata);
-        const vis = normalizeContentVisibility(matchedNode.visibility, nodeMeta.access_permission);
+        const vis = normalizeContentVisibility(matchedNode.visibility);
         effectiveNodeVisibility = vis;
-        isRestrictedNode = isRestrictedAccess(vis, nodeMeta);
+        isRestrictedNode = isRestrictedAccess(vis);
         isUnlistedNode = vis === 'unlisted';
 
-        if (vis === 'api_only' && !isPreview) {
+        if (vis === 'api_only' && !isPreview && !isTokenPreview) {
             matchedNode = null;
-        } else if (vis === 'private' && !isPreview) {
+        } else if (vis === 'private' && !isPreview && !isTokenPreview) {
             const isAdmin = Boolean(
                 user && isSiteAdminUser(user)
                 && (user.global_role === 'superadmin' || (await findSiteMemberRole(db, site.id, user.id)) === 'admin')
@@ -449,7 +444,8 @@ async function resolveVisitorNodeWithGates(
         } else if (vis === 'password') {
             isPasswordProtected = true;
             const expectedPw = String(nodeMeta.access_password || '').trim();
-            const unlocked = (isPreview && Boolean(user))
+            const unlocked = isTokenPreview
+                || (isPreview && Boolean(user))
                 || (verifyPasswordUnlock ? await verifyPasswordUnlock(matchedNode.id, expectedPw) : false);
             if (!unlocked) {
                 return {
@@ -497,38 +493,20 @@ async function resolveVisitorNodeWithGates(
     }
 
     if (!matchedNode) {
-        const virtualArchive = await resolveVirtualArchiveRoute(db, site, cleanSlug, locale, siteDefaultLocale, isPreview);
-        if (virtualArchive?.earlyRedirect) {
-            return { earlyResult: virtualArchive.earlyRedirect };
-        }
-        if (virtualArchive?.node) {
-            matchedNode = virtualArchive.node;
-            matchedVersion = virtualArchive.version || null;
-            archiveState = virtualArchive.archiveState;
-        }
-    }
-
-    if (!matchedNode) {
         const errCode = cleanSlug === '500' ? 500 : (cleanSlug === '503' || cleanSlug === 'maintenance') ? 503 : 404;
-        if (errCode === 404 && cleanSlug !== '404') {
-            try {
-                const c404 = await findPublishedNodeBySlug(db, site.id, '404', locale, 'all', isPreview, false, siteDefaultLocale, false);
-                if (c404 && !isTemplateNode(c404) && !isRestrictedAccess(c404.visibility, parseMeta(c404.metadata))) {
-                    const res = await renderDynamicVisitorPage(db, site, '/404', host, locale, user, isPreview, verifyPasswordUnlock, {
-                        ...(renderOptions || {}),
-                        requestPath: '/404'
-                    });
-                    if (res.html) return { earlyResult: { html: res.html, status: 404, noCache: true } };
-                }
-            } catch {}
+        if (errCode === 404) {
+            return { earlyResult: await renderCustom404OrFallback(db, site, host, locale, user, isPreview, verifyPasswordUnlock, renderOptions, cleanSlug === '404') };
         }
         return { earlyResult: { html: renderFallbackErrorHtml(errCode as any, resolveSitePublicName(site), locale), status: errCode, noCache: true } };
     }
 
-    const nodeBarePath = normalizeRoutePath(matchedNode.slug);
+    const nodeBarePath = concreteBarePath || normalizeRoutePath(matchedNode.slug);
     const requestedLocale = locale || siteDefaultLocale;
     const nodeLocale = matchedNode.locale || requestedLocale;
-    const canonicalLocalizedPath = buildLocalizedRoutePath(nodeBarePath, nodeLocale, siteDefaultLocale);
+    const baseCanonicalPath = buildLocalizedRoutePath(nodeBarePath, nodeLocale, siteDefaultLocale);
+    const canonicalLocalizedPath = routeParams.page > 1
+        ? (baseCanonicalPath === '/' ? `/page/${routeParams.page}` : `${baseCanonicalPath}/page/${routeParams.page}`)
+        : baseCanonicalPath;
     const incomingRequestPath = renderOptions?.requestPath ? normalizeRoutePath(renderOptions.requestPath) : routePath;
     const isSpecialErrorSlug = ['404', '500', '503', 'maintenance'].includes(cleanSlug);
 
@@ -549,6 +527,7 @@ async function resolveVisitorNodeWithGates(
     const hasRedundantDefaultPrefix = Boolean(renderOptions?.hasExplicitLocalePrefix) && !isLocaleMismatch;
     if (
         !isPreview
+        && !pendingCanonicalRedirect
         && !isSpecialErrorSlug
         && !isTemplateNode(matchedNode)
         && !isTranslationFallback
@@ -577,6 +556,7 @@ async function resolveVisitorNodeWithGates(
         isPasswordProtected,
         isRestrictedNode,
         isUnlistedNode,
+        isTokenPreview,
         effectiveNodeVisibility,
         canonicalLocalizedPath,
         cleanSlug,
@@ -584,7 +564,10 @@ async function resolveVisitorNodeWithGates(
         siteDefaultLocale,
         requestedLocale,
         isTranslationFallback,
-        archiveState
+        routeParams,
+        isParameterizedPage,
+        baseCanonicalPath,
+        pendingCanonicalRedirect
     };
 }
 
@@ -630,7 +613,7 @@ async function resolveBoundTemplateAndBlocks(
 ): Promise<{ targetTemplateNode: any | null; templateBlocks: any[]; ownBlocks: any[] }> {
     const findTemplateByIdOrSlug = async (id: string): Promise<any | null> => {
         if (!id) return null;
-        const dbNode = await findNodeById(db, id);
+        const dbNode = await findContentEntityById(db, id);
         if (dbNode) {
             return (dbNode.site_id === site.id && !dbNode.deleted_at && isTemplateNode(dbNode) && (isPreview || dbNode.status === 'published')) ? dbNode : null;
         }
@@ -638,7 +621,7 @@ async function resolveBoundTemplateAndBlocks(
         if (byTplSlug && byTplSlug.site_id === site.id && !byTplSlug.deleted_at && (isPreview || byTplSlug.status === 'published')) {
             return byTplSlug;
         }
-        const bySlug = await findPublishedNodeBySlug(db, site.id, id, requestLocale, isPreview ? 'all' : false, isPreview, false, undefined, false);
+        const bySlug = await findPublishedEntityBySlug(db, site.id, id, requestLocale, isPreview ? 'all' : false, isPreview, false, undefined, false);
         if (bySlug && bySlug.site_id === site.id && !bySlug.deleted_at && isTemplateNode(bySlug) && (isPreview || bySlug.status === 'published')) {
             return bySlug;
         }
@@ -646,7 +629,7 @@ async function resolveBoundTemplateAndBlocks(
     };
 
     const ownBlocks = extractBlocksFromNode(matchedNode, matchedVersion);
-    const tplId = matchedNodeMeta.template_page_id || matchedNodeMeta.template_id || matchedNodeMeta.template_slug || '';
+    const tplId = matchedNodeMeta.template_page_id || '';
     const siteSettingsObj = parseMeta(site.settings);
     let targetTemplateNode: any = tplId ? await findTemplateByIdOrSlug(tplId) : null;
     if (!targetTemplateNode && siteSettingsObj?.default_template_page_id) {
@@ -664,7 +647,7 @@ async function resolveBoundTemplateAndBlocks(
         const tplMeta = parseMeta(targetTemplateNode.metadata);
         const tplLocaleNorm = normalizeLocaleCode(targetTemplateNode.locale || tplMeta.locale || siteDefaultLocale).toLowerCase();
         const reqLocaleNorm = normalizeLocaleCode(requestLocale).toLowerCase();
-        const tplTransGroupId = targetTemplateNode.translation_group_id || tplMeta.translation_group_id || '';
+        const tplTransGroupId = targetTemplateNode.translation_group_id || '';
         if (tplLocaleNorm !== reqLocaleNorm) {
             let translatedTpl = tplTransGroupId
                 ? await findTranslatedTemplatePage(db, site.id, tplTransGroupId, requestLocale, isPreview)
@@ -707,16 +690,35 @@ export async function renderDynamicVisitorPage(
         hasExplicitLocalePrefix?: boolean;
         env?: any;
         previewOverride?: { node: any; contentRaw: string };
+        previewTarget?: { entityType: 'article' | 'page'; entityId: string };
     }
 ): Promise<DynamicRenderResult> {
     const resolved = await resolveVisitorNodeWithGates(db, site, rawPath, host, locale, user, isPreview, verifyPasswordUnlock, renderOptions);
     if ('earlyResult' in resolved) return resolved.earlyResult;
 
     const {
-        matchedNode, matchedVersion, matchedNodeMeta, isPasswordProtected,
-        isRestrictedNode, isUnlistedNode, effectiveNodeVisibility, canonicalLocalizedPath, cleanSlug, routePath, siteDefaultLocale,
-        requestedLocale, isTranslationFallback, archiveState
+        matchedNode: rawMatchedNode, matchedVersion, matchedNodeMeta: rawMatchedNodeMeta, isPasswordProtected,
+        isRestrictedNode, isUnlistedNode, isTokenPreview, effectiveNodeVisibility, canonicalLocalizedPath, cleanSlug, routePath, siteDefaultLocale,
+        requestedLocale, isTranslationFallback, routeParams, isParameterizedPage, baseCanonicalPath, pendingCanonicalRedirect
     } = resolved;
+
+    const matchedNodeMeta = { ...rawMatchedNodeMeta };
+    if (isParameterizedPage) {
+        if (typeof matchedNodeMeta.seo_title === 'string') {
+            matchedNodeMeta.seo_title = replaceRouteParamPlaceholders(matchedNodeMeta.seo_title, routeParams);
+        }
+        if (typeof matchedNodeMeta.seo_description === 'string') {
+            matchedNodeMeta.seo_description = replaceRouteParamPlaceholders(matchedNodeMeta.seo_description, routeParams);
+        }
+    }
+    const matchedNode = rawMatchedNode
+        ? {
+            ...rawMatchedNode,
+            title: isParameterizedPage ? replaceRouteParamPlaceholders(String(rawMatchedNode.title || ''), routeParams) : rawMatchedNode.title,
+            summary: isParameterizedPage ? replaceRouteParamPlaceholders(String(rawMatchedNode.summary || ''), routeParams) : rawMatchedNode.summary,
+            metadata: matchedNodeMeta
+        }
+        : rawMatchedNode;
 
     const collectedDeps = new Set<string>();
     const nodeBarePath = matchedNode ? normalizeRoutePath(matchedNode.slug) : '/';
@@ -726,7 +728,7 @@ export async function renderDynamicVisitorPage(
     const nodeType = matchedNode?.type || 'page';
     const isArticleLike = nodeType === 'article' || nodeType === 'micro';
     const rawArticleMarkdown = isArticleLike ? (matchedVersion?.content_raw || '') : '';
-    const transGroupId = matchedNode?.translation_group_id || matchedNodeMeta.translation_group_id;
+    const transGroupId = matchedNode?.translation_group_id;
     const effectiveHost = resolveEffectiveDomain(site.primary_domain, host);
 
     // Parallelize independent cold-path D1 lookups (theme, translations, wiki targets, breadcrumb ancestors) into one Promise.all batch.
@@ -785,27 +787,40 @@ export async function renderDynamicVisitorPage(
     let translationsJson = '[]';
     const hreflangLinks: Array<{ locale: string; url: string }> = [];
     if (transGroupId && peerLinks.length > 1) {
-        peerTranslationList = peerLinks.map((p: { url: string; isCurrent: boolean; locale: string }) => ({
-            locale: escapeHtmlAttr(p.locale),
-            url: sanitizeUrlAttr(p.url),
+        const resolvePeerUrl = (u: string) => {
+            let out = u;
+            if (routeParams.tag) out = out.replace(':tag', encodeURIComponent(routeParams.tag));
+            if (routeParams.category) out = out.replace(':category', encodeURIComponent(routeParams.category));
+            if (routeParams.page > 1) {
+                out = out === '/' ? `/page/${routeParams.page}` : `${out.replace(/\/+$/, '')}/page/${routeParams.page}`;
+            }
+            return out;
+        };
+        const resolvedPeerLinks = peerLinks.map((p: { url: string; isCurrent: boolean; locale: string }) => ({
+            ...p,
+            url: resolvePeerUrl(p.url)
+        }));
+        peerTranslationList = resolvedPeerLinks.map((p) => ({
+            locale: String(p.locale || ''),
+            url: sanitizeSafeUrlRaw(p.url),
             isCurrent: Boolean(p.isCurrent)
         }));
-        translationsJson = safeJsonStringify(peerLinks);
+        translationsJson = safeJsonStringify(resolvedPeerLinks);
         const seenHreflang = new Set<string>();
-        for (const p of peerLinks as Array<{ locale: string; url: string }>) {
+        for (const p of resolvedPeerLinks) {
             if (p.locale && !seenHreflang.has(p.locale)) {
                 seenHreflang.add(p.locale);
                 hreflangLinks.push({ locale: p.locale, url: buildCanonicalUrl(p.url, effectiveHost) });
             }
         }
-        const defaultPeer = peerLinks.find((p: { locale: string }) => normalizeLocaleCode(p.locale) === normalizeLocaleCode(siteDefaultLocale)) || peerLinks[0];
+        const defaultPeer = resolvedPeerLinks.find((p) => normalizeLocaleCode(p.locale) === normalizeLocaleCode(siteDefaultLocale)) || resolvedPeerLinks[0];
         if (defaultPeer) hreflangLinks.push({ locale: 'x-default', url: buildCanonicalUrl(defaultPeer.url, effectiveHost) });
     }
 
     const targetNodeData = matchedNode ? { node: matchedNode, version: matchedVersion || undefined } : null;
     const themeSlug = themeNode?.slug || (site as any).theme_id || '';
     const builtinSite = resolveBuiltinSiteFields(site, host, themeSlug, locale);
-    const localizedBuiltinPath = buildLocalizedRoutePath(routePath, locale, siteDefaultLocale);
+    const localizedBuiltinPath = canonicalLocalizedPath || buildLocalizedRoutePath(routePath, locale, siteDefaultLocale);
     const builtinPage = resolveBuiltinPageFields(targetNodeData, localizedBuiltinPath, host, locale, site, renderedArticleHtml, {
         requestedLocale,
         translationFallback: isTranslationFallback,
@@ -814,10 +829,8 @@ export async function renderDynamicVisitorPage(
         prevArticle: articleNavAndRelated.prevArticle,
         nextArticle: articleNavAndRelated.nextArticle,
         relatedArticles: articleNavAndRelated.relatedArticles,
-        pagination: archiveState?.pagination || null,
-        archiveType: archiveState?.archiveContext.type,
-        archiveTerm: archiveState?.archiveContext.term,
-        archiveItems: archiveState?.items
+        pagination: null,
+        params: routeParams
     });
     const builtinContext: BuiltinRenderContext = { site: builtinSite, page: builtinPage };
     const seenBacklinkKeys = new Set<string>();
@@ -837,9 +850,9 @@ export async function renderDynamicVisitorPage(
                 id: b.id,
                 title: String(b.title || b.slug || ''),
                 slug: cleanBSlug,
-                url: sanitizeUrlAttr(localizedUrl),
+                url: sanitizeSafeUrlRaw(localizedUrl),
                 type: b.type,
-                maturity: b.maturity
+                progress: b.progress
             };
         });
 
@@ -863,7 +876,8 @@ export async function renderDynamicVisitorPage(
         prevArticle: articleNavAndRelated.prevArticle,
         nextArticle: articleNavAndRelated.nextArticle,
         relatedArticles: articleNavAndRelated.relatedArticles,
-        archiveContext: archiveState?.archiveContext,
+        routeParams,
+        baseCanonicalPath,
         apiCache: new Map()
     };
 
@@ -940,9 +954,20 @@ export async function renderDynamicVisitorPage(
                     const extSlug = String(rawBlockProps.slug || '').trim().toLowerCase();
                     const safeSrc = activeExtMap.has(extSlug) ? buildSafeExtIslandSrc(extSlug, rawBlockProps.path, rawBlockProps.params) : null;
                     if (!safeSrc) return null;
+                    const extMode = String(rawBlockProps.mode || '').trim().toLowerCase() === 'mount' ? 'mount' : 'html';
+                    if (extMode === 'mount') {
+                        const parsedSrc = new URL(`https://ext.local${safeSrc}`);
+                        const mountPath = parsedSrc.pathname.slice(`/ext/${extSlug}`.length) || '/';
+                        const mountParams = parsedSrc.search ? parsedSrc.search.slice(1) : '';
+                        return {
+                            meta: { id: blockId, component: '@ext:island', slot: slotName, props: { slug: extSlug, mode: 'mount', path: mountPath, params: mountParams } },
+                            html: `<div class="edge-ext-island" data-edge-ext-slug="${escapeHtmlAttr(extSlug)}" data-edge-ext-path="${escapeHtmlAttr(mountPath)}" data-edge-ext-params="${escapeHtmlAttr(mountParams)}" data-edge-ext-mode="mount"></div>`,
+                            hasCustomJs: false
+                        };
+                    }
                     return {
-                        meta: { id: blockId, component: '@ext:island', slot: slotName, props: { slug: extSlug, path: safeSrc } },
-                        html: `<div class="edge-ext-island" data-edge-ext-src="${escapeHtmlAttr(safeSrc)}" data-edge-ext-slug="${escapeHtmlAttr(extSlug)}"></div>`,
+                        meta: { id: blockId, component: '@ext:island', slot: slotName, props: { slug: extSlug, mode: 'html', path: safeSrc } },
+                        html: `<div class="edge-ext-island" data-edge-ext-src="${escapeHtmlAttr(safeSrc)}" data-edge-ext-slug="${escapeHtmlAttr(extSlug)}" data-edge-ext-mode="html"></div>`,
                         hasCustomJs: false
                     };
                 }
@@ -968,17 +993,28 @@ export async function renderDynamicVisitorPage(
         renderedSlots.set(slotName, slotHtmlParts.join('\n'));
     }
 
+    const mainPag = precomputedArticleData.resolvedPagination || null;
+    const boundResults = precomputedArticleData.boundRouteParamResults || [];
+    if ((isParameterizedPage || routeParams.page > 1) && !isPreview) {
+        const primaryStreams = boundResults.some((r) => r.hasPage) ? boundResults.filter((r) => r.hasPage) : boundResults;
+        if (boundResults.length === 0 || primaryStreams.every((r) => r.count === 0) || (mainPag && routeParams.page > mainPag.total_pages)) {
+            return await renderCustom404OrFallback(db, site, host, locale, user, isPreview, verifyPasswordUnlock, renderOptions, false);
+        }
+    }
+    if (pendingCanonicalRedirect) {
+        return {
+            html: '',
+            status: 302,
+            redirectUrl: pendingCanonicalRedirect,
+            noCache: true,
+            preserveQuery: true
+        };
+    }
+    builtinPage.pagination = mainPag;
+    builtinContext.page.pagination = mainPag;
+
     const mainSlotHtml = (renderedSlots.get('main') || '').trim();
-    if (archiveState && (totalRenderedBlocks === 0 || !mainSlotHtml)) {
-        const itemsHtml = archiveState.items.map((item: any) => (
-            `<div data-archive-item class="py-4 border-b border-current/10"><h2><a href="${sanitizeUrlAttr(item.url || '/')}">${escapeHtmlAttr(item.title || '')}</a></h2>${item.summary ? `<p>${escapeHtmlAttr(item.summary)}</p>` : ''}</div>`
-        )).join('\n');
-        const pag = archiveState.pagination;
-        const navHtml = pag.total_pages > 1
-            ? `<nav aria-label="Pagination" class="flex items-center justify-between py-6">${pag.has_prev ? `<a rel="prev" href="${sanitizeUrlAttr(pag.prev_url)}">&larr; Prev (${pag.current_page - 1})</a>` : '<span></span>'}<span>${pag.current_page} / ${pag.total_pages}</span>${pag.has_next ? `<a rel="next" href="${sanitizeUrlAttr(pag.next_url)}">Next (${pag.current_page + 1}) &rarr;</a>` : '<span></span>'}</nav>`
-            : '';
-        renderedSlots.set('main', `<div data-walnut-archive="${escapeHtmlAttr(archiveState.archiveContext.type)}"><h1>${builtinPage.title}</h1>${itemsHtml}${navHtml}</div>`);
-    } else if ((totalRenderedBlocks === 0 || !mainSlotHtml) && (renderedArticleHtml || builtinPage.title)) {
+    if ((totalRenderedBlocks === 0 || !mainSlotHtml) && (renderedArticleHtml || builtinPage.title)) {
         renderedSlots.set('main', (isArticleLike && renderedArticleHtml)
             ? `<div data-edge-fallback><h1>${builtinPage.title}</h1><div>${renderedArticleHtml}</div></div>`
             : `<div data-edge-fallback><h1>${builtinPage.title}</h1>${builtinPage.summary ? `<p>${builtinPage.summary}</p>` : ''}</div>`);
@@ -998,28 +1034,27 @@ export async function renderDynamicVisitorPage(
         authorName: matchedNodeMeta.author || (matchedNode as any)?.author || defaultSeoAuthor,
         breadcrumbs: rawBreadcrumbs
     });
-    const isTaxonomyArchive = Boolean(
-        archiveState && (archiveState.archiveContext.type === 'tag' || archiveState.archiveContext.type === 'category')
-    );
-    if (isTranslationFallback) {
+    if (isTokenPreview) {
+        seoMetadata.robots = 'noindex, nofollow';
+    } else if (isTranslationFallback) {
         seoMetadata.robots = 'noindex, follow';
         // Keep canonical pointed at the resolved source-language URL rather than the untranslated fallback path or a template override.
         if (!matchedNodeMeta.canonical_url && !matchedNodeMeta.meta_canonical_url) {
             seoMetadata.canonicalUrl = resolvedCanonicalAbs;
             if (seoMetadata.structuredData) seoMetadata.structuredData.url = resolvedCanonicalAbs;
         }
-    } else if (isUnlistedNode || isTaxonomyArchive) {
+    } else if (isUnlistedNode) {
         seoMetadata.robots = resolveMostRestrictiveRobots(seoMetadata.robots, 'noindex, follow');
     }
-    const paginationSeoLinks = archiveState ? {
-        prevUrl: archiveState.pagination.has_prev ? buildAbsoluteUrl(archiveState.pagination.prev_url, effectiveHost) : undefined,
-        nextUrl: archiveState.pagination.has_next ? buildAbsoluteUrl(archiveState.pagination.next_url, effectiveHost) : undefined
+    const paginationSeoLinks = mainPag ? {
+        prevUrl: mainPag.has_prev && mainPag.prev_url ? buildAbsoluteUrl(mainPag.prev_url, effectiveHost) : undefined,
+        nextUrl: mainPag.has_next && mainPag.next_url ? buildAbsoluteUrl(mainPag.next_url, effectiveHost) : undefined
     } : undefined;
     const baseSeoHeaders = getSeoPlugin().serializeSeoHeaders(site, seoMetadata, hreflangLinks, builtinPage.locale || locale, paginationSeoLinks);
     const analyticsSnippet = buildAnalyticsHeadHtml(site.settings);
     const seoHeaders = analyticsSnippet ? `${baseSeoHeaders}\n${analyticsSnippet}` : baseSeoHeaders;
 
-    if (archiveState || (nodeType === 'article' && !isRestrictedNode && /prev_article|next_article|related_articles/.test(layoutHtml + Array.from(componentMap.values()).map(c => c.template_html || '').join('')))) {
+    if (isParameterizedPage || routeParams.page > 1 || (nodeType === 'article' && !isRestrictedNode && /prev_article|next_article|related_articles/.test(layoutHtml + Array.from(componentMap.values()).map(c => c.template_html || '').join('')))) {
         collectedDeps.add('article:*');
     }
 
@@ -1027,7 +1062,8 @@ export async function renderDynamicVisitorPage(
     const fullHtml = finalizeDocumentHtml({
         layoutHtml, site, themeNode, themeMeta, themeSlug, siteSettingsObj,
         matchedNode, builtinContext, blocksMeta, hasScopedBlockJs, seoHeaders,
-        routePath, locale, isPreview, isTplPreview, activeExtMap
+        routePath, bareRoutePath: nodeBarePath, isParameterizedPage, routeParams,
+        locale, isPreview, isTplPreview, activeExtMap
     });
     const isSensitiveVisibility = effectiveNodeVisibility === 'password'
         || effectiveNodeVisibility === 'private'
@@ -1037,17 +1073,19 @@ export async function renderDynamicVisitorPage(
     return {
         html: fullHtml,
         status: finalStatus,
-        entityId: archiveState ? (archiveState.baseNode?.id || undefined) : matchedNode.id,
+        entityId: matchedNode.id,
         entityType: matchedNode.type || 'page',
         visibility: effectiveNodeVisibility,
         title: matchedNode.title,
         locale: builtinPage.locale || locale,
         dependencies: Array.from(collectedDeps),
-        robots: (isPasswordProtected || isTplPreview || effectiveNodeVisibility === 'private' || effectiveNodeVisibility === 'api_only')
+        robots: (isPasswordProtected || isTplPreview || isTokenPreview || effectiveNodeVisibility === 'private' || effectiveNodeVisibility === 'api_only')
             ? 'noindex, nofollow'
             : seoMetadata.robots,
-        noCache: isPasswordProtected || isSensitiveVisibility || isTplPreview,
-        skipSiteRoutesPersist: isTranslationFallback || isSensitiveVisibility || isTplPreview,
-        translationGroupId: transGroupId || undefined
+        noCache: isPasswordProtected || isSensitiveVisibility || isTplPreview || isTokenPreview,
+        skipSiteRoutesPersist: isTranslationFallback || isSensitiveVisibility || isTplPreview || isTokenPreview || isParameterizedPage || routeParams.page > 1,
+        translationGroupId: transGroupId || undefined,
+        isTranslationFallback,
+        isTokenPreview
     };
 }

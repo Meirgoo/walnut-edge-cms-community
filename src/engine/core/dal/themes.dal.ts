@@ -40,48 +40,9 @@ export function sanitizeThemeMetadataJson(raw: unknown): string {
 
 export function normalizeThemeMetadata(meta: any): any {
     if (!meta || typeof meta !== 'object') return meta;
-    if (Array.isArray(meta.componentNodes) && !meta.components) {
-        meta.components = meta.componentNodes.map((c: any) => {
-            const m = (c.metadata && typeof c.metadata === 'object') ? c.metadata : {};
-            const clean = {
-                ...c,
-                ...m,
-                slug: c.slug || m.slug,
-                name: m.name || c.name || c.title,
-                template_html: m.template_html || c.template_html,
-                default_props: m.default_props || c.default_props,
-                ui_schema: m.ui_schema || c.ui_schema,
-                ...(m.data_slots || c.data_slots ? { data_slots: m.data_slots || c.data_slots } : {}),
-                slots: m.slots || c.slots || ['main']
-            };
-            delete clean.metadata;
-            return clean;
-        });
-    }
-    if (!meta.templates && meta.templateNodes) meta.templates = meta.templateNodes;
-    if (!meta.schemas && meta.schemaNodes) meta.schemas = meta.schemaNodes;
-
     delete meta.componentNodes;
     delete meta.templateNodes;
     delete meta.schemaNodes;
-
-    // Expose legacy *Nodes getters as non-enumerable aliases so JSON.stringify never re-persists derived bloat to D1.
-    const defineAlias = (prop: string, targetKey: 'components' | 'templates' | 'schemas', mapper?: (list: any[]) => any[]) => {
-        Object.defineProperty(meta, prop, {
-            get() {
-                const list = Array.isArray(meta[targetKey]) ? meta[targetKey] : [];
-                return mapper ? mapper(list) : list;
-            },
-            set(v: any) {
-                meta[targetKey] = prop === 'componentNodes' && Array.isArray(v) ? v.map(unwrapComponentItem) : v;
-            },
-            enumerable: false,
-            configurable: true
-        });
-    };
-    defineAlias('componentNodes', 'components', (list) => list.map((c: any) => ({ ...c, metadata: c.metadata || c })));
-    defineAlias('templateNodes', 'templates');
-    defineAlias('schemaNodes', 'schemas');
     return meta;
 }
 
@@ -252,7 +213,7 @@ export function normalizeThemeComponentItem(rawComp: any, siteId: string): any {
 
 export function extractThemeComponentsFromTheme(theme: Theme | null, siteId: string): any[] {
     if (!theme || !theme.metadata) return [];
-    const comps: any[] = theme.metadata.components || theme.metadata.componentNodes || [];
+    const comps: any[] = theme.metadata.components || [];
     const seen = new Set<string>();
     const result: any[] = [];
     for (const c of comps) {
@@ -267,7 +228,7 @@ export function extractThemeComponentsFromTheme(theme: Theme | null, siteId: str
 
 export function extractThemeTemplatesFromTheme(theme: Theme | null, siteId: string): any[] {
     if (!theme || !theme.metadata) return [];
-    const tpls: any[] = theme.metadata.templates || theme.metadata.templateNodes || [];
+    const tpls: any[] = theme.metadata.templates || [];
     return tpls.map((t: any) => {
         const tMeta = parseJson<Record<string, any>>(t.metadata, {});
         const slug = t.slug || t.key || tMeta.slug || tMeta.key || '';
@@ -287,6 +248,7 @@ export function extractThemeTemplatesFromTheme(theme: Theme | null, siteId: stri
             summary,
             layout,
             blocks,
+            content_raw: JSON.stringify(blocks),
             metadata: {
                 ...tMeta,
                 ...t,
@@ -534,7 +496,7 @@ export async function findThemeById(
     db: D1Database,
     themeId: string,
     siteId?: string
-): Promise<Theme | null> {
+): Promise<(Theme & { is_active?: number }) | null> {
     const query = siteId
         ? `SELECT t.*,
                   CASE WHEN s.theme_id IS NOT NULL AND (t.id = s.theme_id OR t.slug = s.theme_id) THEN 1 ELSE 0 END as is_active
@@ -555,7 +517,7 @@ export async function findThemesBySite(
     db: D1Database,
     siteId: string,
     includeDeleted = false
-): Promise<Theme[]> {
+): Promise<Array<Theme & { is_active?: number }>> {
     const query = includeDeleted
         ? `SELECT t.*,
                   CASE WHEN s.theme_id IS NOT NULL AND (t.id = s.theme_id OR t.slug = s.theme_id) THEN 1 ELSE 0 END as is_active

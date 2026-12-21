@@ -5,7 +5,7 @@ import {
     getCachedQueryResult,
     setCachedQueryResult,
     normalizePagination,
-    queryNodesWithFilters,
+    queryContentEntities,
     queryDatasetsWithJson1Filter,
     queryPublicMediaAssets,
     countPublicMediaAssets,
@@ -22,13 +22,14 @@ import {
 } from '../core/dal';
 import { createHookContext } from '../kernel';
 import { resolveCurrentUser } from '../core/auth';
-import { buildLocalizedRoutePath } from '../core/i18n';
+import { buildLocalizedRoutePath, parseUtcDate } from '../core/i18n';
 import { DEFAULT_DEV_HOST, buildAbsoluteUrl, resolveEffectiveDomain, normalizeHostKey } from '../core/url';
-import { extractClientIp, isSiteAdminUser, parseJson, escapeXml, getCookieValue } from '../core/utils';
+import { extractClientIp, isSiteAdminUser, parseJson, escapeXml, getCookieValue, resolveMostRestrictiveRobots } from '../core/utils';
 import { extractWikiSlugs } from '../render/md-core';
 import { processThemeMarkdownComponents } from '../render/markdown-parser';
 import { shapeHeadlessContentItem } from '../render/field-mapping';
 import { queryAggregatedFeed } from '../render/api-protocol';
+import { COLLECTION_SCOPE_SLUG_RE } from '../../shared/content-rules';
 
 export const publicQueriesRouter = new Hono<AppHonoEnv>();
 
@@ -134,7 +135,10 @@ export async function resolveApiReadAccess(
 }
 
 async function respondCachedQuery<T>(c: Context<AppHonoEnv>, cacheKey: string, fetcher: () => Promise<T>, ttl = 30, isPrivate = false) {
+    c.header('X-Headless-Mode', '1');
+    c.header('X-Robots-Tag', 'noindex, nofollow');
     if (!isPrivate) {
+        c.header('Vary', 'Authorization, Cookie, X-Api-Key');
         const cached = getCachedQueryResult(cacheKey);
         if (cached) {
             c.header('Cache-Control', 'public, max-age=60');
@@ -167,7 +171,9 @@ function buildHeadlessSiteMeta(site: any) {
         primary_domain: site.primary_domain,
         default_locale: site.default_locale || 'zh-CN',
         site_mode: siteMode,
-        internal_status: siteMode === 'internal' ? Number(settings.internal?.status_code || 503) : 200
+        internal_status: siteMode === 'internal' ? Number(settings.internal?.status_code || 503) : 200,
+        seo_robots: String(settings?.seo?.robots || '').trim(),
+        site_description: String(settings?.site_description || '')
     };
 }
 
@@ -193,6 +199,7 @@ async function respondHeadlessFormatCached(
 ) {
     c.header('Cache-Control', allowApiOnly ? 'private, no-store' : 'public, max-age=60');
     if (!allowApiOnly) {
+        c.header('Vary', 'Authorization, Cookie, X-Api-Key');
         const cached = getCachedQueryResult<any>(cacheKey);
         if (cached) {
             c.header('X-Edge-Cache', 'HIT');
@@ -263,15 +270,28 @@ function formatHeadlessOutput(c: Context<AppHonoEnv>, data: any, format: string,
     if (normFormat === 'rss' || normFormat === 'xml') {
         const domain = resolveEffectiveDomain(site?.primary_domain, host);
         const baseUrl = buildAbsoluteUrl('/', domain);
-        const itemsXml = (data.items || []).map((item: any) => {
+        const rssSiteSettings = parseJson<Record<string, any>>(site?.settings, {});
+        const siteRobotsStr = String(site?.seo_robots ?? rssSiteSettings?.seo?.robots ?? '').toLowerCase();
+        const isSiteNoindex = siteRobotsStr.includes('noindex');
+        const rssItems = isSiteNoindex
+            ? []
+            : (data.items || []).filter((item: any) => {
+                const itemMeta = item?.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+                // Do not suppress authorized api_only items just because headless shaping synthesizes robots='noindex, nofollow'.
+                const rawRobots = item?.visibility === 'api_only'
+                    ? (itemMeta.robots || itemMeta.meta_robots || '')
+                    : (item?.seo?.robots || itemMeta.robots || itemMeta.meta_robots || '');
+                return !String(rawRobots).toLowerCase().includes('noindex');
+            });
+        const itemsXml = rssItems.map((item: any) => {
             const isMicroItem = item.type === 'micro' || item.kind === 'micro';
-            const link = item.url || `${baseUrl}api/${isMicroItem ? 'micro' : 'articles'}?id=${encodeURIComponent(item.id || '')}`;
-            const pubDate = new Date(item.published_at || item.created_at || Date.now()).toUTCString();
+            const link = item.url || `${baseUrl}api/${isMicroItem ? 'micros' : 'articles'}?id=${encodeURIComponent(item.id || '')}`;
+            const pubDate = (parseUtcDate(item.published_at || item.created_at) ?? new Date()).toUTCString();
             const desc = String(item.summary || item.seo?.description || '');
             const body = String(item.content_html || item.content_raw || desc);
             return `  <item>\n    <title>${escapeXml(item.title || '')}</title>\n    <link>${escapeXml(link)}</link>\n    <guid isPermaLink="false">${escapeXml(item.id || link)}</guid>\n    <pubDate>${escapeXml(pubDate)}</pubDate>\n    <description><![CDATA[${desc.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]></description>\n    <content:encoded><![CDATA[${body.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]></content:encoded>\n  </item>`;
         }).join('\n');
-        const rssXml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">\n<channel>\n  <title>${escapeXml(resolveSitePublicName(site) || 'CMS')}</title>\n  <link>${escapeXml(baseUrl)}</link>\n  <description>${escapeXml(site?.settings?.description || '')}</description>\n  <lastBuildDate>${escapeXml(new Date().toUTCString())}</lastBuildDate>\n${itemsXml}\n</channel>\n</rss>`;
+        const rssXml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">\n<channel>\n  <title>${escapeXml(resolveSitePublicName(site) || 'CMS')}</title>\n  <link>${escapeXml(baseUrl)}</link>\n  <description>${escapeXml(site?.site_description ?? rssSiteSettings?.site_description ?? '')}</description>\n  <lastBuildDate>${escapeXml(new Date().toUTCString())}</lastBuildDate>\n${itemsXml}\n</channel>\n</rss>`;
         return c.text(rssXml, 200, { 'Content-Type': 'application/rss+xml; charset=utf-8' });
     }
 
@@ -283,14 +303,14 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
     if ('err' in envRes) return envRes.err;
     const { db, siteId, isAuthorizedUser } = envRes;
 
-    const accessRes = await resolveApiReadAccess(c, db, siteId, isAuthorizedUser, 'nodes:read');
+    const accessRes = await resolveApiReadAccess(c, db, siteId, isAuthorizedUser, 'content:read');
     if ('err' in accessRes) return accessRes.err;
     const { allowApiOnly } = accessRes;
 
     const id = c.req.query('id');
     const slug = c.req.query('slug');
-    const maturity = c.req.query('progress') || c.req.query('maturity');
-    const folder = c.req.query('folder');
+    const category = c.req.query('category');
+    const progress = c.req.query('progress');
     const locale = c.req.query('locale');
     const type = forcedType || c.req.query('type');
     const rawStatus = c.req.query('status') as any;
@@ -305,16 +325,17 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
         limit: c.req.query('limit')
     });
 
-    const cacheKey = `content:${siteId}:${normalizeHostKey(host)}:${isAuthorizedUser}:${allowApiOnly}:${id || ''}:${slug || ''}:${maturity || ''}:${folder || ''}:${locale || ''}:${type}:${status}:${tag}:${target}:${fields}:${normPage.page}:${normPage.limit}`;
+    const normFmt = format.toLowerCase();
+    const isRssFmt = normFmt === 'rss' || normFmt === 'xml';
+    const cacheKey = `content:${siteId}:${normalizeHostKey(host)}:${normFmt}:${isAuthorizedUser}:${allowApiOnly}:${id || ''}:${slug || ''}:${progress || ''}:${category || ''}:${locale || ''}:${type}:${status}:${tag}:${target}:${fields}:${normPage.page}:${normPage.limit}`;
     return respondHeadlessFormatCached(c, cacheKey, format, host, allowApiOnly, async () => {
         const site = accessRes.site || await findSiteById(db, siteId);
-        const rawRes = await queryNodesWithFilters(db, {
+        const rawRes = await queryContentEntities(db, {
             siteId,
             id,
             slug,
-            progress: maturity,
-            maturity,
-            folder,
+            progress,
+            category,
             locale,
             type,
             status,
@@ -322,29 +343,37 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
             target,
             fields,
             excludeApiOnly: !allowApiOnly,
+            excludeNoindex: isRssFmt,
             page: normPage.page,
             limit: normPage.limit
         }, isAuthorizedUser);
 
-        const normFmt = (format || 'json').toLowerCase();
         let rawItems = rawRes.items || [];
-        if ((normFmt === 'rss' || normFmt === 'xml') && rawItems.length > 0) {
+        if (isRssFmt && rawItems.length > 0) {
             const theme = await findPublishedTheme(db, siteId).catch(() => null);
             const siteDefaultLocale = site?.default_locale || 'zh-CN';
             const allWikiSlugs = Array.from(new Set(rawItems.flatMap((it: any) => extractWikiSlugs(String(it.content_raw || '')))));
-            const wikiTargetMap = allWikiSlugs.length > 0
-                ? await resolveWikiLinkTargetsMap(db, siteId, allWikiSlugs, locale || siteDefaultLocale, siteDefaultLocale)
-                : {};
-            rawItems = rawItems.map((it: any) => ({
-                ...it,
-                content_html: it.content_html || (it.content_raw
-                    ? processThemeMarkdownComponents(String(it.content_raw), theme?.metadata, {
-                        currentLocale: it.locale || siteDefaultLocale,
-                        defaultLocale: siteDefaultLocale,
-                        targetPathMap: wikiTargetMap
-                    })
-                    : '')
-            }));
+            const wikiTargetMapByLocale = new Map<string, Record<string, string>>();
+            if (allWikiSlugs.length > 0) {
+                const uniqueLocales = Array.from(new Set(rawItems.map((it: any) => String(it.locale || siteDefaultLocale))));
+                await Promise.all(uniqueLocales.map(async (itemLoc) => {
+                    const map = await resolveWikiLinkTargetsMap(db, siteId, allWikiSlugs, itemLoc, siteDefaultLocale);
+                    wikiTargetMapByLocale.set(itemLoc, map);
+                }));
+            }
+            rawItems = rawItems.map((it: any) => {
+                const itemLoc = String(it.locale || siteDefaultLocale);
+                return {
+                    ...it,
+                    content_html: it.content_html || (it.content_raw
+                        ? processThemeMarkdownComponents(String(it.content_raw), theme?.metadata, {
+                            currentLocale: itemLoc,
+                            defaultLocale: siteDefaultLocale,
+                            targetPathMap: wikiTargetMapByLocale.get(itemLoc) || {}
+                        })
+                        : '')
+                };
+            });
         }
 
         const enrichedItems = rawItems.map((it: any) => enrichHeadlessItem(it, site, host));
@@ -360,7 +389,6 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
                     generated_at: new Date().toISOString()
                 },
                 items: enrichedItems,
-                nodes: enrichedItems,
                 total
             }
         };
@@ -368,7 +396,6 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
 }
 
 publicQueriesRouter.get('/articles', (c) => handleQueryContentList(c, 'article'));
-publicQueriesRouter.get('/micro', (c) => handleQueryContentList(c, 'micro'));
 publicQueriesRouter.get('/micros', (c) => handleQueryContentList(c, 'micro'));
 
 async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
@@ -376,11 +403,14 @@ async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
     if ('err' in envRes) return envRes.err;
     const { db, siteId, isAuthorizedUser } = envRes;
 
-    const accessRes = await resolveApiReadAccess(c, db, siteId, isAuthorizedUser, 'datasets:read');
+    const schemaSlug = c.req.query('collection') || c.req.query('collection_slug') || c.req.query('schema') || c.req.query('schema_slug');
+    const cleanScopeSlug = schemaSlug ? String(schemaSlug).trim().toLowerCase() : '';
+    const requiredDatasetScope = cleanScopeSlug && COLLECTION_SCOPE_SLUG_RE.test(cleanScopeSlug)
+        ? `datasets:read:${cleanScopeSlug}`
+        : 'datasets:read';
+    const accessRes = await resolveApiReadAccess(c, db, siteId, isAuthorizedUser, requiredDatasetScope);
     if ('err' in accessRes) return accessRes.err;
     const { allowApiOnly } = accessRes;
-
-    const schemaSlug = c.req.query('collection') || c.req.query('collection_slug') || c.req.query('schema') || c.req.query('schema_slug');
     const format = c.req.query('format') || 'json';
     const host = c.get('host') || DEFAULT_DEV_HOST;
     const limit = Math.max(1, Math.min(100, Number(c.req.query('limit')) || 50));
@@ -413,7 +443,7 @@ async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([k, v]) => `${k}=${v}`)
         .join('&');
-    const cacheKey = `datasets:${siteId}:${normalizeHostKey(host)}:${isAuthorizedUser}:${allowApiOnly}:${schemaSlug || ''}:${limit}:${offset}:${filterKeyPart}`;
+    const cacheKey = `datasets:${siteId}:${normalizeHostKey(host)}:${format.toLowerCase()}:${isAuthorizedUser}:${allowApiOnly}:${schemaSlug || ''}:${limit}:${offset}:${filterKeyPart}`;
 
     return respondHeadlessFormatCached(c, cacheKey, format, host, allowApiOnly, async () => {
         const [site, siteSchemas, rawRes] = await Promise.all([
@@ -449,10 +479,12 @@ async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
                 metadata: meta,
                 author: { name: meta.author || site?.name || 'Admin' },
                 seo: {
-                    title: meta.seo_title || it.title || '',
-                    description: meta.seo_description || it.summary || '',
+                    title: meta.meta_title || meta.seo_title || it.title || '',
+                    description: meta.meta_description || meta.seo_description || it.summary || '',
                     og_image: fieldsObj.image || fieldsObj.cover || settings.seo?.og_image || null,
-                    robots: isApiOnly ? 'noindex, nofollow' : (settings.seo?.robots || 'index, follow')
+                    robots: isApiOnly
+                        ? 'noindex, nofollow'
+                        : resolveMostRestrictiveRobots(meta.robots || meta.meta_robots, settings.seo?.robots)
                 }
             };
         });
@@ -461,6 +493,7 @@ async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
         const total = (!allowApiOnly && schemaSlug && apiOnlySchemaSet.has(schemaSlug))
             ? 0
             : Math.max(visibleRawItems.length, (rawRes.total || 0) - excludedCount);
+        const effectivePage = Math.floor(offset / limit) + 1;
         return {
             site,
             payload: {
@@ -468,18 +501,16 @@ async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
                     headless: true,
                     format: 'json',
                     site: buildHeadlessSiteMeta(site),
-                    pagination: buildHeadlessPagination(page, limit, total),
+                    pagination: buildHeadlessPagination(effectivePage, limit, total),
                     generated_at: new Date().toISOString()
                 },
                 items: enrichedItems,
-                nodes: enrichedItems,
                 total
             }
         };
     });
 }
 
-publicQueriesRouter.get('/dataset', handleQueryDatasetList);
 publicQueriesRouter.get('/datasets', handleQueryDatasetList);
 
 async function handleQueryMediaList(c: Context<AppHonoEnv>) {
@@ -520,21 +551,19 @@ async function handleQueryMediaList(c: Context<AppHonoEnv>) {
                 generated_at: new Date().toISOString()
             },
             items,
-            nodes: items,
             total
         };
     }, 30, accessRes.allowApiOnly);
 }
 
 publicQueriesRouter.get('/media', handleQueryMediaList);
-publicQueriesRouter.get('/medias', handleQueryMediaList);
 
 async function handleQueryFeed(c: Context<AppHonoEnv>) {
     const envRes = await getApiQueryEnv(c);
     if ('err' in envRes) return envRes.err;
     const { db, siteId, isAuthorizedUser } = envRes;
 
-    const accessRes = await resolveApiReadAccess(c, db, siteId, isAuthorizedUser, 'nodes:read');
+    const accessRes = await resolveApiReadAccess(c, db, siteId, isAuthorizedUser, 'content:read');
     if ('err' in accessRes) return accessRes.err;
     const { allowApiOnly } = accessRes;
 
@@ -546,11 +575,16 @@ async function handleQueryFeed(c: Context<AppHonoEnv>) {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([k, v]) => `${k}=${v}`)
         .join('&');
-    const cacheKey = `feed:${siteId}:${normalizeHostKey(host)}:${c.get('locale') || ''}:${allowApiOnly}:${cacheParts}`;
+    const cacheKey = `feed:${siteId}:${normalizeHostKey(host)}:${format.toLowerCase()}:${c.get('locale') || ''}:${allowApiOnly}:${cacheParts}`;
 
     return respondHeadlessFormatCached(c, cacheKey, format, host, allowApiOnly, async () => {
         const site = accessRes.site || await findSiteById(db, siteId);
-        const items = await queryAggregatedFeed(db, siteId, params, c.get('locale'), !allowApiOnly);
+        const normFmt = format.toLowerCase();
+        const feedParams = new URLSearchParams(params.toString());
+        if (normFmt === 'rss' || normFmt === 'xml') {
+            feedParams.set('exclude_noindex', '1');
+        }
+        const items = await queryAggregatedFeed(db, siteId, feedParams, c.get('locale'), !allowApiOnly, site?.default_locale);
         return {
             site,
             payload: {
@@ -561,7 +595,6 @@ async function handleQueryFeed(c: Context<AppHonoEnv>) {
                     generated_at: new Date().toISOString()
                 },
                 items,
-                nodes: items,
                 total: items.length
             }
         };
@@ -569,14 +602,13 @@ async function handleQueryFeed(c: Context<AppHonoEnv>) {
 }
 
 publicQueriesRouter.get('/feed', handleQueryFeed);
-publicQueriesRouter.get('/feeds', handleQueryFeed);
 
 publicQueriesRouter.get('/search', async (c) => {
     const envRes = await getApiQueryEnv(c);
     if ('err' in envRes) return envRes.err;
     const { db, siteId, isAuthorizedUser } = envRes;
 
-    const accessRes = await resolveApiReadAccess(c, db, siteId, isAuthorizedUser, 'nodes:read');
+    const accessRes = await resolveApiReadAccess(c, db, siteId, isAuthorizedUser, 'content:read');
     if ('err' in accessRes) return accessRes.err;
 
     const q = (c.req.query('q') || '').trim().slice(0, 80);
@@ -588,7 +620,7 @@ publicQueriesRouter.get('/search', async (c) => {
         limit: c.req.query('limit') || 20,
         maxLimit: 50
     });
-    const cacheKey = `search:${siteId}:${q}:${type}:${locale}:${normPage.page}:${normPage.limit}`;
+    const cacheKey = `search:${siteId}:${accessRes.allowApiOnly}:${q}:${type}:${locale}:${normPage.page}:${normPage.limit}`;
 
     return respondCachedQuery(c, cacheKey, async () => {
         const site = accessRes.site || await findSiteById(db, siteId);
@@ -596,7 +628,6 @@ publicQueriesRouter.get('/search', async (c) => {
             return {
                 query: q,
                 items: [],
-                nodes: [],
                 total: 0,
                 pagination: buildHeadlessPagination(normPage.page, normPage.limit, 0)
             };
@@ -605,12 +636,12 @@ publicQueriesRouter.get('/search', async (c) => {
             type,
             locale: locale || undefined,
             page: normPage.page,
-            limit: normPage.limit
+            limit: normPage.limit,
+            allowApiOnly: accessRes.allowApiOnly
         });
         return {
             query: q,
             items: res.items,
-            nodes: res.items,
             total: res.total,
             pagination: buildHeadlessPagination(normPage.page, normPage.limit, res.total)
         };

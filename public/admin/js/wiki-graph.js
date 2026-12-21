@@ -12,6 +12,7 @@
     let activeGraphMouseMove = null;
     let activeGraphMouseUp = null;
     let activeGraphTimer = null;
+    const boundCanvases = new WeakSet();
 
     function cleanupWikiGraphRuntime() {
         if (activeGraphRafId !== null) {
@@ -47,9 +48,9 @@
             cleanupWikiGraphRuntime();
             return;
         }
-        if (canvas.dataset && canvas.dataset.graphBound) return;
+        if (boundCanvases.has(canvas)) return;
         cleanupWikiGraphRuntime();
-        if (canvas.dataset) canvas.dataset.graphBound = '1';
+        boundCanvases.add(canvas);
 
         const payload = { nodes: [], relations: [] };
         try {
@@ -71,9 +72,21 @@
 
         let width = 800;
         let height = 600;
+        const nodeMap = {};
+        const nodes = [];
+        const links = [];
+        const layerYOffsets = { 0: 90, 1: 300, 2: 530 };
+
+        function updateLayerYOffsets() {
+            layerYOffsets[0] = Math.max(90, Math.round(height * 0.18));
+            layerYOffsets[1] = Math.round(height * 0.50);
+            layerYOffsets[2] = Math.min(height - 70, Math.round(height * 0.82));
+        }
 
         function resizeCanvas() {
             if (!canvas.parentElement) return;
+            const prevW = width;
+            const prevH = height;
             const rect = canvas.parentElement.getBoundingClientRect();
             width = Math.max(300, Math.floor(rect.width || 800));
             height = Math.max(300, Math.floor(rect.height || 600));
@@ -84,6 +97,21 @@
             canvas.style.height = height + 'px';
             canvas.style.display = 'block';
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            updateLayerYOffsets();
+            if (nodes.length > 0 && (prevW !== width || prevH !== height)) {
+                const dx = (width - prevW) / 2;
+                const dy = (height - prevH) / 2;
+                nodes.forEach(function(n) {
+                    n.x += dx;
+                    n.y += dy;
+                    if (n.hierarchicalRatioX !== undefined) {
+                        n.hierarchicalX = width * n.hierarchicalRatioX;
+                    }
+                    const ly = layerYOffsets[n.level] || (height / 2);
+                    n.hierarchicalY = ly;
+                    n.targetLevelY = ly;
+                });
+            }
         }
         resizeCanvas();
         activeGraphResize = resizeCanvas;
@@ -94,10 +122,6 @@
             });
             activeGraphRo.observe(canvas.parentElement);
         }
-
-        const nodeMap = {};
-        const nodes = [];
-        const links = [];
 
         const colorMap = {
             route: '#f59e0b',
@@ -113,15 +137,9 @@
             log: '#eab308'
         };
 
-        const layerYOffsets = {
-            0: Math.max(90, Math.round(height * 0.18)),
-            1: Math.round(height * 0.50),
-            2: Math.min(height - 70, Math.round(height * 0.82))
-        };
-
         let hierarchicalMode = false;
         let physicsEnabled = true;
-        let autoOrbit = true;
+        let autoOrbit = false;
         let isOrbitPaused = false;
         let orbitResumeTimer = null;
         let orbitAngle = 0;
@@ -188,7 +206,8 @@
             const indexInGroup = group.indexOf(item);
             const totalInGroup = Math.max(1, group.length);
 
-            const targetX = (width / (totalInGroup + 1)) * (indexInGroup + 1);
+            const targetRatioX = (indexInGroup + 1) / (totalInGroup + 1);
+            const targetX = width * targetRatioX;
             const targetY = layerYOffsets[lvl] || (height / 2);
 
             const angle = (2 * Math.PI / totalInGroup) * indexInGroup + (lvl * 0.4);
@@ -198,6 +217,7 @@
 
             const heatVal = Number(item.heat || 0);
             const isDirty = Boolean(item.is_dirty || item.status === 'draft' || item.status === 'dirty' || item.status === 'pending');
+            const baseZ = (((nodes.length * 47) % 100) - 50) / 50 * Math.min(r * 0.42, 160);
 
             const n = {
                 id: item.id,
@@ -207,16 +227,20 @@
                 layer: item.layer || 'content',
                 level: lvl,
                 path: item.path,
-                maturity: item.maturity || 'seedling',
+                progress: item.progress || 'seedling',
                 summary: item.summary || '',
                 heat: heatVal,
                 is_dirty: isDirty,
                 created_at: item.created_at || null,
                 entity_type: item.entity_type || null,
                 entity_id: item.entity_id || null,
+                baseAngle: angle,
+                orbitalRadius: r,
+                baseZOffset: baseZ,
+                hierarchicalRatioX: targetRatioX,
                 x: sX + (Math.random() - 0.5) * 20,
                 y: sY + (Math.random() - 0.5) * 20,
-                zOffset: (((nodes.length * 47) % 100) - 50) / 50 * Math.min(r * 0.42, 160),
+                zOffset: baseZ,
                 renderX: sX,
                 renderY: sY,
                 renderScale: 1,
@@ -281,10 +305,12 @@
         }
 
         const fitRadius = orbitalRadii[2] + 70;
-        const availableRadius = Math.min(width, height) / 2;
-        const initialScale = fitRadius > availableRadius ? Math.max(0.2, (availableRadius - 30) / fitRadius) : 1;
+        function computeInitialScale() {
+            const availableRadius = Math.min(width, height) / 2;
+            return fitRadius > availableRadius ? Math.max(0.2, (availableRadius - 30) / fitRadius) : 1;
+        }
 
-        const view = { x: 0, y: 0, scale: initialScale };
+        const view = { x: 0, y: 0, scale: computeInitialScale() };
         let isDraggingView = false;
         let startX = 0, startY = 0;
         let draggedNode = null;
@@ -293,7 +319,40 @@
         let mouseDownPos = { x: 0, y: 0 };
         let searchQuery = '';
 
-        window.resetAdminWikiView = function() { view.x = 0; view.y = 0; view.scale = initialScale; };
+        function restoreNodePositions() {
+            updateLayerYOffsets();
+            nodes.forEach(function(n) {
+                const sX = (width / 2) + (n.orbitalRadius || 200) * Math.cos(n.baseAngle || 0);
+                const sY = (height / 2) + (n.orbitalRadius || 200) * Math.sin(n.baseAngle || 0);
+                const targetX = width * (n.hierarchicalRatioX || 0.5);
+                const targetY = layerYOffsets[n.level] || (height / 2);
+                n.hierarchicalX = targetX;
+                n.hierarchicalY = targetY;
+                n.targetLevelY = targetY;
+                n.x = hierarchicalMode ? targetX : sX;
+                n.y = hierarchicalMode ? targetY : sY;
+                n.zOffset = n.baseZOffset || 0;
+                n.vx = 0;
+                n.vy = 0;
+            });
+        }
+
+        window.resetAdminWikiView = function() {
+            resizeCanvas();
+            draggedNode = null;
+            isDraggingView = false;
+            hoveredNode = null;
+            inspectorHoverNode = null;
+            orbitAngle = 0;
+            view.x = 0;
+            view.y = 0;
+            view.scale = hierarchicalMode ? 1 : computeInitialScale();
+            restoreNodePositions();
+            const hoverCard = document.getElementById('admin-wiki-hover-card') || document.getElementById('wiki-hover-card');
+            if (hoverCard) hoverCard.classList.add('hidden');
+            projectNodes();
+            render();
+        };
         window.highlightAdminWikiNode = function(q) { searchQuery = (q || '').trim().toLowerCase(); };
 
         window.toggleHighlightIsolated = function() {
@@ -385,14 +444,21 @@
             updateStatsLabel();
         };
 
+        function syncAutoOrbitButton() {
+            const btn = document.getElementById('wiki-orbit-toggle');
+            if (!btn) return;
+            btn.className = autoOrbit
+                ? 'bg-amber-600/80 hover:bg-[#92400E] text-white px-3 py-2 rounded-xl text-xs font-bold shadow-sm transition flex items-center space-x-1 cursor-pointer'
+                : 'bg-[var(--admin-surface)] hover:bg-stone-50 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 px-3 py-2 rounded-xl text-xs font-bold border border-[var(--admin-border)] shadow-sm transition flex items-center space-x-1 cursor-pointer';
+        }
+        syncAutoOrbitButton();
+
         window.toggleWikiAutoOrbit = function() {
             autoOrbit = !autoOrbit;
-            const btn = document.getElementById('wiki-orbit-toggle');
-            if (btn) {
-                btn.className = autoOrbit
-                    ? 'bg-amber-600/80 hover:bg-[#92400E] text-white px-3 py-2 rounded-xl text-xs font-bold shadow-sm transition flex items-center space-x-1 cursor-pointer'
-                    : 'bg-white dark:bg-stone-800 hover:bg-stone-50 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 px-3 py-2 rounded-xl text-xs font-bold border border-stone-200/80 dark:border-stone-700 shadow-sm transition flex items-center space-x-1 cursor-pointer';
+            if (autoOrbit && !hierarchicalMode) {
+                isOrbitPaused = false;
             }
+            syncAutoOrbitButton();
         };
 
         function stopTimeLapse() {
@@ -1320,6 +1386,7 @@
             getNodes: function() { return nodes; },
             getLinks: function() { return links; },
             getSelectedNode: function() { return selectedNode; },
+            getViewState: function() { return { x: view.x, y: view.y, scale: view.scale, orbitAngle: orbitAngle, autoOrbit: autoOrbit }; },
             isHighlightIsolated: function() { return highlightIsolated; },
             setOverlayRenderer: function(fn) { customOverlayRenderer = fn; },
             selectNodeById: function(id) {
@@ -1367,7 +1434,8 @@
         canvas.addEventListener('wheel', function(e) {
             e.preventDefault();
             const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
-            view.scale = Math.max(0.3, Math.min(3.5, view.scale * zoomFactor));
+            const minScale = Math.min(0.2, computeInitialScale());
+            view.scale = Math.max(minScale, Math.min(3.5, view.scale * zoomFactor));
         }, { passive: false });
 
         canvas.addEventListener('dblclick', function(e) {

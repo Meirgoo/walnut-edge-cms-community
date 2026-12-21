@@ -6,19 +6,7 @@
         return typeof fn === 'function' ? fn(key, params) : key;
     };
 
-    const walnutSafeFetchJson = async (url, options, fallbackErr) => {
-        if (typeof window.walnutFetchJson === 'function') return window.walnutFetchJson(url, options, fallbackErr);
-        try {
-            const res = await fetch(url, options);
-            const raw = await res.text();
-            let data = null;
-            if (raw) { try { data = JSON.parse(raw); } catch {} }
-            const ok = res.ok && (!data || data.success !== false);
-            return { ok, status: res.status, data: data || {}, error: (data && data.error) || (!res.ok ? res.statusText : '') || fallbackErr || '' };
-        } catch (err) {
-            return { ok: false, status: 0, data: {}, error: (err && err.message) || fallbackErr || 'Network error' };
-        }
-    };
+    const walnutSafeFetchJson = window.walnutFetchJson;
 
     const DEFAULT_SLOT_QUOTAS = {
         header: 1,
@@ -36,48 +24,95 @@
         }
     }
 
+    const SELF_EXPLANATORY_KEYS = new Set([
+        'id', 'title', 'subtitle', 'name', 'slug', 'url', 'link', 'href', 'image', 'image_url',
+        'cover', 'avatar', 'icon', 'badge', 'tag', 'tags', 'category', 'description', 'summary',
+        'content', 'markdown', 'text', 'label', 'email', 'date', 'time', 'layout', 'columns',
+        'limit', 'items', 'button_text', 'cta_text', 'cta_url', 'placeholder', 'copyright', 'links'
+    ]);
+
+    function compactContractField(f, opts) {
+        const key = String(f?.key || f?.name || f?.id || '').trim();
+        if (!key) return null;
+        if (opts?.excludeKeys && opts.excludeKeys.has(key)) return null;
+        const fType = f.type || f.widget || 'text';
+        const fieldMeta = { key, type: fType };
+        const rawLabel = f.label !== undefined ? String(f.label).trim() : '';
+        if (rawLabel && rawLabel !== key && !SELF_EXPLANATORY_KEYS.has(key)) {
+            fieldMeta.label = rawLabel.length > 40 ? rawLabel.slice(0, 40) : rawLabel;
+        }
+        if (f.required === true) fieldMeta.required = true;
+        if (f.default !== undefined) {
+            if (typeof f.default === 'boolean' || typeof f.default === 'number' || (typeof f.default === 'string' && f.default.length <= 24)) {
+                fieldMeta.default = f.default;
+            }
+        }
+        if (Array.isArray(f.options) && f.options.length > 0) {
+            fieldMeta.options = f.options;
+        }
+        const nestedSchema = f.item_schema !== undefined ? f.item_schema : f.item_fields;
+        if (Array.isArray(nestedSchema) && nestedSchema.length > 0) {
+            const nestedOpts = opts?.stripItemFolder ? { excludeKeys: new Set(['folder']) } : undefined;
+            fieldMeta.item_schema = nestedSchema.map(function(nf) { return compactContractField(nf, nestedOpts); }).filter(Boolean);
+        } else if (nestedSchema !== undefined && !Array.isArray(nestedSchema)) {
+            fieldMeta.item_schema = nestedSchema;
+        }
+        return fieldMeta;
+    }
+
     function normalizeComponentContract(comp) {
         const meta = (comp && comp.metadata && typeof comp.metadata === 'object') ? comp.metadata : {};
         const propsSchema = Array.isArray(comp?.fields)
             ? comp.fields
             : (Array.isArray(meta.fields) ? meta.fields : (Array.isArray(meta.props_schema) ? meta.props_schema : []));
         const tplHtml = String(meta.template_html || meta.templateHtml || comp?.template_html || '');
+        const topLevelTpl = tplHtml.replace(/\{\{#each\b[\s\S]*?\{\{\/each\}\}/gi, '');
         const hasArticleSlot = comp?.role === 'article_content_slot' ||
             meta.role === 'article_content_slot' ||
-            /\{\{\{?\s*(?:content_html|page\.content)\s*\}?\}\}/.test(tplHtml);
+            /\{\{\{?\s*(?:content_html|page\.content)\s*\}?\}\}/.test(topLevelTpl);
+        const compSlugLower = String(comp?.slug || '').toLowerCase();
+        const isMediaComp = compSlugLower.includes('media') || String(comp?.category || meta.category || '').toLowerCase() === 'media';
+        const fieldOpts = isMediaComp ? undefined : { excludeKeys: new Set(['show_folder']), stripItemFolder: true };
         const description = String(comp?.description || meta.description || comp?.summary || meta.summary || '').trim();
+        const rawSlots = Array.isArray(comp?.slots) && comp.slots.length > 0
+            ? comp.slots
+            : (Array.isArray(meta.slots) && meta.slots.length > 0 ? meta.slots : ['main']);
+        const dataSlots = Array.isArray(comp?.data_slots)
+            ? comp.data_slots
+            : (Array.isArray(meta.data_slots) ? meta.data_slots : []);
 
         const entry = {
             slug: comp.slug,
             title: comp.title || comp.slug,
             ...(description ? { description } : {}),
-            slots: Array.isArray(comp?.slots) && comp.slots.length > 0
-                ? comp.slots
-                : (Array.isArray(meta.slots) && meta.slots.length > 0 ? meta.slots : ['main']),
+            ...(rawSlots.length > 1 || (rawSlots.length === 1 && rawSlots[0] !== 'main') ? { slots: rawSlots } : {}),
             ...(hasArticleSlot ? { role: 'article_content_slot' } : {}),
-            fields: propsSchema.map(function(f) {
-                const fType = f.type || f.widget || 'text';
-                const fieldMeta = {
-                    key: f.key || f.name || f.id,
-                    label: f.label || f.key || f.name,
-                    type: fType
-                };
-                if (f.required) fieldMeta.required = true;
-                if (f.default !== undefined) fieldMeta.default = f.default;
-                if (Array.isArray(f.options) && f.options.length > 0) {
-                    fieldMeta.options = f.options;
-                }
-                const nestedSchema = f.item_schema !== undefined ? f.item_schema : f.item_fields;
-                if (nestedSchema !== undefined && (!Array.isArray(nestedSchema) || nestedSchema.length > 0)) {
-                    fieldMeta.item_schema = nestedSchema;
-                }
-                return fieldMeta;
-            }).filter(function(f) { return !!f.key; }),
-            data_slots: Array.isArray(comp?.data_slots)
-                ? comp.data_slots
-                : (Array.isArray(meta.data_slots) ? meta.data_slots : [])
+            fields: propsSchema.map(function(pf) { return compactContractField(pf, fieldOpts); }).filter(Boolean),
+            ...(dataSlots.length > 0 ? { data_slots: dataSlots } : {})
         };
         return entry;
+    }
+
+    function compactRoutesList(rawRoutes, activeLocale, limit) {
+        const list = Array.isArray(rawRoutes) ? rawRoutes.filter(Boolean) : [];
+        const scored = list.map(function(r, idx) {
+            const loc = String(r.locale || '');
+            const p = String(r.path || '');
+            let score = 0;
+            if (activeLocale && loc === activeLocale) score += 4;
+            if (p === '/' || p.includes(':')) score += 2;
+            return { r, idx, score };
+        });
+        scored.sort(function(a, b) {
+            return b.score !== a.score ? b.score - a.score : a.idx - b.idx;
+        });
+        return scored.slice(0, limit).map(function(it) {
+            const r = it.r;
+            const pathStr = String(r.path || ('/' + String(r.slug || '').replace(/^\/+/, '')));
+            const row = [pathStr, String(r.title || ''), String(r.locale || '')];
+            if (r.translation_group) row.push(String(r.translation_group));
+            return row;
+        });
     }
 
     function readTemplatesList() {
@@ -147,7 +182,7 @@
     }
 
     function resolveTargetContext(modeOpt, templates) {
-        const selectEl = document.getElementById('page-contract-target-mode');
+        const selectEl = getTransferEl('transfer-ai-target-mode') || document.getElementById('page-contract-target-mode');
         const isExplicitOpt = Boolean(modeOpt && typeof modeOpt === 'string');
         const selectVal = (!isExplicitOpt && selectEl && selectEl.value) ? String(selectEl.value).trim() : '';
         const ownPageType = readEditorOwnPageType();
@@ -166,8 +201,7 @@
                     template: tpl,
                     currentPage: {
                         mode: 'template_bound',
-                        template_id: tpl.id,
-                        template_slug: tpl.slug,
+                        template_page_id: tpl.id,
                         template_title: tpl.title,
                         occupied_slots: tpl.occupied_slots
                     }
@@ -232,11 +266,11 @@
     }
 
     function getActivePageModalEl() {
-        return document.getElementById('content-transfer-modal') || document.getElementById('page-contract-modal');
+        return document.getElementById('content-transfer-modal');
     }
 
-    function getTransferEl(unifiedId, legacyId) {
-        return document.getElementById(unifiedId) || document.getElementById(legacyId);
+    function getTransferEl(unifiedId) {
+        return document.getElementById(unifiedId);
     }
 
     function applyGrantDomainDefaults(ctxMode) {
@@ -257,15 +291,15 @@
         });
     }
 
-    function buildOutputSchemaSpec(grants) {
+    function buildOutputSchemaSpec(grants, sampleLocale) {
         const schema = {};
         if (grants.meta) {
             schema.meta = {
                 title: 'Page Title',
                 slug: 'page-slug-or-docs/install',
                 page_type: 'single|template|redirect',
-                locale: 'zh-CN',
-                template_slug: '<slug from available_templates>',
+                locale: sampleLocale || 'zh-CN',
+                template_page_id: '<id from available_templates>',
                 translation_group: '<optional key e.g. "home" or from existing_routes[].translation_group>'
             };
         }
@@ -332,10 +366,31 @@
         });
         const titleInput = document.getElementById('page-title-input');
         const slugInput = document.getElementById('page-slug-input');
+        const localeInput = document.getElementById('form-locale-input');
+        const tgInput = document.getElementById('form-page-trans-group-id');
         if (titleInput && titleInput.value.trim()) currentPage.title = titleInput.value.trim();
         if (slugInput && slugInput.value.trim()) currentPage.slug = slugInput.value.trim();
+        if (!isListModal) {
+            if (localeInput && String(localeInput.value || '').trim()) {
+                currentPage.locale = String(localeInput.value).trim();
+            }
+            if (tgInput && String(tgInput.value || '').trim()) {
+                currentPage.translation_group = String(tgInput.value).trim();
+            }
+            const summaryVal = String(document.getElementById('page-summary-input')?.value || '').trim();
+            const canonicalVal = String(document.querySelector?.('#page-edit-form input[name="meta_canonical_url"]')?.value || '').trim();
+            const ogImageVal = String(document.getElementById('page-og-image-input')?.value || '').trim();
+            const aliasesRaw = String(document.querySelector?.('#page-edit-form textarea[name="meta_aliases"]')?.value || '').trim();
+            const aliasesList = aliasesRaw ? aliasesRaw.split(/[\n,]+/).map(function(s) { return s.trim(); }).filter(Boolean) : [];
+            const currentSeo = {};
+            if (summaryVal) currentSeo.description = summaryVal;
+            if (canonicalVal) currentSeo.canonical_url = canonicalVal;
+            if (ogImageVal) currentSeo.og_image = ogImageVal;
+            if (aliasesList.length > 0) currentSeo.aliases = aliasesList;
+            if (Object.keys(currentSeo).length > 0) currentPage.seo = currentSeo;
+        }
 
-        const includeCheckbox = getTransferEl('transfer-ai-include-payload', 'page-contract-include-payload');
+        const includeCheckbox = getTransferEl('transfer-ai-include-payload');
         const includePayload = typeof opts.includePagePayload === 'boolean'
             ? opts.includePagePayload
             : (includeCheckbox ? includeCheckbox.checked : !isListModal);
@@ -349,137 +404,169 @@
             page_content_slot: { id: '@slot:page_content', component: '@slot:page_content', target_slot: 'main' }
         };
         if (hasExtIsland) {
-            virtualBlocks.ext_island = { component: '@ext:island', target_slot: 'main|sidebar|footer', props: { slug: '<ext_slug>', path: '/widget', params: '' } };
+            virtualBlocks.ext_island = { component: '@ext:island', target_slot: 'main|sidebar|footer', props: { slug: '<ext_slug>', mode: 'html|mount', path: '/widget', params: '' } };
         }
 
         const rawTax = datasetsData.siteTaxonomy || {};
         const siteTaxonomy = {
             articles: {
                 total: Number(rawTax.articles?.total || 0),
-                folders: Array.isArray(rawTax.articles?.folders) ? rawTax.articles.folders.slice(0, 30) : [],
+                categories: Array.isArray(rawTax.articles?.categories) ? rawTax.articles.categories.slice(0, 30) : [],
                 tags: Array.isArray(rawTax.articles?.tags) ? rawTax.articles.tags.slice(0, 30) : []
             },
             micros: {
                 total: Number(rawTax.micros?.total || 0),
-                folders: Array.isArray(rawTax.micros?.folders) ? rawTax.micros.folders.slice(0, 30) : [],
+                categories: Array.isArray(rawTax.micros?.categories) ? rawTax.micros.categories.slice(0, 30) : [],
                 tags: Array.isArray(rawTax.micros?.tags) ? rawTax.micros.tags.slice(0, 30) : [],
                 progress: Array.isArray(rawTax.micros?.progress) ? rawTax.micros.progress.slice(0, 30) : []
             }
         };
 
-        const availableTemplates = templates.map(function(tp) {
-            return {
-                slug: tp.slug,
-                title: tp.title,
-                has_page_content_slot: Boolean(tp.has_page_content_slot),
-                occupied_slots: Array.isArray(tp.occupied_slots) ? tp.occupied_slots : []
-            };
-        });
-        const existingRoutes = Array.isArray(datasetsData.existingRoutes) ? datasetsData.existingRoutes.slice(0, 60) : [];
+        const availableTemplates = (grants.meta || resolvedCurrentPageType === 'template')
+            ? templates.map(function(tp) {
+                return {
+                    id: tp.id,
+                    slug: tp.slug,
+                    title: tp.title,
+                    has_page_content_slot: Boolean(tp.has_page_content_slot),
+                    occupied_slots: Array.isArray(tp.occupied_slots) ? tp.occupied_slots : []
+                };
+            })
+            : (targetCtx.kind === 'template_bound' && targetCtx.template
+                ? [{ id: targetCtx.template.id, occupied_slots: Array.isArray(targetCtx.template.occupied_slots) ? targetCtx.template.occupied_slots : [], has_page_content_slot: Boolean(targetCtx.template.has_page_content_slot) }]
+                : []);
+        const activeLocale = String(document.getElementById('form-locale-input')?.value || '').trim();
+        const existingRoutes = compactRoutesList(datasetsData.existingRoutes, activeLocale, 40);
         const supportedLocales = Array.isArray(datasetsData.supportedLocales) && datasetsData.supportedLocales.length > 0
             ? datasetsData.supportedLocales
             : ['zh-CN', 'en-US'];
+
+        const BUILTIN_DATASET_FIELD_KEYS = new Set(['title', 'slug', 'summary']);
+        const apiOnlySet = new Set();
+        const publicSchemas = [];
+        (datasetsData.schemas || []).forEach(function(s) {
+            if (!s || !s.slug) return;
+            if (s.api_only) {
+                apiOnlySet.add(s.slug);
+                return;
+            }
+            publicSchemas.push({
+                slug: s.slug,
+                title: s.title || s.slug,
+                source: s.is_custom ? 'site' : 'theme',
+                item_count: Number(s.item_count || 0),
+                fields: (Array.isArray(s.fields) ? s.fields : [])
+                    .map(function(sf) { return compactContractField(sf, { excludeKeys: BUILTIN_DATASET_FIELD_KEYS }); })
+                    .filter(Boolean),
+                ...(s.sample_item ? { sample_item: s.sample_item } : {})
+            });
+        });
+
+        const publicCollections = [];
+        (datasetsData.collections || []).forEach(function(c) {
+            if (!c || !c.slug) return;
+            if (c.api_only || (c.schema_key && apiOnlySet.has(c.schema_key))) {
+                apiOnlySet.add(c.slug);
+                return;
+            }
+            publicCollections.push({
+                slug: c.slug,
+                name: c.name,
+                schema_key: c.schema_key,
+                item_count: Number(c.item_count || 0)
+            });
+        });
+        const apiOnlySlugs = Array.from(apiOnlySet);
+
+        const compactExtensions = hasExtIsland
+            ? datasetsData.externalExtensions.flatMap(function(w) {
+                if (!w || !w.slug) return [];
+                const isls = Array.isArray(w.islands) ? w.islands : [];
+                if (isls.length === 0) return [{ slug: w.slug }];
+                return isls.map(function(isl) {
+                    return {
+                        slug: w.slug,
+                        path: isl.path,
+                        mode: isl.mode || 'html',
+                        ...(isl.label ? { label: isl.label } : {}),
+                        ...(isl.params_hint && typeof isl.params_hint === 'object' ? { params_hint: isl.params_hint } : {})
+                    };
+                });
+            })
+            : [];
 
         const aiContext = {
             grant_domains: grants,
             hard_locked_fields: Array.from(FORBIDDEN_AI_KEYS),
             supported_locales: supportedLocales,
-            current_page: currentPage,
-            available_templates: availableTemplates,
-            existing_routes: existingRoutes,
-            site_taxonomy: siteTaxonomy,
+            slot_quotas: quotas,
             protocol: {
                 api_sources: [
-                    '@api:dataset:collection=<slug>&sort=order&limit=6',
-                    '@api:dataset:collection=<slug>&<field>=<val>&sort=latest&pick=<field>',
+                    '@api:dataset:collection=<slug>&sort=order|latest|created&limit=6',
+                    '@api:articles:limit=6&sort=latest|oldest|title|order&category=<category>&tag=<tag>&progress=<progress>&locale=auto',
+                    '@api:micro:limit=10&sort=latest|oldest|title|order&progress=<progress>&category=<category>&tag=<tag>',
                     '@api:feed:types=article,micro&locale=auto&limit=10',
-                    '@api:articles:limit=6&tag=<tag>&folder=<folder>&maturity=<maturity>',
-                    '@api:micro:limit=10&progress=<progress>&folder=<folder>&tag=<tag>',
                     '@api:media:limit=6&mime=image/&folder=<folder>',
                     '@api:backlinks',
-                    '@api:prev',
-                    '@api:next',
+                    '@api:prev:pick=title|url',
+                    '@api:next:pick=title|url',
                     '@api:prev_next',
                     '@api:related'
                 ],
                 api_protocol_spec: {
-                    pagination: 'limit=1..100 (default 20), page, offset as build-time config; declarative routes /{base}/page/:n, /tags/:tag(/page/:n), and /category/:cat(/page/:n) also feed archiveContext automatically into @api:articles / @api:feed.',
-                    scalar_pick: 'Append pick=<field> to project one scalar string (row[pick] ?? row.fields?.[pick] ?? row.metadata?.[pick]) onto ANY prop including nested objects/arrays and title/subtitle; clamps limit=1 and returns "" if missing. Multiple picks on the same base query share one D1 query.',
+                    pagination: 'limit=1..100 (default 20), page, offset. Parameterized single pages (`tags/:tag`, `category/:category`) + `/page/:n` bind `:tag`, `:category`, `page=:page` (max 1 `page=:page` block/page -> exposes `pagination` & prev/next links).',
+                    scalar_pick: 'Append `pick=<field>` onto ANY prop to extract one scalar (`""` fallback); multiple picks share 1 query.',
+                    inline_interpolation: 'Inside page `block.props` strings (not articles/micros), `{@api:<kind>:<query>&pick=<field>}` expands non-recursively (max 20/page, shared cache, code-shielded in `markdown`).',
                     query_fields: {
-                        dataset: ['collection|schema', 'id', 'slug', 'sort (order|latest|created)', 'any custom field_key (JSON1 exact match incl. true/false/number)'],
-                        articles: ['id', 'slug', 'folder', 'tag', 'maturity|progress', 'locale (auto|all|<code>)'],
-                        micro: ['id', 'slug', 'progress|maturity', 'folder', 'tag', 'locale (auto|all|<code>)'],
-                        media: ['id', 'mime|type (prefix e.g. image/)', 'folder'],
-                        feed: ['types (article,micro,dataset:<schema>)', 'dataset', 'folder', 'tag', 'locale (auto|all|<code>)'],
-                        backlinks: ['id', 'slug', 'locale (auto|all|<code>)', 'limit', 'page', 'offset', 'pick'],
-                        prev_next_related: ['id', 'slug', 'locale (auto|all|<code>)', 'limit (related)', 'page', 'offset', 'pick']
+                        dataset: ['collection|schema', 'id', 'slug', 'sort(order|latest|created)', '<field_key>'],
+                        articles: ['id', 'slug', 'category', 'tag(:tag)', 'progress', 'sort(latest|oldest|title|order)', 'locale(auto|all|code)', 'limit', 'page(:page)', 'offset'],
+                        micro: ['id', 'slug', 'progress', 'category', 'tag(:tag)', 'sort(latest|oldest|title|order)', 'locale(auto|all|code)', 'limit', 'page(:page)', 'offset'],
+                        media: ['id', 'mime|type', 'folder'],
+                        feed: ['types(article,micro,dataset:<schema>)', 'dataset', 'category', 'tag(:tag)', 'locale(auto|all|code)', 'limit', 'page(:page)', 'offset'],
+                        backlinks_prev_next_related: ['id', 'slug', 'locale(auto|all|code)', 'limit', 'page', 'offset', 'pick']
                     },
                     returned_fields: {
-                        articles: 'id, slug, title, summary, cover_image_url, thumbnail_url, folder, maturity, tags, url, content_raw (list queries do NOT pre-render content_html)',
-                        micro: 'id, slug, title, content_raw, content_html, progress, folder, tags (no standalone url)',
-                        dataset: 'id, slug, title, summary, sort_order + metadata & custom fields auto-flattened to top level',
-                        media: 'id, file_name, title, summary, mime_type, public_url, url, image_url, thumbnail_url, variants ({ sm, md }), folder',
-                        feed: 'kind, type_label, date, title, summary, content_raw, content_html (micro only), url, badge, folder, progress, tags, cover_image_url, thumbnail_url',
-                        backlinks: 'id, title, slug, url, type (article), maturity, locale (published public articles only; [] on non-article pages without id/slug)',
-                        prev_next_related: 'id, title, slug, url, summary, cover_image, folder, tags, published_at, locale (prev_next adds direction: prev|next)'
+                        articles: 'id,slug,title,summary,cover_image_url,thumbnail_url,category,progress,tags,url,content_raw',
+                        micro: 'id,slug,title,content_raw,content_html,progress,category,tags',
+                        dataset: 'id,slug,title,summary,sort_order,<flattened custom fields>',
+                        media: 'id,file_name,title,summary,mime_type,public_url,url,image_url,thumbnail_url,variants{sm,md},folder',
+                        feed: 'kind,type_label,date,title,summary,content_raw,content_html(micro),url,badge,category,progress,tags,cover_image_url,thumbnail_url',
+                        backlinks: 'id,title,slug,url,type,progress,locale',
+                        prev_next_related: 'id,title,slug,url,summary,cover_image,category,tags,published_at,locale,direction?'
                     }
                 },
                 public_endpoints: {
-                    search: '/search-index.json (static public index) and GET /api/search?q=&type=all|article|page&locale=&page=&limit=',
-                    archives: '/{base}/page/:n, /tags/:tag(/page/:n), /category/:cat(/page/:n)',
-                    media_variants: '/content/*?w=480|960 or ?size=sm|md (WebP thumbnail with original fallback)',
-                    forms: 'POST /api/forms/submit (form_id, optional _honeypot, 20/min IP burst cap, Form Inbox fallback)'
+                    search: '/search-index.json | GET /api/search?q=&type=&locale=&page=&limit=',
+                    media_variants: '/content/*?w=480|960 | ?size=sm|md',
+                    forms: 'POST /api/forms/submit'
                 },
                 virtual_blocks: virtualBlocks,
-                field_map_format: { '<data_slot_key>': '<schema_field_key>' },
-                data_slots_note: 'For components declaring non-empty `data_slots`, array props (e.g. `items`) support BOTH static item arrays matching `item_schema`/`data_slots` keys verbatim AND `@api:dataset:collection=<slug>&limit=6` binding strings.'
+                field_map_format: { '<data_slot_key>': '<schema_field_key>' }
             },
-            slot_quotas: quotas,
             components: components,
-            dataset_schema_spec: {
-                builtin_item_fields: ['title', 'slug', 'summary'],
-                note: '`title` (required) plus optional `slug` and `summary` are built-in top-level fields placed directly on each `items[]` entry; only declare extra custom fields in `schema.fields` and never duplicate `title` there.',
-                allowed_field_types: ['text', 'textarea', 'url', 'number', 'boolean', 'select', 'image'],
-                minimal_example: {
-                    schema: {
-                        slug: 'example-slug',
-                        name: 'Collection Name',
-                        fields: [
-                            { key: 'k', label: 'Field Label', type: 'text' }
-                        ]
-                    },
-                    items: [
-                        { title: 'Item Title', slug: 'item-slug', summary: 'Optional summary', k: 'Field value' }
-                    ]
-                }
-            },
-            dataset_collections: (datasetsData.collections || []).map(function(c) {
-                return {
-                    slug: c.slug,
-                    name: c.name,
-                    schema_key: c.schema_key,
-                    item_count: Number(c.item_count || 0),
-                    ...(c.sample_item ? { sample_item: c.sample_item } : {})
-                };
-            }),
-            schemas: (datasetsData.schemas || []).map(function(s) {
-                return {
-                    slug: s.slug,
-                    title: s.title || s.slug,
-                    source: s.is_custom ? 'site' : 'theme',
-                    item_count: Number(s.item_count || 0),
-                    ...(s.api_only ? { api_only: true } : {}),
-                    fields: Array.isArray(s.fields) ? s.fields : [],
-                    ...(s.sample_item ? { sample_item: s.sample_item } : {})
-                };
-            }),
+            ...(grants.datasets !== false ? {
+                dataset_schema_spec: {
+                    builtin_item_fields: ['title', 'slug', 'summary'],
+                    allowed_field_types: ['text', 'textarea', 'url', 'number', 'boolean', 'select', 'image'],
+                    minimal_example: {
+                        schema: { slug: 'example-slug', name: 'Collection Name', fields: [{ key: 'k', type: 'text' }] },
+                        items: [{ title: 'Item Title', slug: 'item-slug', k: 'val' }]
+                    }
+                },
+                ...(apiOnlySlugs.length > 0 ? { api_only_slugs: apiOnlySlugs } : {})
+            } : {}),
+            schemas: publicSchemas,
+            dataset_collections: publicCollections,
+            ...(hasExtIsland ? { external_extensions: compactExtensions } : {}),
+            available_templates: availableTemplates,
+            existing_routes_columns: ['path', 'title', 'locale', 'translation_group?'],
+            existing_routes: existingRoutes,
+            site_taxonomy: siteTaxonomy,
+            current_page: currentPage,
             recent_media: Array.isArray(datasetsData.recentMedia) ? datasetsData.recentMedia.slice(0, 8) : []
         };
         if (includePayload) {
-            aiContext.page_payload = readCurrentBlocks();
-        }
-        if (hasExtIsland) {
-            aiContext.external_extensions = datasetsData.externalExtensions;
+            aiContext.blocks = readCurrentBlocks();
         }
         return aiContext;
     };
@@ -489,79 +576,51 @@
         const cp = ctxPayload.current_page || { mode: 'unspecified' };
         const grants = ctxPayload.grant_domains || { meta: false, seo: false, blocks: true, datasets: true };
         const enabledDomains = GRANT_DOMAIN_KEYS.filter(function(k) { return grants[k]; });
-        const outputSchema = buildOutputSchemaSpec(grants);
+        const sampleLocale = cp.locale || (Array.isArray(ctxPayload.supported_locales) && ctxPayload.supported_locales[0]) || 'zh-CN';
+        const outputSchema = buildOutputSchemaSpec(grants, sampleLocale);
         const rules = [
-            'Output a single valid JSON object permitting grant_domains [' + (enabledDomains.join(', ') || 'none') + ']: `' + outputSchema + '` (omit ungranted domains; any ungranted key is stripped automatically on import).',
-            'Hard-locked forbidden fields: NEVER emit `status` (newly created pages are always forced to `draft`), `access_permission`, `access_password`, `visibility`, `site_id`, or `robots`.',
-            'Entry write semantics (`current_page.import_mode` = `' + (cp.import_mode || 'edit_existing') + '`, `write_policy` = `' + (cp.write_policy || 'replace_blocks_merge_fields') + '`): ' +
+            'Output a single valid JSON object permitting grant_domains [' + (enabledDomains.join(', ') || 'none') + ']: `' + outputSchema + '` (omit ungranted keys; `hard_locked_fields` in JSON are forbidden and new pages default to `draft`).',
+            'Write semantics (`' + (cp.import_mode || 'edit_existing') + '` / `' + (cp.write_policy || 'replace_blocks_merge_fields') + '`): ' +
                 (cp.import_mode === 'create_only'
-                    ? 'Pages List `Create Page from JSON` (`PAGE_CREATE_FROM_JSON`) is STRICTLY `create_only` / `no_overwrite`: it ALWAYS creates a brand-new `draft` page and rejects same-locale `meta.slug` collisions against `existing_routes` with HTTP 409 (never overwrites existing pages). (By contrast, Page Editor import uses `edit_existing` / `replace_blocks_merge_fields`.)'
-                    : 'Page Editor import is `edit_existing` / `replace_blocks_merge_fields`: when `blocks` is granted, imported `blocks[]` COMPLETELY REPLACES all normal editor canvas blocks (not additive append; only an omitted `@slot:page_content` is automatically preserved/appended when editing a `page_type === "template"` page); when `meta`/`seo` are granted, only explicitly present non-forbidden keys merge onto editor form inputs and changes stay unsaved until you click Save. (Note: Pages List `Create Page from JSON` is strictly `create_only` / `no_overwrite` and rejects `existing_routes` collisions with 409.)'),
-            '`@slot:page_content` validity precondition: `@slot:page_content` is ONLY valid when `meta.page_type === "template"`. Whenever you output a reusable master template shell containing `@slot:page_content`, you MUST explicitly include `"meta": { "page_type": "template", ... }` alongside `blocks`; otherwise the importer treats omitted/default payloads as `single` pages and automatically strips `@slot:page_content`.',
-            'Datasets conflict policy (`datasets[]`): Existing `schema.slug` definitions are reused with non-destructive field appends only; existing `collection_slug` collections are reused without clearing metadata or rows; item rows import with `on_conflict: "skip"` (up to 15/batch), skipping conflicting item slugs instead of overwriting or failing.',
-            'Templates & internal links: Pick `meta.template_slug` ONLY from `available_templates[].slug` (prefer `has_page_content_slot: true`), choose a new `meta.slug` not colliding with `existing_routes`, and point internal links strictly to verified paths in `existing_routes[].path`.',
-            'Translations: To associate multi-locale versions, set the same flat lowercase `[a-z0-9_-]` key (max 64 chars) on `meta.translation_group` across siblings (e.g. `"home"`, `"about"`, `"layout-site"`, or reuse `existing_routes[].translation_group` / `available_templates[].translation_group`) with no import order requirement; omit `meta.translation_group` for standalone pages. Same-site `(translation_group, locale)` must be unique (HTTP 409) and all pages in one group must share the same `page_type`.',
-            'Root homepage slug convention: Always use `"slug": "/"` for a site\'s root homepage (avoid placeholder slugs like `"home"` or `"index"`).',
-            'Block shape: `{ "id": "<id>", "component": "<slug>", "target_slot": "<slot>", "props": {...}, "field_map"?: {...} }` (`field_map` is top-level on the block, never inside `props`).',
-            'Dynamic vs. Static boundary: Use static `items` arrays in `props` for 3-4 one-off showcase items (e.g. highlights, FAQs). For reusable structured data (reading lists, projects, gear, builds), reuse existing `dataset_collections`/`schemas` first; if none fit and `datasets` grant is enabled, emit `datasets[]` alongside `blocks` and bind `"items": "@api:dataset:collection=<slug>&limit=6"` with `field_map`.',
-            'Taxonomy filter redline: When passing `folder=`, `tag=`, or `progress=` to `@api:article:`, `@api:micro:`, or `@api:feed:`, you MUST ONLY pick values present in `site_taxonomy`. If no matching value exists, omit the filter parameter to fetch all items—NEVER fabricate non-existent filter values.',
-            'No ghost dataset references: Every `<slug>` referenced via `@api:dataset:collection=<slug>` MUST already exist in `dataset_collections`/`schemas` OR be defined inside `datasets[]` of the same JSON payload.',
-            'No `api_only` dataset references: Schemas/collections marked `api_only: true` are excluded from public `@api:dataset:` and `@api:feed:` SSR queries and silently return `[]`—never bind them onto public pages.',
-            'Locale & feed scope redline: `@api:article:`, `@api:micro:`, and `@api:feed:` default `locale` to `auto` (current page locale only)—pass `locale=all` explicitly when cross-locale aggregation is intended; inside `@api:feed:`, mixed `dataset:<schema>` sources only honor `folder=` (not `tag=` or `locale=`).',
-            'Static pagination & archive routing: `@api:*` supports `limit` (`1..100`, default `20`), `page`, and `offset` as build-time config (arbitrary `?page=`/`?tag=` queries are never forwarded); use declarative static archive routes (`/{base}/page/:n`, `/tags/:tag`, `/category/:cat`) or `/search-index.json` / `GET /api/search` for discovery.',
-            'Dataset filter, sort & scalar pick: `@api:dataset:` supports `sort=order|latest|created`, `id`/`slug`, and exact JSON1 field filters (incl. `true`/`false` and numbers). Any `@api:<kind>:` string may pass `pick=<field>` (e.g. `@api:media:folder=hero&pick=url`) on ANY prop (including nested objects/arrays and title/subtitle) to extract one scalar string with `""` fallback.',
-            '`field_map` ONLY applies to dynamic datasets (`@api:dataset:collection=<slug>&limit=6`); STRICTLY FORBIDDEN when `items` is a static array (static item keys MUST strictly align with component `item_schema` / `data_slots` keys verbatim or render blank).',
-            'In `dataset_schema_spec`, `title` (plus optional `slug`/`summary`) is a built-in top-level column on each `items[]` row—only declare extra custom fields in `schema.fields` and never duplicate `title`.',
-            'Do NOT pick image-dependent split/gallery blocks with empty `image_url` unless real image URLs are provided; prefer `univers-text-block` for lightweight in-page text, prose, or narrative sections.',
-            'Content modeling guidance (Articles vs. Pages): Organize deep, long-form editorial writing, tutorials, or documentation articles using the `article` type (which provides Markdown compilation, versioning, RSS feeds, and taxonomy) rather than building long-form articles as `single` pages.',
-            'Media selection redline: `recent_media` provides up to 8 recent site library images (`{ url, filename, alt }`). Only reuse a `url` when `filename`/`alt` genuinely matches the block topic; otherwise omit it or use `@api:media:limit=6&folder=<folder>`—never guess URLs or reuse mismatched images.',
-            '`block.id` renders as `data-block-id` rather than native HTML `id`; NEVER generate `#<block-id>` anchor jump links.',
-            'Keep `main` concise at 3-6 core blocks (hero intro -> core content/data -> closing section); never pad pages with unused components or place wide banner blocks into narrow `sidebar`.',
-            'Strictly honor `slot_quotas`, `slots`, `options`, `data_slots`, and `dataset_schema_spec`; never invent unknown components or unsupported field types.'
+                    ? 'List `Create Page from JSON` is strictly `create_only` / `no_overwrite` and rejects same-locale `meta.slug` collisions with 409.'
+                    : 'Editor import (`blocks`) COMPLETELY REPLACES normal blocks (not additive append; omitted `@slot:page_content` is kept only when `page_type === "template"`); `meta`/`seo` merge non-locked fields against `current_page` until Save. (List `create_only` rejects 409.)'),
+            '`@slot:page_content` is valid ONLY when `meta.page_type === "template"` for page templates (emit `"meta": {"page_type": "template"}`; omit `@slot:page_content` in article templates using an `article_content_slot` component like `univers-article-view`).',
+            'Datasets policy: `datasets[]` reuses existing schemas/collections non-destructively with `on_conflict: "skip"` (max 15/batch); `title` (plus optional `slug`/`summary`) is built-in—never duplicate `title` in `schema.fields`; `collection=<slug>` MUST exist in `dataset_collections[].slug` or be created via `datasets[]` (defining a schema in `schemas[]` without a collection is not queryable yet—no ghost dataset references); avoid colliding with `api_only_slugs` or referencing `api_only` datasets.',
+            'Templates, routes & translations: Pick `meta.template_page_id` from `available_templates[].id` (prefer `has_page_content_slot: true`), avoid collisions with `existing_routes` (`existing_routes_columns`), use `"slug": "/"` for homepage, and align `meta.translation_group` (`[a-z0-9_-]{1,64}`) across sibling locales with matching `page_type`.',
+            'Block contract & boundary: `{ "id", "component", "target_slot", "props", "field_map"? }`; use static `items` arrays (matching `item_schema`/`data_slots` verbatim) for 3-4 one-off cards, or bind `"items": "@api:dataset:collection=<slug>&limit=6"` + top-level `field_map` for reusable data (`field_map` ONLY applies to dynamic datasets—STRICTLY FORBIDDEN when `items` is a static array). Only `type: "markdown"` fields parse Markdown; `text`/`textarea` fields render as escaped plain text (never write `**bold**` or `[md](url)` inside them). On `univers-article-archive`, `page_size` only slices items client-side when no server `page=:page` pager is bound (keep `page_size >= limit`).',
+            'Protocol, taxonomy & media redlines: Only pick filter values from `site_taxonomy` or `:tag`/`:category`/`page=:page`; obey `protocol.api_protocol_spec` (`locale=auto` unless `locale=all`, `{@api:<kind>:<query>&pick=<field>}` inline only in `block.props`, `@api:prev:pick=title|url` and `@api:next:pick=title|url` for pager props); prefer `univers-text-block` over empty `image_url` blocks; reuse `recent_media` URLs only on genuine topic match; move deep long-form prose to `article` type; `block.id` renders as `data-block-id` (never link `#<block-id>`); keep `main` concise (3-6 core blocks), never place wide blocks in `sidebar`, and strictly honor `slot_quotas` & `components`.'
         ];
 
         if (cp.mode === 'template_bound') {
             const occupiedStr = (cp.occupied_slots && cp.occupied_slots.length > 0) ? cp.occupied_slots.join(', ') : 'header, footer';
             rules.unshift(
-                `CRITICAL (Template-Bound Page): Inherits template "${cp.template_title || cp.template_id}" (\`/${cp.template_slug || ''}\`), which ALREADY occupies slots [${occupiedStr}]. STRICTLY FORBIDDEN to emit blocks for already-occupied slots (e.g. header/footer) or \`@slot:page_content\`. Output content-area blocks only.`
+                `CRITICAL (Template-Bound Page): Inherits template "${cp.template_title || cp.template_page_id}" (\`${cp.template_page_id || ''}\`), occupying [${occupiedStr}]. STRICTLY FORBIDDEN to emit occupied chrome slots or \`@slot:page_content\`. Content-area blocks only.`
             );
         } else if (cp.mode === 'standalone') {
             rules.unshift(
-                'CRITICAL (Standalone Complete Page): No parent template is bound. Emit complete page layout slots (including `header`, `main`, `footer` as needed) and DO NOT emit `@slot:page_content`.'
+                'CRITICAL (Standalone Page): Emit complete layout slots (`header`/`main`/`footer`) and DO NOT emit `@slot:page_content`.'
             );
         } else if (cp.mode === 'template') {
             rules.unshift(
-                'CRITICAL (Template Page Itself): Output a reusable master template shell (including chrome slots such as `header`/`footer`), MUST explicitly set `"meta": { "page_type": "template", ... }` whenever `meta` is emitted (without it `@slot:page_content` gets stripped as `single`), and `main` MUST include `{ "id": "@slot:page_content", "component": "@slot:page_content", "target_slot": "main", "props": {} }`.'
+                'CRITICAL (Template Page Itself): Emit master layout chrome (`header`/`footer`), set `"meta": {"page_type": "template"}`, and include `@slot:page_content` in `main` for page templates (or omit `@slot:page_content` and use an `article_content_slot` component like `univers-article-view` for article templates).'
             );
         } else {
             rules.unshift(
-                'CRITICAL (Unspecified Target): Default to `main` (and optional `sidebar`) content-area blocks ONLY. DO NOT output `header`/`footer` chrome blocks or `@slot:page_content` unless the user prompt explicitly requests them.'
+                'CRITICAL (Unspecified Target): Emit `main` (optional `sidebar`) blocks ONLY; DO NOT emit `header`/`footer` or `@slot:page_content` unless asked.'
             );
         }
 
         return '# Walnut Page Assembly Context\n\n## Architecture & Output Rules\n' +
             rules.map(function(r) { return '- ' + r; }).join('\n') +
-            '\n\n```json\n' + JSON.stringify(ctxPayload, null, 2) + '\n```\n';
+            '\n\n```json\n' + JSON.stringify(ctxPayload) + '\n```\n';
     };
 
     function syncExportPreview() {
-        const previewEl = getTransferEl('transfer-ai-preview', 'page-contract-export-preview');
-        const hintEl = getTransferEl('transfer-ai-mode-hint', 'page-contract-mode-hint');
-        const modeSelect = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
-        if (!previewEl) return;
-        const selectedMode = modeSelect ? modeSelect.value : undefined;
-        previewEl.value = window.buildPageAiContextMarkdown({ mode: selectedMode });
-        if (hintEl) {
-            const templates = readTemplatesList();
-            const ctx = resolveTargetContext(selectedMode, templates);
-            hintEl.textContent = ctx.kind === 'template_bound' && ctx.template
-                ? (ctx.template.title + ' [' + (ctx.template.occupied_slots.join(', ') || '-') + ']')
-                : ctx.kind;
-        }
+        if (typeof window.syncContentTransferPreviews === 'function') window.syncContentTransferPreviews();
     }
 
     function populateTargetModeSelect(ctxMode) {
-        const selectEl = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
+        const selectEl = getTransferEl('transfer-ai-target-mode');
         if (!selectEl) return;
         const templates = readTemplatesList();
         const initialValue = ctxMode === 'editor' ? detectInitialMode(templates) : 'unspecified';
@@ -586,54 +645,9 @@
         }
     }
 
-    window.exportPagePayloadJson = function() {
-        const blocks = readCurrentBlocks();
-        const slugInput = document.getElementById('page-slug-input');
-        const slugName = ((slugInput && slugInput.value) || 'page').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'page';
-        if (window.walnutDownloadFile) {
-            window.walnutDownloadFile(slugName + '-payload.json', JSON.stringify(blocks, null, 2), 'application/json');
-        }
-        if (window.showToast) window.showToast(t('pages.payload_exported'), 'success');
-    };
-
-    window.copyPageAiContext = async function() {
-        const modeSelect = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
-        const text = window.buildPageAiContextMarkdown(modeSelect ? { mode: modeSelect.value } : undefined);
-        if (window.walnutCopyText) {
-            await window.walnutCopyText(text, t('pages.ai_context_copied'), t('pages.copy_failed'));
-        }
-    };
-
-    window.downloadPageAiContext = function() {
-        const modeSelect = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
-        const text = window.buildPageAiContextMarkdown(modeSelect ? { mode: modeSelect.value } : undefined);
-        const slugInput = document.getElementById('page-slug-input');
-        const slugName = ((slugInput && slugInput.value) || 'page').replace(/[^a-z0-9_-]+/gi, '-').replace(/^-+|-+$/g, '') || 'page';
-        if (window.walnutDownloadFile) {
-            window.walnutDownloadFile(slugName + '-ai-context.md', text, 'text/markdown;charset=utf-8');
-        }
-    };
-
-    window.switchPageContractTab = function(tab) {
-        const isImport = tab === 'import';
-        const exportBtn = document.getElementById('btn-page-contract-tab-export');
-        const importBtn = document.getElementById('btn-page-contract-tab-import');
-        const exportPane = document.getElementById('page-contract-pane-export');
-        const importPane = document.getElementById('page-contract-pane-import');
-        const activeCls = 'px-4 py-2.5 border-b-2 border-[var(--admin-accent)] text-[var(--admin-text)] cursor-pointer transition flex items-center space-x-1.5';
-        const idleCls = 'px-4 py-2.5 border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition flex items-center space-x-1.5';
-        if (exportBtn) exportBtn.className = isImport ? idleCls : activeCls;
-        if (importBtn) importBtn.className = isImport ? activeCls : idleCls;
-        if (exportPane) exportPane.classList.toggle('hidden', isImport);
-        if (importPane) importPane.classList.toggle('hidden', !isImport);
-        if (!isImport) syncExportPreview();
-    };
-
     const ALLOWED_SCHEMA_FIELD_TYPES = new Set(['text', 'textarea', 'url', 'number', 'boolean', 'select', 'image']);
 
-    const escapeHtml = (window.__WALNUT_UTILS__ && window.__WALNUT_UTILS__.escapeHtml) || function(str) {
-        return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    };
+    const escapeHtml = window.escapeAdminHtml;
 
     function parsePageContractImportInput(parsed) {
         if (Array.isArray(parsed)) {
@@ -646,11 +660,7 @@
             const datasets = Array.isArray(parsed.datasets)
                 ? parsed.datasets.filter(function(d) { return d && typeof d === 'object'; })
                 : [];
-            const blocks = Array.isArray(parsed.page_payload)
-                ? parsed.page_payload
-                : (Array.isArray(parsed.blocks)
-                    ? parsed.blocks
-                    : (Array.isArray(parsed.metadata?.blocks) ? parsed.metadata.blocks : null));
+            const blocks = Array.isArray(parsed.blocks) ? parsed.blocks : null;
             const pageItems = Array.isArray(parsed.items) ? parsed.items : null;
             return { blocks, datasets, pageItems };
         }
@@ -749,7 +759,7 @@
             if (Array.isArray(bundle.blocks)) collectDatasetRefsFromValue(bundle.blocks, referencedSlugs);
             if (Array.isArray(bundle.pageItems)) collectDatasetRefsFromValue(bundle.pageItems, referencedSlugs);
             const missingSlugs = Array.from(referencedSlugs).filter(function(slug) {
-                return !knownColSlugs.has(slug) && !knownSchemaMap.has(slug) && !bundledSlugs.has(slug);
+                return !knownColSlugs.has(slug) && !bundledSlugs.has(slug);
             });
             if (missingSlugs.length > 0) {
                 ghostText.textContent = t('pages.import_ghost_datasets_warning', { slugs: missingSlugs.join(', ') });
@@ -977,65 +987,25 @@
     }
 
     window.openPageContractModal = function(ctxOverride, initialTab) {
-        if (document.getElementById('content-transfer-modal') && typeof window.openContentTransferModal === 'function') {
+        if (typeof window.openContentTransferModal === 'function') {
             const mappedTab = initialTab === 'export' ? 'ai' : (initialTab || 'ai');
             window.openContentTransferModal('page', ctxOverride, mappedTab);
-            return;
         }
-        const modal = document.getElementById('page-contract-modal');
-        if (!modal) return;
-        const ctxMode = ctxOverride || modal.getAttribute('data-context') || (document.getElementById('page-edit-form') ? 'editor' : 'list');
-        modal.setAttribute('data-context', ctxMode);
-        applyGrantDomainDefaults(ctxMode);
-
-        const includeEl = document.getElementById('page-contract-include-payload');
-        if (includeEl) {
-            includeEl.checked = ctxMode === 'editor';
-            if (!includeEl._contractBound) {
-                includeEl._contractBound = true;
-                includeEl.addEventListener('change', syncExportPreview);
-            }
-        }
-        const metaRow = document.getElementById('page-contract-import-meta');
-        if (metaRow) metaRow.classList.toggle('hidden', ctxMode !== 'list');
-
-        const fileInput = document.getElementById('page-contract-import-file');
-        const textArea = document.getElementById('page-contract-import-textarea');
-        const feedback = document.getElementById('page-contract-import-feedback');
-        if (fileInput && !fileInput._contractBound) {
-            fileInput._contractBound = true;
-            if (window.walnutReadFileInput) {
-                window.walnutReadFileInput(fileInput, function(content) {
-                    if (textArea) textArea.value = content;
-                    refreshDatasetsPreview();
-                });
-            }
-        }
-        if (textArea && !textArea._contractBound) {
-            textArea._contractBound = true;
-            textArea.addEventListener('input', refreshDatasetsPreview);
-        }
-        if (feedback) feedback.textContent = '';
-
-        refreshDatasetsPreview();
-        populateTargetModeSelect(ctxMode);
-        window.switchPageContractTab(initialTab || 'export');
-        modal.classList.remove('hidden');
     };
 
     window.closePageContractModal = function() {
-        if (document.getElementById('content-transfer-modal') && typeof window.closeContentTransferModal === 'function') {
+        if (typeof window.closeContentTransferModal === 'function') {
             window.closeContentTransferModal();
-            return;
+        } else {
+            const modal = getActivePageModalEl();
+            if (modal) modal.classList.add('hidden');
         }
-        const modal = document.getElementById('page-contract-modal');
-        if (modal) modal.classList.add('hidden');
     };
 
     function getOccupiedSlotsForImport(templates, parsedObj) {
         const modal = getActivePageModalEl();
         const ctxMode = modal?.getAttribute('data-context') || 'editor';
-        const modeSelect = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
+        const modeSelect = getTransferEl('transfer-ai-target-mode');
         const selectedMode = modeSelect ? modeSelect.value : '';
 
         if (selectedMode.startsWith('tpl:')) {
@@ -1050,7 +1020,7 @@
                 return (tpl && tpl.occupied_slots.length > 0) ? tpl.occupied_slots : ['header', 'footer'];
             }
         } else if (parsedObj && typeof parsedObj === 'object') {
-            const tplRef = parsedObj.template_id || parsedObj.metadata?.template_id || parsedObj.metadata?.template_page_id || parsedObj.current_page?.template_id;
+            const tplRef = parsedObj.template_page_id || parsedObj.metadata?.template_page_id || parsedObj.current_page?.template_page_id;
             if (tplRef) {
                 const tpl = templates.find(function(tp) { return tp.id === tplRef || tp.slug === tplRef; });
                 return (tpl && tpl.occupied_slots.length > 0) ? tpl.occupied_slots : ['header', 'footer'];
@@ -1128,9 +1098,9 @@
                     appliedCount++;
                 }
             }
-            const tplRef = rawMeta.template_slug || rawMeta.templateSlug || rawMeta.template_page_id || rawMeta.template_id;
+            const tplRef = rawMeta.template_page_id;
             if (!isAppend && tplRef && typeof window.selectTemplatePageOption === 'function') {
-                const tpl = (templates || []).find(function(tp) { return tp.slug === tplRef || tp.id === tplRef; });
+                const tpl = (templates || []).find(function(tp) { return tp.id === tplRef || tp.slug === tplRef; });
                 if (tpl) {
                     window.selectTemplatePageOption(tpl.id, tpl.title);
                     appliedCount++;
@@ -1183,10 +1153,10 @@
 
     window.submitPageContractImport = async function(writeModeOverride) {
         const modal = getActivePageModalEl();
-        const textArea = getTransferEl('transfer-import-textarea', 'page-contract-import-textarea');
-        const filterChk = getTransferEl('transfer-page-filter-chrome', 'page-contract-filter-chrome');
-        const datasetsChk = getTransferEl('transfer-import-datasets', 'page-contract-import-datasets');
-        const feedback = getTransferEl('transfer-import-feedback', 'page-contract-import-feedback');
+        const textArea = getTransferEl('transfer-import-textarea');
+        const filterChk = getTransferEl('transfer-page-filter-chrome');
+        const datasetsChk = getTransferEl('transfer-import-datasets');
+        const feedback = getTransferEl('transfer-import-feedback');
         const rawText = (textArea && textArea.value || '').trim();
         if (feedback) feedback.textContent = '';
         if (!rawText) {
@@ -1221,9 +1191,7 @@
             let metaObjForEditor = parsed;
             if (!Array.isArray(incomingBlocks) && Array.isArray(bundle.pageItems) && bundle.pageItems.length > 0) {
                 incomingBlocks = bundle.pageItems.reduce(function(acc, item) {
-                    const itemBlocks = Array.isArray(item?.page_payload)
-                        ? item.page_payload
-                        : (Array.isArray(item?.blocks) ? item.blocks : (Array.isArray(item?.metadata?.blocks) ? item.metadata.blocks : []));
+                    const itemBlocks = Array.isArray(item?.blocks) ? item.blocks : [];
                     return acc.concat(itemBlocks);
                 }, []);
                 metaObjForEditor = bundle.pageItems[0];
@@ -1341,7 +1309,7 @@
                         ...(titleIn ? { title: titleIn } : (obj.title && !obj.meta?.title ? { title: obj.title } : {})),
                         ...(slugIn ? { slug: slugIn } : (obj.slug && !obj.meta?.slug ? { slug: obj.slug } : {})),
                         ...((!obj.meta?.page_type && !obj.page_type && !obj.metadata?.page_type && modeVal === 'template') ? { page_type: 'template' } : {}),
-                        ...(tplIdFromSelect && !obj.meta?.template_slug && !obj.meta?.template_page_id && !obj.metadata?.template_id ? { template_page_id: tplIdFromSelect, template_id: tplIdFromSelect } : {})
+                        ...(tplIdFromSelect && !obj.meta?.template_page_id && !obj.metadata?.template_page_id ? { template_page_id: tplIdFromSelect } : {})
                     }
                 )
                 : {
@@ -1415,9 +1383,7 @@
         if (Array.isArray(bundle.pageItems) && bundle.pageItems.length > 0) {
             itemsToImport = bundle.pageItems.map(function(it, idx) {
                 const blks = grants.blocks
-                    ? (Array.isArray(it?.page_payload)
-                        ? it.page_payload
-                        : (Array.isArray(it?.blocks) ? it.blocks : (Array.isArray(it?.metadata?.blocks) ? it.metadata.blocks : [])))
+                    ? (Array.isArray(it?.blocks) ? it.blocks : [])
                     : [];
                 const res = applyFilterIfNeeded(blks, it);
                 const cleanItMeta = grants.meta ? stripForbiddenAiFields(it?.metadata) : {};
@@ -1425,8 +1391,7 @@
                 const tl = String((grants.meta && it?.title) || (idx === 0 ? titleIn : '') || s).trim();
                 const mergedMeta = Object.assign({}, cleanItMeta, {
                     page_type: (grants.meta && (it?.page_type || it?.metadata?.page_type)) || (modeVal === 'template' ? 'template' : 'single'),
-                    ...(tplIdFromSelect && !cleanItMeta.template_id ? { template_id: tplIdFromSelect, template_page_id: tplIdFromSelect } : {}),
-                    blocks: res.blocks
+                    ...(tplIdFromSelect && !cleanItMeta.template_page_id ? { template_page_id: tplIdFromSelect } : {})
                 });
                 const rawStatus = it?.status || cleanItMeta.status;
                 const resolvedStatus = statusMode === 'draft'
@@ -1528,8 +1493,8 @@
         },
         buildEditorExportPayload: buildEditorPageExportObj,
         buildAiContext: function(ctxMode) {
-            const modeSelect = getTransferEl('transfer-ai-target-mode', 'page-contract-target-mode');
-            const hintEl = getTransferEl('transfer-ai-mode-hint', 'page-contract-mode-hint');
+            const modeSelect = getTransferEl('transfer-ai-target-mode');
+            const hintEl = getTransferEl('transfer-ai-mode-hint');
             const selectedMode = modeSelect ? modeSelect.value : undefined;
             if (hintEl) {
                 const templates = readTemplatesList();

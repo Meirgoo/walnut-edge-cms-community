@@ -55,7 +55,7 @@ export interface PlatformRuntimeEnv {
     AI?: any;
     ENVIRONMENT?: 'development' | 'production' | 'test';
     SESSION_SECRET?: string;
-    TRUST_PROXY_HEADERS?: boolean | string;
+    TRUST_PROXY?: boolean | string;
     CLIENT_IP_HEADER?: string;
     PUBLIC_ASSETS_DOMAIN?: string;
     [key: string]: any;

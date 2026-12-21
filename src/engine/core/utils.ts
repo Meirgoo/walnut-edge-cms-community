@@ -43,7 +43,7 @@ export function extractClientIp(
     const cfIp = isValidIpString(c.req.header('cf-connecting-ip'));
     if (cfIp) return cfIp;
     const targetEnv = envOverride ?? c.env ?? (globalThis as any).__CF_ENV__;
-    const trustFlag = targetEnv?.TRUST_PROXY_HEADERS;
+    const trustFlag = targetEnv?.TRUST_PROXY;
     const trustProxy = trustFlag === true || trustFlag === 'true' || trustFlag === '1';
     if (trustProxy) {
         const customHeader = typeof targetEnv?.CLIENT_IP_HEADER === 'string' ? targetEnv.CLIENT_IP_HEADER.trim().toLowerCase() : '';
@@ -140,7 +140,9 @@ export function isValidRedirectTarget(rawUrl: unknown): boolean {
 
 export function sanitizeRedirectTarget(rawUrl: unknown, fallback = '/'): string {
     if (typeof rawUrl !== 'string') return fallback;
-    const trimmed = rawUrl.replace(/[\x00-\x1f\x7f]+/g, '').trim();
+    // Reject ASCII control chars outright because browsers strip them (turning `/\t/evil.com` into `//evil.com`).
+    if (/[\x00-\x1f\x7f]/.test(rawUrl)) return fallback;
+    const trimmed = rawUrl.trim();
     return isValidRedirectTarget(trimmed) ? trimmed : fallback;
 }
 
@@ -299,13 +301,18 @@ export async function validateMediaUploadFile(file: File | null | undefined): Pr
     return { ok: true };
 }
 
-/** Count CJK characters plus whitespace-separated non-CJK word tokens. */
-export function countReadableWords(text: string): number {
-    if (!text || typeof text !== 'string') return 0;
+function countTextSegments(text: string): { cjkCount: number; nonCjkWords: number } {
+    if (!text || typeof text !== 'string') return { cjkCount: 0, nonCjkWords: 0 };
     const cjkMatches = text.match(CJK_CHAR_RE);
     const cjkCount = cjkMatches ? cjkMatches.length : 0;
     const nonCjk = text.replace(CJK_CHAR_RE, ' ').trim();
     const nonCjkWords = nonCjk ? nonCjk.split(/\s+/).filter(Boolean).length : 0;
+    return { cjkCount, nonCjkWords };
+}
+
+/** Count CJK characters plus whitespace-separated non-CJK word tokens. */
+export function countReadableWords(text: string): number {
+    const { cjkCount, nonCjkWords } = countTextSegments(text);
     return cjkCount + nonCjkWords;
 }
 
@@ -328,9 +335,92 @@ export function extractPlainSummary(rawText: string, maxLen = 160): string {
 /** Estimate reading duration using ~300 CJK chars/min and ~200 non-CJK words/min combined. */
 export function estimateReadingMinutes(text: string): number {
     if (!text || typeof text !== 'string') return 1;
-    const cjkMatches = text.match(CJK_CHAR_RE);
-    const cjkCount = cjkMatches ? cjkMatches.length : 0;
-    const nonCjk = text.replace(CJK_CHAR_RE, ' ').trim();
-    const nonCjkWords = nonCjk ? nonCjk.split(/\s+/).filter(Boolean).length : 0;
+    const { cjkCount, nonCjkWords } = countTextSegments(text);
     return Math.max(1, Math.ceil(cjkCount / 300 + nonCjkWords / 200));
+}
+
+/** Merge robots directives conservatively so noindex/nofollow/noarchive/nosnippet at any layer always wins. */
+export function resolveMostRestrictiveRobots(...robotsList: Array<string | undefined>): string {
+    let noindex = false;
+    let nofollow = false;
+    const additionalFlags = new Set<string>();
+
+    for (const r of robotsList) {
+        if (!r || typeof r !== 'string') continue;
+        const lower = r.toLowerCase();
+        if (lower.includes('noindex')) noindex = true;
+        if (lower.includes('nofollow')) nofollow = true;
+        if (lower.includes('noarchive')) additionalFlags.add('noarchive');
+        if (lower.includes('nosnippet')) additionalFlags.add('nosnippet');
+    }
+
+    const indexPart = noindex ? 'noindex' : 'index';
+    const followPart = nofollow ? 'nofollow' : 'follow';
+    return [indexPart, followPart, ...Array.from(additionalFlags)].join(', ');
+}
+
+export interface SingleFlightState<T> {
+    hasValue: boolean;
+    value?: T;
+    expiresAt: number;
+    inFlight?: { promise: Promise<T>; deadlineAt: number };
+}
+
+export function createSingleFlightState<T>(): SingleFlightState<T> {
+    return { hasValue: false, expiresAt: 0 };
+}
+
+/**
+ * Deduplicate concurrent async initialization while caching only resolved values.
+ * Because workerd drops continuations when a client aborts mid-await, in-flight locks
+ * carry a reclaimable deadline so cancelled requests cannot permanently poison the isolate.
+ */
+export async function runSingleFlightValue<T>(
+    state: SingleFlightState<T>,
+    factory: () => Promise<T>,
+    opts?: { ttlMs?: number; reclaimMs?: number; waitUntil?: (p: Promise<unknown>) => void; bypassCache?: boolean }
+): Promise<T> {
+    const now = Date.now();
+    if (!opts?.bypassCache && state.hasValue && (state.expiresAt === 0 || now < state.expiresAt)) {
+        return state.value as T;
+    }
+
+    if (!opts?.bypassCache && state.inFlight && now < state.inFlight.deadlineAt) {
+        return state.inFlight.promise;
+    }
+
+    const reclaimMs = Math.max(500, opts?.reclaimMs ?? 15_000);
+    let attempt!: Promise<T>;
+    attempt = (async () => {
+        try {
+            const val = await factory();
+            const ttlMs = opts?.ttlMs ?? 0;
+            state.value = val;
+            state.hasValue = true;
+            state.expiresAt = ttlMs > 0 ? Date.now() + ttlMs : 0;
+            return val;
+        } finally {
+            if (state.inFlight && state.inFlight.promise === attempt) {
+                state.inFlight = undefined;
+            }
+        }
+    })();
+
+    state.inFlight = { promise: attempt, deadlineAt: now + reclaimMs };
+    if (opts?.waitUntil) {
+        try {
+            opts.waitUntil(attempt.then(() => undefined, () => undefined));
+        } catch {}
+    }
+    return attempt;
+}
+
+/** Resolve or initialize a cross-chunk isolate singleton keyed via `Symbol.for`. */
+export function getIsolateSingleton<T>(symbolName: string, create: () => T): T {
+    const sym = Symbol.for(symbolName);
+    const g = globalThis as Record<symbol, unknown>;
+    if (!(sym in g)) {
+        g[sym] = create();
+    }
+    return g[sym] as T;
 }

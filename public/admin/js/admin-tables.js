@@ -10,14 +10,7 @@
         const helper = window.__EDGE_RUNTIME__ && window.__EDGE_RUNTIME__.isCpuLimitResponse;
         return typeof helper === 'function' ? helper(status, textBody) : false;
     };
-    const escHtml = function(v) {
-        return String(v == null ? '' : v)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    };
+    const escHtml = window.escapeAdminHtml;
     const cssEsc = function(v) {
         return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
             ? CSS.escape(String(v))
@@ -30,7 +23,7 @@
     function getTableFilterState(tableId) {
         const key = String(tableId || 'default');
         if (!tableFilterStates[key]) {
-            tableFilterStates[key] = { folder: '', keyword: '', columns: {}, meta: {} };
+            tableFilterStates[key] = { category: '', keyword: '', columns: {}, meta: {} };
         }
         return tableFilterStates[key];
     }
@@ -44,14 +37,14 @@
 
         const filterState = getTableFilterState(tableId);
         const colEntries = Object.entries(filterState.columns || {});
-        const hasAnyFilter = Boolean(filterState.folder || filterState.keyword || colEntries.length > 0);
+        const hasAnyFilter = Boolean(filterState.category || filterState.keyword || colEntries.length > 0);
         const rows = Array.from(tbody.querySelectorAll('tr:not(.table-empty-row)'));
         let matchCount = 0;
 
         rows.forEach(function(row) {
             const isVirtual = row.classList.contains('virtual-path-group-row');
-            const rowFolder = (row.getAttribute('data-folder') || '').trim().toLowerCase();
-            const folderOk = !filterState.folder || (!isVirtual && rowFolder === filterState.folder);
+            const rowCat = (row.getAttribute('data-category') || '').trim().toLowerCase();
+            const categoryOk = !filterState.category || (!isVirtual && rowCat === filterState.category);
 
             const extraSearch = (row.getAttribute('data-search-text') || '').toLowerCase();
             const rowSearchText = ((row.textContent || '') + ' ' + extraSearch).toLowerCase();
@@ -77,7 +70,7 @@
                 }
             }
 
-            const visible = folderOk && keywordOk && columnsOk;
+            const visible = categoryOk && keywordOk && columnsOk;
             row.style.display = visible ? '' : 'none';
             if (visible && !isVirtual) matchCount++;
         });
@@ -101,20 +94,20 @@
     }
     window.applyTableFilters = applyTableFilters;
 
-    window.filterByFolder = function(tableId, folderName, chipContainerId) {
+    window.filterByCategory = function(tableId, categoryName, chipContainerId) {
         const filterState = getTableFilterState(tableId);
-        const f = (folderName || '').trim().toLowerCase();
-        filterState.folder = (!f || f === 'all') ? '' : f;
+        const cat = (categoryName || '').trim().toLowerCase();
+        filterState.category = (!cat || cat === 'all') ? '' : cat;
         applyTableFilters(tableId);
 
         if (chipContainerId) {
             const container = document.getElementById(chipContainerId);
             if (container) {
-                container.querySelectorAll('.folder-chip').forEach(function(c) {
-                    const cFolder = (c.getAttribute('data-folder') || '').trim().toLowerCase();
-                    c.className = ((!filterState.folder && cFolder === 'all') || cFolder === filterState.folder)
-                        ? 'folder-chip folder-chip-active'
-                        : 'folder-chip folder-chip-inactive';
+                container.querySelectorAll('.category-chip, .folder-chip').forEach(function(c) {
+                    const cCat = (c.getAttribute('data-category') || '').trim().toLowerCase();
+                    c.className = ((!filterState.category && cCat === 'all') || cCat === filterState.category)
+                        ? 'folder-chip folder-chip-active category-chip'
+                        : 'folder-chip folder-chip-inactive category-chip';
                 });
             }
         }
@@ -185,7 +178,7 @@
                 ${sortedValues.map(function(entry) {
                     const val = entry[0];
                     const cnt = entry[1];
-                    const escVal = val.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+                    const escVal = escHtml(val);
                     const checked = selectedSet.has(val) ? 'checked' : '';
                     return `<label class="col-filter-opt flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-stone-50 dark:hover:bg-stone-700/60 cursor-pointer" data-val="${escVal}">
                         <span class="flex items-center space-x-1.5 min-w-0">
@@ -343,24 +336,23 @@
 
     const DEFAULT_COLS_REGISTRY = {
         articles: {
-            folder: true,
+            category: true,
             'trans-group': false,
-            trans_group: false,
             slug: false,
             version: false,
             created: false,
             locale: true,
             tags: false,
-            maturity: false,
+            progress: false,
             status: true,
             updated: true,
             actions: true
         },
-        pages: { folder: false, template: true, page_type: false, batch_id: false, version: false, locale: true, status: true, updated: true, actions: true },
-        users: { folder: true, email: true, 'global-role': true, 'site-role': true, created: true, actions: true },
+        pages: { template: true, page_type: false, batch_id: false, version: false, locale: true, status: true, updated: true, actions: true },
+        users: { email: true, 'global-role': true, 'site-role': true, created: true, actions: true },
         logs: { action: true, user: true, details: true, status: true, ip: true, created: true, actions: true },
-        tasks: { type: true, folder: true, interval: true, next_run: true, last_run: true, status: true, actions: true },
-        micro: { title: true, folder: true, status: false, maturity: true, locale: false, tags: true, created: false, updated: true, actions: true },
+        tasks: { type: true, interval: true, next_run: true, last_run: true, status: true, actions: true },
+        micro: { title: true, category: true, status: false, progress: true, locale: false, tags: true, created: false, updated: true, actions: true },
         datasets: { collection: true, schema: true, items_count: true, schema_slug: false, ref_pages: false, created: false, updated: true, actions: true }
     };
 
@@ -544,18 +536,18 @@
             message: t('articles.confirm_batch_delete', { count: checked.length }),
             icon: 'delete',
             onConfirm: async function() {
-                const nodeIds = checked.map(function(cb) {
+                const entityIds = checked.map(function(cb) {
                     return cb.getAttribute('data-id');
                 }).filter(Boolean);
                 const runRes = await window.runChunkedBatchRequest({
-                    items: nodeIds,
+                    items: entityIds,
                     chunkSize: 45,
                     fallbackError: t('common.delete_failed'),
                     sendChunk: async function(chunk) {
                         const r = await window.walnutFetchJson('/admin/articles/api/batch-soft-delete', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ node_ids: chunk })
+                            body: JSON.stringify({ ids: chunk })
                         }, t('common.delete_failed'));
                         return { ok: r.ok, error: r.error, data: r.data, retrySmaller: isCpuLimitResponse(r.status, r.rawText) };
                     }
@@ -566,76 +558,6 @@
                 }
             }
         });
-    };
-
-    window.promptCreateFolder = function(pageType, chipsContainerId, tableId) {
-        const container = document.getElementById(chipsContainerId || (pageType + '-folder-chips'));
-        const targetTable = tableId || (pageType === 'micro' ? 'micro-table' : (pageType + '-table'));
-
-        const existingModal = document.getElementById('common-create-folder-modal');
-        if (existingModal) existingModal.remove();
-
-        const modal = document.createElement('div');
-        modal.id = 'common-create-folder-modal';
-        modal.className = 'fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4';
-        modal.innerHTML = `
-            <div class="bg-white dark:bg-stone-800 rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-stone-200 dark:border-stone-700 space-y-4">
-                <div class="flex justify-between items-center border-b border-stone-100 dark:border-stone-700 pb-2">
-                    <h3 class="text-sm font-bold text-stone-900 dark:text-white flex items-center space-x-1.5">
-                        <span class="material-symbols-outlined text-amber-600 text-[18px]">create_new_folder</span>
-                        <span>${t('common.title_new_folder')}</span>
-                    </h3>
-                    <button type="button" onclick="document.getElementById('common-create-folder-modal').remove()" class="text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer">
-                        <span class="material-symbols-outlined text-[18px]">close</span>
-                    </button>
-                </div>
-                <div>
-                    <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">${t('common.prompt_create_folder')} *</label>
-                    <input type="text" id="new-folder-input-val" placeholder="guides, daily, dev" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-800 dark:text-stone-100 outline-none focus:border-stone-900 dark:focus:border-amber-500" />
-                </div>
-                <div class="flex justify-end space-x-2 pt-2 border-t border-stone-100 dark:border-stone-700">
-                    <button type="button" onclick="document.getElementById('common-create-folder-modal').remove()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-700 cursor-pointer">${t('common.cancel')}</button>
-                    <button type="button" id="confirm-create-folder-btn" class="bg-[#B45309] hover:bg-[#92400E] text-white px-4 py-1.5 rounded-xl text-xs font-bold shadow-sm cursor-pointer">${t('common.confirm')}</button>
-                </div>
-            </div>
-        `;
-        document.body.appendChild(modal);
-
-        const input = document.getElementById('new-folder-input-val');
-        if (input) input.focus();
-
-        document.getElementById('confirm-create-folder-btn').onclick = function() {
-            const val = (input.value || '').trim();
-            if (!val) {
-                if (window.showToast) window.showToast(t('common.prompt_create_folder'), 'warning');
-                return;
-            }
-            modal.remove();
-
-            if (container) {
-                const existingBtn = container.querySelector('[data-folder="' + cssEsc(val) + '"]');
-                if (!existingBtn) {
-                    const btn = document.createElement('button');
-                    btn.type = 'button';
-                    btn.className = 'folder-chip px-3 py-1 rounded-xl text-xs font-semibold bg-white dark:bg-stone-800 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-700 border border-stone-200 dark:border-stone-700 transition cursor-pointer flex items-center space-x-1';
-                    btn.setAttribute('data-folder', val);
-                    btn.onclick = function() {
-                        window.filterByFolder(targetTable, val, container.id);
-                    };
-                    const iconEl = document.createElement('span');
-                    iconEl.className = 'material-symbols-outlined text-[14px] text-amber-500';
-                    iconEl.textContent = 'folder';
-                    const txtEl = document.createElement('span');
-                    txtEl.textContent = val;
-                    btn.appendChild(iconEl);
-                    btn.appendChild(txtEl);
-                    container.appendChild(btn);
-                }
-                window.filterByFolder(targetTable, val, container.id);
-            }
-
-            if (window.showToast) window.showToast(t('common.success'), 'success');
-        };
     };
 
     window.updateTableBatchState = function(tableId, toolbarId, badgeId, checkboxClass) {
@@ -689,7 +611,7 @@
                         const r = await window.walnutFetchJson(targetUrl, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ ids: chunk, node_ids: chunk, user_ids: chunk })
+                            body: JSON.stringify({ ids: chunk })
                         }, t('common.delete_failed'));
                         return { ok: r.ok, error: r.error, data: r.data, retrySmaller: isCpuLimitResponse(r.status, r.rawText) };
                     }
@@ -701,73 +623,74 @@
         });
     };
 
-    window.batchMoveToFolder = function(tableId, moveUrl, pageType, checkboxClass) {
+    window.batchSetCategory = function(tableId, setUrl, pageType, checkboxClass) {
         const tb = document.getElementById(tableId);
         if (!tb) return;
         const cls = checkboxClass || 'row-select-box';
         const checked = Array.from(tb.querySelectorAll('.' + cls + ':checked'));
         if (checked.length === 0) return;
 
-        const chipsId = pageType ? (pageType + '-folder-chips') : (tableId.replace('-table', '') + '-folder-chips');
+        const chipsId = pageType ? (pageType + '-category-chips') : (tableId.replace('-table', '') + '-category-chips');
         const container = document.getElementById(chipsId);
-        const existingFolders = [];
+        const existingCategories = [];
         if (container) {
-            container.querySelectorAll('.folder-chip').forEach(function(el) {
-                const f = el.getAttribute('data-folder');
-                if (f && f !== 'all' && !existingFolders.includes(f)) existingFolders.push(f);
+            container.querySelectorAll('[data-category]').forEach(function(el) {
+                const cat = el.getAttribute('data-category');
+                if (cat && cat !== 'all' && !existingCategories.includes(cat)) existingCategories.push(cat);
             });
         }
 
-        const existingModal = document.getElementById('common-batch-folder-modal');
+        const existingModal = document.getElementById('common-batch-category-modal');
         if (existingModal) existingModal.remove();
 
         const modal = document.createElement('div');
-        modal.id = 'common-batch-folder-modal';
+        modal.id = 'common-batch-category-modal';
         modal.className = 'fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4';
         modal.innerHTML = `
             <div class="bg-white dark:bg-stone-800 rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-stone-200 dark:border-stone-700 space-y-4">
                 <div class="flex justify-between items-center border-b border-stone-100 dark:border-stone-700 pb-2">
                     <h3 class="text-sm font-bold text-stone-900 dark:text-white flex items-center space-x-1.5">
-                        <span class="material-symbols-outlined text-amber-500 text-[18px]">folder</span>
-                        <span>${t('common.batch_move_folder')} (<span class="text-amber-500">${checked.length}</span>)</span>
+                        <span class="material-symbols-outlined text-amber-500 text-[18px]">label</span>
+                        <span>${t('common.batch_set_category')} (<span class="text-amber-500">${checked.length}</span>)</span>
                     </h3>
-                    <button type="button" onclick="document.getElementById('common-batch-folder-modal').remove()" class="text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer">
+                    <button type="button" onclick="document.getElementById('common-batch-category-modal').remove()" class="text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer">
                         <span class="material-symbols-outlined text-[18px]">close</span>
                     </button>
                 </div>
                 <div class="space-y-3">
                     <div>
-                        <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">${t('common.folder_select_existing')}</label>
+                        <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">${t('common.category_select_existing')}</label>
                         <div class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-                            ${existingFolders.map(function(f) {
-                                const safeF = escHtml(f);
-                                return '<button type="button" class="folder-select-opt px-2.5 py-1 rounded-lg text-xs font-semibold bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-200 hover:bg-[#92400E] hover:text-white transition cursor-pointer" data-val="' + safeF + '">' + safeF + '</button>';
+                            ${existingCategories.map(function(c) {
+                                const safeC = escHtml(c);
+                                return '<button type="button" class="category-select-opt px-2.5 py-1 rounded-lg text-xs font-semibold bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-200 hover:bg-[#92400E] hover:text-white transition cursor-pointer" data-val="' + safeC + '">' + safeC + '</button>';
                             }).join('')}
                         </div>
                     </div>
                     <div>
-                        <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">${t('common.folder_or_input_new')}</label>
-                        <input type="text" id="batch-folder-target-input" placeholder="${t('common.folder_input_placeholder')}" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-800 dark:text-stone-100 outline-none focus:border-stone-900 dark:focus:border-amber-500" />
+                        <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">${t('common.category_or_input_new')}</label>
+                        <input type="text" id="batch-category-target-input" placeholder="${t('common.category_input_placeholder')}" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-800 dark:text-stone-100 outline-none focus:border-stone-900 dark:focus:border-amber-500" />
                     </div>
                 </div>
                 <div class="flex justify-end space-x-2 pt-2 border-t border-stone-100 dark:border-stone-700">
-                    <button type="button" onclick="document.getElementById('common-batch-folder-modal').remove()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-700 cursor-pointer">${t('common.cancel')}</button>
-                    <button type="button" id="confirm-batch-folder-btn" class="bg-[#B45309] hover:bg-[#92400E] text-white px-4 py-1.5 rounded-xl text-xs font-bold shadow-sm cursor-pointer">${t('common.btn_confirm_move')}</button>
+                    <button type="button" onclick="document.getElementById('common-batch-category-modal').remove()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-700 cursor-pointer">${t('common.cancel')}</button>
+                    <button type="button" id="confirm-batch-category-btn" class="bg-[#B45309] hover:bg-[#92400E] text-white px-4 py-1.5 rounded-xl text-xs font-bold shadow-sm cursor-pointer">${t('common.confirm')}</button>
                 </div>
             </div>
         `;
         document.body.appendChild(modal);
 
-        modal.querySelectorAll('.folder-select-opt').forEach(function(btn) {
+        modal.querySelectorAll('.category-select-opt').forEach(function(btn) {
             btn.onclick = function() {
-                const inp = document.getElementById('batch-folder-target-input');
+                const inp = document.getElementById('batch-category-target-input');
                 if (inp) inp.value = btn.getAttribute('data-val');
             };
         });
 
-        document.getElementById('confirm-batch-folder-btn').onclick = async function() {
-            const inp = document.getElementById('batch-folder-target-input');
-            const targetFolder = (inp ? inp.value : '').trim() || '/';
+        document.getElementById('confirm-batch-category-btn').onclick = async function() {
+            const inp = document.getElementById('batch-category-target-input');
+            const rawCat = (inp ? inp.value : '').trim();
+            const targetCategory = rawCat === '/' ? '' : rawCat;
             const ids = checked.map(function(cb) {
                 return cb.getAttribute('data-id');
             }).filter(Boolean);
@@ -775,19 +698,18 @@
             const runRes = await window.runChunkedBatchRequest({
                 items: ids,
                 chunkSize: 45,
-                fallbackError: t('common.batch_folder_failed'),
+                fallbackError: t('common.batch_category_failed'),
                 sendChunk: async function(chunk) {
                     const fd = new FormData();
-                    fd.append('node_ids', JSON.stringify(chunk));
-                    fd.append('user_ids', JSON.stringify(chunk));
-                    fd.append('folder', targetFolder);
-                    const r = await window.walnutFetchJson(moveUrl || '/admin/articles/api/batch-folder', { method: 'POST', body: fd }, t('common.batch_folder_failed'));
+                    fd.append('ids', JSON.stringify(chunk));
+                    fd.append('category', targetCategory);
+                    const r = await window.walnutFetchJson(setUrl || '/admin/articles/api/batch-category', { method: 'POST', body: fd }, t('common.batch_category_failed'));
                     return { ok: r.ok, error: r.error, data: r.data, retrySmaller: isCpuLimitResponse(r.status, r.rawText) };
                 }
             });
             modal.remove();
             if (runRes.ok) {
-                if (window.showToast) window.showToast(t('common.batch_folder_moved', { count: ids.length, folder: targetFolder }), 'success');
+                if (window.showToast) window.showToast(t('common.batch_category_updated', { count: ids.length, category: targetCategory || '-' }), 'success');
                 window.refreshAdminListView();
             }
         };
@@ -919,7 +841,7 @@
             const fromV = fromInput ? fromInput.value : '';
             const toV = toInput ? toInput.value : '';
             const lines = [];
-            const esc = (s) => (window.escapeAdminHtml ? window.escapeAdminHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'));
+            const esc = window.escapeAdminHtml;
             selectedItems.forEach(function(item) {
                 const nextSlug = previewReplacedSlug(item.slug, fromV, toV);
                 if (nextSlug) {
@@ -959,7 +881,7 @@
                 fallbackError: t('common.network_error'),
                 sendChunk: async function(chunk) {
                     const fd = new FormData();
-                    fd.append('node_ids', JSON.stringify(chunk));
+                    fd.append('ids', JSON.stringify(chunk));
                     fd.append('from_prefix', fromV);
                     fd.append('to_prefix', toV);
                     fd.append('preserve_aliases', preserve ? 'true' : 'false');
@@ -1131,24 +1053,35 @@
         });
     }
 
-    document.addEventListener('click', function(e) {
-        ['articles', 'pages', 'users', 'logs', 'tasks', 'micro', 'datasets'].forEach(function(key) {
-            const wrapper = document.getElementById('column-picker-wrapper-' + key)
-                || document.getElementById(key + '-column-picker-wrapper')
-                || document.getElementById('column-picker-wrapper');
-            const menu = document.getElementById('column-picker-menu-' + key)
-                || document.getElementById(key + '-column-picker-dropdown')
-                || document.getElementById('column-picker-dropdown');
-            if (wrapper && menu && !wrapper.contains(e.target)) {
-                menu.classList.add('hidden');
-            }
+    if (!window.__walnutAdminTablesDocBound) {
+        window.__walnutAdminTablesDocBound = true;
+        document.addEventListener('click', function(e) {
+            ['articles', 'pages', 'users', 'logs', 'tasks', 'micro', 'datasets'].forEach(function(key) {
+                const wrapper = document.getElementById('column-picker-wrapper-' + key)
+                    || document.getElementById(key + '-column-picker-wrapper')
+                    || document.getElementById('column-picker-wrapper');
+                const menu = document.getElementById('column-picker-menu-' + key)
+                    || document.getElementById(key + '-column-picker-dropdown')
+                    || document.getElementById('column-picker-dropdown');
+                if (wrapper && menu && !wrapper.contains(e.target)) {
+                    menu.classList.add('hidden');
+                }
+            });
         });
-    });
+        document.addEventListener('walnut:refresh-list', function() {
+            if (window.refreshAdminListView) window.refreshAdminListView();
+        });
+        document.addEventListener('htmx:afterSwap', function() {
+            initAllTableColumnsInternal();
+            initResizableTableColumns();
+        });
+        document.addEventListener('htmx:load', initAllTableColumnsInternal);
+    }
 
     window.handleBatchExportArticlesJson = function() {
         const selected = Array.from(document.querySelectorAll('.row-select-box:checked, .article-select-box:checked'));
         if (selected.length === 0) {
-            if (window.showToast) window.showToast(t('common.no_nodes_selected'), 'warning');
+            if (window.showToast) window.showToast(t('common.no_items_selected'), 'warning');
             return;
         }
         const ids = selected.map(function(el) {
@@ -1195,20 +1128,25 @@
 
             try {
                 if (typeof window.runChunkedBatchRequest === 'function') {
-                    await window.runChunkedBatchRequest(items, 15, async function(chunk) {
-                        const res = await fetch('/admin/articles/api/batch-import', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ items: chunk })
-                        });
-                        const rawText = await res.clone().text();
-                        let data = {};
-                        try { data = JSON.parse(rawText || '{}'); } catch {}
-                        if (!res.ok || !data.success) {
-                            return { ok: false, status: res.status, rawText: rawText, error: data.error || t('common.error') };
+                    await window.runChunkedBatchRequest({
+                        items: items,
+                        chunkSize: 15,
+                        fallbackError: t('common.error'),
+                        sendChunk: async function(chunk) {
+                            const res = await fetch('/admin/articles/api/batch-import', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ items: chunk })
+                            });
+                            const rawText = await res.clone().text();
+                            let data = {};
+                            try { data = JSON.parse(rawText || '{}'); } catch {}
+                            if (!res.ok || !data.success) {
+                                return { ok: false, status: res.status, rawText: rawText, error: data.error || t('common.error') };
+                            }
+                            return { ok: true, count: chunk.length };
                         }
-                        return { ok: true, count: chunk.length };
-                    }, { progressToast: true });
+                    });
                 }
             } catch {
                 if (window.showToast) window.showToast(t('common.network_error'), 'error');
@@ -1229,7 +1167,7 @@
         const oldTableId = oldTable ? oldTable.id : '';
         const prevState = oldTableId && tableFilterStates[oldTableId]
             ? {
-                folder: tableFilterStates[oldTableId].folder || '',
+                category: tableFilterStates[oldTableId].category || '',
                 keyword: tableFilterStates[oldTableId].keyword || '',
                 columns: Object.fromEntries(
                     Object.entries(tableFilterStates[oldTableId].columns || {}).map(function(entry) {
@@ -1246,9 +1184,9 @@
         const searchEl = root.querySelector('input[id$="-search-input"]');
         const searchVal = searchEl ? searchEl.value : (prevState ? prevState.keyword : '');
         const activeChip = root.querySelector('.folder-chip-active');
-        const activeFolder = activeChip
-            ? (activeChip.getAttribute('data-folder') || 'all')
-            : (prevState && prevState.folder ? prevState.folder : 'all');
+        const activeCategory = activeChip
+            ? (activeChip.getAttribute('data-category') || 'all')
+            : (prevState && prevState.category ? prevState.category : 'all');
 
         const url = window.location.pathname + window.location.search;
         try {
@@ -1268,14 +1206,14 @@
 
         const freshTable = freshRoot.querySelector('table');
         const tableId = freshTable ? freshTable.id : '';
-        const chipsContainer = freshRoot.querySelector('[id$="-folder-chips"]');
+        const catChipsContainer = freshRoot.querySelector('[id$="-category-chips"]');
         if (tableId && prevState) {
             const state = getTableFilterState(tableId);
             state.columns = prevState.columns || {};
             state.meta = prevState.meta || {};
         }
-        if (tableId && typeof window.filterByFolder === 'function' && (activeFolder && activeFolder !== 'all')) {
-            window.filterByFolder(tableId, activeFolder, chipsContainer ? chipsContainer.id : '');
+        if (tableId && typeof window.filterByCategory === 'function' && (activeCategory && activeCategory !== 'all')) {
+            window.filterByCategory(tableId, activeCategory, catChipsContainer ? catChipsContainer.id : '');
         }
         const freshSearch = freshRoot.querySelector('input[id$="-search-input"]');
         if (freshSearch && searchVal) {
@@ -1290,17 +1228,14 @@
         }
     };
 
-    document.addEventListener('walnut:refresh-list', function() {
-        if (window.refreshAdminListView) window.refreshAdminListView();
-    });
-
     function bootTables() {
         initAllTableColumnsInternal();
         initResizableTableColumns();
         try {
-            const folderParam = new URLSearchParams(window.location.search).get('folder');
-            if (folderParam && document.getElementById('micro-folder-chips') && window.filterByFolder) {
-                window.filterByFolder('micro-table', folderParam, 'micro-folder-chips');
+            const params = new URLSearchParams(window.location.search);
+            const catParam = params.get('category');
+            if (catParam && document.getElementById('micro-category-chips') && window.filterByCategory) {
+                window.filterByCategory('micro-table', catParam, 'micro-category-chips');
             }
         } catch {}
     }
@@ -1310,9 +1245,4 @@
     } else {
         bootTables();
     }
-    document.addEventListener('htmx:afterSwap', function() {
-        initAllTableColumnsInternal();
-        initResizableTableColumns();
-    });
-    document.addEventListener('htmx:load', initAllTableColumnsInternal);
 })();

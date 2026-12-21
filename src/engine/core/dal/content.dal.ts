@@ -1,17 +1,18 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
+import type { EntityVersion } from '../../types';
 import {
-    Node,
-    NodeVersion,
+    ContentEntity,
     parseJson,
     mapContentEntityRow,
     normalizePagination,
     normalizeContentVisibility,
     buildPublicAccessSqlPredicate,
     buildPageTypeNotInSqlPredicate,
+    buildRobotsIndexableSqlPredicate,
     queryChunkedRowsByIds
 } from './content-common';
 import { normalizeLocaleCode, buildLocalizedRoutePath, t } from '../i18n';
-import { normalizeTaxonomySlug } from '../../../shared/content-rules';
+import { normalizeTaxonomySlug, normalizeContentApiSortMode } from '../../../shared/content-rules';
 
 export * from './content-common';
 export * from './articles.dal';
@@ -137,12 +138,12 @@ export async function findPublishedBreadcrumbAncestors(
     return items;
 }
 
-export async function findNodeById(
+export async function findContentEntityById(
     db: D1Database,
     id: string,
     entityType?: 'article' | 'page' | 'micro' | 'dataset' | 'redirect',
     siteId?: string
-): Promise<Node | null> {
+): Promise<ContentEntity | null> {
     const siteFilter = siteId ? ' AND site_id = ?' : '';
     const bindArgs = siteId ? [id, siteId] : [id];
     const tableMap = { article: 'articles', page: 'pages', redirect: 'pages', micro: 'micros', dataset: 'datasets' } as const;
@@ -159,7 +160,7 @@ export async function findNodeById(
     return null;
 }
 
-export async function findPublishedNodeBySlug(
+export async function findPublishedEntityBySlug(
     db: D1Database,
     siteId: string,
     slug: string,
@@ -169,7 +170,7 @@ export async function findPublishedNodeBySlug(
     strictLocale = false,
     fallbackDefaultLocale?: string,
     excludeTemplates = true
-): Promise<Node | null> {
+): Promise<ContentEntity | null> {
     const bareSlug = (slug || '').trim().replace(/^\/+|\/+$/g, '');
     const slashSlug = bareSlug ? `/${bareSlug}` : '/';
     const candidates = bareSlug === '' ? ['/', 'index', ''] : [bareSlug, slashSlug];
@@ -215,45 +216,50 @@ export async function findPublishedNodeBySlug(
 
 export async function findLatestActiveVersion(
     db: D1Database,
-    nodeId: string,
+    entityId: string,
     siteId?: string
-): Promise<NodeVersion | null> {
+): Promise<EntityVersion | null> {
     if (siteId) {
         return (await db.prepare(
-            `SELECT id, entity_id as node_id, version_number, title, summary, content_raw, content_rendered, metadata_snapshot, commit_message, author_id, created_at, deleted_at
+            `SELECT id, entity_type, entity_id, version_number, title, summary, content_raw, content_rendered, metadata_snapshot, commit_message, author_id, created_at, deleted_at
              FROM entity_versions
              WHERE entity_id = ? AND site_id = ? AND entity_type IN ('article', 'page', 'micro', 'dataset') AND deleted_at IS NULL
              ORDER BY version_number DESC LIMIT 1`
-        ).bind(nodeId, siteId).first<any>()) || null;
+        ).bind(entityId, siteId).first<EntityVersion>()) || null;
     }
     return (await db.prepare(
-        `SELECT id, entity_id as node_id, version_number, title, summary, content_raw, content_rendered, metadata_snapshot, commit_message, author_id, created_at, deleted_at
+        `SELECT id, entity_type, entity_id, version_number, title, summary, content_raw, content_rendered, metadata_snapshot, commit_message, author_id, created_at, deleted_at
          FROM entity_versions
          WHERE entity_id = ? AND entity_type IN ('article', 'page', 'micro', 'dataset') AND deleted_at IS NULL
          ORDER BY version_number DESC LIMIT 1`
-    ).bind(nodeId).first<any>()) || null;
+    ).bind(entityId).first<EntityVersion>()) || null;
 }
 
-export async function queryNodesWithFiltersFromDb(
+export async function queryContentEntities(
     db: D1Database,
     params: {
         siteId: string;
         id?: string;
         slug?: string;
-        maturity?: string;
+        progress?: string;
+        category?: string;
         type?: string;
         status?: string;
         locale?: string;
         tag?: string;
+        target?: string;
         fields?: string[] | string;
         page?: number | string;
         limit?: number | string;
         offset?: number | string;
         maxLimit?: number;
         excludeApiOnly?: boolean;
+        excludeNoindex?: boolean;
+        updatedSince?: string;
+        sort?: string;
     },
     isAuthorizedUser = false
-): Promise<{ nodes: Node[]; items: Node[]; total: number }> {
+): Promise<{ items: ContentEntity[]; total: number }> {
     const { siteId, type } = params;
     // Force published/public filters for unauthenticated callers to prevent draft enumeration via ?status=draft.
     const effectiveStatus = isAuthorizedUser ? (params.status || 'published') : 'published';
@@ -262,8 +268,9 @@ export async function queryNodesWithFiltersFromDb(
     const safeOffset = params.offset !== undefined ? Math.max(0, Number(params.offset) || 0) : norm.offset;
 
     const isMicro = type === 'micro';
-    const tableName = isMicro ? 'micros' : 'articles';
-    const itemType = isMicro ? 'micro' : 'article';
+    const isPage = type === 'page';
+    const tableName = isMicro ? 'micros' : (isPage ? 'pages' : 'articles');
+    const itemType = isMicro ? 'micro' : (isPage ? 'page' : 'article');
     const whereParts: string[] = ['site_id = ?', 'status = ?', 'deleted_at IS NULL'];
     const bindVals: any[] = [siteId, effectiveStatus];
 
@@ -271,6 +278,9 @@ export async function queryNodesWithFiltersFromDb(
         whereParts.push(buildPublicAccessSqlPredicate('', Boolean(params.excludeApiOnly)));
         whereParts.push(`(published_at IS NULL OR REPLACE(published_at, ' ', 'T') <= ?)`);
         bindVals.push(new Date().toISOString());
+    }
+    if (params.excludeNoindex) {
+        whereParts.push(buildRobotsIndexableSqlPredicate(''));
     }
     if (params.id) {
         whereParts.push('id = ?');
@@ -280,21 +290,25 @@ export async function queryNodesWithFiltersFromDb(
         whereParts.push('slug = ?');
         bindVals.push(String(params.slug).trim());
     }
-    const progVal = (params as any).progress || params.maturity;
-    if (progVal) {
-        whereParts.push(isMicro ? 'progress = ?' : 'maturity = ?');
+    const progVal = params.progress;
+    if (progVal && !isPage) {
+        whereParts.push('progress = ?');
         bindVals.push(String(progVal).trim());
+    }
+    if (params.updatedSince) {
+        whereParts.push(`strftime('%Y-%m-%dT%H:%M:%fZ', updated_at) >= ?`);
+        bindVals.push(params.updatedSince);
     }
     if (params.locale) {
         whereParts.push(`LOWER(REPLACE(COALESCE(locale, ''), '_', '-')) = LOWER(?)`);
         bindVals.push(normalizeLocaleCode(String(params.locale).trim()) || String(params.locale).trim());
     }
-    const targetFolderRaw = String((params as any).folder || '').trim();
+    const targetCategoryRaw = String(params.category || '').trim();
     const targetTagRaw = String(params.tag || '').trim();
-    const targetFolderSlug = targetFolderRaw ? normalizeTaxonomySlug(targetFolderRaw) : '';
+    const targetCategorySlug = targetCategoryRaw ? normalizeTaxonomySlug(targetCategoryRaw) : '';
     const targetTagSlug = targetTagRaw ? normalizeTaxonomySlug(targetTagRaw) : '';
-    if ((targetFolderRaw && !targetFolderSlug) || (targetTagRaw && !targetTagSlug)) {
-        return { nodes: [], items: [], total: 0 };
+    if ((targetCategoryRaw && !targetCategorySlug) || (targetTagRaw && !targetTagSlug)) {
+        return { items: [], total: 0 };
     }
 
     const addTokenPrefilter = (slugVal: string) => {
@@ -305,7 +319,7 @@ export async function queryNodesWithFiltersFromDb(
             bindVals.push(`%${escapedTok}%`);
         }
     };
-    if (targetFolderSlug) addTokenPrefilter(targetFolderSlug);
+    if (targetCategorySlug) addTokenPrefilter(targetCategorySlug);
     if (targetTagSlug) addTokenPrefilter(targetTagSlug);
 
     const whereClause = whereParts.join(' AND ');
@@ -313,23 +327,39 @@ export async function queryNodesWithFiltersFromDb(
         ? `t.*, '${itemType}' as type${isMicro ? '' : `, COALESCE(v.content_raw, '') as content_raw`}`
         : isMicro
             ? `t.id, t.site_id, t.slug, '${itemType}' as type, t.locale, t.status, t.visibility, t.title, t.content_raw, COALESCE(t.content_html, '') as content_html, t.progress, t.metadata, t.published_at, t.created_at, t.updated_at`
-            : `t.id, t.site_id, t.slug, '${itemType}' as type, t.locale, t.status, t.visibility, t.title, t.summary, t.cover_image_url, t.maturity, t.metadata, t.published_at, t.created_at, t.updated_at, COALESCE(v.content_raw, '') as content_raw`;
+            : (isPage
+                ? `t.id, t.site_id, t.slug, '${itemType}' as type, t.locale, t.status, t.visibility, t.title, t.summary, t.cover_image_url, t.metadata, t.published_at, t.created_at, t.updated_at, COALESCE(v.content_raw, '') as content_raw`
+                : `t.id, t.site_id, t.slug, '${itemType}' as type, t.locale, t.status, t.visibility, t.title, t.summary, t.cover_image_url, t.progress, t.metadata, t.published_at, t.created_at, t.updated_at, COALESCE(v.content_raw, '') as content_raw`);
 
-    const qualifiedWhere = whereClause.replace(/\b(site_id|status|visibility|deleted_at|id|slug|progress|maturity|locale|metadata|published_at)\b/g, 't.$1');
-    const joinClause = isMicro ? '' : `LEFT JOIN entity_versions v ON t.current_version_id = v.id AND v.entity_type = 'article'`;
+    const qualifiedWhere = whereClause.replace(/\b(site_id|status|visibility|deleted_at|id|slug|progress|locale|metadata|published_at|updated_at)\b/g, 't.$1');
+    const joinClause = isMicro ? '' : `LEFT JOIN entity_versions v ON t.current_version_id = v.id AND v.entity_type = '${itemType}'`;
 
-    const hasTaxonomyFilter = Boolean(targetTagSlug || targetFolderSlug);
+    const sortMode = normalizeContentApiSortMode(params.sort);
+    const orderBySql = (() => {
+        if (sortMode === 'oldest') {
+            return `COALESCE(t.published_at, t.created_at) ASC, t.created_at ASC`;
+        }
+        if (sortMode === 'title') {
+            return `t.title ASC, COALESCE(t.published_at, t.created_at) ASC, t.created_at ASC`;
+        }
+        if (sortMode === 'order') {
+            return `CASE WHEN json_valid(t.metadata) = 1 AND json_extract(t.metadata, '$.sort_order') IS NOT NULL THEN 0 ELSE 1 END ASC, CAST(json_extract(t.metadata, '$.sort_order') AS INTEGER) ASC, COALESCE(t.published_at, t.created_at) ASC, t.created_at ASC`;
+        }
+        return `COALESCE(t.published_at, t.created_at) DESC, t.created_at DESC`;
+    })();
+
+    const hasTaxonomyFilter = Boolean(targetTagSlug || targetCategorySlug);
     if (hasTaxonomyFilter) {
         // Prefilter token candidates in SQL, then match normalized taxonomy slugs in JS for exact totals & pagination across spacing/case variants.
         const { results } = await db.prepare(
-            `SELECT ${selectCols} FROM ${tableName} t ${joinClause} WHERE ${qualifiedWhere} ORDER BY COALESCE(t.published_at, t.created_at) DESC, t.created_at DESC LIMIT 2000`
+            `SELECT ${selectCols} FROM ${tableName} t ${joinClause} WHERE ${qualifiedWhere} ORDER BY ${orderBySql} LIMIT 2000`
         ).bind(...bindVals).all<any>();
 
-        const matched: Node[] = [];
+        const matched: ContentEntity[] = [];
         for (const r of (results || [])) {
             const mapped = mapContentEntityRow(r, itemType) as any;
             if (!isAuthorizedUser) {
-                const normVis = normalizeContentVisibility(mapped.visibility, mapped.metadata?.access_permission);
+                const normVis = normalizeContentVisibility(mapped.visibility);
                 if (normVis === 'password' || normVis === 'private' || normVis === 'unlisted' || (params.excludeApiOnly && normVis === 'api_only')) {
                     continue;
                 }
@@ -337,14 +367,10 @@ export async function queryNodesWithFiltersFromDb(
                 delete mapped.deleted_at;
             }
             const meta = (mapped.metadata && typeof mapped.metadata === 'object') ? mapped.metadata : {};
-            if (targetFolderSlug) {
-                const rawFolder = String(meta.folder || '').trim();
+            if (targetCategorySlug) {
                 const rawCat = String(meta.category || '').trim();
-                const folderMatch = (
-                    (rawFolder && (rawFolder.toLowerCase() === targetFolderRaw.toLowerCase() || normalizeTaxonomySlug(rawFolder) === targetFolderSlug)) ||
-                    (rawCat && (rawCat.toLowerCase() === targetFolderRaw.toLowerCase() || normalizeTaxonomySlug(rawCat) === targetFolderSlug))
-                );
-                if (!folderMatch) continue;
+                const catMatch = Boolean(rawCat && (rawCat.toLowerCase() === targetCategoryRaw.toLowerCase() || normalizeTaxonomySlug(rawCat) === targetCategorySlug));
+                if (!catMatch) continue;
             }
             if (targetTagSlug) {
                 const rawTags = meta.tags;
@@ -353,55 +379,40 @@ export async function queryNodesWithFiltersFromDb(
                     : (typeof rawTags === 'string' ? rawTags.split(',').map((s: string) => s.trim()).filter(Boolean) : []);
                 if (!tagList.some((tg) => normalizeTaxonomySlug(tg) === targetTagSlug)) continue;
             }
-            matched.push(mapped as Node);
+            matched.push(mapped as ContentEntity);
         }
         const paged = matched.slice(safeOffset, safeOffset + safeLimit);
-        return { nodes: paged, items: paged, total: matched.length };
+        return { items: paged, total: matched.length };
     }
 
     const [countBatch, listBatch] = await db.batch([
         db.prepare(`SELECT count(*) as total FROM ${tableName} t WHERE ${qualifiedWhere}`).bind(...bindVals),
-        db.prepare(`SELECT ${selectCols} FROM ${tableName} t ${joinClause} WHERE ${qualifiedWhere} ORDER BY COALESCE(t.published_at, t.created_at) DESC, t.created_at DESC LIMIT ? OFFSET ?`).bind(...bindVals, safeLimit, safeOffset)
+        db.prepare(`SELECT ${selectCols} FROM ${tableName} t ${joinClause} WHERE ${qualifiedWhere} ORDER BY ${orderBySql} LIMIT ? OFFSET ?`).bind(...bindVals, safeLimit, safeOffset)
     ]);
     const countRow = (countBatch.results?.[0] as { total: number } | undefined) || null;
     const results = (listBatch.results || []) as any[];
 
-    const nodes: Node[] = [];
-    let droppedHidden = 0;
+    const items: ContentEntity[] = [];
     for (const r of (results || [])) {
         const mapped = mapContentEntityRow(r, itemType) as any;
         if (!isAuthorizedUser) {
-            const normVis = normalizeContentVisibility(mapped.visibility, mapped.metadata?.access_permission);
-            if (normVis === 'password' || normVis === 'private' || normVis === 'unlisted' || (params.excludeApiOnly && normVis === 'api_only')) {
-                droppedHidden++;
-                continue;
-            }
             delete mapped.curator_id;
             delete mapped.deleted_at;
         }
-        nodes.push(mapped as Node);
+        items.push(mapped as ContentEntity);
     }
 
     return {
-        nodes,
-        items: nodes,
-        total: Math.max(0, (countRow?.total || 0) - droppedHidden)
+        items,
+        total: countRow?.total || 0
     };
 }
 
-export async function queryNodesWithFilters(
-    db: D1Database,
-    params: any,
-    isAuthorizedUser?: boolean
-) {
-    return await queryNodesWithFiltersFromDb(db, params, !!isAuthorizedUser);
-}
-
-export async function findNodesByIdsForExport(
+export async function findContentEntitiesByIdsForExport(
     db: D1Database,
     ids: string[],
     siteId?: string
-): Promise<Array<Node & { content_raw?: string }>> {
+): Promise<Array<ContentEntity & { content_raw?: string }>> {
     const rows = await queryChunkedRowsByIds<any>(ids, async (chunk, ph) => {
         const q = (t: string, type: string) => {
             const sql = `SELECT x.*, '${type}' as type, v.content_raw FROM ${t} x LEFT JOIN entity_versions v ON v.id = x.current_version_id AND v.entity_type = '${type}' WHERE x.id IN (${ph}) AND x.deleted_at IS NULL${siteId ? ' AND x.site_id = ?' : ''}`;
@@ -481,14 +492,14 @@ export async function findNodeSiteAndSlug(
     db: D1Database,
     nodeId: string,
     siteId?: string
-): Promise<{ site_id: string; slug: string; type: 'article' | 'page' | 'micro' | 'dataset' } | null> {
+): Promise<{ site_id: string; slug: string; type: 'article' | 'page' | 'micro' | 'dataset'; deleted_at?: string | null } | null> {
     const s = siteId ? ' AND site_id = ?' : '';
     const u = siteId ? [nodeId, siteId] : [nodeId];
     return await db.prepare(
         (['articles', 'article', 'pages', 'page', 'micros', 'micro', 'datasets', 'dataset'] as const)
-            .reduce<string[]>((acc, _, i, arr) => i % 2 === 0 ? [...acc, `SELECT site_id, slug, '${arr[i + 1]}' as type FROM ${arr[i]} WHERE id = ?${s}`] : acc, [])
+            .reduce<string[]>((acc, _, i, arr) => i % 2 === 0 ? [...acc, `SELECT site_id, slug, '${arr[i + 1]}' as type, deleted_at FROM ${arr[i]} WHERE id = ?${s}`] : acc, [])
             .join(' UNION ALL ') + ' LIMIT 1'
-    ).bind(...u, ...u, ...u, ...u).first<{ site_id: string; slug: string; type: 'article' | 'page' | 'micro' | 'dataset' }>();
+    ).bind(...u, ...u, ...u, ...u).first<{ site_id: string; slug: string; type: 'article' | 'page' | 'micro' | 'dataset'; deleted_at?: string | null }>();
 }
 
 export interface NodeFolderMoveRow {
@@ -518,11 +529,25 @@ export async function findNodeMetadataById(
 
 export async function findLatestVersionIdsForNode(
     db: D1Database,
-    nodeId: string
+    nodeId: string,
+    siteId?: string,
+    opts?: { nodeDeletedAt?: string | null; activeOnly?: boolean }
 ): Promise<{ artVerId?: string | null; pageVerId?: string | null; microVerId?: string | null; datasetVerId?: string | null }> {
-    const { results } = await db.prepare(
-        `SELECT entity_type, id FROM entity_versions WHERE entity_id = ? AND entity_type IN ('article', 'page', 'micro', 'dataset') ORDER BY version_number DESC`
-    ).bind(nodeId).all<{ entity_type: string; id: string }>();
+    const binds: any[] = [nodeId];
+    let sql = `SELECT entity_type, id FROM entity_versions WHERE entity_id = ? AND entity_type IN ('article', 'page', 'micro', 'dataset')`;
+    if (siteId) {
+        sql += ` AND site_id = ?`;
+        binds.push(siteId);
+    }
+    if (opts?.activeOnly) {
+        sql += ` AND deleted_at IS NULL`;
+    } else if (opts?.nodeDeletedAt) {
+        // Match active or co-trashed versions while skipping versions individually trashed earlier.
+        sql += ` AND (deleted_at IS NULL OR REPLACE(deleted_at, ' ', 'T') >= REPLACE(datetime(?, '-2 seconds'), ' ', 'T'))`;
+        binds.push(opts.nodeDeletedAt);
+    }
+    sql += ` ORDER BY version_number DESC`;
+    const { results } = await db.prepare(sql).bind(...binds).all<{ entity_type: string; id: string }>();
     const map = new Map<string, string>();
     for (const r of results || []) {
         if (!map.has(r.entity_type)) map.set(r.entity_type, r.id);
@@ -543,10 +568,10 @@ export async function findRestoredNodeById(
     const s = siteId ? ' AND site_id = ?' : '';
     const u = siteId ? [nodeId, siteId] : [nodeId];
     return await db.prepare(`
-        SELECT id, site_id, slug, status, visibility, translation_group_id, published_at, title, locale, metadata, deleted_at, 'article' as type FROM articles WHERE id = ?${s}
-        UNION ALL SELECT id, site_id, slug, status, visibility, translation_group_id, published_at, title, locale, metadata, deleted_at, 'page' as type FROM pages WHERE id = ?${s}
-        UNION ALL SELECT id, site_id, slug, status, visibility, NULL as translation_group_id, published_at, title, locale, metadata, deleted_at, 'micro' as type FROM micros WHERE id = ?${s}
-        UNION ALL SELECT id, site_id, slug, status, 'public' as visibility, NULL as translation_group_id, NULL as published_at, title, NULL as locale, metadata, deleted_at, 'dataset' as type FROM datasets WHERE id = ?${s}
+        SELECT id, site_id, slug, status, visibility, translation_group_id, published_at, title, locale, metadata, current_version_id, deleted_at, 'article' as type FROM articles WHERE id = ?${s}
+        UNION ALL SELECT id, site_id, slug, status, visibility, translation_group_id, published_at, title, locale, metadata, current_version_id, deleted_at, 'page' as type FROM pages WHERE id = ?${s}
+        UNION ALL SELECT id, site_id, slug, status, visibility, NULL as translation_group_id, published_at, title, locale, metadata, current_version_id, deleted_at, 'micro' as type FROM micros WHERE id = ?${s}
+        UNION ALL SELECT id, site_id, slug, status, 'public' as visibility, NULL as translation_group_id, NULL as published_at, title, NULL as locale, metadata, current_version_id, deleted_at, 'dataset' as type FROM datasets WHERE id = ?${s}
         LIMIT 1
     `).bind(...u, ...u, ...u, ...u).first<any>();
 }
@@ -604,7 +629,7 @@ export function buildUpdateNodeSlugAndMetaStatement(
     ).bind(newSlug, metadataJson, nodeId, siteId);
 }
 
-export function buildMoveNodeFolderStatements(
+export function buildUpdateNodeMetadataStatements(
     db: D1Database,
     nodeId: string,
     metadataJson: string,

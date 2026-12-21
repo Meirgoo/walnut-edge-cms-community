@@ -3,7 +3,7 @@ import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
 import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, parseJson, getSiteSupportedLocales, ENGINE_CORE_VERSION } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderFolderChips, renderTrashBadgeHtml, renderContentTransferModalHtml, escapeHtmlAttr, renderAdminPaginationHtml } from '../routes/common';
+import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderCategoryChips, renderTrashBadgeHtml, renderContentTransferModalHtml, escapeHtmlAttr, renderAdminPaginationHtml } from '../routes/common';
 
 export interface MicroRow {
     id: string;
@@ -14,9 +14,8 @@ export interface MicroRow {
     content_raw?: string;
     locale: string;
     progress?: string;
-    maturity?: string;
     status: string;
-    folder?: string;
+    category?: string;
     updated_at: string;
     metadata?: any;
 }
@@ -52,7 +51,7 @@ export const MicroListPage = async (props: {
         renderContentTransferModalHtml({ module: 'micro', context: 'list', locale })
     ]);
 
-    const distinctFolders = Array.from(new Set(props.micros.map(n => n.folder || '').filter(Boolean)));
+    const distinctCategories = Array.from(new Set(props.micros.map(n => n.category || '').filter(Boolean)));
     const distinctTags = Array.from(new Set(props.micros.flatMap(n => {
         const meta = parseJson<Record<string, any>>(n.metadata, {});
         return Array.isArray(meta?.tags) ? meta.tags : [];
@@ -60,7 +59,7 @@ export const MicroListPage = async (props: {
 
     const trashBadgeHtml = renderTrashBadgeHtml(trashCount);
 
-    const folderChipsHtml = renderFolderChips(distinctFolders, 'micro-table', 'micro-folder-chips');
+    const categoryChipsHtml = renderCategoryChips(distinctCategories, 'micro-table', 'micro-category-chips');
 
     const emptyText = i18n.empty;
     const microTableBodyHtml = props.micros.length === 0
@@ -70,7 +69,7 @@ export const MicroListPage = async (props: {
             const tags: string[] = Array.isArray(meta?.tags) ? meta.tags : [];
 
             const tagsHtml = formatTagsHtml(tags);
-            const maturityHtml = formatProgressBadgeHtml(node.progress || node.maturity, i18n);
+            const progressHtml = formatProgressBadgeHtml(node.progress, i18n);
             const { badgeClass: statusBadgeClass, badgeText: statusBadgeText } = formatStatusBadgeInfo(node.status, i18n);
             const ts = formatRelativeOrShortTime(node.updated_at, locale, timezone);
 
@@ -87,20 +86,20 @@ export const MicroListPage = async (props: {
             const displayTitle = (node.title || '').trim() || fallbackExcerpt || node.slug || node.id;
 
             return renderTemplate(microRowTemplate, {
-                id: escapeHtmlAttr(node.id),
-                folder: escapeHtmlAttr(node.folder || ''),
-                folder_badge_html: (node.folder && node.folder !== '/')
-                    ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--admin-chrome)] text-[var(--admin-text-muted)]"><span class="material-symbols-outlined text-[13px] opacity-75">folder</span><span>${escapeHtmlAttr(node.folder)}</span></span>`
+                id: node.id,
+                category: node.category || '',
+                category_badge_html: (node.category && node.category !== '/')
+                    ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--admin-chrome)] text-[var(--admin-text-muted)]"><span class="material-symbols-outlined text-[13px] opacity-75">label</span><span>${escapeHtmlAttr(node.category)}</span></span>`
                     : `<span class="text-stone-400 dark:text-stone-500 text-xs">${escapeHtmlAttr(i18n.common?.uncategorized || i18n.uncategorized || '')}</span>`,
-                title: escapeHtmlAttr(displayTitle),
+                title: displayTitle,
                 status_badge_class: statusBadgeClass,
                 status_badge_text: statusBadgeText,
-                maturity_html: maturityHtml,
-                locale: escapeHtmlAttr(node.locale || siteDefaultLocale),
+                progress_html: progressHtml,
+                locale: node.locale || siteDefaultLocale,
                 tags_html: tagsHtml,
-                updated_at: escapeHtmlAttr(node.updated_at),
-                updated_at_formatted: escapeHtmlAttr(ts.short),
-                updated_at_full: escapeHtmlAttr(ts.full),
+                updated_at: node.updated_at,
+                updated_at_formatted: ts.short,
+                updated_at_full: ts.full,
                 btn_convert_to_article: i18n.btn_convert_to_article,
                 edit: i18n.edit,
                 confirm_delete: i18n.confirm_delete,
@@ -122,7 +121,7 @@ export const MicroListPage = async (props: {
     const pageHtml = renderTemplate(microListTemplate, {
         title: i18n.title,
         trash_badge_html: trashBadgeHtml,
-        folder_chips_html: folderChipsHtml,
+        category_chips_html: categoryChipsHtml,
         total_records_text: i18n.format(i18n.total_records, { count: totalCount }),
         selected_count_zero: i18n.format(i18n.selected_count, { count: 0 }),
         entity_name: i18n.title,
@@ -131,10 +130,10 @@ export const MicroListPage = async (props: {
         content_transfer_modal: contentTransferModalHtml,
         content_transfer_json: safeJsonStringify({
             supportedLocales: getSiteSupportedLocales(activeSite),
-            folders: distinctFolders,
+            categories: distinctCategories,
             tags: distinctTags,
             mdComponents: Object.keys(props.mdComponents || {}),
-            existingRoutes: (props.siteNodes || []).filter(n => n.type === 'article' || n.type === 'page').slice(0, 60).map(n => ({
+            existingRoutes: (props.siteNodes || []).filter(n => n.type === 'article' || n.type === 'page').slice(0, 25).map(n => ({
                 slug: n.slug,
                 path: `/${String(n.slug || '').replace(/^\/+/, '')}`,
                 title: n.title,
@@ -148,7 +147,7 @@ export const MicroListPage = async (props: {
         <AdminLayout
             title={i18n.title}
             {...props}
-            clientI18nSections={['micro', 'fast_memo', 'editor', 'content_transfer']}
+            clientI18nSections={['micro', 'editor', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

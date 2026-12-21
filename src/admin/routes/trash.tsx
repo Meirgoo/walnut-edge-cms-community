@@ -1,11 +1,11 @@
 import { Hono } from 'hono';
 import type { AppHonoEnv } from '../../engine';
-import { getTrashListData, normalizeTrashCategory } from '../../engine';
+import { getTrashListData, normalizeTrashCategory, getAdminLocale, t } from '../../engine';
 import { TrashListPage } from '../pages/TrashList';
 import {
     getAdminRouteContext,
     renderStatusBadge,
-    parseNodeIds,
+    parseEntityIds,
     runAdminPipeline,
     createDeleteRouteHandler,
     resolveAdminErrorStatus,
@@ -39,8 +39,9 @@ const handleRestore = (action: string, getPayload: (c: any) => any) => async (c:
         c.header('HX-Refresh', 'true');
         return c.body(null, 200);
     } catch (err: any) {
+        const locale = getAdminLocale(c);
         if (c.req.header('HX-Request')) {
-            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: String(err?.message || 'Error'), type: 'error' } }));
+            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: String(err?.message || t(locale, 'common.error')), type: 'error' } }));
         }
         return c.html(await renderStatusBadge(err.message, 'text-red-500'), resolveAdminErrorStatus(err));
     }
@@ -48,30 +49,35 @@ const handleRestore = (action: string, getPayload: (c: any) => any) => async (c:
 
 trashRouter.post('/api/restore/:id', handleRestore('CONTENT_RESTORE', c => ({ id: c.req.param('id') })));
 
-trashRouter.post('/api/restore-version/:versionId', handleRestore('VERSION_RESTORE', c => ({ nodeId: c.req.query('node_id') || '', versionId: c.req.param('versionId') })));
+trashRouter.post('/api/restore-version/:versionId', handleRestore('VERSION_RESTORE', c => ({ id: c.req.query('id') || '', versionId: c.req.param('versionId') })));
 
 async function parseTrashBatchIds(c: any): Promise<string[]> {
     const ct = c.req.header('content-type') || '';
     if (ct.includes('application/json')) {
         const body = await c.req.json().catch(() => ({})) as Record<string, any>;
-        return parseNodeIds(body.ids || body.node_ids);
+        return parseEntityIds(body.ids);
     }
     const formData = await c.req.parseBody().catch(() => ({})) as Record<string, any>;
-    return parseNodeIds(formData.node_ids || formData.ids);
+    return parseEntityIds(formData.ids);
 }
 
-trashRouter.post('/api/batch-restore', async (c) => {
-    const nodeIds = await parseTrashBatchIds(c);
-    if (!nodeIds.length) return c.json({ success: false, error: 'No items selected' }, 400);
-    if (nodeIds.length > 40) return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 40 items per batch' }, 422);
+function createTrashBatchHandler(action: 'CONTENT_BATCH_RESTORE' | 'CONTENT_BATCH_HARD_DELETE') {
+    return async (c: any) => {
+        const locale = getAdminLocale(c);
+        const ids = await parseTrashBatchIds(c);
+        if (!ids.length) return c.json({ success: false, error: t(locale, 'common.no_items_selected') }, 400);
+        if (ids.length > 40) return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: t(locale, 'common.batch_limit_exceeded', { max: 40 }) }, 422);
 
-    try {
-        await runAdminPipeline(c, 'CONTENT_BATCH_RESTORE', { nodeIds });
-        return c.json({ success: true, count: nodeIds.length });
-    } catch (err: any) {
-        return c.json({ error: err.message }, resolveAdminErrorStatus(err));
-    }
-});
+        try {
+            await runAdminPipeline(c, action, { ids });
+            return c.json({ success: true, count: ids.length });
+        } catch (err: any) {
+            return c.json({ error: err.message }, resolveAdminErrorStatus(err));
+        }
+    };
+}
+
+trashRouter.post('/api/batch-restore', createTrashBatchHandler('CONTENT_BATCH_RESTORE'));
 
 trashRouter.delete('/api/hard-delete/:id', createDeleteRouteHandler('CONTENT_PURGE'));
 
@@ -80,22 +86,11 @@ trashRouter.delete('/api/hard-delete-version/:versionId', async (c) => {
         await runAdminPipeline(c, 'VERSION_HARD_DELETE', { versionId: c.req.param('versionId') });
         return c.body(null, 200);
     } catch (err: any) {
-        return c.json({ success: false, error: err?.message || 'Delete failed' }, resolveAdminErrorStatus(err));
+        return c.json({ success: false, error: err?.message || t(getAdminLocale(c), 'common.delete_failed') }, resolveAdminErrorStatus(err));
     }
 });
 
-trashRouter.post('/api/batch-hard-delete', async (c) => {
-    const nodeIds = await parseTrashBatchIds(c);
-    if (!nodeIds.length) return c.json({ success: false, error: 'No items selected' }, 400);
-    if (nodeIds.length > 40) return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 40 items per batch' }, 422);
-
-    try {
-        await runAdminPipeline(c, 'CONTENT_BATCH_HARD_DELETE', { nodeIds });
-        return c.json({ success: true, count: nodeIds.length });
-    } catch (err: any) {
-        return c.json({ error: err.message }, resolveAdminErrorStatus(err));
-    }
-});
+trashRouter.post('/api/batch-hard-delete', createTrashBatchHandler('CONTENT_BATCH_HARD_DELETE'));
 
 trashRouter.post('/api/empty', async (c) => {
     const siteId = c.get('siteId') || '';
@@ -110,8 +105,9 @@ trashRouter.post('/api/empty', async (c) => {
         }
         return c.redirect(target);
     } catch (err: any) {
+        const locale = getAdminLocale(c);
         if (c.req.header('HX-Request')) {
-            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: String(err?.message || 'Error'), type: 'error' } }));
+            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: String(err?.message || t(locale, 'common.error')), type: 'error' } }));
         }
         return c.html(await renderStatusBadge(err.message, 'text-red-500'), resolveAdminErrorStatus(err));
     }

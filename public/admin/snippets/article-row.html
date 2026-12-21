@@ -1,39 +1,44 @@
-<tr id="article-row-{{id}}" data-folder="{{folder}}" data-slug="{{slug}}" class="h-11 hover:bg-stone-50/60 dark:hover:bg-stone-700/30 transition-colors duration-75 ease-out">
+<tr id="article-row-{{id}}" data-category="{{category}}" data-slug="{{slug}}" class="h-11 transition-colors duration-75 ease-out">
     <td class="w-12 px-4 py-2 text-center">
         <input
             type="checkbox"
-            class="row-select-box w-4 h-4 rounded border-stone-300 dark:border-stone-600 bg-[var(--admin-surface)] text-amber-600 focus:ring-amber-500 cursor-pointer accent-amber-600 dark:accent-amber-500"
+            class="row-select-box w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]"
             data-id="{{id}}"
             onchange="window.updateTableBatchState('articles-table')"
         />
     </td>
     <td class="px-6 py-2 text-left" data-col="title" data-sort-val="{{title}}">
-        {{title_html}}
+        {{{title_html}}}
+        <div class="walnut-row-meta items-center gap-1.5 text-[11px] font-mono text-[var(--admin-text-muted)] mt-1 flex-wrap tabular-nums">
+            <span>{{updated_at_formatted}}</span>
+            <span>·</span>
+            <span class="truncate max-w-[160px]">/{{slug}}</span>
+        </div>
     </td>
-    <td class="px-6 py-2 text-center col-folder whitespace-nowrap" data-col="folder">
-        {{folder_badge_html}}
+    <td class="px-6 py-2 text-center col-category whitespace-nowrap" data-col="category" data-priority="secondary">
+        {{{category_badge_html}}}
     </td>
-    <td class="px-6 py-2 text-center col-trans-group hidden max-w-[160px] truncate" data-col="trans-group">
-        {{trans_group_badge_html}}
+    <td class="px-6 py-2 text-center col-trans-group hidden max-w-[160px] truncate" data-col="trans-group" data-priority="tertiary">
+        {{{trans_group_badge_html}}}
     </td>
-    <td class="px-6 py-2 text-left font-mono text-xs text-stone-500 dark:text-stone-400 col-slug hidden whitespace-nowrap" data-col="slug">
+    <td class="px-6 py-2 text-left font-mono text-xs text-[var(--admin-text-muted)] col-slug hidden whitespace-nowrap" data-col="slug" data-priority="tertiary">
         {{slug}}
     </td>
-    <td class="px-6 py-2 text-center font-mono text-xs text-stone-500 dark:text-stone-400 col-locale whitespace-nowrap" data-col="locale">
-        {{locale_badges_html}}
+    <td class="px-6 py-2 text-center font-mono text-xs text-[var(--admin-text-muted)] col-locale whitespace-nowrap" data-col="locale" data-priority="secondary">
+        {{{locale_badges_html}}}
     </td>
-    <td class="px-6 py-2 text-center col-tags hidden whitespace-nowrap" data-col="tags">
-        {{tags_html}}
+    <td class="px-6 py-2 text-center col-tags hidden whitespace-nowrap" data-col="tags" data-priority="tertiary">
+        {{{tags_html}}}
     </td>
-    <td class="px-6 py-2 text-center col-maturity hidden whitespace-nowrap" data-col="maturity">
-        {{maturity_html}}
+    <td class="px-6 py-2 text-center col-progress hidden whitespace-nowrap" data-col="progress" data-priority="tertiary">
+        {{{progress_html}}}
     </td>
     <td class="px-6 py-2 text-center col-status whitespace-nowrap" data-col="status">
         <span class="{{status_badge_class}}">
             {{status_badge_text}}
         </span>
     </td>
-    <td class="px-6 py-2 text-center text-xs text-[var(--admin-text-muted)] col-updated whitespace-nowrap" data-col="updated" data-sort-val="{{updated_at}}" title="{{updated_at_full}}">
+    <td class="px-6 py-2 text-center text-xs text-[var(--admin-text-muted)] col-updated whitespace-nowrap tabular-nums" data-col="updated" data-priority="secondary" data-sort-val="{{updated_at}}" title="{{updated_at_full}}">
         {{updated_at_formatted}}
     </td>
     <td class="px-6 py-2 text-center space-x-2 col-actions whitespace-nowrap" data-col="actions">

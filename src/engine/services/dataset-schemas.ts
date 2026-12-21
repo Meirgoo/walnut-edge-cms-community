@@ -10,7 +10,8 @@ import {
     buildUpdateSiteSettingsOnlyStatement,
     countActiveSchemaDependents,
     markSiteRoutesDirty,
-    invalidateQueryCache
+    invalidateQueryCache,
+    invalidateSiteMemoryCache
 } from '../core/dal';
 import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
 
@@ -19,7 +20,7 @@ async function loadSiteSchemaContext(db: D1Database, siteId: string) {
     const siteSettings = parseJson<Record<string, any>>(site?.settings, {});
     const customSchemas: any[] = Array.isArray(siteSettings.custom_schemas) ? [...siteSettings.custom_schemas] : [];
     const themeMeta = parseJson<any>(theme?.metadata, {});
-    const themeSchemas: any[] = themeMeta.schemas || themeMeta.schemaNodes || [];
+    const themeSchemas: any[] = Array.isArray(themeMeta.schemas) ? themeMeta.schemas : [];
     return { site, theme, siteSettings, customSchemas, themeMeta, themeSchemas };
 }
 
@@ -68,6 +69,8 @@ export function registerDatasetSchemaServices(engine: IPluginEngine): void {
         await ctx.dal.batch([
             buildUpdateSiteSettingsOnlyStatement(ctx.dal.db, siteId, JSON.stringify(siteSettings))
         ]);
+        invalidateSiteMemoryCache(siteId);
+        invalidateQueryCache(siteId);
         await markSiteRoutesDirty(ctx.dal.db, siteId);
 
         return { id: schemaId, slug, success: true };
@@ -142,6 +145,7 @@ export function registerDatasetSchemaServices(engine: IPluginEngine): void {
         await ctx.dal.batch([
             buildUpdateSiteSettingsOnlyStatement(ctx.dal.db, siteId, JSON.stringify(siteSettings))
         ]);
+        invalidateSiteMemoryCache(siteId);
         invalidateQueryCache(siteId);
         await markSiteRoutesDirty(ctx.dal.db, siteId);
 
@@ -195,6 +199,8 @@ export function registerDatasetSchemaServices(engine: IPluginEngine): void {
 
             if (batchStmts.length > 0) {
                 await ctx.dal.batch(batchStmts);
+                invalidateSiteMemoryCache(siteId);
+                invalidateQueryCache(siteId);
                 await markSiteRoutesDirty(ctx.dal.db, siteId);
             }
 

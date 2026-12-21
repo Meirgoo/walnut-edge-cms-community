@@ -10,14 +10,14 @@
   <link rel="stylesheet" href="/shared/app.css?v={{engine_version}}" />
   <link rel="stylesheet" href="/admin/palettes.css?v={{engine_version}}" />
   <script src="/shared/htmx.min.js?v={{engine_version}}"></script>
-  {{inline_i18n_script}}
+  {{{inline_i18n_script}}}
   <script src="/shared/theme-init.js?v={{engine_version}}"></script>
 </head>
 <body class="admin-ambient-canvas bg-[var(--admin-canvas)] text-[var(--admin-text)] flex flex-col items-center justify-center min-h-screen w-full p-4 antialiased" style="min-height: 100vh; width: 100%; margin: 0;">
   <div class="bg-[var(--admin-surface)] p-8 rounded-2xl shadow-xl w-full max-w-sm border border-[var(--admin-border)] my-auto" style="margin-top: auto !important; margin-bottom: auto !important;">
     <div class="pb-5 mb-6 border-b border-[var(--admin-border)] flex items-start justify-between gap-3">
       <div class="flex items-center gap-2.5 min-w-0">
-        {{login_logo_html}}
+        {{{login_logo_html}}}
         <div class="min-w-0">
           <h1 class="text-lg font-bold text-[var(--admin-text)] tracking-tight">{{login_title}}</h1>
           <p class="text-xs text-[var(--admin-text-muted)] mt-0.5">{{login_subtitle}}</p>
@@ -27,7 +27,7 @@
           onchange="window.location.href='/admin/switch-locale?locale=' + this.value + '&redirect=/admin/login'"
           class="h-7 bg-[var(--admin-surface)] text-[var(--admin-text)] text-xs font-medium rounded-lg px-2 border border-[var(--admin-border)] outline-none cursor-pointer shrink-0"
       >
-          {{login_locale_options_html}}
+          {{{login_locale_options_html}}}
       </edge-select>
     </div>
 
@@ -59,6 +59,7 @@
       </button>
     </form>
   </div>
-  <script src="/admin/js/edge-select.js?v={{engine_version}}"></script>
+  <script src="/admin/js/edge-select.js?v={{engine_version}}" defer></script>
+  <script src="/shared/admin-session-sync.js?v={{engine_version}}" defer></script>
 </body>
 </html>

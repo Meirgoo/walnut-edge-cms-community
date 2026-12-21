@@ -83,14 +83,19 @@
             const parsed = JSON.parse(el.textContent);
             const edge = (window.__EDGE__ = window.__EDGE__ || {});
             if (parsed && typeof parsed === 'object') {
+                if (parsed.site && typeof parsed.site === 'object') {
+                    edge.site = Object.assign({}, edge.site || {}, parsed.site);
+                }
                 if (parsed.route) {
                     edge.route = parsed.route;
-                    const nextLoc = parsed.route.locale || parsed.route.resolved_locale;
+                    const nextLoc = parsed.route.locale || parsed.route.resolved_locale || (parsed.entity && parsed.entity.locale);
                     if (nextLoc && document.documentElement) {
                         document.documentElement.lang = nextLoc;
                         document.documentElement.setAttribute('data-page-locale', nextLoc);
                     }
                 }
+                if ('entity' in parsed) edge.entity = parsed.entity || null;
+                if ('theme' in parsed) edge.theme = parsed.theme || null;
                 if (Array.isArray(parsed.blocks)) edge.blocks = parsed.blocks;
             }
         } catch(e) {}
@@ -142,6 +147,9 @@
         if (!el || !el.isConnected) return false;
         const rect = el.getBoundingClientRect();
         if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+        if (typeof el.checkVisibility === 'function') {
+            return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+        }
         let curr = el;
         while (curr && curr.nodeType === 1) {
             const cs = window.getComputedStyle(curr);
@@ -209,6 +217,8 @@
         const islands = document.querySelectorAll('[data-edge-ext-src]');
         if (!islands || islands.length === 0) return;
         islands.forEach((el) => {
+            // Skip HTML fetch & <template> sanitization for mount-mode containers owned by extension embed.js.
+            if (el.getAttribute('data-edge-ext-mode') === 'mount') return;
             const state = el.getAttribute('data-edge-ext-mounted');
             if (state === '1' || state === 'loading') return;
             const src = (el.getAttribute('data-edge-ext-src') || '').trim();
@@ -265,22 +275,57 @@
         });
     }
 
+    let leftCurrentRoute = false;
+
+    function dispatchPageLeaveOnce() {
+        if (leftCurrentRoute) return;
+        leftCurrentRoute = true;
+        const edge = window.__EDGE__ || {};
+        dispatchVisitorEvent('edge:page-leave', {
+            site: edge.site || null,
+            route: edge.route || null,
+            entity: edge.entity || null,
+            theme: edge.theme || null
+        });
+    }
+
+    function schedulePoweredByCheck() {
+        const run = () => {
+            try { ensurePoweredByVisible(); } catch {}
+        };
+        if (typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(run, { timeout: 1000 });
+        } else if (typeof window.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(() => setTimeout(run, 0));
+        } else {
+            setTimeout(run, 0);
+        }
+    }
+
     function runVisitorBoot() {
+        leftCurrentRoute = false;
         syncRouteStateFromDom();
         initReadingProgress();
-        ensurePoweredByVisible();
+        schedulePoweredByCheck();
         mountExtIslands();
         const edge = window.__EDGE__ || {};
         dispatchVisitorEvent('edge:page-enter', {
+            site: edge.site || null,
             route: edge.route || null,
+            entity: edge.entity || null,
+            theme: edge.theme || null,
             themeMode: document.documentElement.getAttribute('data-theme-mode') || 'light'
         });
     }
 
     initBoostGuard();
-    document.addEventListener('htmx:beforeSwap', function() {
-        const edge = window.__EDGE__ || {};
-        dispatchVisitorEvent('edge:page-leave', { route: edge.route || null });
+    document.addEventListener('htmx:beforeSwap', dispatchPageLeaveOnce);
+    document.addEventListener('htmx:beforeCleanupElement', function(e) {
+        const elt = e && e.detail ? e.detail.elt : null;
+        if (!elt) return;
+        if (elt === document.body || (elt.querySelector && elt.querySelector('#edge-route-state'))) {
+            dispatchPageLeaveOnce();
+        }
     });
     document.addEventListener('htmx:afterSwap', syncRouteStateFromDom);
     if (document.readyState === 'loading') {

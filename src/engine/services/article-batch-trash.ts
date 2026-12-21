@@ -1,6 +1,6 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import type { IPluginEngine } from '../types';
-import { buildLocalizedRoutePath } from '../core/i18n';
+import { buildLocalizedRoutePath, isFutureUtcTimestamp } from '../core/i18n';
 import {
     normalizeRoutePath,
     removeEntityFromSiteRoutes,
@@ -10,16 +10,12 @@ import {
     assertAliasRoutesAvailable,
     buildDeleteEntitySiteRoutesStatement,
     buildBatchDeleteEntitySiteRoutesStatement,
-    buildMarkAllNonRedirectSiteRoutesDirtyStatement,
     buildTouchSiteUpdatedAtStatement,
-    markSiteRoutesDirty,
-    markRoutesDirtyByDependency,
     markDescendantRoutesDirty,
-    purgeEdgeAndZoneCache,
-    buildSiteFeedAndSystemPaths,
+    invalidateSiteMemoryCache,
     CORE_SYSTEM_FEED_PATHS,
     findNodeSiteAndSlug,
-    findNodeById,
+    findContentEntityById,
     findNodeMetadataById,
     findNodesForPrefixReplace,
     findActiveTemplateDependents,
@@ -38,10 +34,9 @@ import {
     buildHardDeleteDeletedVersionsForEntityStatements,
     buildCleanupOrphanedDeletedDatasetCollectionsStatement,
     buildPurgeTrashedBySlugStatements,
-    buildMoveNodeFolderStatements,
+    buildUpdateNodeMetadataStatements,
     buildUpdateNodeSlugAndMetaStatement,
-    invalidateSiteMemoryCache,
-    invalidateQueryCache
+    invalidateSiteCache
 } from '../core/dal';
 import {
     requireScopedSiteAdmin,
@@ -58,16 +53,16 @@ import { parseJson } from '../core/utils';
 
 export function registerArticleBatchAndTrashServices(engine: IPluginEngine): void {
     engine.registerService<
-        { nodeIds: string[]; siteId?: string },
+        { ids: string[]; siteId?: string },
         { success: boolean; count: number; removedNodes: Array<{ id: string; site_id: string; slug: string; localizedPath?: string; translationGroupId?: string | null; type: string; isTemplate?: boolean }> }
-    >('NODE_BATCH_SOFT_DELETE', async (ctx) => {
+    >('CONTENT_BATCH_SOFT_DELETE', async (ctx) => {
         const scopeSiteId = await requireScopedSiteAdmin(ctx);
         const isSuper = ctx.user?.global_role === 'superadmin';
-        const nodeIds = Array.isArray(ctx.data.nodeIds) ? ctx.data.nodeIds : [];
-        if (nodeIds.length === 0) {
+        const ids = Array.isArray(ctx.data.ids) ? ctx.data.ids : [];
+        if (ids.length === 0) {
             return { success: true, count: 0, removedNodes: [] };
         }
-        if (nodeIds.length > 50) {
+        if (ids.length > 50) {
             throw new Error('BATCH_LIMIT_EXCEEDED: Maximum 50 nodes per soft-delete batch');
         }
 
@@ -75,10 +70,10 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
         const groupedBySiteType = new Map<string, { siteId: string; type: any; ids: string[] }>();
         const allSiteIdsByGroup = new Map<string, string[]>();
 
-        for (const id of nodeIds) {
+        for (const id of ids) {
             const node = assertPresent(await findNodeSiteAndSlug(ctx.dal.db, id, isSuper ? undefined : scopeSiteId));
             const entityType = node.type || 'article';
-            const existingNode = await findNodeById(ctx.dal.db, id, entityType, node.site_id);
+            const existingNode = await findContentEntityById(ctx.dal.db, id, entityType, node.site_id);
             const nodeMeta = parseJson<Record<string, any>>(existingNode?.metadata, {});
             let isTemplate = false;
             if (entityType === 'page' && nodeMeta.page_type === 'template') {
@@ -89,7 +84,7 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
                 }
             }
             const localizedPath = await resolveNodeLocalizedRoutePath(ctx.dal, node.site_id, entityType, node.slug, existingNode?.locale);
-            const translationGroupId = existingNode?.translation_group_id || nodeMeta.translation_group_id || null;
+            const translationGroupId = existingNode?.translation_group_id || null;
             removedNodes.push({ id, site_id: node.site_id, slug: node.slug, localizedPath, translationGroupId, type: entityType, isTemplate });
 
             const key = `${node.site_id}:${entityType}`;
@@ -108,21 +103,21 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
         for (const grp of groupedBySiteType.values()) {
             statements.push(...buildBatchSoftDeleteNodesByTypeStatements(ctx.dal.db, grp.ids, grp.type, grp.siteId));
         }
-        for (const [sId, ids] of allSiteIdsByGroup.entries()) {
-            statements.push(...buildBatchDeleteEntitySiteRoutesStatement(ctx.dal.db, sId, ids));
+        for (const [sId, siteIds] of allSiteIdsByGroup.entries()) {
+            statements.push(...buildBatchDeleteEntitySiteRoutesStatement(ctx.dal.db, sId, siteIds));
         }
         if (statements.length <= 45) {
             await ctx.dal.batch(statements);
         } else {
             await runBatchedStatements(ctx.dal, statements, 45);
         }
-        return { success: true, count: nodeIds.length, removedNodes };
+        return { success: true, count: ids.length, removedNodes };
     });
 
     engine.tapAfter<
-        { nodeIds: string[] },
+        { ids: string[] },
         { success: boolean; count: number; removedNodes: Array<{ id: string; site_id: string; slug: string; localizedPath?: string; translationGroupId?: string | null; type: string; isTemplate?: boolean }> }
-    >('NODE_BATCH_SOFT_DELETE', async (ctx) => {
+    >('CONTENT_BATCH_SOFT_DELETE', async (ctx) => {
         const sitePaths = new Map<string, Set<string>>();
         const siteTypes = new Map<string, Set<string>>();
         const templateSites = new Set<string>();
@@ -139,71 +134,71 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
         }
         for (const [siteId, paths] of sitePaths) {
             const site = await ctx.dal.findSiteById(siteId);
-            for (const sysPath of buildSiteFeedAndSystemPaths(site)) {
-                paths.add(sysPath);
-            }
             const types = siteTypes.get(siteId)!;
-            if (types.has('dataset')) {
-                invalidateQueryCache(siteId);
-            }
             const deps = [
                 ...(types.has('micro') ? ['micro:*'] : []),
                 ...(types.has('article') ? ['article:*'] : []),
                 ...(types.has('dataset') ? ['dataset:*'] : [])
             ];
-            if (deps.length > 0) {
-                await markRoutesDirtyByDependency(ctx.dal.db, siteId, deps, ['/']);
-            }
             for (const item of inboundItemsBySite.get(siteId) || []) {
                 const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, siteId, item.id, item.tgId);
                 peerPaths.forEach(p => paths.add(p));
                 const inPaths = await findInboundRelationSourcePaths(ctx.dal.db, siteId, item.id, item.slug ? [item.slug] : [], site?.default_locale || 'zh-CN');
                 inPaths.forEach(p => paths.add(p));
             }
-            if (templateSites.has(siteId)) {
-                await buildMarkAllNonRedirectSiteRoutesDirtyStatement(ctx.dal.db, siteId).run();
-            } else {
-                await markSiteRoutesDirty(ctx.dal.db, siteId, Array.from(paths));
-            }
-            await purgeEdgeAndZoneCache(ctx.dal.db, siteId, Array.from(paths), { purgeEverything: templateSites.has(siteId) });
+            const isTplSite = templateSites.has(siteId);
+            await invalidateSiteCache(ctx.dal.db, {
+                siteId,
+                invalidateQuery: types.has('dataset') || types.has('micro') || types.has('article'),
+                dependencies: deps,
+                dirtyPaths: Array.from(paths),
+                includeSystemFeeds: true,
+                markAllNonRedirectDirty: isTplSite,
+                purgeEverything: isTplSite,
+                siteOverride: site,
+                env: ctx.env,
+                host: ctx.host
+            });
             if (site) {
                 await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
             }
         }
     });
 
-    engine.tapBefore<{ nodeIds: string[]; folder: string }>('NODE_BATCH_MOVE_FOLDER', (ctx) => {
-        if (!Array.isArray(ctx.data.nodeIds) || ctx.data.nodeIds.length === 0) {
+    engine.tapBefore<{ ids: string[]; category?: string }>('NODE_BATCH_SET_CATEGORY', (ctx) => {
+        if (!Array.isArray(ctx.data.ids) || ctx.data.ids.length === 0) {
             throw new Error('NO_NODES_SELECTED');
         }
     });
 
     engine.registerService<
-        { nodeIds: string[]; folder: string; siteId?: string },
+        { ids: string[]; category?: string; siteId?: string },
         {
             success: boolean;
             count: number;
-            folder: string;
+            category: string;
             affectedSites?: Array<{ siteId: string; depKeys: string[]; movedPaths: string[] }>;
         }
-    >('NODE_BATCH_MOVE_FOLDER', async (ctx) => {
+    >('NODE_BATCH_SET_CATEGORY', async (ctx) => {
         const scopeSiteId = await requireScopedSiteAdmin(ctx);
         const isSuper = ctx.user?.global_role === 'superadmin';
-        const { nodeIds, folder } = ctx.data;
-        const cleanFolder = String(folder || '').trim();
-        const normalizedFolder = (cleanFolder && cleanFolder !== '/') ? cleanFolder : '';
+        const { ids, category } = ctx.data;
+        const cleanCategory = String(category || '').trim();
+        const normalizedCategory = (cleanCategory && cleanCategory !== '/') ? cleanCategory : '';
         const statements: D1PreparedStatement[] = [];
         const siteAffects = new Map<string, { depKeys: Set<string>; movedPaths: Set<string>; defaultLocale?: string }>();
 
-        for (const nid of nodeIds) {
+        for (const nid of ids) {
             const node = assertPresent(await findNodeMetadataById(ctx.dal.db, nid, isSuper ? undefined : scopeSiteId));
+            if (node.type === 'page') continue;
             const metaObj = parseJson<Record<string, any>>(node.metadata, {});
-            if (normalizedFolder) {
-                metaObj.folder = normalizedFolder;
+            delete metaObj.folder;
+            if (normalizedCategory) {
+                metaObj.category = normalizedCategory;
             } else {
-                delete metaObj.folder;
+                delete metaObj.category;
             }
-            statements.push(...buildMoveNodeFolderStatements(ctx.dal.db, nid, JSON.stringify(metaObj), isSuper ? undefined : scopeSiteId, node.type));
+            statements.push(...buildUpdateNodeMetadataStatements(ctx.dal.db, nid, JSON.stringify(metaObj), isSuper ? undefined : scopeSiteId, node.type));
 
             if (!siteAffects.has(node.site_id)) {
                 const siteRow = await ctx.dal.findSiteById(node.site_id);
@@ -217,7 +212,7 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             if (node.type === 'article') entry.depKeys.add('article:*');
             else if (node.type === 'micro') entry.depKeys.add('micro:*');
 
-            if (node.status === 'published' && (!node.visibility || node.visibility === 'public') && metaObj.page_type !== 'template') {
+            if (node.status === 'published' && (!node.visibility || node.visibility === 'public')) {
                 const locPath = buildLocalizedRoutePath(normalizeRoutePath(node.slug), node.locale || entry.defaultLocale || 'zh-CN', entry.defaultLocale || 'zh-CN');
                 entry.movedPaths.add(locPath);
             }
@@ -233,28 +228,26 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             movedPaths: Array.from(info.movedPaths)
         }));
 
-        return { success: true, count: nodeIds.length, folder: normalizedFolder || '/', affectedSites };
+        return { success: true, count: ids.length, category: normalizedCategory, affectedSites };
     });
 
     engine.tapAfter<
-        { nodeIds: string[]; folder: string; siteId?: string },
-        { success: boolean; count: number; folder: string; affectedSites?: Array<{ siteId: string; depKeys: string[]; movedPaths: string[] }> }
-    >('NODE_BATCH_MOVE_FOLDER', async (ctx) => {
+        { ids: string[]; category?: string; siteId?: string },
+        { success: boolean; count: number; category: string; affectedSites?: Array<{ siteId: string; depKeys: string[]; movedPaths: string[] }> }
+    >('NODE_BATCH_SET_CATEGORY', async (ctx) => {
         const sites = ctx.result?.affectedSites || [];
         for (const item of sites) {
-            invalidateQueryCache(item.siteId);
-            if (item.depKeys.length > 0) {
-                await markRoutesDirtyByDependency(ctx.dal.db, item.siteId, item.depKeys, ['/']);
-            }
-            if (item.movedPaths.length > 0) {
-                await markSiteRoutesDirty(ctx.dal.db, item.siteId, item.movedPaths);
-            }
             const site = await ctx.dal.findSiteById(item.siteId);
-            const purgeTargets = Array.from(new Set([
-                ...item.movedPaths,
-                ...buildSiteFeedAndSystemPaths(site)
-            ]));
-            await purgeEdgeAndZoneCache(ctx.dal.db, item.siteId, purgeTargets);
+            await invalidateSiteCache(ctx.dal.db, {
+                siteId: item.siteId,
+                invalidateQuery: true,
+                dependencies: item.depKeys,
+                dirtyPaths: item.movedPaths,
+                includeSystemFeeds: true,
+                siteOverride: site,
+                env: ctx.env,
+                host: ctx.host
+            });
             if (site && item.movedPaths.length > 0) {
                 await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
             }
@@ -262,7 +255,7 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
     });
 
     engine.registerService<
-        { nodeIds: string[]; fromPrefix?: string; toPrefix?: string; preserveAliases?: boolean; siteId?: string },
+        { ids: string[]; fromPrefix?: string; toPrefix?: string; preserveAliases?: boolean; siteId?: string },
         {
             success: boolean;
             updatedCount: number;
@@ -273,7 +266,7 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
     >('NODE_BATCH_REPLACE_PREFIX', async (ctx) => {
         const scopeSiteId = await requireScopedSiteAdmin(ctx);
         const isSuper = ctx.user?.global_role === 'superadmin';
-        const nodeIds = Array.isArray(ctx.data.nodeIds) ? ctx.data.nodeIds : [];
+        const ids = Array.isArray(ctx.data.ids) ? ctx.data.ids : [];
         const fromPrefix = String(ctx.data.fromPrefix || '').trim().replace(/^\/+|\/+$/g, '');
         const toPrefix = String(ctx.data.toPrefix || '').trim().replace(/^\/+|\/+$/g, '');
         const preserveAliases = ctx.data.preserveAliases !== false;
@@ -282,8 +275,8 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             throw new Error('PREFIX_REPLACE_EMPTY_PARAMS');
         }
 
-        const rows = await findNodesForPrefixReplace(ctx.dal.db, nodeIds, isSuper ? undefined : scopeSiteId);
-        if (rows.length !== Array.from(new Set(nodeIds.filter(Boolean))).length) {
+        const rows = await findNodesForPrefixReplace(ctx.dal.db, ids, isSuper ? undefined : scopeSiteId);
+        if (rows.length !== Array.from(new Set(ids.filter(Boolean))).length) {
             denyCrossSite();
         }
 
@@ -431,132 +424,161 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
     });
 
     engine.tapAfter<
-        { nodeIds: string[]; fromPrefix?: string; toPrefix?: string; preserveAliases?: boolean; siteId?: string },
+        { ids: string[]; fromPrefix?: string; toPrefix?: string; preserveAliases?: boolean; siteId?: string },
         { success: boolean; updatedCount: number; skippedCount: number; changes: Array<{ id: string; oldSlug: string; newSlug: string }>; affectedSites?: Array<{ siteId: string; depKeys: string[]; purgePaths: string[]; dirtyPaths: string[] }> }
     >('NODE_BATCH_REPLACE_PREFIX', async (ctx) => {
         const sites = ctx.result?.affectedSites || [];
         for (const item of sites) {
-            if (item.depKeys.length > 0) {
-                await markRoutesDirtyByDependency(ctx.dal.db, item.siteId, item.depKeys, ['/']);
-            }
-            if (item.dirtyPaths.length > 0) {
-                await markSiteRoutesDirty(ctx.dal.db, item.siteId, item.dirtyPaths);
-            }
-            const purgeTargets = Array.from(new Set([
-                ...item.purgePaths,
-                ...CORE_SYSTEM_FEED_PATHS
-            ]));
-            await purgeEdgeAndZoneCache(ctx.dal.db, item.siteId, purgeTargets);
             const site = await ctx.dal.findSiteById(item.siteId);
+            await invalidateSiteCache(ctx.dal.db, {
+                siteId: item.siteId,
+                invalidateQuery: true,
+                dependencies: item.depKeys,
+                dirtyPaths: item.dirtyPaths,
+                purgePaths: item.purgePaths,
+                includeSystemFeeds: true,
+                siteOverride: site,
+                env: ctx.env,
+                host: ctx.host
+            });
             if (site) {
                 await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
             }
         }
     });
 
-    for (const action of ['CONTENT_RESTORE', 'NODE_RESTORE'] as const) {
-        engine.registerService<{ id: string; siteId?: string }, { success: boolean; restoredNode?: any }>(
-            action,
-            async (ctx) => {
-                const nodeId = ctx.data.id;
-                const scopeSiteId = await requireScopedSiteAdmin(ctx);
-                const isSuper = ctx.user?.global_role === 'superadmin';
-                const existing = assertPresent(await findRestoredNodeById(ctx.dal.db, nodeId, isSuper ? undefined : scopeSiteId));
-                await assertActiveSlugFreeForRestore(ctx.dal.db, ctx.dal, existing);
-                const activeVersions = await findLatestVersionIdsForNode(ctx.dal.db, nodeId);
-
-                await ctx.dal.batch(buildRestoreNodeStatements(ctx.dal.db, nodeId, activeVersions, existing.type, existing.site_id, existing.deleted_at || null));
-                const restoredNode = await findRestoredNodeById(ctx.dal.db, nodeId, existing.site_id);
-
-                return { success: true, restoredNode };
+    engine.registerService<{ id: string; siteId?: string }, { success: boolean; restoredNode?: any }>(
+        'CONTENT_RESTORE',
+        async (ctx) => {
+            const nodeId = ctx.data.id;
+            const scopeSiteId = await requireScopedSiteAdmin(ctx);
+            const isSuper = ctx.user?.global_role === 'superadmin';
+            const existing = assertPresent(await findRestoredNodeById(ctx.dal.db, nodeId, isSuper ? undefined : scopeSiteId));
+            await assertActiveSlugFreeForRestore(ctx.dal.db, ctx.dal, existing);
+            const activeVersions = await findLatestVersionIdsForNode(ctx.dal.db, nodeId, existing.site_id, {
+                nodeDeletedAt: existing.deleted_at || null
+            });
+            if (existing.current_version_id) {
+                const verKey = existing.type === 'article' ? 'artVerId'
+                    : (existing.type === 'page' ? 'pageVerId'
+                        : (existing.type === 'micro' ? 'microVerId' : 'datasetVerId'));
+                activeVersions[verKey] = existing.current_version_id;
             }
-        );
 
-        engine.tapAfter<{ id: string }, { success: boolean; restoredNode?: any }>(
-            action,
-            async (ctx) => {
-                const node = ctx.result?.restoredNode;
-                if (!node) return;
-                if (node.type === 'article' || node.type === 'micro') {
-                    const latestVer = await findLatestEntityVersionByType(ctx.dal.db, node.type, node.id);
-                    const rawBody = latestVer?.content_raw ?? node.content_raw ?? '';
-                    await syncWikiRelationsBatch(ctx.dal, node.site_id, node.id, node.type, rawBody, node.locale);
-                }
-                if (node.status !== 'published') return;
-                if (node.type === 'micro') {
-                    invalidateQueryCache(node.site_id);
-                    const agg = [...CORE_SYSTEM_FEED_PATHS];
-                    await markRoutesDirtyByDependency(ctx.dal.db, node.site_id, ['micro:*'], agg);
-                    await purgeEdgeAndZoneCache(ctx.dal.db, node.site_id, agg);
-                    return;
-                }
-                const nodeMeta = parseJson<Record<string, any>>(node.metadata, {});
-                if (node.type === 'dataset') {
-                    invalidateQueryCache(node.site_id);
-                    const keys = nodeMeta.schema_slug ? [`dataset:${nodeMeta.schema_slug}`, 'dataset:*'] : ['dataset:*'];
-                    await markRoutesDirtyByDependency(ctx.dal.db, node.site_id, keys, ['/']);
-                    await purgeEdgeAndZoneCache(ctx.dal.db, node.site_id, ['/']);
-                    return;
-                }
-                if (node.type === 'page' && nodeMeta.page_type === 'template') return;
-                const tgId = node.translation_group_id || nodeMeta.translation_group_id || null;
-                const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, node.site_id, node.id, tgId);
-                const nodeVis = normalizeContentVisibility(node.visibility, nodeMeta.access_permission);
-                if (nodeVis === 'api_only') {
-                    await purgeEdgeAndZoneCache(ctx.dal.db, node.site_id, [...peerPaths]);
-                    return;
-                }
-                const nowIso = new Date().toISOString();
-                const pubIso = node.published_at ? String(node.published_at).replace(' ', 'T') : '';
-                if (pubIso && pubIso > nowIso) {
-                    await purgeEdgeAndZoneCache(ctx.dal.db, node.site_id, [...peerPaths]);
-                    return;
-                }
-                const normPath = normalizeRoutePath(node.slug);
-                const site = await ctx.dal.findSiteById(node.site_id);
-                const siteDefaultLocale = site?.default_locale || 'zh-CN';
-                const nodeLocale = node.locale || siteDefaultLocale;
-                const localizedPath = buildLocalizedRoutePath(normPath, nodeLocale, siteDefaultLocale);
-                const routeSync = buildEntitySiteRouteSyncStatements(ctx.dal.db, {
+            await ctx.dal.batch(buildRestoreNodeStatements(ctx.dal.db, nodeId, activeVersions, existing.type, existing.site_id, existing.deleted_at || null));
+            const restoredNode = await findRestoredNodeById(ctx.dal.db, nodeId, existing.site_id);
+
+            return { success: true, restoredNode };
+        }
+    );
+
+    engine.tapAfter<{ id: string }, { success: boolean; restoredNode?: any }>(
+        'CONTENT_RESTORE',
+        async (ctx) => {
+            const node = ctx.result?.restoredNode;
+            if (!node) return;
+            if (node.type === 'article' || node.type === 'micro') {
+                const latestVer = await findLatestEntityVersionByType(ctx.dal.db, node.type, node.id);
+                const rawBody = latestVer?.content_raw ?? node.content_raw ?? '';
+                await syncWikiRelationsBatch(ctx.dal, node.site_id, node.id, node.type, rawBody, node.locale);
+            }
+            if (node.status !== 'published') return;
+            if (node.type === 'micro') {
+                await invalidateSiteCache(ctx.dal.db, {
                     siteId: node.site_id,
-                    entityId: node.id,
-                    entityType: node.type,
-                    localizedPath,
-                    locale: nodeLocale,
-                    translationGroupId: tgId,
-                    title: node.title || 'Untitled',
-                    visibility: node.visibility,
-                    status: node.status,
-                    publishedAt: node.published_at,
-                    meta: nodeMeta
+                    invalidateSiteMemory: false,
+                    invalidateQuery: true,
+                    dependencies: ['micro:*'],
+                    includeSystemFeeds: true,
+                    env: ctx.env,
+                    host: ctx.host
                 });
-                const aliases = routeSync.aliasPaths;
-                await ctx.dal.batch(routeSync.statements);
-                const aggDirty = buildSiteFeedAndSystemPaths(site);
-                if (node.type === 'article') {
-                    await markRoutesDirtyByDependency(ctx.dal.db, node.site_id, ['article:*'], aggDirty);
-                } else {
-                    await markSiteRoutesDirty(ctx.dal.db, node.site_id, aggDirty);
-                }
-                const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, node.site_id, node.id, [node.slug, node.title].filter(Boolean), siteDefaultLocale);
-                if (inboundPaths.length > 0) {
-                    await markSiteRoutesDirty(ctx.dal.db, node.site_id, inboundPaths);
-                }
-                await purgeEdgeAndZoneCache(ctx.dal.db, node.site_id, [localizedPath, ...aliases, ...peerPaths, ...inboundPaths, ...aggDirty]);
-                if (site) {
-                    await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
-                }
+                return;
             }
-        );
-    }
+            const nodeMeta = parseJson<Record<string, any>>(node.metadata, {});
+            if (node.type === 'dataset') {
+                const keys = nodeMeta.schema_slug ? [`dataset:${nodeMeta.schema_slug}`, 'dataset:*'] : ['dataset:*'];
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId: node.site_id,
+                    invalidateSiteMemory: false,
+                    invalidateQuery: true,
+                    dependencies: keys,
+                    includeSystemFeeds: true,
+                    env: ctx.env,
+                    host: ctx.host
+                });
+                return;
+            }
+            if (node.type === 'page' && nodeMeta.page_type === 'template') return;
+            const tgId = node.translation_group_id || null;
+            const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, node.site_id, node.id, tgId);
+            const nodeVis = normalizeContentVisibility(node.visibility);
+            if (nodeVis === 'api_only') {
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId: node.site_id,
+                    invalidateSiteMemory: false,
+                    purgePaths: peerPaths,
+                    env: ctx.env,
+                    host: ctx.host
+                });
+                return;
+            }
+            const nowIso = new Date().toISOString();
+            if (isFutureUtcTimestamp(node.published_at, nowIso)) {
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId: node.site_id,
+                    invalidateSiteMemory: false,
+                    purgePaths: peerPaths,
+                    env: ctx.env,
+                    host: ctx.host
+                });
+                return;
+            }
+            const normPath = normalizeRoutePath(node.slug);
+            const site = await ctx.dal.findSiteById(node.site_id);
+            const siteDefaultLocale = site?.default_locale || 'zh-CN';
+            const nodeLocale = node.locale || siteDefaultLocale;
+            const localizedPath = buildLocalizedRoutePath(normPath, nodeLocale, siteDefaultLocale);
+            const routeSync = buildEntitySiteRouteSyncStatements(ctx.dal.db, {
+                siteId: node.site_id,
+                entityId: node.id,
+                entityType: node.type,
+                localizedPath,
+                locale: nodeLocale,
+                translationGroupId: tgId,
+                title: node.title || 'Untitled',
+                visibility: node.visibility,
+                status: node.status,
+                publishedAt: node.published_at,
+                meta: nodeMeta
+            });
+            const aliases = routeSync.aliasPaths;
+            await ctx.dal.batch(routeSync.statements);
+            const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, node.site_id, node.id, [node.slug, node.title].filter(Boolean), siteDefaultLocale);
+            await invalidateSiteCache(ctx.dal.db, {
+                siteId: node.site_id,
+                invalidateQuery: true,
+                dependencies: node.type === 'article' ? ['article:*'] : undefined,
+                dirtyPaths: inboundPaths,
+                purgePaths: [localizedPath, ...aliases, ...peerPaths],
+                includeSystemFeeds: true,
+                siteOverride: site,
+                env: ctx.env,
+                host: ctx.host
+            });
+            if (site) {
+                await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
+            }
+        }
+    );
 
-    engine.registerService<{ nodeIds: string[]; siteId?: string }, { success: boolean; count: number; restoredNodes: any[] }>(
+    engine.registerService<{ ids: string[]; siteId?: string }, { success: boolean; count: number; restoredNodes: any[] }>(
         'CONTENT_BATCH_RESTORE',
         async (ctx) => {
             const scopeSiteId = await requireScopedSiteAdmin(ctx);
             const isSuper = ctx.user?.global_role === 'superadmin';
-            const nodeIds = Array.isArray(ctx.data.nodeIds) ? ctx.data.nodeIds : [];
-            if (nodeIds.length === 0) {
+            const ids = Array.isArray(ctx.data.ids) ? ctx.data.ids : [];
+            if (ids.length === 0) {
                 return { success: true, count: 0, restoredNodes: [] };
             }
 
@@ -564,7 +586,8 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             const targetIds: Array<{ id: string; siteId: string }> = [];
             const siteLocaleCache = new Map<string, string>();
             const batchSlugKeys = new Set<string>();
-            for (const id of nodeIds) {
+            const batchTgKeys = new Set<string>();
+            for (const id of ids) {
                 const existing = assertPresent(await findRestoredNodeById(ctx.dal.db, id, isSuper ? undefined : scopeSiteId));
                 await assertActiveSlugFreeForRestore(ctx.dal.db, ctx.dal, existing, siteLocaleCache);
                 const defLoc = siteLocaleCache.get(existing.site_id) || 'zh-CN';
@@ -575,7 +598,25 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
                     }
                     batchSlugKeys.add(slugKey);
                 }
-                const activeVersions = await findLatestVersionIdsForNode(ctx.dal.db, id);
+                if (existing.type === 'article' || existing.type === 'page') {
+                    const tgId = String((existing as any).translation_group_id || '').trim();
+                    if (tgId) {
+                        const tgKey = `${existing.site_id}:${existing.type}:${tgId}:${String(existing.locale || defLoc).toLowerCase()}`;
+                        if (batchTgKeys.has(tgKey)) {
+                            throw new Error(`TRANSLATION_GROUP_LOCALE_CONFLICT: Duplicate translation group [${tgId}] locale [${existing.locale || defLoc}] in restore batch`);
+                        }
+                        batchTgKeys.add(tgKey);
+                    }
+                }
+                const activeVersions = await findLatestVersionIdsForNode(ctx.dal.db, id, existing.site_id, {
+                    nodeDeletedAt: existing.deleted_at || null
+                });
+                if (existing.current_version_id) {
+                    const verKey = existing.type === 'article' ? 'artVerId'
+                        : (existing.type === 'page' ? 'pageVerId'
+                            : (existing.type === 'micro' ? 'microVerId' : 'datasetVerId'));
+                    activeVersions[verKey] = existing.current_version_id;
+                }
                 statements.push(...buildRestoreNodeStatements(ctx.dal.db, id, activeVersions, existing.type, existing.site_id, existing.deleted_at || null));
                 targetIds.push({ id, siteId: existing.site_id });
             }
@@ -586,11 +627,11 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
                 const r = await findRestoredNodeById(ctx.dal.db, item.id, item.siteId);
                 if (r) restoredNodes.push(r);
             }
-            return { success: true, count: nodeIds.length, restoredNodes };
+            return { success: true, count: ids.length, restoredNodes };
         }
     );
 
-    engine.tapAfter<{ nodeIds: string[] }, { success: boolean; count: number; restoredNodes: any[] }>(
+    engine.tapAfter<{ ids: string[] }, { success: boolean; count: number; restoredNodes: any[] }>(
         'CONTENT_BATCH_RESTORE',
         async (ctx) => {
             const nodes = ctx.result?.restoredNodes || [];
@@ -611,28 +652,25 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
                 const site = await ctx.dal.findSiteById(siteId);
                 const defaultLoc = site?.default_locale || 'zh-CN';
                 const depKeys = new Set<string>();
-                const dirtyPaths = new Set<string>(buildSiteFeedAndSystemPaths(site));
+                const dirtyPaths = new Set<string>();
                 const routeStmts: D1PreparedStatement[] = [];
                 for (const node of list) {
                     if (node.type === 'micro') {
                         depKeys.add('micro:*');
-                        invalidateQueryCache(siteId);
                         continue;
                     }
                     if (node.type === 'dataset') {
                         depKeys.add('dataset:*');
-                        invalidateQueryCache(siteId);
                         continue;
                     }
                     if (node.type === 'article') depKeys.add('article:*');
                     const nodeMeta = parseJson<Record<string, any>>(node.metadata, {});
                     if (node.type === 'page' && nodeMeta.page_type === 'template') continue;
-                    const tgId = node.translation_group_id || nodeMeta.translation_group_id || null;
-                    const peers = await markTranslationGroupPeersDirty(ctx.dal.db, siteId, node.id, tgId);
+                    const tgId = node.translation_group_id || null;
+                    const peers = await markTranslationGroupPeersDirty(ctx.dal.db, siteId, node.id, tgId, node.type === 'page' ? 'page' : 'article');
                     peers.forEach(p => dirtyPaths.add(p));
-                    const nodeVis = normalizeContentVisibility(node.visibility, nodeMeta.access_permission);
-                    const pubIso = node.published_at ? String(node.published_at).replace(' ', 'T') : '';
-                    if (nodeVis === 'api_only' || (pubIso && pubIso > nowIso)) continue;
+                    const nodeVis = normalizeContentVisibility(node.visibility);
+                    if (nodeVis === 'api_only' || isFutureUtcTimestamp(node.published_at, nowIso)) continue;
                     const normPath = normalizeRoutePath(node.slug);
                     const locPath = buildLocalizedRoutePath(normPath, node.locale || defaultLoc, defaultLoc);
                     const routeSync = buildEntitySiteRouteSyncStatements(ctx.dal.db, {
@@ -653,10 +691,16 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
                     dirtyPaths.add(locPath);
                 }
                 if (routeStmts.length > 0) await runBatchedStatements(ctx.dal, routeStmts, 45);
-                const aggList = buildSiteFeedAndSystemPaths(site);
-                if (depKeys.size > 0) await markRoutesDirtyByDependency(ctx.dal.db, siteId, Array.from(depKeys), Array.from(dirtyPaths));
-                else await markSiteRoutesDirty(ctx.dal.db, siteId, Array.from(dirtyPaths));
-                await purgeEdgeAndZoneCache(ctx.dal.db, siteId, Array.from(new Set([...dirtyPaths, ...aggList])));
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId,
+                    invalidateQuery: true,
+                    dependencies: Array.from(depKeys),
+                    dirtyPaths: Array.from(dirtyPaths),
+                    includeSystemFeeds: true,
+                    siteOverride: site,
+                    env: ctx.env,
+                    host: ctx.host
+                });
                 if (site) await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
             }
         }
@@ -669,6 +713,9 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             const scopeSiteId = await requireScopedSiteAdmin(ctx);
             const isSuper = ctx.user?.global_role === 'superadmin';
             const node = assertPresent(await findNodeSiteAndSlug(ctx.dal.db, nodeId, isSuper ? undefined : scopeSiteId));
+            if (!node.deleted_at) {
+                throw new Error('CANNOT_PURGE_ACTIVE_ENTITY');
+            }
 
             const stmts = buildHardDeleteNodeStatements(ctx.dal.db, nodeId, node.type, node.site_id);
             if (node.type === 'dataset') {
@@ -685,18 +732,31 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             if (ctx.result?.siteId) {
                 const sId = ctx.result.siteId;
                 if (ctx.result.type === 'dataset') {
-                    invalidateQueryCache(sId);
-                    await markRoutesDirtyByDependency(ctx.dal.db, sId, ['dataset:*'], ['/']);
-                    await purgeEdgeAndZoneCache(ctx.dal.db, sId, ['/']);
+                    await invalidateSiteCache(ctx.dal.db, {
+                        siteId: sId,
+                        invalidateSiteMemory: false,
+                        invalidateQuery: true,
+                        dependencies: ['dataset:*'],
+                        includeSystemFeeds: true,
+                        env: ctx.env,
+                        host: ctx.host
+                    });
                     return;
                 }
-                const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, sId, ctx.data.id);
+                const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, sId, ctx.data.id, undefined, ctx.result.type === 'page' ? 'page' : (ctx.result.type === 'article' ? 'article' : undefined));
                 await removeEntityFromSiteRoutes(ctx.dal.db, sId, ctx.data.id);
                 const site = await ctx.dal.findSiteById(sId);
-                const sysPaths = buildSiteFeedAndSystemPaths(site);
                 const normSlugPath = ctx.result.slug !== undefined ? normalizeRoutePath(ctx.result.slug) : '/';
-                await markRoutesDirtyByDependency(ctx.dal.db, sId, [ctx.result.type === 'micro' ? 'micro:*' : (ctx.result.type === 'page' ? 'page:*' : 'article:*')], [normSlugPath, ...peerPaths, ...sysPaths]);
-                await purgeEdgeAndZoneCache(ctx.dal.db, sId, [normSlugPath, ...peerPaths, ...sysPaths]);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId: sId,
+                    invalidateQuery: true,
+                    dependencies: [ctx.result.type === 'micro' ? 'micro:*' : (ctx.result.type === 'page' ? 'page:*' : 'article:*')],
+                    purgePaths: [normSlugPath, ...peerPaths],
+                    includeSystemFeeds: true,
+                    siteOverride: site,
+                    env: ctx.env,
+                    host: ctx.host
+                });
                 if (site) {
                     await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
                 }
@@ -704,13 +764,13 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
         }
     );
 
-    engine.registerService<{ nodeIds: string[]; siteId?: string }, { success: boolean; count: number; removedNodes?: Array<{ id: string; site_id: string; slug: string; type: string }> }>(
+    engine.registerService<{ ids: string[]; siteId?: string }, { success: boolean; count: number; removedNodes?: Array<{ id: string; site_id: string; slug: string; type: string }> }>(
         'CONTENT_BATCH_HARD_DELETE',
         async (ctx) => {
             const scopeSiteId = await requireScopedSiteAdmin(ctx);
             const isSuper = ctx.user?.global_role === 'superadmin';
-            const nodeIds = Array.isArray(ctx.data.nodeIds) ? ctx.data.nodeIds : [];
-            if (nodeIds.length === 0) {
+            const ids = Array.isArray(ctx.data.ids) ? ctx.data.ids : [];
+            if (ids.length === 0) {
                 return { success: true, count: 0, removedNodes: [] };
             }
 
@@ -718,8 +778,11 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             const groupedBySiteType = new Map<string, { siteId: string; type: any; ids: string[] }>();
             const routeIdsBySite = new Map<string, string[]>();
             const datasetSites = new Set<string>();
-            for (const id of nodeIds) {
+            for (const id of ids) {
                 const node = assertPresent(await findNodeSiteAndSlug(ctx.dal.db, id, isSuper ? undefined : scopeSiteId));
+                if (!node.deleted_at) {
+                    throw new Error('CANNOT_PURGE_ACTIVE_ENTITY');
+                }
                 removedNodes.push({ id, site_id: node.site_id, slug: node.slug, type: node.type });
                 const key = `${node.site_id}:${node.type}`;
                 let grp = groupedBySiteType.get(key);
@@ -740,8 +803,8 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             for (const grp of groupedBySiteType.values()) {
                 statements.push(...buildBatchHardDeleteNodesByTypeStatements(ctx.dal.db, grp.ids, grp.type, grp.siteId));
             }
-            for (const [sId, ids] of routeIdsBySite.entries()) {
-                statements.push(...buildBatchDeleteEntitySiteRoutesStatement(ctx.dal.db, sId, ids));
+            for (const [sId, routeIds] of routeIdsBySite.entries()) {
+                statements.push(...buildBatchDeleteEntitySiteRoutesStatement(ctx.dal.db, sId, routeIds));
             }
             for (const dsSite of datasetSites) {
                 statements.push(buildCleanupOrphanedDeletedDatasetCollectionsStatement(ctx.dal.db, dsSite));
@@ -752,11 +815,11 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             } else {
                 await runBatchedStatements(ctx.dal, statements, 45);
             }
-            return { success: true, count: nodeIds.length, removedNodes };
+            return { success: true, count: ids.length, removedNodes };
         }
     );
 
-    engine.tapAfter<{ nodeIds: string[] }, { success: boolean; count: number; removedNodes?: Array<{ id: string; site_id: string; slug: string; type: string }> }>(
+    engine.tapAfter<{ ids: string[] }, { success: boolean; count: number; removedNodes?: Array<{ id: string; site_id: string; slug: string; type: string }> }>(
         'CONTENT_BATCH_HARD_DELETE',
         async (ctx) => {
             const removed = ctx.result?.removedNodes || [];
@@ -769,26 +832,31 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             }
             for (const [siteId, items] of bySite) {
                 const types = new Set(items.map(i => i.type));
-                if (types.has('dataset') || types.has('micro') || types.has('article')) invalidateQueryCache(siteId);
                 const deps = [
                     ...(types.has('article') ? ['article:*'] : []),
                     ...(types.has('micro') ? ['micro:*'] : []),
                     ...(types.has('dataset') ? ['dataset:*'] : [])
                 ];
                 const site = await ctx.dal.findSiteById(siteId);
-                const aggPaths = new Set<string>(buildSiteFeedAndSystemPaths(site));
+                const aggPaths = new Set<string>();
                 const defLoc = site?.default_locale || 'zh-CN';
                 for (const it of items) {
                     if (it.slug) aggPaths.add(normalizeRoutePath(it.slug));
-                    const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, siteId, it.id);
+                    const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, siteId, it.id, undefined, it.type === 'page' ? 'page' : (it.type === 'article' ? 'article' : undefined));
                     peerPaths.forEach(p => aggPaths.add(p));
                     const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, siteId, it.id, it.slug ? [it.slug] : [], defLoc);
                     inboundPaths.forEach(p => aggPaths.add(p));
                 }
-                const pathList = Array.from(aggPaths);
-                if (deps.length > 0) await markRoutesDirtyByDependency(ctx.dal.db, siteId, deps, pathList);
-                else await markSiteRoutesDirty(ctx.dal.db, siteId, pathList);
-                await purgeEdgeAndZoneCache(ctx.dal.db, siteId, pathList);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId,
+                    invalidateQuery: types.has('dataset') || types.has('micro') || types.has('article'),
+                    dependencies: deps,
+                    dirtyPaths: Array.from(aggPaths),
+                    includeSystemFeeds: true,
+                    siteOverride: site,
+                    env: ctx.env,
+                    host: ctx.host
+                });
                 if (site) await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
             }
         }
@@ -819,16 +887,27 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
                 await ctx.dal.batch(statements.slice(i, i + 50));
             }
             if (category === 'dataset') {
-                invalidateQueryCache(siteId);
-                await markRoutesDirtyByDependency(ctx.dal.db, siteId, ['dataset:*'], ['/']);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId,
+                    invalidateSiteMemory: false,
+                    invalidateQuery: true,
+                    dependencies: ['dataset:*'],
+                    includeSystemFeeds: true,
+                    env: ctx.env,
+                    host: ctx.host
+                });
             }
             if (fullyDeletedIds.length > 0 && (category === 'article' || category === 'page' || category === 'micro')) {
-                invalidateSiteMemoryCache(siteId);
-                invalidateQueryCache(siteId);
                 const site = await ctx.dal.findSiteById(siteId);
-                const sysPaths = buildSiteFeedAndSystemPaths(site);
-                await markRoutesDirtyByDependency(ctx.dal.db, siteId, [`${category}:*`], sysPaths);
-                await purgeEdgeAndZoneCache(ctx.dal.db, siteId, sysPaths);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId,
+                    invalidateQuery: true,
+                    dependencies: [`${category}:*`],
+                    includeSystemFeeds: true,
+                    siteOverride: site,
+                    env: ctx.env,
+                    host: ctx.host
+                });
                 if (site) await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
             }
             return { success: true };

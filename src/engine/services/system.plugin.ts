@@ -1,5 +1,6 @@
-import { normalizeLocaleCode, isCatalogLocaleCode, normalizeSupportedLocalesInput } from '../core/i18n';
-import { vaultEncrypt } from '../core/crypto';
+import { normalizeLocaleCode, isCatalogLocaleCode, normalizeSupportedLocalesInput, buildLocalizedRoutePath } from '../core/i18n';
+import { vaultEncrypt, issueSignedPreviewToken, type PreviewEntityType } from '../core/crypto';
+import { normalizeRoutePath } from '../../shared/content-rules';
 import { sanitizeHexColor, isValidRedirectTarget, sanitizeRedirectTarget, normalizeSitemapChangefreq } from '../core/utils';
 import { isCFAccessBuildEnabled } from '../core/auth';
 import { isLocalHost } from '../core/url';
@@ -10,7 +11,6 @@ import {
     type SiteSettings
 } from '../types';
 import {
-    markSiteRoutesDirty,
     findSiteRoutePathsBySite,
     getSiteRouteCompileStats,
     rebuildFullSiteCacheIndex,
@@ -20,6 +20,7 @@ import {
     type VaultReencryptSummary,
     rebuildSiteSitemapRoute,
     purgeEdgeAndZoneCache,
+    invalidateSiteCache,
     invalidateSiteMemoryCache,
     invalidateQueryCache,
     buildCreateSiteStatement,
@@ -34,7 +35,9 @@ import {
     INSTANCE_WHITELABEL_META_KEY,
     findSiteDomainConflict,
     resolveMasterSiteId,
-    resolveSiteThemeConfig
+    resolveSiteThemeConfig,
+    findContentEntityById,
+    findSiteById
 } from '../core/dal';
 import { registerMediaServices, type UploadMediaActionParams, type BatchRenameItem } from './media.plugin';
 import { requireScopedSiteAdmin, assertSiteAdmin } from './common.helper';
@@ -82,6 +85,7 @@ export interface UpdateSiteSettingsParams {
     internalPageMessage?: string;
     canonicalRedirectStatus?: 302 | 301;
     routeSourceOfTruth?: boolean;
+    forceHttps?: boolean;
     sitemapDomain?: string;
     titleTemplate?: string;
     description?: string;
@@ -147,19 +151,21 @@ export const SystemServicePlugin: WalnutPlugin = {
                     initDefaultLocale
                 );
                 const siteSettings = {
-                    site_name: params.name,
-                    description: params.description || '',
-                    default_locale: initDefaultLocale,
                     supported_locales: initSupportedLocales,
                     site_mode: params.siteMode === 'internal' ? 'internal' : 'standard',
-                    sitemap_domain: params.sitemapDomain || params.primaryDomain,
-                    brand_color: '#10b981',
-                    theme_mode: 'system',
                     routing: {
-                        route_source_of_truth: true
+                        route_source_of_truth: true,
+                        force_https: true
                     },
                     seo: {
+                        ...(params.description ? { description: params.description } : {}),
                         sitemap_domain: params.sitemapDomain || params.primaryDomain
+                    }
+                };
+                const themeConfig = {
+                    theme_univers: {
+                        brand_color: '#10b981',
+                        theme_mode: 'system'
                     }
                 };
 
@@ -169,6 +175,7 @@ export const SystemServicePlugin: WalnutPlugin = {
                         name: params.name,
                         primaryDomain: params.primaryDomain,
                         defaultLocale: initDefaultLocale,
+                        themeConfigJson: JSON.stringify(themeConfig),
                         settingsJson: JSON.stringify(siteSettings),
                         createdAt: nowIso
                     })
@@ -368,16 +375,16 @@ export const SystemServicePlugin: WalnutPlugin = {
                 const routeSourceOfTruth = params.routeSourceOfTruth !== undefined
                     ? Boolean(params.routeSourceOfTruth)
                     : prevRouteSourceOfTruth;
-
-                const hasWhitelabelValues = (wl?: Record<string, any> | null) =>
-                    Boolean(wl && typeof wl === 'object' && Object.values(wl).some(v => (typeof v === 'string' && v.trim().length > 0) || typeof v === 'boolean'));
+                const prevForceHttps = existingSettings.routing?.force_https !== false;
+                const forceHttps = params.forceHttps !== undefined
+                    ? Boolean(params.forceHttps)
+                    : prevForceHttps;
 
                 // Only persist incoming whitelabel fields globally when WhitelabelPlugin explicitly approved them (never in Community edition or unauthorized tiers).
                 const wlSaveApproved = Boolean(ctx.meta?._whitelabelSaveApproved);
                 const instanceWhitelabelToSave = wlSaveApproved && ctx.meta?._instanceWhitelabelSave !== undefined
                     ? ctx.meta._instanceWhitelabelSave
                     : undefined;
-                const effectiveWhitelabel = undefined;
 
                 // Preserve existing encrypted secrets when masked placeholders are submitted; encrypt new plaintext via vaultEncrypt.
                 let finalCfApiToken = existingSettings.cf_api_token || '';
@@ -399,7 +406,7 @@ export const SystemServicePlugin: WalnutPlugin = {
                     'whitelabel', 'site_name', 'brand_name', 'default_locale', 'license_key',
                     'primary_color', 'primary_color_dark', 'theme_mode', 'brand_color',
                     'sitemap_domain', 'robots_control', 'google_analytics_id', 'description',
-                    'webhooks', 'default_template_page_id', 'title_template'
+                    'webhooks', 'form_webhook_url', 'default_template_page_id', 'title_template'
                 ]) {
                     delete preservedSettings[dupKey];
                 }
@@ -482,16 +489,16 @@ export const SystemServicePlugin: WalnutPlugin = {
 
                 const nextSeoConfig: Record<string, any> = {
                     ...(existingSettings.seo || {}),
-                    description: params.description ?? existingSettings.seo?.description ?? existingSettings.description ?? '',
+                    description: params.description ?? existingSettings.seo?.description ?? '',
                     og_image: params.ogImage ?? existingSettings.seo?.og_image ?? '',
                     og_use_first_image: (params as any).ogUseFirstImage !== undefined
                         ? Boolean((params as any).ogUseFirstImage)
                         : Boolean(existingSettings.seo?.og_use_first_image),
                     google_site_verification: params.googleSiteVerification ?? existingSettings.seo?.google_site_verification ?? '',
                     ga_id: params.googleAnalyticsId ?? existingSettings.seo?.ga_id ?? '',
-                    robots: params.robotsControl || existingSettings.seo?.robots || existingSettings.robots_control || 'index, follow',
+                    robots: params.robotsControl || existingSettings.seo?.robots || 'index, follow',
                     footer_scripts: params.footerScripts ?? existingSettings.seo?.footer_scripts ?? '',
-                    sitemap_domain: params.sitemapDomain ?? existingSettings.seo?.sitemap_domain ?? existingSettings.sitemap_domain ?? '',
+                    sitemap_domain: params.sitemapDomain ?? existingSettings.seo?.sitemap_domain ?? '',
                     changefreq: nextSeoChangefreq
                 };
                 if (params.seoKeywords !== undefined) {
@@ -532,13 +539,12 @@ export const SystemServicePlugin: WalnutPlugin = {
                     routing: {
                         maintenance_mode: isMaintenance,
                         canonical_redirect_status: canonicalRedirectStatus,
-                        route_source_of_truth: routeSourceOfTruth
+                        route_source_of_truth: routeSourceOfTruth,
+                        force_https: forceHttps
                     },
-                    ...(effectiveWhitelabel ? { whitelabel: effectiveWhitelabel } : {}),
                     quick_action_shortcut: params.quickActionShortcut !== undefined
                         ? params.quickActionShortcut
                         : (existingSettings.quick_action_shortcut || 'alt+k,cmd+k'),
-                    form_webhook_url: finalWebhookUrl,
                     form_inbox_mode: ((): 'fallback' | 'always' | 'off' => {
                         const rawInbox = String(params.formInboxMode ?? existingSettings.form_inbox_mode ?? 'fallback').trim().toLowerCase();
                         return rawInbox === 'off' ? 'off' : (rawInbox === 'always' ? 'always' : 'fallback');
@@ -563,8 +569,6 @@ export const SystemServicePlugin: WalnutPlugin = {
                     name: params.name || existingSite?.name || 'Default Site',
                     primaryDomain: params.primaryDomain || existingSite?.primary_domain || 'localhost',
                     defaultLocale: nextDefaultLocale,
-                    // Clear legacy per-site license_key when instance license is written or cleared globally.
-                    licenseKey: nextLicenseKey !== undefined ? '' : undefined,
                     themeConfigJson,
                     settingsJson,
                     robotsTxt: robotsTxtValue
@@ -582,7 +586,6 @@ export const SystemServicePlugin: WalnutPlugin = {
                     // Recompute localized routes and invalidate precompiled HTML when default locale shifts or Route SSoT is re-enabled.
                     const prevRoutePaths = await findSiteRoutePathsBySite(ctx.dal.db, siteId);
                     const rebuiltIndex = await rebuildFullSiteCacheIndex(ctx.dal.db, undefined, siteId);
-                    await markSiteRoutesDirty(ctx.dal.db, siteId);
                     const updatedSite = await ctx.dal.findSiteById(siteId);
                     if (updatedSite) {
                         await rebuildSiteSitemapRoute(ctx.dal.db, updatedSite, ctx.host);
@@ -590,29 +593,41 @@ export const SystemServicePlugin: WalnutPlugin = {
                     const purgePaths = Array.from(new Set([
                         ...prevRoutePaths,
                         ...Object.keys(rebuiltIndex),
-                        '/',
-                        '/sitemap.xml',
-                        '/search-index.json',
-                        '/robots.txt',
-                        '/feed.xml',
-                        '/rss.xml',
-                        '/feed.json'
+                        '/robots.txt'
                     ]));
                     const reqHostClean = ctx.host && ctx.host !== '*' ? ctx.host : '';
                     const requestOrigin = reqHostClean ? `${isLocalHost(reqHostClean) ? 'http' : 'https'}://${reqHostClean}` : undefined;
-                    await purgeEdgeAndZoneCache(ctx.dal.db, siteId, purgePaths, { purgeEverything: true, requestOrigin });
+                    await invalidateSiteCache(ctx.dal.db, {
+                        siteId,
+                        invalidateSiteMemory: false,
+                        invalidateQuery: true,
+                        markAllNonRedirectDirty: true,
+                        purgePaths,
+                        includeSystemFeeds: true,
+                        purgeEverything: true,
+                        siteOverride: updatedSite,
+                        requestOrigin,
+                        env: ctx.env
+                    });
                 } else {
                     const reqHostClean = ctx.host && ctx.host !== '*' ? ctx.host : '';
                     const requestOrigin = reqHostClean ? `${isLocalHost(reqHostClean) ? 'http' : 'https'}://${reqHostClean}` : undefined;
-                    await markSiteRoutesDirty(ctx.dal.db, siteId, undefined, { purgeEverything: true, requestOrigin });
-                    await purgeEdgeAndZoneCache(ctx.dal.db, siteId, ['/robots.txt'], { purgeEverything: false, requestOrigin });
-                    if (isSeoChangefreqChanged) {
-                        const updatedSite = await ctx.dal.findSiteById(siteId);
-                        if (updatedSite) {
-                            await rebuildSiteSitemapRoute(ctx.dal.db, updatedSite, ctx.host);
-                            await purgeEdgeAndZoneCache(ctx.dal.db, siteId, ['/sitemap.xml'], { purgeEverything: false, requestOrigin });
-                        }
+                    const updatedSite = isSeoChangefreqChanged ? await ctx.dal.findSiteById(siteId) : undefined;
+                    if (updatedSite) {
+                        await rebuildSiteSitemapRoute(ctx.dal.db, updatedSite, ctx.host);
                     }
+                    await invalidateSiteCache(ctx.dal.db, {
+                        siteId,
+                        invalidateSiteMemory: false,
+                        invalidateQuery: true,
+                        markAllNonRedirectDirty: true,
+                        purgePaths: ['/robots.txt', ...(isSeoChangefreqChanged ? ['/sitemap.xml'] : [])],
+                        includeSystemFeeds: true,
+                        purgeEverything: true,
+                        siteOverride: updatedSite,
+                        requestOrigin,
+                        env: ctx.env
+                    });
                 }
                 invalidateSiteMemoryCache(hasGlobalInstanceMutation ? undefined : siteId);
 
@@ -637,13 +652,15 @@ export const SystemServicePlugin: WalnutPlugin = {
                         : []);
                 const reqHostClean = ctx.host && ctx.host !== '*' ? ctx.host : '';
                 const requestOrigin = reqHostClean ? `${isLocalHost(reqHostClean) ? 'http' : 'https'}://${reqHostClean}` : undefined;
-                await markSiteRoutesDirty(
-                    ctx.dal.db,
-                    targetSiteId,
-                    parsedPaths.length > 0 ? parsedPaths : undefined,
-                    { purgeEverything: parsedPaths.length === 0, requestOrigin }
-                );
-                invalidateSiteMemoryCache(targetSiteId);
+                await invalidateSiteCache(ctx.dal.db, {
+                    siteId: targetSiteId,
+                    invalidateQuery: true,
+                    dirtyPaths: parsedPaths.length > 0 ? parsedPaths : undefined,
+                    markAllNonRedirectDirty: parsedPaths.length === 0,
+                    purgeEverything: parsedPaths.length === 0,
+                    requestOrigin,
+                    env: ctx.env
+                });
                 const stats = await getSiteRouteCompileStats(ctx.dal.db, targetSiteId);
                 return {
                     success: true,
@@ -661,7 +678,7 @@ export const SystemServicePlugin: WalnutPlugin = {
             async (ctx) => {
                 const targetSiteId = await requireScopedSiteAdmin(ctx, ctx.data?.siteId);
                 const limit = Math.min(200, Math.max(1, Number(ctx.data?.limit ?? 50)));
-                const res = await recompileDirtySiteRoutes(ctx.dal.db, targetSiteId, limit);
+                const res = await recompileDirtySiteRoutes(ctx.dal.db, targetSiteId, limit, ctx.env);
                 return {
                     success: true,
                     compiledCount: res.compiledCount || 0,
@@ -696,6 +713,43 @@ export const SystemServicePlugin: WalnutPlugin = {
                     oldSessionSecret: typeof ctx.data?.oldSessionSecret === 'string' ? ctx.data.oldSessionSecret : undefined
                 });
                 return { success: true, ...summary };
+            }
+        );
+
+        engine.registerService<{ siteId?: string; entityType: PreviewEntityType; entityId: string; ttlSeconds?: number }, { token: string; previewPath: string; localizedPath: string; expiresAt: string; ttlSeconds: number }>(
+            'PREVIEW_TOKEN_ISSUE',
+            async (ctx) => {
+                const entityType = ctx.data?.entityType;
+                const entityId = String(ctx.data?.entityId || '').trim();
+                if ((entityType !== 'article' && entityType !== 'page') || !entityId) {
+                    throw new Error('PREVIEW_TOKEN_INVALID_TARGET');
+                }
+                const targetSiteId = await requireScopedSiteAdmin(ctx, ctx.data?.siteId);
+                const [entity, site] = await Promise.all([
+                    findContentEntityById(ctx.dal.db, entityId, entityType, targetSiteId),
+                    findSiteById(ctx.dal.db, targetSiteId)
+                ]);
+                if (!entity || entity.deleted_at) {
+                    throw new Error('ENTITY_NOT_FOUND');
+                }
+                const pageType = String((entity as any).page_type || (entity.metadata as any)?.page_type || '').toLowerCase();
+                if (entityType === 'page' && pageType === 'template') {
+                    throw new Error('PREVIEW_TEMPLATE_NOT_SUPPORTED');
+                }
+                const defaultLocale = site?.default_locale || 'zh-CN';
+                const bareNorm = normalizeRoutePath(entity.slug);
+                const localizedPath = buildLocalizedRoutePath(bareNorm, entity.locale || defaultLocale, defaultLocale);
+                const issued = await issueSignedPreviewToken(ctx.env, ctx.dal.db, {
+                    siteId: targetSiteId,
+                    entityType,
+                    entityId,
+                    ttlSeconds: ctx.data?.ttlSeconds
+                });
+                return {
+                    ...issued,
+                    localizedPath,
+                    previewPath: `${localizedPath}?preview_token=${encodeURIComponent(issued.token)}`
+                };
             }
         );
 

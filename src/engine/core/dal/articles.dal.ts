@@ -1,6 +1,6 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import {
-    Node,
+    ContentEntity,
     mapContentEntityRow,
     findEntityForVcs,
     findLatestEntityVersion,
@@ -20,24 +20,27 @@ import {
     buildInsertEntityVersionStatement,
     buildAppendEntityVersionContentStatement
 } from './versions.dal';
-import { findContentEditorDependencies, filterArticleCapableTemplatePages } from './dashboard.dal';
 import {
-    buildUpsertSiteRouteStatement,
-    buildDeleteEntitySiteRoutesStatement,
-    buildDeleteOtherSiteRoutesStatement,
+    findContentEditorDependencies,
+    filterArticleCapableTemplatePages,
+    buildArticleEditorExistingRoutes,
+    type ArticleExistingRouteSummary
+} from './dashboard.dal';
+import {
     assertSiteRouteUnique,
     assertAliasRoutesAvailable,
     inspectSpecialRoute,
     markRoutesDirtyByDependency,
-    buildMarkHomeAndSitemapRoutesDirtyStatement,
-    normalizeRoutePath
+    buildEntitySiteRouteSyncStatementsInDb,
+    normalizeRoutePath,
+    normalizeAliasesList
 } from './cache-index.dal';
 import { invalidateSiteMemoryCache, findSiteById } from './sites.dal';
 import { findPublishedTheme } from './themes.dal';
 import { buildRecentImagesQuery, mapRecentMediaRows, buildExistingPageRoutesSummary } from './pages.dal';
-import { extractCustomTranslationGroupNames } from './relations.dal';
-import { buildLocalizedRoutePath, normalizeLocaleCode, parseDateTimeLocalInZoneToUtcIso } from '../i18n';
-import { normalizeContentSlug } from '../../../shared/content-rules';
+import { extractCustomTranslationGroupNames, resolveAndValidateEntityTranslationGroupInDb } from './relations.dal';
+import { buildLocalizedRoutePath, normalizeLocaleCode, parseDateTimeLocalInZoneToUtcIso, isFutureUtcTimestamp } from '../i18n';
+import { normalizeContentSlug, normalizeOptionalSortOrder } from '../../../shared/content-rules';
 
 export const findArticleForVcs = (db: D1Database, articleId: string, siteId?: string) =>
     findEntityForVcs(db, 'articles', articleId, siteId);
@@ -55,7 +58,7 @@ export const buildUpdateArticleWithVersionStatement = (db: D1Database, params: a
     buildUpdateContentEntityStatement(db, 'articles', params, true);
 
 export const buildInsertArticleStatement = (db: D1Database, p: any) =>
-    insEntity(db, 'articles', 'locale, translation_group_id, maturity, ', [p.locale, resolveEntityTranslationGroup(p), p.maturity], p);
+    insEntity(db, 'articles', 'locale, translation_group_id, progress, ', [p.locale, resolveEntityTranslationGroup(p), p.progress ?? 'none'], p);
 
 // Single db.batch() avoids sequential D1 round-trips.
 export async function findArticlesListBundle(
@@ -63,14 +66,14 @@ export async function findArticlesListBundle(
     siteId: string,
     pagination?: { page?: number | string; limit?: number | string }
 ): Promise<{
-    articles: Array<Node & { translation_group_name?: string | null }>;
+    articles: Array<ContentEntity & { translation_group_name?: string | null }>;
     trashCount: number;
     totalCount: number;
     totalRows: number;
     sites: any[];
     templatePages: Array<{ id: string; title: string; slug: string; locale?: string; status?: string }>;
     mdComponents: string[];
-    siteTaxonomy: { folders: string[]; tags: string[]; categories: string[] };
+    siteTaxonomy: { categories: string[]; tags: string[] };
     recentMedia: Array<{ url: string; filename: string; alt: string }>;
     existingRoutes: Array<{ slug: string; path: string; title: string; locale: string; type?: string; translation_group?: string }>;
 }> {
@@ -103,7 +106,7 @@ export async function findArticlesListBundle(
         buildTrashCountStatement(db, 'articles', 'article', siteId),
         db.prepare(`SELECT * FROM sites WHERE status = 'active' ORDER BY created_at ASC`),
         db.prepare(`
-            SELECT p.id, p.slug, p.title, p.locale, p.status, p.metadata, pv.content_raw
+            SELECT p.id, p.slug, p.title, p.locale, p.translation_group_id, p.status, p.visibility, p.metadata, pv.content_raw
             FROM pages p
             LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page'
             WHERE p.site_id = ? AND p.deleted_at IS NULL
@@ -122,7 +125,7 @@ export async function findArticlesListBundle(
             db.prepare(`
                 SELECT slug, title, locale, translation_group_id, metadata
                 FROM articles
-                WHERE site_id = ? AND deleted_at IS NULL AND status = 'published' AND visibility = 'public'
+                WHERE site_id = ? AND deleted_at IS NULL AND status = 'published' AND (visibility = 'public' OR visibility IS NULL)
                 ORDER BY updated_at DESC
                 LIMIT 60
             `).bind(siteId)
@@ -143,19 +146,17 @@ export async function findArticlesListBundle(
     const sites = sitesRes.results || [];
     const activeSite = sites.find((s: any) => s.id === siteId) as any;
     const defaultLocale = activeSite?.default_locale || 'zh-CN';
-    const customGroupNames = extractCustomTranslationGroupNames(activeSite?.settings);
-    const articles = (artRes.results || []).map((r: any) => mapContentEntityRow(r, 'article')) as Array<Node & { translation_group_name?: string | null }>;
+    const customGroupNames = extractCustomTranslationGroupNames(activeSite?.settings, 'article');
+    const articles = (artRes.results || []).map((r: any) => mapContentEntityRow(r, 'article')) as Array<ContentEntity & { translation_group_name?: string | null }>;
     const groupNameMap = new Map<string, string>(Object.entries(customGroupNames));
-    const folderSet = new Set<string>();
     const tagSet = new Set<string>();
     const catSet = new Set<string>();
     for (const a of articles) {
-        const gid = a.translation_group_id || a.metadata?.translation_group_id;
+        const gid = a.translation_group_id;
         if (gid && !customGroupNames[gid] && (!groupNameMap.has(gid) || a.locale === defaultLocale)) {
             groupNameMap.set(gid, a.title || gid);
         }
         const meta = (a.metadata && typeof a.metadata === 'object') ? a.metadata : {};
-        if (typeof meta.folder === 'string' && meta.folder.trim() && folderSet.size < 30) folderSet.add(meta.folder.trim());
         if (typeof meta.category === 'string' && meta.category.trim() && catSet.size < 30) catSet.add(meta.category.trim());
         const tagsList = Array.isArray(meta.tags) ? meta.tags : (typeof meta.tags === 'string' ? meta.tags.split(',') : []);
         for (const tVal of tagsList) {
@@ -165,7 +166,7 @@ export async function findArticlesListBundle(
         }
     }
     for (const a of articles) {
-        const gid = a.translation_group_id || a.metadata?.translation_group_id;
+        const gid = a.translation_group_id;
         if (gid) a.translation_group_name = groupNameMap.get(gid) || gid;
     }
     const themeMeta = parseJson<Record<string, any>>(theme?.metadata, {});
@@ -180,23 +181,9 @@ export async function findArticlesListBundle(
     const mdComponents = Object.keys(themeMeta.md_components && typeof themeMeta.md_components === 'object' ? themeMeta.md_components : {});
     const recentMedia = mapRecentMediaRows(mediaRes?.results || []);
     const articleRouteSource = routeArtRows
-        ? routeArtRows.map((a: any) => ({ ...a, metadata: parseJson<Record<string, any>>(a.metadata, {}) }))
-        : articles.filter(a => a.status === 'published' && a.visibility === 'public').slice(0, 60);
-    const articleRoutes = articleRouteSource
-        .slice(0, 60)
-        .map(a => {
-            const tg = String(a.translation_group_id || a.metadata?.translation_group_id || '').trim();
-            return {
-                slug: a.slug,
-                path: buildLocalizedRoutePath(normalizeRoutePath(a.slug), a.locale || defaultLocale, defaultLocale),
-                title: a.title || a.slug,
-                locale: a.locale || defaultLocale,
-                type: 'article',
-                ...(tg ? { translation_group: tg } : {})
-            };
-        });
-    const pageRoutes = buildExistingPageRoutesSummary(rawPages, defaultLocale).slice(0, 40).map(r => ({ ...r, type: 'page' }));
-    const existingRoutes = [...articleRoutes, ...pageRoutes];
+        ? routeArtRows.map((a: any) => ({ ...a, visibility: a.visibility || 'public', status: a.status || 'published' }))
+        : articles;
+    const existingRoutes = buildArticleEditorExistingRoutes(articleRouteSource, rawPages, defaultLocale);
     const trashCount = Number((trashRes.results?.[0] as any)?.total || 0);
     const fallbackGroupCount = new Set(articles.map(a => String(a.translation_group_id || a.id))).size;
     return {
@@ -208,9 +195,8 @@ export async function findArticlesListBundle(
         templatePages,
         mdComponents,
         siteTaxonomy: {
-            folders: Array.from(folderSet),
-            tags: Array.from(tagSet),
-            categories: Array.from(catSet)
+            categories: Array.from(catSet),
+            tags: Array.from(tagSet)
         },
         recentMedia,
         existingRoutes
@@ -235,8 +221,9 @@ export async function saveArticleChunkInPlace(
         publishedAt?: string;
         timezone?: string;
         authorId?: string;
+        coverImageUrl?: string | null;
         metadata?: Record<string, any>;
-        maturity?: string;
+        progress?: string;
         translationGroupId?: string | null;
         expectedVersionId?: string | null;
     }
@@ -260,12 +247,55 @@ export async function saveArticleChunkInPlace(
     const nowIso = new Date().toISOString();
     const { siteId, articleId, versionId, chunkMode, chunkText } = params;
     const cleanSlug = (s?: string) => normalizeContentSlug(String(s || ''), 'article');
+    const sanitizedMetadata = params.metadata ? { ...params.metadata } : undefined;
+    const hasExplicitCoverInput = params.coverImageUrl !== undefined
+        || (params as any).cover_image_url !== undefined
+        || Boolean(sanitizedMetadata && sanitizedMetadata.cover_image_url !== undefined);
+    const rawMetaCover = sanitizedMetadata?.cover_image_url;
+    const explicitCoverValue = String(params.coverImageUrl ?? (params as any).cover_image_url ?? rawMetaCover ?? '').trim() || null;
+    const hasExplicitTgInMeta = Boolean(
+        sanitizedMetadata && (sanitizedMetadata.translation_group_id !== undefined || sanitizedMetadata.translation_group !== undefined)
+    );
+    const rawExplicitTgFromMeta = sanitizedMetadata
+        ? (sanitizedMetadata.translation_group_id !== undefined ? sanitizedMetadata.translation_group_id : sanitizedMetadata.translation_group)
+        : undefined;
+    if (sanitizedMetadata) {
+        delete sanitizedMetadata.translation_group_id;
+        delete sanitizedMetadata.translation_group;
+        delete sanitizedMetadata.folder;
+        delete sanitizedMetadata.access_permission;
+        delete sanitizedMetadata.scheduled_at;
+        delete sanitizedMetadata.template_id;
+        delete sanitizedMetadata.template_slug;
+        delete sanitizedMetadata.cover_image_url;
+        if (sanitizedMetadata.category !== undefined) {
+            const cleanCat = String(sanitizedMetadata.category || '').trim();
+            if (!cleanCat || cleanCat === '/') delete sanitizedMetadata.category;
+            else sanitizedMetadata.category = cleanCat;
+        }
+        if (sanitizedMetadata.sort_order !== undefined) {
+            const cleanSortOrder = normalizeOptionalSortOrder(sanitizedMetadata.sort_order);
+            if (cleanSortOrder === undefined) delete sanitizedMetadata.sort_order;
+            else sanitizedMetadata.sort_order = cleanSortOrder;
+        }
+        for (const optKey of ['source_url', 'og_image', 'canonical_url', 'robots', 'template_page_id', 'seo_title', 'seo_description', 'redirect_url', 'tags', 'keywords'] as const) {
+            const val = sanitizedMetadata[optKey];
+            if ((typeof val === 'string' && !val.trim()) || (Array.isArray(val) && val.length === 0)) {
+                delete sanitizedMetadata[optKey];
+            }
+        }
+    }
 
     if (chunkMode === 'init') {
         const [existingArt, maxVer] = await Promise.all([
-            db.prepare(`SELECT id, slug, current_version_id FROM articles WHERE id = ? AND site_id = ? LIMIT 1`).bind(articleId, siteId).first<{ id: string; slug: string; current_version_id?: string | null }>(),
+            db.prepare(`SELECT id, slug, locale, translation_group_id, current_version_id, deleted_at FROM articles WHERE id = ? AND site_id = ? LIMIT 1`)
+                .bind(articleId, siteId)
+                .first<{ id: string; slug: string; locale?: string | null; translation_group_id?: string | null; current_version_id?: string | null; deleted_at?: string | null }>(),
             findMaxEntityVersionNumberByType(db, 'article', articleId)
         ]);
+        if (existingArt?.deleted_at) {
+            throw new Error('CANNOT_EDIT_TRASHED_ENTITY');
+        }
         const expVer = typeof params.expectedVersionId === 'string' ? params.expectedVersionId.trim() : '';
         if (expVer && existingArt?.current_version_id && existingArt.current_version_id !== expVer) {
             throw new Error('VERSION_CONFLICT: Content has been modified in another session, please reload before saving');
@@ -275,35 +305,50 @@ export async function saveArticleChunkInPlace(
 
         const site = await findSiteById(db, siteId).catch(() => null);
         const siteDefaultLocale = site?.default_locale || 'zh-CN';
-        const initLocale = params.locale || siteDefaultLocale;
+        const initLocale = params.locale || existingArt?.locale || siteDefaultLocale;
+
+        const initTgId = await resolveAndValidateEntityTranslationGroupInDb(db, {
+            siteId,
+            entityType: 'article',
+            entityId: existingArt ? articleId : null,
+            isEdit: Boolean(existingArt),
+            rawExplicitTg: params.translationGroupId !== undefined ? params.translationGroupId : rawExplicitTgFromMeta,
+            hasExplicitTgField: params.translationGroupId !== undefined || hasExplicitTgInMeta,
+            existingTgId: existingArt?.translation_group_id ?? null,
+            locale: initLocale
+        });
 
         if (!existingArt) {
             const routeCheck = inspectSpecialRoute(targetSlug, null, initLocale);
             if (routeCheck.level === 'forbidden') {
                 throw new Error(routeCheck.message);
             }
-            await assertSiteRouteUnique(db, siteId, `/${targetSlug}`, null, initLocale, siteDefaultLocale);
+            await assertSiteRouteUnique(db, siteId, normalizeRoutePath(targetSlug), null, initLocale, siteDefaultLocale);
         }
 
-        const metaStr = params.metadata ? JSON.stringify(params.metadata) : '{}';
-        const initVisibility = normalizeContentVisibility(params.visibility, params.metadata?.access_permission);
+        const initVisibility = normalizeContentVisibility(params.visibility);
+        if (initVisibility === 'password' && sanitizedMetadata && !String(sanitizedMetadata.access_password || '').trim()) {
+            sanitizedMetadata.access_password = String(Math.floor(100000 + Math.random() * 900000));
+        }
+        const metaStr = sanitizedMetadata ? JSON.stringify(sanitizedMetadata) : '{}';
         const stmts: D1PreparedStatement[] = [];
         if (!existingArt) {
             stmts.push(...buildPurgeTrashedBySlugStatements(db, 'articles', 'article', siteId, targetSlug, initLocale));
             stmts.push(
                 db.prepare(`
-                    INSERT INTO articles (id, site_id, slug, locale, translation_group_id, maturity, visibility, title, summary, metadata, status, published_at, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)
+                    INSERT INTO articles (id, site_id, slug, locale, translation_group_id, progress, visibility, title, summary, cover_image_url, metadata, status, published_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)
                 `).bind(
                     articleId,
                     siteId,
                     targetSlug,
                     initLocale,
-                    params.translationGroupId ?? null,
-                    params.maturity || 'none',
+                    initTgId,
+                    params.progress ?? 'none',
                     initVisibility,
                     params.title || 'Untitled Article',
                     params.summary || '',
+                    explicitCoverValue,
                     metaStr,
                     params.publishedAt || null,
                     nowIso,
@@ -333,6 +378,12 @@ export async function saveArticleChunkInPlace(
     }
 
     if (chunkMode === 'append') {
+        const activeCheck = await db.prepare(`SELECT deleted_at FROM articles WHERE id = ? AND site_id = ? LIMIT 1`)
+            .bind(articleId, siteId)
+            .first<{ deleted_at?: string | null }>();
+        if (activeCheck?.deleted_at) {
+            throw new Error('CANNOT_EDIT_TRASHED_ENTITY');
+        }
         await buildAppendEntityVersionContentStatement(db, {
             siteId,
             versionId,
@@ -344,8 +395,11 @@ export async function saveArticleChunkInPlace(
     }
 
     const existingRow = await db.prepare(
-        `SELECT slug, status, locale, title, translation_group_id, visibility, metadata, published_at, current_version_id FROM articles WHERE id = ? AND site_id = ? LIMIT 1`
-    ).bind(articleId, siteId).first<{ slug: string; status: string; locale: string; title: string; translation_group_id: string | null; visibility: string | null; metadata: string | null; published_at: string | null; current_version_id?: string | null }>();
+        `SELECT slug, status, locale, title, translation_group_id, visibility, cover_image_url, metadata, published_at, current_version_id, deleted_at FROM articles WHERE id = ? AND site_id = ? LIMIT 1`
+    ).bind(articleId, siteId).first<{ slug: string; status: string; locale: string; title: string; translation_group_id: string | null; visibility: string | null; cover_image_url?: string | null; metadata: string | null; published_at: string | null; current_version_id?: string | null; deleted_at?: string | null }>();
+    if (existingRow?.deleted_at) {
+        throw new Error('CANNOT_EDIT_TRASHED_ENTITY');
+    }
     const expVer = typeof params.expectedVersionId === 'string' ? params.expectedVersionId.trim() : '';
     if (expVer && existingRow?.current_version_id && existingRow.current_version_id !== expVer) {
         throw new Error('VERSION_CONFLICT: Content has been modified in another session, please reload before saving');
@@ -354,18 +408,32 @@ export async function saveArticleChunkInPlace(
     const site = await findSiteById(db, siteId).catch(() => null);
     const siteDefaultLocale = site?.default_locale || 'zh-CN';
     const normSlug = cleanSlug(params.slug) || existingRow?.slug || articleId;
-    const normPath = normSlug === '' || normSlug === 'index' ? '/' : `/${normSlug}`;
+    const normPath = normalizeRoutePath(normSlug);
     const requestedStatus = params.status || existingRow?.status || 'draft';
     const finalLocale = params.locale || existingRow?.locale || siteDefaultLocale;
     const localizedPath = buildLocalizedRoutePath(normPath, finalLocale, siteDefaultLocale);
     const finalTitle = params.title || existingRow?.title || 'Untitled Article';
-    const oldTranslationGroupId = existingRow?.translation_group_id ?? null;
-    const finalTransGroup = params.translationGroupId !== undefined ? params.translationGroupId : oldTranslationGroupId;
     const existingMeta = parseJson<Record<string, any>>(existingRow?.metadata, {});
-    const finalVisibility = normalizeContentVisibility(
-        params.visibility ?? existingRow?.visibility,
-        params.metadata?.access_permission ?? existingMeta.access_permission
-    );
+    const oldTranslationGroupId = existingRow?.translation_group_id || null;
+    const finalTransGroup = await resolveAndValidateEntityTranslationGroupInDb(db, {
+        siteId,
+        entityType: 'article',
+        entityId: existingRow ? articleId : null,
+        isEdit: Boolean(existingRow),
+        rawExplicitTg: params.translationGroupId !== undefined ? params.translationGroupId : rawExplicitTgFromMeta,
+        hasExplicitTgField: params.translationGroupId !== undefined || hasExplicitTgInMeta,
+        existingTgId: oldTranslationGroupId,
+        locale: finalLocale
+    });
+    const finalVisibility = normalizeContentVisibility(params.visibility ?? existingRow?.visibility);
+    if (finalVisibility === 'password' && sanitizedMetadata && !String(sanitizedMetadata.access_password || '').trim()) {
+        if (String(existingMeta.access_password || '').trim()) {
+            sanitizedMetadata.access_password = String(existingMeta.access_password).trim();
+        } else {
+            sanitizedMetadata.access_password = String(Math.floor(100000 + Math.random() * 900000));
+        }
+    }
+    const resolvedCoverImageUrl = hasExplicitCoverInput ? explicitCoverValue : (existingRow?.cover_image_url ?? null);
     const clearPub = params.publishedAt === null || params.publishedAt === '';
     const explicitPublishedAt = params.publishedAt && String(params.publishedAt).trim()
         ? (parseDateTimeLocalInZoneToUtcIso(params.publishedAt, params.timezone || '+08:00') || null)
@@ -379,36 +447,50 @@ export async function saveArticleChunkInPlace(
     });
     const finalStatus = pubState.status;
     const finalPublishedAt = pubState.publishedAt;
-    const isFutureScheduled = Boolean(finalPublishedAt && finalPublishedAt.replace(' ', 'T') > nowIso);
+    const isFutureScheduled = isFutureUtcTimestamp(finalPublishedAt, nowIso);
     const isLiveRoute = finalStatus === 'published' && finalVisibility !== 'api_only' && !isFutureScheduled;
-    const oldNormPath = existingRow?.slug
-        ? (existingRow.slug === '' || existingRow.slug === 'index' ? '/' : `/${existingRow.slug}`)
-        : null;
+    const oldNormPath = existingRow?.slug ? normalizeRoutePath(existingRow.slug) : null;
     const oldLocalizedPath = oldNormPath
         ? buildLocalizedRoutePath(oldNormPath, existingRow?.locale || siteDefaultLocale, siteDefaultLocale)
         : null;
 
-    const rawAliases = Array.isArray(params.metadata?.aliases)
-        ? params.metadata.aliases
-        : (Array.isArray(existingMeta?.aliases) ? existingMeta.aliases : []);
-    const aliasPaths = Array.from(new Set(
-        rawAliases
-            .map((a: unknown) => typeof a === 'string' ? normalizeRoutePath(a.trim()) : '')
-            .filter((p: string) => Boolean(p && p !== '/' && p !== localizedPath && !inspectSpecialRoute(p).level.includes('forbidden')))
-    ));
-    if (finalStatus === 'published' && finalVisibility !== 'api_only') {
-        const routeCheck = inspectSpecialRoute(normSlug, null, finalLocale);
-        if (routeCheck.level === 'forbidden') {
-            throw new Error(routeCheck.message);
-        }
-        await assertSiteRouteUnique(db, siteId, normPath, articleId, finalLocale, siteDefaultLocale);
-        if (aliasPaths.length > 0) {
-            await assertAliasRoutesAvailable(db, siteId, aliasPaths, articleId);
-        }
+    const rawAliasesSource = sanitizedMetadata?.aliases !== undefined ? sanitizedMetadata.aliases : existingMeta?.aliases;
+    const aliasPaths = normalizeAliasesList(rawAliasesSource, localizedPath);
+    if (sanitizedMetadata) {
+        if (aliasPaths.length > 0) sanitizedMetadata.aliases = aliasPaths;
+        else delete sanitizedMetadata.aliases;
+    }
+    const routeCheck = inspectSpecialRoute(normSlug, null, finalLocale);
+    if (routeCheck.level === 'forbidden') {
+        throw new Error(routeCheck.message);
+    }
+    await assertSiteRouteUnique(db, siteId, normPath, articleId, finalLocale, siteDefaultLocale);
+    if (aliasPaths.length > 0) {
+        await assertAliasRoutesAvailable(db, siteId, aliasPaths, articleId);
     }
 
-    const metaStr = params.metadata ? JSON.stringify(params.metadata) : null;
-    const keepPaths = isLiveRoute ? [localizedPath, ...aliasPaths] : [localizedPath];
+    const metaStr = sanitizedMetadata ? JSON.stringify(sanitizedMetadata) : null;
+    const { statements: routeSyncStmts } = buildEntitySiteRouteSyncStatementsInDb(db, {
+        siteId,
+        entityId: articleId,
+        entityType: 'article',
+        localizedPath,
+        barePath: normPath,
+        locale: finalLocale,
+        translationGroupId: finalTransGroup,
+        title: finalTitle,
+        visibility: finalVisibility,
+        status: finalStatus,
+        publishedAt: finalPublishedAt,
+        meta: sanitizedMetadata || {},
+        normalizedAliases: aliasPaths,
+        purgeOtherRoutes: true,
+        changefreq: 'weekly',
+        priority: 0.8,
+        dirtyMode: 'home_sitemap',
+        touchSiteUpdatedAt: false,
+        nowIso
+    });
     const commitStmts: D1PreparedStatement[] = [
         ...buildPurgeTrashedBySlugStatements(db, 'articles', 'article', siteId, normSlug, finalLocale),
         buildAppendEntityVersionContentStatement(db, {
@@ -422,16 +504,17 @@ export async function saveArticleChunkInPlace(
             metadataSnapshot: metaStr
         }),
         db.prepare(
-            `UPDATE articles SET title = ?, slug = ?, summary = COALESCE(?, summary), status = ?, visibility = ?, locale = ?, translation_group_id = ?, maturity = COALESCE(?, maturity), metadata = COALESCE(?, metadata), current_version_id = ?, published_at = ?, updated_at = ? WHERE id = ? AND site_id = ?`
+            `UPDATE articles SET title = ?, slug = ?, summary = COALESCE(?, summary), cover_image_url = ?, status = ?, visibility = ?, locale = ?, translation_group_id = ?, progress = COALESCE(?, progress), metadata = COALESCE(?, metadata), current_version_id = ?, published_at = ?, updated_at = ? WHERE id = ? AND site_id = ?`
         ).bind(
             finalTitle,
             normSlug,
             params.summary ?? null,
+            resolvedCoverImageUrl,
             finalStatus,
             finalVisibility,
             finalLocale,
             finalTransGroup,
-            params.maturity ?? null,
+            params.progress ?? null,
             metaStr,
             versionId,
             finalPublishedAt,
@@ -439,41 +522,7 @@ export async function saveArticleChunkInPlace(
             articleId,
             siteId
         ),
-        buildDeleteOtherSiteRoutesStatement(db, siteId, articleId, keepPaths),
-        ...(isLiveRoute
-            ? [
-                buildUpsertSiteRouteStatement(db, {
-                    siteId,
-                    path: localizedPath,
-                    entityType: 'article',
-                    entityId: articleId,
-                    locale: finalLocale,
-                    translationGroupId: finalTransGroup,
-                    title: finalTitle,
-                    renderedHtml: null,
-                    statusCode: 200,
-                    visibility: finalVisibility,
-                    isDirty: 1
-                }),
-                ...aliasPaths.map((aliasPath: string) =>
-                    buildUpsertSiteRouteStatement(db, {
-                        siteId,
-                        path: aliasPath,
-                        entityType: 'redirect',
-                        entityId: articleId,
-                        locale: finalLocale,
-                        translationGroupId: finalTransGroup,
-                        title: finalTitle,
-                        renderedHtml: null,
-                        statusCode: 301,
-                        visibility: finalVisibility,
-                        redirectTarget: localizedPath,
-                        isDirty: 0
-                    })
-                )
-            ]
-            : [buildDeleteEntitySiteRoutesStatement(db, siteId, articleId)]),
-        buildMarkHomeAndSitemapRoutesDirtyStatement(db, siteId, nowIso)
+        ...routeSyncStmts
     ];
     await db.batch(commitStmts);
     invalidateSiteMemoryCache(siteId);
@@ -489,7 +538,7 @@ export async function saveArticleChunkInPlace(
         status: finalStatus,
         visibility: finalVisibility,
         publishedAt: finalPublishedAt,
-        metadata: params.metadata || existingMeta,
+        metadata: sanitizedMetadata || existingMeta,
         localizedPath,
         oldLocalizedPath,
         translationGroupId: finalTransGroup,
@@ -501,18 +550,20 @@ export async function findNewArticleEditorDependencies(
     db: D1Database,
     siteId: string
 ): Promise<{
-    siteNodes: Array<{ id: string; title: string; slug: string; type: string }>;
+    siteNodes: Array<{ id: string; title: string; slug: string; locale?: string; translation_group_id?: string | null; status?: string; visibility?: string; type: string }>;
+    existingRoutes: ArticleExistingRouteSummary[];
     templatePages: Array<{ id: string; title: string; slug: string; metadata?: any }>;
-    schemaNodes: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
+    schemas: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
     translationGroups: Array<{ id: string; name: string }>;
-    existingFolders: string[];
+    existingCategories: string[];
 }> {
     const deps = await findContentEditorDependencies(db, siteId, '', '', '');
     return {
         siteNodes: deps.siteNodes,
+        existingRoutes: deps.existingRoutes,
         templatePages: deps.templatePages,
-        schemaNodes: deps.schemaNodes,
+        schemas: deps.schemas,
         translationGroups: deps.translationGroups,
-        existingFolders: deps.existingFolders
+        existingCategories: deps.existingCategories
     };
 }

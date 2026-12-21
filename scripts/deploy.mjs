@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Walnut CMS - Interactive Cloudflare Deployment & Upgrade Wizard
+ * Walnut Edge CMS - Interactive Cloudflare Deployment & Upgrade Wizard
  * Supports three modes:
  *   - fresh   (Clean Install): only allows a new Worker and blank D1/R2 resources; blocks if existing data is found.
  *   - upgrade (Upgrade Deploy): explicitly targets existing Worker/D1/R2, runs pending D1 incremental migrations,
@@ -9,6 +9,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import readline from 'node:readline/promises';
@@ -38,7 +39,7 @@ const LOCALE = detectLocale();
 
 const I18N = {
     zh: {
-        banner: '\n🌰 Walnut CMS 交互式部署与升级向导 (Cloudflare Workers + D1 + R2)\n',
+        banner: '\n🌰 Walnut Edge CMS 交互式部署与升级向导 (Cloudflare Workers + D1 + R2)\n',
         missing_wrangler_json: '❌ 未在当前目录找到 wrangler.jsonc，请在解压后的发行包根目录运行 node deploy.mjs。',
         checking_auth: '🔍 正在检测 Cloudflare Wrangler 登录状态...',
         auth_ok: '✅ 已登录 Cloudflare 账号。',
@@ -67,12 +68,13 @@ const I18N = {
         d1_upgrade_none: '❌ 升级部署阻断：当前账号下没有任何既有 D1 数据库可供升级。',
         d1_upgrade_select_prompt: '请选择要升级的既有 D1 数据库 (必须显式指定):\n{list}\n请输入编号 [1-{max}]: ',
         invalid_selection: '⚠️ 输入无效，请输入 1 到 {max} 之间的编号。',
-        d1_upgrade_invalid_db: '❌ 升级部署阻断：所选 D1 数据库 "{name}" 不是已安装的 Walnut CMS 库（缺少 system_meta 或 site_routes），已拒绝写入。',
+        d1_upgrade_invalid_db: '❌ 升级部署阻断：所选 D1 数据库 "{name}" 不是已安装的 Walnut Edge CMS 库（缺少 system_meta 或 site_routes），已拒绝写入。',
+        d1_upgrade_unreachable_db: '❌ 升级部署阻断：无法连接或查询远端 D1 数据库 "{name}"（{reason}），已拒绝写入。',
         d1_upgrade_linked: '✅ 已显式绑定既有 D1: {name} ({id}) [schema_version: {ver}, installed: {inst}]',
         d1_upgrade_check: '\n🗄️ 正在比对 D1 版本与增量迁移脚本 (远端: {remoteVer}, 目标: {targetVer})...',
         d1_upgrade_skip_uptodate: '✅ D1 结构已是最新版本，无待执行的增量脚本，跳过迁移。',
         d1_upgrade_skip_no_incremental: 'ℹ️ 远端 schema_version={remoteVer} 与目标 {targetVer} 不一致，但 migrations/ 中无未执行的增量脚本，跳过迁移。',
-        d1_upgrade_warn_baseline_conflict: '⚠️ 检测到既有库已安装 Walnut CMS，但 d1_migrations 缺少基线 0001~0003 记账；为避免 0003_seed_univers_theme.sql 重复写入报错，已跳过全量基线迁移（如需大版本重构请走导出 -> 纯净重建 -> 导入）。',
+        d1_upgrade_warn_baseline_conflict: '⚠️ 检测到既有库已安装 Walnut Edge CMS，但 d1_migrations 缺少基线 0001~0003 记账；为避免 0003_seed_univers_theme.sql 重复写入报错，已跳过全量基线迁移（如需大版本重构请走导出 -> 纯净重建 -> 导入）。',
         d1_upgrade_applying_incremental: '🚀 检测到待执行的 D1 增量迁移脚本: {files}\n正在应用增量迁移 (`wrangler d1 migrations apply --remote`)...',
         d1_replication_checking: '🌐 正在检测并尝试为 D1 ({id}) 启用区域只读副本 (read_replication: auto)...',
         d1_replication_enabled: '✅ 已为 D1 开启区域只读副本 (read_replication: auto)，读请求将通过 Sessions API 自动路由至就近只读节点。',
@@ -89,6 +91,10 @@ const I18N = {
         r2_upgrade_none: '❌ 升级部署阻断：当前账号下没有任何既有 R2 存储桶。',
         r2_upgrade_select_prompt: '请显式指定既有 {binding} R2 存储桶:\n{list}\n请输入编号 [1-{max}]: ',
         r2_reused: '✅ 已显式绑定既有 R2 存储桶 ({binding}): {name}',
+        r2_backup_single_prompt: '\n💾 检测到商业版备份桶 (BUCKET_BACKUP)，当前账号仅发现 1 个主 R2 桶。\n   输入新桶名将立即创建并绑定专用冷备桶（默认 {defaultName}，直接回车即创建；输入 skip 跳过暂不绑定）: ',
+        r2_backup_multi_prompt: '\n💾 请配置商业版备份 R2 存储桶 (BUCKET_BACKUP):\n{list}\n输入编号 [1-{max}] 复用已有桶，输入 new 新建默认桶 ({defaultName}) 或 new:<桶名>，或输入 skip 跳过: ',
+        r2_backup_skipped: '⏭️ 已跳过绑定 BUCKET_BACKUP（可在 Cloudflare 建桶并绑定 BUCKET_BACKUP 后重新关联；未绑定时冷备将回退主桶）。',
+        pro_upgrade_cfa_notice: '\n============================================================\n⚠️ [商业版升级 CFA 提醒] 若本次是从免 CFA 社区版升级至商业版，请确认：\n   1) Worker 变量已手动配置 CF_ACCESS_TEAM_NAME 与 CF_ACCESS_AUD；\n   2) Cloudflare Zero Trust 已保护 /admin/setup、/admin/auth/cf-access 与 /admin/root/*（切勿封锁 /admin/*）；\n   3) 管理员需通过登录页 Cloudflare Access 登录一次以绑定 cf_access_sub，方可修改商业授权或全局白标。\n============================================================',
         r2_syncing_themes: '\n🎨 正在初始化空白 R2 存储桶 ({name}) 的预置主题资源...',
         r2_sync_themes_ok: '✅ 已同步 {count} 个预置主题静态资源至 R2 (/theme/*)。',
         r2_sync_themes_warn: '⚠️ 预置主题资源上传 R2 失败，可稍后手动运行 `node sync-theme-assets.mjs --remote`: {msg}',
@@ -119,7 +125,7 @@ const I18N = {
         subdomain_preserved: '✅ 已同步并保留远端路由开关：workers_dev={workersDev}, preview_urls={previewUrls}（不会擅自重开已关闭的默认路由）。',
         subdomain_explicit_kept: '✅ 已保留本地 wrangler.jsonc 中显式配置的路由开关：workers_dev={workersDev}。',
         subdomain_probe_failed_prompt: '⚠️ 无法自动读取远端 *.workers.dev 开关状态。若你已绑定自定义域名并手动关闭了默认路由，请选 Y 保持关闭；若仍通过 *.workers.dev 访问请选 n。\n是否在本次升级中禁用默认 *.workers.dev 路由？(y/N): ',
-        deploying: '\n🚀 正在部署 Walnut CMS 到 Cloudflare Workers...',
+        deploying: '\n🚀 正在部署 Walnut Edge CMS 到 Cloudflare Workers...',
         deploy_ok: '\n🎉 部署完成！请访问上方输出的 *.workers.dev 地址完成或进入站点管理。',
         upgrade_ok: '\n🎉 升级部署完成！新版本 Worker 与 Static Assets 已全量替换上线，D1 与 R2 动态数据已按策略处理。',
         rebind_ok: '\n🎉 关联部署完成！新 Worker 已绑定既有 D1 与 R2 存储上线，原静态与媒体资产保持完好。',
@@ -127,7 +133,7 @@ const I18N = {
         aborted: '\n❌ 部署过程已中断。'
     },
     en: {
-        banner: '\n🌰 Walnut CMS Interactive Deployment & Upgrade Wizard (Cloudflare Workers + D1 + R2)\n',
+        banner: '\n🌰 Walnut Edge CMS Interactive Deployment & Upgrade Wizard (Cloudflare Workers + D1 + R2)\n',
         missing_wrangler_json: '❌ wrangler.jsonc not found in current directory. Please run `node deploy.mjs` inside the extracted release root.',
         checking_auth: '🔍 Checking Cloudflare Wrangler authentication...',
         auth_ok: '✅ Authenticated with Cloudflare.',
@@ -156,7 +162,8 @@ const I18N = {
         d1_upgrade_none: '❌ Upgrade blocked: no existing D1 databases found on this Cloudflare account.',
         d1_upgrade_select_prompt: 'Explicitly select the existing D1 database to upgrade:\n{list}\nEnter choice [1-{max}]: ',
         invalid_selection: '⚠️ Invalid selection. Enter a number between 1 and {max}.',
-        d1_upgrade_invalid_db: '❌ Upgrade blocked: D1 database "{name}" is not an initialized Walnut CMS database (missing system_meta or site_routes).',
+        d1_upgrade_invalid_db: '❌ Upgrade blocked: D1 database "{name}" is not an initialized Walnut Edge CMS database (missing system_meta or site_routes).',
+        d1_upgrade_unreachable_db: '❌ Upgrade blocked: failed to query remote D1 database "{name}" ({reason}).',
         d1_upgrade_linked: '✅ Bound existing D1: {name} ({id}) [schema_version: {ver}, installed: {inst}]',
         d1_upgrade_check: '\n🗄️ Checking D1 schema version & pending migrations (remote: {remoteVer}, target: {targetVer})...',
         d1_upgrade_skip_uptodate: '✅ D1 schema is already up to date with no pending incremental migrations; skipping.',
@@ -178,6 +185,10 @@ const I18N = {
         r2_upgrade_none: '❌ Upgrade blocked: no existing R2 buckets found on this Cloudflare account.',
         r2_upgrade_select_prompt: 'Explicitly select existing {binding} R2 bucket:\n{list}\nEnter choice [1-{max}]: ',
         r2_reused: '✅ Bound existing R2 bucket ({binding}): {name}',
+        r2_backup_single_prompt: '\n💾 Pro edition supports dedicated backup bucket (BUCKET_BACKUP), while only 1 primary bucket exists.\n   Enter a new bucket name to create now (default {defaultName}, Enter to create, or "skip" to skip): ',
+        r2_backup_multi_prompt: '\n💾 Configure Pro backup R2 bucket (BUCKET_BACKUP):\n{list}\nEnter [1-{max}] to reuse, "new" / "new:<name>" to create (default {defaultName}), or "skip" to skip: ',
+        r2_backup_skipped: '⏭️ Skipped BUCKET_BACKUP binding (snapshots fall back to primary BUCKET until a dedicated BUCKET_BACKUP is attached).',
+        pro_upgrade_cfa_notice: '\n============================================================\n⚠️ [Pro Upgrade CFA Notice] If upgrading from a no-CFA Community Edition, make sure:\n   1) Worker vars include CF_ACCESS_TEAM_NAME and CF_ACCESS_AUD;\n   2) Cloudflare Zero Trust protects /admin/setup, /admin/auth/cf-access, and /admin/root/* (never block /admin/*);\n   3) Superadmin logs in once via Cloudflare Access on /admin/login to bind cf_access_sub before saving commercial license/whitelabel.\n============================================================',
         r2_syncing_themes: '\n🎨 Initializing blank R2 bucket ({name}) with preset theme assets...',
         r2_sync_themes_ok: '✅ Uploaded {count} preset theme asset(s) to R2 (/theme/*).',
         r2_sync_themes_warn: '⚠️ Failed to upload preset theme assets to R2; run `node sync-theme-assets.mjs --remote` manually: {msg}',
@@ -208,7 +219,7 @@ const I18N = {
         subdomain_preserved: '✅ Preserved remote route toggles: workers_dev={workersDev}, preview_urls={previewUrls} (disabled routes stay off).',
         subdomain_explicit_kept: '✅ Kept explicit local wrangler.jsonc setting: workers_dev={workersDev}.',
         subdomain_probe_failed_prompt: '⚠️ Could not detect remote *.workers.dev state automatically. If you bound custom domains and disabled workers.dev manually, enter Y to keep it off.\nDisable default *.workers.dev route for this upgrade? (y/N): ',
-        deploying: '\n🚀 Deploying Walnut CMS to Cloudflare Workers...',
+        deploying: '\n🚀 Deploying Walnut Edge CMS to Cloudflare Workers...',
         deploy_ok: '\n🎉 Clean install complete! Visit the *.workers.dev URL printed above.',
         upgrade_ok: '\n🎉 Upgrade deploy complete! Worker code and Static Assets replaced; D1 and R2 handled safely.',
         rebind_ok: '\n🎉 Rebind deploy complete! New Worker attached to existing D1 & R2 storage; existing assets untouched.',
@@ -258,10 +269,13 @@ export function filterWranglerR2Buckets(wranglerConfig, { includeBackupBucket = 
     return wranglerConfig.r2_buckets;
 }
 
-export function shouldShowNoCfaSetupBanner({ deployMode, wranglerConfig, pendingRandomSecret, secretUploaded, existingInstalled }) {
+export function shouldShowNoCfaSetupBanner({ deployMode, cfaEnabled, wranglerConfig, pendingRandomSecret, secretUploaded, existingInstalled }) {
     if (deployMode === 'upgrade') return false;
     if (existingInstalled) return false;
-    return Boolean(wranglerConfig?.vars?.CF_ACCESS_MODE === 'disabled' && pendingRandomSecret && secretUploaded);
+    const resolvedCfa = typeof cfaEnabled === 'boolean'
+        ? cfaEnabled
+        : (wranglerConfig?.vars?.CF_ACCESS_MODE !== 'disabled');
+    return Boolean(!resolvedCfa && pendingRandomSecret && secretUploaded);
 }
 
 export function parseWranglerJsonOutput(raw) {
@@ -272,12 +286,15 @@ export function parseWranglerJsonOutput(raw) {
     } catch {
         const arrIdx = text.indexOf('[');
         const objIdx = text.indexOf('{');
-        const idx = (arrIdx >= 0 && objIdx >= 0) ? Math.min(arrIdx, objIdx) : Math.max(arrIdx, objIdx);
-        if (idx >= 0) {
+        const startIdx = (arrIdx >= 0 && objIdx >= 0) ? Math.min(arrIdx, objIdx) : Math.max(arrIdx, objIdx);
+        if (startIdx < 0) return null;
+        const closeChar = text[startIdx] === '[' ? ']' : '}';
+        let endIdx = text.lastIndexOf(closeChar);
+        while (endIdx >= startIdx) {
             try {
-                return JSON.parse(text.slice(idx));
+                return JSON.parse(text.slice(startIdx, endIdx + 1));
             } catch {
-                return null;
+                endIdx = text.lastIndexOf(closeChar, endIdx - 1);
             }
         }
         return null;
@@ -291,9 +308,9 @@ export function detectTargetSchemaVersion(rootDir = process.cwd()) {
         const m = sql.match(/'schema_version'\s*,\s*'([^']+)'/);
         if (m) return m[1];
     }
-    const constPath = path.join(rootDir, 'src/engine/constants.ts');
-    if (fs.existsSync(constPath)) {
-        const ts = fs.readFileSync(constPath, 'utf8');
+    const verPath = path.join(rootDir, 'src/engine/version.ts');
+    if (fs.existsSync(verPath)) {
+        const ts = fs.readFileSync(verPath, 'utf8');
         const m = ts.match(/WALNUT_SCHEMA_VERSION\s*=\s*['"]([^'"]+)['"]/);
         if (m) return m[1];
     }
@@ -335,19 +352,35 @@ export function resolveIncrementalPlan({
     return { action: 'apply', pendingMigrations };
 }
 
-export function pruneStalePublicAssets(rootDir = process.cwd()) {
+export function readReleaseManifest(rootDir = process.cwd()) {
     const manifestPath = path.join(rootDir, '.walnut-release-manifest.json');
-    const publicDir = path.join(rootDir, 'public');
-    if (!fs.existsSync(manifestPath) || !fs.existsSync(publicDir)) {
-        return { prunedCount: 0 };
-    }
-    let manifest;
+    if (!fs.existsSync(manifestPath)) return null;
     try {
-        manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     } catch {
+        return null;
+    }
+}
+
+export function resolvePackageCfaEnabled({ requireCFA = false, rootDir = process.cwd(), wranglerConfig = null } = {}) {
+    if (requireCFA === true) return true;
+    const manifest = readReleaseManifest(rootDir);
+    if (manifest && typeof manifest.cfaEnabled === 'boolean') {
+        return manifest.cfaEnabled;
+    }
+    if (wranglerConfig?.vars?.CF_ACCESS_MODE === 'disabled') {
+        return false;
+    }
+    return true;
+}
+
+export function pruneStalePublicAssets(rootDir = process.cwd()) {
+    const publicDir = path.join(rootDir, 'public');
+    const manifest = readReleaseManifest(rootDir);
+    if (!manifest || !fs.existsSync(publicDir)) {
         return { prunedCount: 0 };
     }
-    if (!manifest || !Array.isArray(manifest.publicFiles)) {
+    if (!Array.isArray(manifest.publicFiles)) {
         return { prunedCount: 0 };
     }
     const allowed = new Set(manifest.publicFiles.map((p) => String(p).replace(/\\/g, '/')));
@@ -379,8 +412,9 @@ export function buildUpgradeDeployArgs() {
     return ['deploy', '--old-asset-ttl', '0', '--keep-vars'];
 }
 
-export function resolveSecretAction({ isUpgrade, secretListOk, hasSecret }) {
-    if (isUpgrade) {
+export function resolveSecretAction({ isUpgrade = false, workerExists = false, secretListOk = false, hasSecret = false }) {
+    // Never overwrite or rotate SESSION_SECRET on upgrades or when targeting an existing Worker.
+    if (isUpgrade || workerExists === true) {
         return hasSecret ? 'preserve' : 'skip_conservative';
     }
     return (secretListOk && hasSecret) ? 'preserve' : 'create';
@@ -470,7 +504,13 @@ export function assertFreshD1Blank(d1State, dbName) {
 }
 
 export function assertUpgradeD1Valid(d1State, dbName) {
-    if (!d1State || !d1State.reachable || !d1State.hasSystemMeta || !d1State.hasSiteRoutes) {
+    if (!d1State || !d1State.reachable) {
+        throw new Error(msg('d1_upgrade_unreachable_db', {
+            name: dbName,
+            reason: d1State?.error || 'wrangler d1 execute failed'
+        }));
+    }
+    if (!d1State.hasSystemMeta || !d1State.hasSiteRoutes) {
         throw new Error(msg('d1_upgrade_invalid_db', { name: dbName }));
     }
 }
@@ -645,24 +685,41 @@ export async function fetchRemoteWorkerSubdomain(workerName, configAccountId) {
 }
 
 function runRemoteD1Sql(dbName, sql) {
-    const res = captureWrangler(['d1', 'execute', dbName, '--remote', '--json', '--command', sql]);
-    if (res.status !== 0) return null;
+    // Run from tmpdir so Wrangler resolves the remote DB by name without choking on an uninitialized local wrangler.jsonc (empty database_id).
+    const res = captureWrangler(
+        ['d1', 'execute', dbName, '--remote', '--json', '--yes', '--command', sql],
+        { cwd: os.tmpdir() }
+    );
+    if (res.status !== 0) {
+        const errText = `${res.stderr || ''}\n${res.stdout || ''}`.trim().split('\n').filter(Boolean).slice(-3).join(' | ');
+        return { ok: false, results: null, error: errText || `exit ${res.status}` };
+    }
     const parsed = parseWranglerJsonOutput(res.stdout);
     if (Array.isArray(parsed) && parsed[0] && Array.isArray(parsed[0].results)) {
-        return parsed[0].results;
+        return { ok: true, results: parsed[0].results, error: '' };
     }
-    return null;
+    return { ok: false, results: null, error: 'unexpected JSON output from wrangler d1 execute' };
 }
 
 export function inspectD1State(dbName) {
-    const tableRows = runRemoteD1Sql(
+    const tableQuery = runRemoteD1Sql(
         dbName,
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '_cf_KV' ORDER BY name"
     );
-    if (!tableRows) {
-        return { reachable: false, tables: [], isBlank: false, hasSystemMeta: false, hasSiteRoutes: false, installed: false, schemaVersion: '', appliedMigrations: [] };
+    if (!tableQuery.ok || !tableQuery.results) {
+        return {
+            reachable: false,
+            error: tableQuery.error || 'query failed',
+            tables: [],
+            isBlank: false,
+            hasSystemMeta: false,
+            hasSiteRoutes: false,
+            installed: false,
+            schemaVersion: '',
+            appliedMigrations: []
+        };
     }
-    const tables = tableRows.map((r) => String(r?.name || '')).filter(Boolean);
+    const tables = tableQuery.results.map((r) => String(r?.name || '')).filter(Boolean);
     const hasSystemMeta = tables.includes('system_meta');
     const hasSiteRoutes = tables.includes('site_routes');
     const hasMigrationsTable = tables.includes('d1_migrations');
@@ -670,8 +727,8 @@ export function inspectD1State(dbName) {
     let installed = false;
     let schemaVersion = '';
     if (hasSystemMeta) {
-        const metaRows = runRemoteD1Sql(dbName, "SELECT key, value FROM system_meta WHERE key IN ('installed','schema_version')");
-        for (const r of metaRows || []) {
+        const metaQuery = runRemoteD1Sql(dbName, "SELECT key, value FROM system_meta WHERE key IN ('installed','schema_version')");
+        for (const r of metaQuery.results || []) {
             if (r?.key === 'installed' && r?.value === 'true') installed = true;
             if (r?.key === 'schema_version') schemaVersion = String(r?.value || '');
         }
@@ -679,19 +736,28 @@ export function inspectD1State(dbName) {
 
     let appliedMigrations = [];
     if (hasMigrationsTable) {
-        const migRows = runRemoteD1Sql(dbName, 'SELECT name FROM d1_migrations ORDER BY id ASC');
-        appliedMigrations = (migRows || []).map((r) => String(r?.name || '')).filter(Boolean);
+        const migQuery = runRemoteD1Sql(dbName, 'SELECT name FROM d1_migrations ORDER BY id ASC');
+        appliedMigrations = (migQuery.results || []).map((r) => String(r?.name || '')).filter(Boolean);
+    }
+
+    let articlesHasLegacyMaturity = false;
+    if (tables.includes('articles')) {
+        const colsQuery = runRemoteD1Sql(dbName, 'PRAGMA table_info(articles)');
+        const colNames = new Set((colsQuery.results || []).map((c) => String(c?.name || '').toLowerCase()));
+        articlesHasLegacyMaturity = colNames.has('maturity') && !colNames.has('progress');
     }
 
     return {
         reachable: true,
+        error: '',
         tables,
         isBlank: tables.length === 0,
         hasSystemMeta,
         hasSiteRoutes,
         installed,
         schemaVersion,
-        appliedMigrations
+        appliedMigrations,
+        articlesHasLegacyMaturity
     };
 }
 
@@ -809,22 +875,94 @@ export async function selectExistingD1(rl, existingD1s) {
     return { targetDbName, targetDbId, d1State };
 }
 
-export async function selectExistingR2Buckets(rl, wranglerConfig, existingBucketList) {
+export async function selectExistingR2Buckets(rl, wranglerConfig, existingBucketList, options = {}) {
+    const kept = [];
+    const availableBuckets = [...(existingBucketList || [])];
+    const workerName = String(options.workerName || wranglerConfig?.name || 'walnut').trim() || 'walnut';
+    const createBucketFn = typeof options.createBucket === 'function'
+        ? options.createBucket
+        : (name) => runWranglerCapture(['r2', 'bucket', 'create', name]);
+    const checkBucketEmptyFn = typeof options.inspectBucket === 'function'
+        ? options.inspectBucket
+        : inspectR2BucketObjects;
+    const defaultBackupName = `${workerName}-assets-backup`;
+
+    const ensureBackupBucket = (binding, targetName) => {
+        if (availableBuckets.includes(targetName)) {
+            const info = checkBucketEmptyFn(targetName);
+            assertFreshR2Blank(info, targetName);
+            console.log(msg('r2_fresh_reused_blank', { binding, name: targetName }));
+            return targetName;
+        }
+        console.log(msg('r2_creating', { binding, name: targetName }));
+        try {
+            createBucketFn(targetName);
+            availableBuckets.push(targetName);
+            console.log(msg('r2_created', { binding, name: targetName }));
+            return targetName;
+        } catch (err) {
+            throw new Error(msg('r2_warn', { name: targetName, msg: err?.message || '' }));
+        }
+    };
+
     for (const r2Entry of wranglerConfig.r2_buckets || []) {
         const binding = r2Entry?.binding || 'BUCKET';
-        if (existingBucketList.length === 0) {
+        if (binding === 'BUCKET_BACKUP') {
+            if (availableBuckets.length <= 1) {
+                const rawAns = (await rl.question(msg('r2_backup_single_prompt', { defaultName: defaultBackupName }))).trim();
+                const lower = rawAns.toLowerCase();
+                if (lower === 'skip' || lower === 's') {
+                    console.log(msg('r2_backup_skipped'));
+                    continue;
+                }
+                r2Entry.bucket_name = ensureBackupBucket(binding, rawAns || defaultBackupName);
+                kept.push(r2Entry);
+                continue;
+            }
+            const r2ListText = availableBuckets.map((bName, idx) => `  [${idx + 1}] ${bName}`).join('\n');
+            while (true) {
+                const rawAns = (await rl.question(msg('r2_backup_multi_prompt', {
+                    list: r2ListText,
+                    max: availableBuckets.length,
+                    defaultName: defaultBackupName
+                }))).trim();
+                const lower = rawAns.toLowerCase();
+                if (lower === 'skip' || lower === 's') {
+                    console.log(msg('r2_backup_skipped'));
+                    break;
+                }
+                if (lower === 'new' || lower.startsWith('new:')) {
+                    const customName = rawAns.slice(3).replace(/^:/, '').trim() || defaultBackupName;
+                    r2Entry.bucket_name = ensureBackupBucket(binding, customName);
+                    kept.push(r2Entry);
+                    break;
+                }
+                const idx = Number.parseInt(rawAns, 10);
+                if (Number.isFinite(idx) && idx >= 1 && idx <= availableBuckets.length) {
+                    r2Entry.bucket_name = availableBuckets[idx - 1];
+                    console.log(msg('r2_reused', { binding, name: r2Entry.bucket_name }));
+                    kept.push(r2Entry);
+                    break;
+                }
+                console.warn(msg('invalid_selection', { max: availableBuckets.length }));
+            }
+            continue;
+        }
+        if (availableBuckets.length === 0) {
             throw new Error(msg('r2_upgrade_none'));
         }
-        const r2ListText = existingBucketList
-            .map((bName, idx) => `  [${idx + 1}] ${bName}`)
-            .join('\n');
+        const r2ListText = availableBuckets.map((bName, idx) => `  [${idx + 1}] ${bName}`).join('\n');
         const pickedIdx = await promptExplicitChoice(
             rl,
-            msg('r2_upgrade_select_prompt', { binding, list: r2ListText, max: existingBucketList.length }),
-            existingBucketList.length
+            msg('r2_upgrade_select_prompt', { binding, list: r2ListText, max: availableBuckets.length }),
+            availableBuckets.length
         );
-        r2Entry.bucket_name = existingBucketList[pickedIdx];
+        r2Entry.bucket_name = availableBuckets[pickedIdx];
         console.log(msg('r2_reused', { binding, name: r2Entry.bucket_name }));
+        kept.push(r2Entry);
+    }
+    if (Array.isArray(wranglerConfig.r2_buckets)) {
+        wranglerConfig.r2_buckets = kept;
     }
 }
 
@@ -996,7 +1134,7 @@ export async function runDeployWizard(hooks = {}) {
         const existingBuckets = listRemoteR2Buckets();
         const existingBucketList = Array.from(existingBuckets);
         if (behavior.storageMustExist) {
-            await selectExistingR2Buckets(rl, wranglerConfig, existingBucketList);
+            await selectExistingR2Buckets(rl, wranglerConfig, existingBucketList, { workerName: chosenWorkerName });
         } else {
             for (const r2Entry of wranglerConfig.r2_buckets || []) {
                 const binding = r2Entry?.binding || 'BUCKET';
@@ -1059,7 +1197,12 @@ export async function runDeployWizard(hooks = {}) {
             hasSecret = false;
         }
 
-        const secretAction = resolveSecretAction({ isUpgrade: behavior.preserveRemoteConfig, secretListOk, hasSecret });
+        const secretAction = resolveSecretAction({
+            isUpgrade: behavior.preserveRemoteConfig,
+            workerExists: workerStatus?.exists === true,
+            secretListOk,
+            hasSecret
+        });
         let pendingRandomSecret = '';
         if (secretAction === 'preserve') {
             console.log(msg('secret_preserved', { key: secretKeyName }));
@@ -1081,15 +1224,19 @@ export async function runDeployWizard(hooks = {}) {
             });
         }
 
+        const packageCfaEnabled = resolvePackageCfaEnabled({
+            requireCFA: Boolean(hooks.requireCFA),
+            rootDir: process.cwd(),
+            wranglerConfig
+        });
+
         if (behavior.preserveRemoteConfig) {
             console.log(msg('vars_upgrade_preserved'));
         } else {
             wranglerConfig.vars = wranglerConfig.vars || {};
             wranglerConfig.vars.ENVIRONMENT = 'production';
-            if (hooks.requireCFA && wranglerConfig.vars.CF_ACCESS_MODE === 'disabled') {
-                delete wranglerConfig.vars.CF_ACCESS_MODE;
-            }
-            if (wranglerConfig.vars.CF_ACCESS_MODE === 'disabled') {
+            delete wranglerConfig.vars.CF_ACCESS_MODE;
+            if (!packageCfaEnabled) {
                 delete wranglerConfig.vars.CF_ACCESS_TEAM_NAME;
                 delete wranglerConfig.vars.CF_ACCESS_AUD;
                 console.log(msg('cf_access_disabled_info'));
@@ -1161,18 +1308,25 @@ export async function runDeployWizard(hooks = {}) {
             } else if (plan.action === 'apply_incremental_without_baseline') {
                 console.warn(msg('d1_upgrade_warn_baseline_conflict'));
                 console.log(msg('d1_upgrade_applying_incremental', { files: plan.pendingMigrations.join(', ') }));
+                const baselineSeedSql = [
+                    'CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);',
+                    ...[...BASELINE_MIGRATIONS].map((b) => `INSERT OR IGNORE INTO d1_migrations (name) VALUES ('${b.replace(/'/g, "''")}');`)
+                ].join(' ');
+                runWranglerInteractive(['d1', 'execute', targetDbName, '--remote', '--yes', '--command', baselineSeedSql]);
                 for (const fileName of plan.pendingMigrations) {
-                    runWranglerInteractive(['d1', 'execute', targetDbName, '--remote', '--file', path.join(migrationsDir, fileName)]);
+                    runWranglerInteractive(['d1', 'execute', targetDbName, '--remote', '--yes', '--file', path.join(migrationsDir, fileName)]);
                     const safeName = fileName.replace(/'/g, "''");
-                    try {
-                        runWranglerInteractive(['d1', 'execute', targetDbName, '--remote', '--command', `INSERT OR IGNORE INTO d1_migrations (name) VALUES ('${safeName}');`]);
-                    } catch {}
+                    runWranglerInteractive(['d1', 'execute', targetDbName, '--remote', '--yes', '--command', `INSERT OR IGNORE INTO d1_migrations (name) VALUES ('${safeName}');`]);
                 }
                 console.log(msg('migrate_ok'));
             } else if (plan.action === 'apply') {
                 console.log(msg('d1_upgrade_applying_incremental', { files: plan.pendingMigrations.join(', ') }));
                 runWranglerInteractive(['d1', 'migrations', 'apply', targetDbName, '--remote']);
                 console.log(msg('migrate_ok'));
+            }
+            if (existingD1State?.articlesHasLegacyMaturity) {
+                console.log('🔄 Aligning legacy column articles.maturity -> articles.progress ...');
+                runWranglerInteractive(['d1', 'execute', targetDbName, '--remote', '--yes', '--command', 'ALTER TABLE articles RENAME COLUMN maturity TO progress;']);
             }
         } else {
             console.log(msg('migrating'));
@@ -1241,8 +1395,12 @@ export async function runDeployWizard(hooks = {}) {
                 : deployMode === 'rebind' ? 'rebind_ok'
                     : 'deploy_ok'
         ));
+        if (deployMode === 'upgrade' && hooks.requireCFA) {
+            console.log(msg('pro_upgrade_cfa_notice'));
+        }
         if (shouldShowNoCfaSetupBanner({
             deployMode,
+            cfaEnabled: packageCfaEnabled,
             wranglerConfig,
             pendingRandomSecret,
             secretUploaded,

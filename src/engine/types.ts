@@ -10,6 +10,7 @@ export interface EngineStorageBindings {
     KV?: KVNamespace;
     ASSETS?: PlatformAssets;
     CACHE?: PlatformCache | null;
+    IMAGES?: any;
     AI?: any;
 }
 
@@ -75,7 +76,7 @@ export type AppHonoEnv = {
         PUBLIC_ASSETS_DOMAIN?: string;
         LICENSE_KEY?: string;
         SESSION_SECRET?: string;
-        TRUST_PROXY_HEADERS?: boolean | string;
+        TRUST_PROXY?: boolean | string;
         CLIENT_IP_HEADER?: string;
         [key: string]: any;
     };
@@ -88,10 +89,8 @@ export interface SiteSettings {
     site_name?: string;
     brand_name?: string;
     subtitle?: string;
-    description?: string;
     copyright?: string;
     timezone?: string;
-    license_key?: string;
     whitelabel?: {
         brand_name?: string;
         system_title?: string;
@@ -111,7 +110,6 @@ export interface SiteSettings {
     title_template?: string;
     theme_name?: string;
     default_template_page_id?: string;
-    default_template_slug?: string;
     media_folders?: string[];
     site_mode?: 'standard' | 'internal';
     ext_degrade_mode?: boolean;
@@ -122,9 +120,6 @@ export interface SiteSettings {
         message?: string;
         retry_after?: number;
     };
-    sitemap_domain?: string;
-    robots_control?: string;
-    google_analytics_id?: string;
     seo?: {
         keywords?: string[];
         og_image?: string;
@@ -151,6 +146,7 @@ export interface SiteSettings {
         maintenance_mode?: number;
         canonical_redirect_status?: 302 | 301;
         route_source_of_truth?: boolean;
+        force_https?: boolean;
     };
     security?: {
         anti_hotlink_enabled?: boolean;
@@ -177,7 +173,6 @@ export interface Site {
     default_locale: string;
     theme_id?: string | null;
     theme_config?: Record<string, SiteThemeConfigEntry> | string;
-    license_key?: string;
     settings?: SiteSettings;
     robots_txt?: string | null;
     status: 'active' | 'suspended';
@@ -187,7 +182,6 @@ export interface Site {
 
 export type ArticleStatus = 'draft' | 'published' | 'archived' | 'scheduled';
 export type MicroProgress = 'none' | 'draft' | 'in-progress' | 'done' | 'highlight' | 'bookmark' | (string & {});
-export type ArticleMaturity = MicroProgress;
 
 export interface Article {
     id: string;
@@ -196,7 +190,7 @@ export interface Article {
     locale: string;
     translation_group_id?: string | null;
     status: ArticleStatus;
-    maturity?: ArticleMaturity;
+    progress?: MicroProgress;
     password?: string | null;
     title: string;
     summary?: string | null;
@@ -210,9 +204,10 @@ export interface Article {
     deleted_at?: string | null;
 }
 
-export interface ArticleVersion {
+export interface EntityVersion {
     id: string;
-    article_id: string;
+    entity_type?: string;
+    entity_id: string;
     version_number: number;
     title: string;
     summary?: string | null;
@@ -240,21 +235,6 @@ export interface Page {
     published_at?: string | null;
     created_at: string;
     updated_at: string;
-    deleted_at?: string | null;
-}
-
-export interface PageVersion {
-    id: string;
-    page_id: string;
-    version_number: number;
-    title: string;
-    summary?: string | null;
-    content_raw: string;
-    content_rendered?: string | null;
-    metadata_snapshot?: any;
-    commit_message?: string | null;
-    author_id: string;
-    created_at: string;
     deleted_at?: string | null;
 }
 
@@ -316,7 +296,6 @@ export interface Theme {
     version: string;
     description?: string | null;
     preview_image?: string | null;
-    is_active: number;
     status: string;
     metadata?: any;
     current_version_id?: string | null;
@@ -332,7 +311,6 @@ export type TaskType =
     | 'archive_analytics'
     | 'vacuum_db'
     | 'calibrate_storage_usage'
-    | 'generate_visitor_page_index'
     | 'recompile_dirty_routes'
     | 'update_sitemap'
     | 'cache_warmup'
@@ -541,7 +519,6 @@ export type ActionType =
     | 'ARTICLE_SAVE'
     | 'ARTICLE_CREATE_FROM_JSON'
     | 'ARTICLE_CHUNK_SAVE'
-    | 'ARTICLE_BATCH_IMPORT'
     | 'CONTENT_BATCH_EXPORT'
     | 'CONTENT_BATCH_IMPORT'
     | 'API_TOKEN_GENERATE'
@@ -549,6 +526,10 @@ export type ActionType =
     | 'API_EXTERNAL_DISPATCH'
     | 'API_TOKEN_REVOKE'
     | 'ECOSYSTEM_ENTITY_SYNC'
+    | 'ECOSYSTEM_ISSUE_CODE'
+    | 'ECOSYSTEM_EXCHANGE_TOKEN'
+    | 'ECOSYSTEM_LOOSE_SYNC'
+    | 'ECOSYSTEM_REVOKE_TOKEN'
     | 'ARTICLE_DELETE'
     | 'ARTICLE_RESTORE'
     | 'ARTICLE_PURGE'
@@ -570,15 +551,11 @@ export type ActionType =
     | 'CONTENT_DELETE'
     | 'CONTENT_RESTORE'
     | 'CONTENT_PURGE'
+    | 'CONTENT_BATCH_SOFT_DELETE'
     | 'CONTENT_BATCH_RESTORE'
     | 'CONTENT_BATCH_HARD_DELETE'
-    | 'NODE_SAVE'
-    | 'NODE_CREATE'
-    | 'NODE_UPDATE'
-    | 'NODE_DELETE'
-    | 'NODE_RESTORE'
-    | 'NODE_BATCH_SOFT_DELETE'
-    | 'NODE_BATCH_MOVE_FOLDER'
+    | 'NODE_BATCH_SET_CATEGORY'
+    | 'NODE_BATCH_REPLACE_PREFIX'
     | 'VERSION_RESTORE'
     | 'VERSION_DELETE'
     | 'VERSION_HARD_DELETE'
@@ -619,7 +596,6 @@ export type ActionType =
     | 'THEME_CHUNK_BLOCKS'
     | 'THEME_CHUNK_FINISH'
     | 'THEME_ACTIVATE'
-    | 'THEME_SWITCH'
     | 'THEME_REPO_IMPORT'
     | 'THEME_UPDATE'
     | 'THEME_ROLLBACK'
@@ -627,6 +603,7 @@ export type ActionType =
     | 'THEME_RESTORE'
     | 'THEME_PURGE'
     | 'FORM_CAPTURE_SUBMIT'
+    | 'PREVIEW_TOKEN_ISSUE'
     | 'WEBHOOK_SUBMIT'
     | 'WEBHOOK_CONFIG_SAVE'
     | 'WEBHOOK_CONFIG_DELETE'
@@ -669,7 +646,6 @@ export interface HookContext<TData = any, TResult = any> {
     locale: string;
     meta: Record<string, any>;
     c?: Context<AppHonoEnv>;
-    metadata?: Record<string, any>;
     [key: string]: any;
 }
 
@@ -687,7 +663,6 @@ export interface CreateHookContextOptions<TData = any> {
     locale?: string;
     dbConstraint?: 'first-primary' | 'first-unconstrained';
     meta?: Record<string, any>;
-    metadata?: Record<string, any>;
 }
 
 export type BeforeHookHandler<TData = any> = (

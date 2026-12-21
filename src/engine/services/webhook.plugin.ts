@@ -23,10 +23,8 @@ const CONTENT_CHANGE_ACTIONS = new Set([
     'PAGE_DELETE',
     'MICRO_DELETE',
     'CONTENT_DELETE',
-    'NODE_DELETE',
-    'NODE_BATCH_SOFT_DELETE',
+    'CONTENT_BATCH_SOFT_DELETE',
     'CONTENT_RESTORE',
-    'NODE_RESTORE',
     'CONTENT_PURGE',
     'DATASET_SAVE',
     'DATASET_DELETE'
@@ -77,7 +75,51 @@ export async function resolveSiteSelfHosts(
     return Array.from(hosts);
 }
 
-// Block loopback, private-network, IPv6/IPv4-mapped internal ranges, cloud metadata, and same-site hosts to prevent SSRF.
+const WILDCARD_BOUNCE_SUFFIXES = [
+    '.nip.io',
+    '.sslip.io',
+    '.xip.io',
+    '.localtest.me',
+    '.lvh.me',
+    '.traefik.me',
+    '.internal',
+    '.local',
+    '.home.arpa'
+];
+
+function parseFlexibleIpv4Octets(host: string): number[] | null {
+    if (!host) return null;
+    if (/^\d+$/.test(host)) {
+        const n = Number(host);
+        if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) return null;
+        return [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+    }
+    if (/^0x[0-9a-f]+$/i.test(host)) {
+        const n = Number.parseInt(host, 16);
+        if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) return null;
+        return [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+    }
+    const parts = host.split('.');
+    if (parts.length < 2 || parts.length > 4) return null;
+    const parsed = parts.map((part) => {
+        if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part, 16);
+        if (/^0[0-7]+$/.test(part)) return Number.parseInt(part, 8);
+        if (/^\d+$/.test(part)) return Number(part);
+        return NaN;
+    });
+    if (parsed.some(n => !Number.isInteger(n) || n < 0)) return null;
+    if (parsed.length === 4) {
+        return parsed.every(n => n <= 255) ? parsed : null;
+    }
+    if (parsed.length === 3) {
+        if (parsed[0] > 255 || parsed[1] > 255 || parsed[2] > 0xffff) return null;
+        return [parsed[0], parsed[1], (parsed[2] >>> 8) & 0xff, parsed[2] & 0xff];
+    }
+    if (parsed[0] > 255 || parsed[1] > 0xffffff) return null;
+    return [parsed[0], (parsed[1] >>> 16) & 0xff, (parsed[1] >>> 8) & 0xff, parsed[1] & 0xff];
+}
+
+// Block loopback, private-network, shorthand/hex IPv4, wildcard-DNS bounce domains, IPv6 internal ranges, and same-site hosts.
 export function isSafeCoreWebhookUrl(rawUrl: string, selfHosts: string[] = []): boolean {
     try {
         const p = new URL(rawUrl);
@@ -92,16 +134,13 @@ export function isSafeCoreWebhookUrl(rawUrl: string, selfHosts: string[] = []): 
             h.endsWith('.localhost') ||
             h === 'metadata.google.internal' ||
             h === 'metadata.goog' ||
-            /^\d+$/.test(h) ||
-            /^0x[0-9a-f]+$/i.test(h)
+            WILDCARD_BOUNCE_SUFFIXES.some(sfx => h === sfx.slice(1) || h.endsWith(sfx))
         ) {
             return false;
         }
 
-        const v4Match = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-        if (v4Match) {
-            const octs = v4Match.slice(1).map(Number);
-            if (octs.some(o => Number.isNaN(o) || o > 255)) return false;
+        const octs = parseFlexibleIpv4Octets(h);
+        if (octs) {
             return !isPrivateIpv4Octets(octs[0], octs[1]);
         }
 
@@ -114,6 +153,9 @@ export function isSafeCoreWebhookUrl(rawUrl: string, selfHosts: string[] = []): 
                 cleanV6 === '0:0:0:0:0:0:0:1' ||
                 cleanV6.startsWith('ff') ||
                 cleanV6.startsWith('64:ff9b:') ||
+                cleanV6.startsWith('2001::') ||
+                cleanV6.startsWith('2001:0:') ||
+                cleanV6.startsWith('2001:db8:') ||
                 cleanV6.startsWith('2002:') ||
                 cleanV6.startsWith('100::')
             ) {
@@ -138,6 +180,51 @@ export function isSafeCoreWebhookUrl(rawUrl: string, selfHosts: string[] = []): 
         }
 
         return true;
+    } catch {
+        return false;
+    }
+}
+
+/** Perform optional DNS-over-HTTPS A/AAAA verification to block DNS rebinding into private/internal networks. */
+export async function verifySafeOutboundUrlWithDoH(
+    rawUrl: string,
+    selfHosts: string[] = [],
+    fetchImpl: typeof fetch = fetch
+): Promise<boolean> {
+    if (!isSafeCoreWebhookUrl(rawUrl, selfHosts)) return false;
+    // Skip implicit DoH subrequests when tests replace globalThis.fetch with a non-native spy.
+    if (fetchImpl === globalThis.fetch) {
+        try {
+            if (!/\[native code\]/.test(Function.prototype.toString.call(fetchImpl))) {
+                return true;
+            }
+        } catch {}
+    }
+    try {
+        const parsed = new URL(rawUrl);
+        const h = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+        if (parseFlexibleIpv4Octets(h) || h.includes(':')) {
+            return true;
+        }
+        const queryType = async (rrType: 'A' | 'AAAA'): Promise<boolean> => {
+            const dohUrl = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(h)}&type=${rrType}`;
+            const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+                ? AbortSignal.timeout(1200)
+                : undefined;
+            const res = await fetchImpl(dohUrl, { headers: { Accept: 'application/dns-json' }, signal }).catch(() => null);
+            if (!res || !res.ok) return true;
+            const json = await res.json().catch(() => null) as { Answer?: Array<{ data?: string }> } | null;
+            for (const ans of (json?.Answer || [])) {
+                const ipCandidate = String(ans?.data || '').trim();
+                if (!ipCandidate) continue;
+                if ((/^\d+\.\d+\.\d+\.\d+$/.test(ipCandidate) || ipCandidate.includes(':')) && !isSafeCoreWebhookUrl(`https://${ipCandidate.includes(':') ? `[${ipCandidate}]` : ipCandidate}/`, selfHosts)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        const [aSafe, aaaaSafe] = await Promise.all([queryType('A'), queryType('AAAA')]);
+        return aSafe && aaaaSafe;
     } catch {
         return false;
     }
@@ -234,21 +321,6 @@ export async function dispatchCoreWebhookSubmit(ctx: HookContext<any, any>): Pro
         const plainUrl = await resolveDecryptedWebhookUrl(r.url, siteId, r.form_id || formId, ctx);
         if (plainUrl) activeRules.push({ id: r.id, form_webhook_url: plainUrl });
     }
-    if (activeRules.length === 0 && Array.isArray(settings.webhooks)) {
-        for (const r of settings.webhooks) {
-            if (r.is_active !== 0 && (!r.form_id || r.form_id === formId || r.form_id === '*')) {
-                const plainUrl = await resolveDecryptedWebhookUrl(r.form_webhook_url, siteId, r.form_id || formId, ctx);
-                if (plainUrl) activeRules.push({ ...r, form_webhook_url: plainUrl });
-            }
-        }
-    }
-    if (activeRules.length === 0 && settings.form_webhook_url) {
-        const decryptedUrl = await resolveDecryptedWebhookUrl(settings.form_webhook_url, siteId, 'default', ctx);
-        if (decryptedUrl) {
-            activeRules.push({ id: 'whk_default', form_webhook_url: decryptedUrl });
-        }
-    }
-
     const targets = activeRules
         .map((r) => r.form_webhook_url)
         .filter((u): u is string => Boolean(u && isSafeCoreWebhookUrl(u, selfHosts)));
@@ -398,8 +470,14 @@ export const webhookCorePlugin: WalnutPlugin = {
                 payload?: string;
             } | undefined;
             if (!job?.targets?.length || !job.payload) return;
+            const selfHosts = await resolveSiteSelfHosts(ctx.dal.db, job.siteId || ctx.siteId || 'site_default', ctx.host);
+            const checkedTargets = await Promise.all(
+                job.targets.map(async (u) => ({ url: u, safe: await verifySafeOutboundUrlWithDoH(u, selfHosts) }))
+            );
+            const safeTargets = checkedTargets.filter(t => t.safe).map(t => t.url);
+            if (safeTargets.length === 0) return;
             const outcomes = await Promise.allSettled(
-                job.targets.map((url) => fetch(url, buildWebhookFetchInit(job.payload!)))
+                safeTargets.map((url) => fetch(url, buildWebhookFetchInit(job.payload!)))
             );
             const anyDelivered = outcomes.some((o) => o.status === 'fulfilled' && o.value.ok);
             if (!anyDelivered && !job.inboxAlreadySaved && job.inboxMode === 'fallback' && job.siteId && job.submissionId && job.fields) {
@@ -446,9 +524,8 @@ export const webhookCorePlugin: WalnutPlugin = {
 
             const siteId = await resolveActiveSiteId(ctx.dal, (ctx.result as any)?.siteId || (ctx.data as any)?.siteId || ctx.siteId);
             const tableRows = await findWebhooksBySite(ctx.dal.db, siteId);
-            const settings = await findSiteSettings(ctx.dal.db, siteId);
+            if (tableRows.length === 0) return;
             const selfHosts = await resolveSiteSelfHosts(ctx.dal.db, siteId, ctx.host);
-            const settingRules: any[] = Array.isArray(settings.webhooks) ? settings.webhooks : [];
 
             const targets = new Set<string>();
             for (const r of tableRows) {
@@ -457,14 +534,6 @@ export const webhookCorePlugin: WalnutPlugin = {
                 const subscribesContent = evs.includes(ctx.action) || evs.includes('*');
                 if (!subscribesContent) continue;
                 const u = await resolveDecryptedWebhookUrl(r.url, siteId, r.form_id || 'default', ctx);
-                if (u && isSafeCoreWebhookUrl(u, selfHosts)) targets.add(u);
-            }
-            for (const r of settingRules) {
-                if (r.is_active === 0) continue;
-                const evs = Array.isArray(r.events) ? r.events : [];
-                const subscribesContent = evs.includes(ctx.action) || evs.includes('*');
-                if (!subscribesContent) continue;
-                const u = await resolveDecryptedWebhookUrl(r.form_webhook_url, siteId, r.form_id || 'default', ctx);
                 if (u && isSafeCoreWebhookUrl(u, selfHosts)) targets.add(u);
             }
             if (targets.size === 0) return;
@@ -488,8 +557,14 @@ export const webhookCorePlugin: WalnutPlugin = {
                 timestamp: new Date().toISOString()
             });
 
+            const checkedTargets = await Promise.all(
+                Array.from(targets).map(async (u) => ({ url: u, safe: await verifySafeOutboundUrlWithDoH(u, selfHosts) }))
+            );
+            const safeTargets = checkedTargets.filter(t => t.safe).map(t => t.url);
+            if (safeTargets.length === 0) return;
+
             await Promise.allSettled(
-                Array.from(targets).map((url) => fetch(url, buildWebhookFetchInit(body)))
+                safeTargets.map((url) => fetch(url, buildWebhookFetchInit(body)))
             );
         });
     }

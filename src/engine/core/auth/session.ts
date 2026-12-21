@@ -16,9 +16,7 @@ export const NOCFA_SETUP_CONTEXT = 'walnut:nocfa:setup';
 export function resolveSetupMasterSecret(c: Context<AppHonoEnv>): string | null {
     const env = c.env as any;
     const sessionSecret = typeof env?.SESSION_SECRET === 'string' ? env.SESSION_SECRET.trim() : '';
-    if (sessionSecret) return sessionSecret;
-    const jwtSecret = typeof env?.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
-    return jwtSecret || null;
+    return sessionSecret || null;
 }
 
 // Domain-separated HMAC derivation ensures the initial setup password never exposes raw SESSION_SECRET bytes.

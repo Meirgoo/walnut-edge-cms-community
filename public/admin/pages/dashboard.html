@@ -6,7 +6,7 @@
         </div>
     </div>
 
-    {{broken_components_alert_html}}
+    {{{broken_components_alert_html}}}
 
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <a href="/admin/articles" class="bg-[var(--admin-surface)] p-4 rounded-xl border border-[var(--admin-border)] hover:border-[var(--admin-accent-border)] transition-colors duration-75 flex flex-col justify-between gap-2.5 group">
@@ -14,7 +14,7 @@
                 <span class="text-[11px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">{{card_articles_title}}</span>
                 <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors">edit_note</span>
             </div>
-            <div class="text-2xl font-black text-[var(--admin-text)] leading-none">{{total_nodes}}</div>
+            <div class="text-2xl font-black text-[var(--admin-text)] leading-none tabular-nums">{{total_nodes}}</div>
             <div class="flex items-center gap-2 text-[11px] font-medium text-[var(--admin-text-muted)] pt-1.5 border-t border-[var(--admin-border)]">
                 <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[var(--admin-accent)]"></span>{{published_count}} {{stat_published_short}}</span>
                 <span>·</span>
@@ -27,9 +27,9 @@
                 <span class="text-[11px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">{{card_micros_title}}</span>
                 <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors">lightbulb</span>
             </div>
-            <div class="text-2xl font-black text-[var(--admin-text)] leading-none">{{micro_count}}</div>
+            <div class="text-2xl font-black text-[var(--admin-text)] leading-none tabular-nums">{{micro_count}}</div>
             <div class="flex items-center gap-2 text-[11px] font-medium text-[var(--admin-text-muted)] pt-1.5 border-t border-[var(--admin-border)]">
-                <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[var(--admin-accent)]"></span>{{micro_folder_count}} {{stat_folders_short}}</span>
+                <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[var(--admin-accent)]"></span>{{micro_category_count}} {{stat_folders_short}}</span>
                 <span>·</span>
                 <span>{{stat_micro_stream}}</span>
             </div>
@@ -40,7 +40,7 @@
                 <span class="text-[11px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">{{card_pages_title}}</span>
                 <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors">web</span>
             </div>
-            <div class="text-2xl font-black text-[var(--admin-text)] leading-none">{{page_count}}</div>
+            <div class="text-2xl font-black text-[var(--admin-text)] leading-none tabular-nums">{{page_count}}</div>
             <div class="flex items-center gap-2 text-[11px] font-medium text-[var(--admin-text-muted)] pt-1.5 border-t border-[var(--admin-border)]">
                 <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[var(--admin-accent)]"></span>{{dataset_group_count}} {{stat_datasets_short}}</span>
                 <span>·</span>
@@ -53,7 +53,7 @@
                 <span class="text-[11px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">{{card_media_title}}</span>
                 <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors">photo_library</span>
             </div>
-            <div class="text-2xl font-black text-[var(--admin-text)] leading-none">{{media_count}}</div>
+            <div class="text-2xl font-black text-[var(--admin-text)] leading-none tabular-nums">{{media_count}}</div>
             <div class="flex items-center gap-2 text-[11px] font-medium text-[var(--admin-text-muted)] pt-1.5 border-t border-[var(--admin-border)]">
                 <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full {{dirty_route_dot_class}}"></span>{{dirty_route_count}} {{stat_dirty_routes}}</span>
                 <span>·</span>
@@ -78,7 +78,7 @@
                 </div>
             </div>
             <div id="dashboard-timeline-list" class="p-4">
-                {{timeline_items_html}}
+                {{{timeline_items_html}}}
             </div>
         </div>
 
@@ -91,7 +91,7 @@
                 <a href="/admin/audit?tab=logs" class="text-[11px] font-semibold text-[var(--admin-accent-text)] hover:underline">{{view_all}} &rarr;</a>
             </div>
             <div id="dashboard-alerts-panel" class="p-4 space-y-4">
-                {{action_alerts_html}}
+                {{{action_alerts_html}}}
             </div>
         </div>
     </div>

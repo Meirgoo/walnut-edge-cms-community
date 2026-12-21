@@ -9,7 +9,7 @@ export interface DashboardStats {
     draftCount: number;
     mediaCount: number;
     microCount?: number;
-    microFolderCount?: number;
+    microCategoryCount?: number;
     pageCount?: number;
     dirtyRouteCount?: number;
     datasetGroupCount?: number;
@@ -102,9 +102,9 @@ export const DashboardPage = async (props: {
             badge_class: badgeClass,
             type_icon: typeIcon,
             type_label: typeLabel,
-            target_url: escapeHtmlAttr(targetUrl),
-            title: escapeHtmlAttr(item.title),
-            slug_display: escapeHtmlAttr(slugDisplay),
+            target_url: targetUrl,
+            title: item.title,
+            slug_display: slugDisplay,
             time_short: item.timeShort || item.time,
             time_full: item.time,
             action_tip: isSystem ? i18n.view_all : i18n.edit
@@ -160,9 +160,9 @@ export const DashboardPage = async (props: {
                 item_box_class: cfg.boxClass,
                 icon_class: cfg.iconClass,
                 icon: item.icon,
-                title: escapeHtmlAttr(displayTitle),
+                title: displayTitle,
                 meta_class: item.meta ? '' : 'hidden',
-                meta: escapeHtmlAttr(item.meta || ''),
+                meta: item.meta || '',
                 action_html: resolveAlertActionHtml(item, locale)
             }, i18n);
         }).join('');
@@ -213,13 +213,13 @@ export const DashboardPage = async (props: {
 
     const pageHtml = renderTemplate(dashboardTemplate, {
         broken_components_alert_html: brokenComponentsAlertHtml,
-        current_site_name: escapeHtmlAttr(props.stats.currentSiteName),
+        current_site_name: props.stats.currentSiteName,
         total_nodes: props.stats.totalNodes,
         published_count: props.stats.publishedCount,
         draft_count: props.stats.draftCount,
         media_count: props.stats.mediaCount,
         micro_count: props.stats.microCount ?? 0,
-        micro_folder_count: props.stats.microFolderCount ?? 0,
+        micro_category_count: props.stats.microCategoryCount ?? 0,
         page_count: props.stats.pageCount ?? 0,
         dirty_route_count: dirtyCount,
         dirty_route_dot_class: dirtyCount > 0 ? 'bg-[var(--admin-accent)]' : 'bg-[var(--admin-text-muted)]',

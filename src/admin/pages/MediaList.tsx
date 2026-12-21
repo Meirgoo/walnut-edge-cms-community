@@ -105,18 +105,18 @@ export const MediaListPage = async (props: {
 
     const fileCardsHtml = directAssets.map((asset) => {
         const displayUrl = asset.public_url || '';
-        const assetJson = escapeHtmlAttr(JSON.stringify(asset));
+        const assetJson = JSON.stringify(asset);
         return renderTemplate(mediaCardTemplate, {
             id: asset.id,
             asset_json: assetJson,
-            public_url: escapeHtmlAttr(displayUrl),
-            file_name: escapeHtmlAttr(asset.file_name),
-            folder_path: escapeHtmlAttr(asset.folder),
+            public_url: displayUrl,
+            file_name: asset.file_name,
+            folder_path: asset.folder,
             folder_badge_class: 'hidden',
             thumb_content: buildThumbHtml(asset),
             click_to_zoom: i18n.click_to_zoom,
             file_size_formatted: `${(asset.file_size / 1024).toFixed(1)} KB`,
-            file_ext: escapeHtmlAttr(asset.file_name.split('.').pop() || '')
+            file_ext: asset.file_name.split('.').pop() || ''
         });
     }).join('');
 

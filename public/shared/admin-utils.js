@@ -176,8 +176,10 @@
     function createLocalDraftManager(config) {
         let ready = false;
         let dirty = false;
+        let destroyed = false;
         let baseline = null;
         let timer = null;
+        let boundForm = null;
 
         function formatTime(ts) {
             try {
@@ -199,19 +201,29 @@
             return typeof config.getNewKey === 'function' ? config.getNewKey() : '';
         }
 
-        function capture() {
-            const form = getForm();
+        function capture(targetForm) {
+            const form = targetForm || getForm();
             const base = captureFormDraftFields(form, config.skipNames);
             return typeof config.captureExtra === 'function'
                 ? Object.assign(base, config.captureExtra(form) || {})
                 : base;
         }
 
-        function serialize(obj) {
-            return JSON.stringify(obj, Object.keys(obj || {}).sort());
+        function serialize(val) {
+            if (val === null || val === undefined || typeof val !== 'object') {
+                return JSON.stringify(val);
+            }
+            if (Array.isArray(val)) {
+                return '[' + val.map(serialize).join(',') + ']';
+            }
+            const keys = Object.keys(val).sort();
+            return '{' + keys.map(function(k) {
+                return JSON.stringify(k) + ':' + serialize(val[k]);
+            }).join(',') + '}';
         }
 
         function updateStatusUi(savedAtTs) {
+            if (destroyed) return;
             const el = document.getElementById(config.statusId || 'editor-local-draft-status');
             if (!el) return;
             if (savedAtTs && dirty) {
@@ -228,10 +240,10 @@
         }
 
         function flush() {
-            if (!ready) return;
+            if (destroyed || !ready) return;
             const form = getForm();
-            if (!form) return;
-            const current = capture();
+            if (!form || !boundForm || form !== boundForm || !form.isConnected) return;
+            const current = capture(form);
             if (baseline !== null && serialize(current) === serialize(baseline)) {
                 dirty = false;
                 clearStored();
@@ -251,11 +263,33 @@
         }
 
         function schedule() {
-            if (!ready) return;
-            const current = capture();
+            if (destroyed || !ready) return;
+            const form = getForm();
+            if (!form || !boundForm || form !== boundForm || !form.isConnected) return;
+            const current = capture(form);
             dirty = !(baseline !== null && serialize(current) === serialize(baseline));
             if (timer) clearTimeout(timer);
             timer = setTimeout(flush, 450);
+        }
+
+        function destroy() {
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            destroyed = true;
+            ready = false;
+            if (boundForm) {
+                boundForm.removeEventListener('input', schedule);
+                boundForm.removeEventListener('change', schedule);
+            }
+            if (window.__walnutActiveDraftManager === managerApi) {
+                window.__walnutActiveDraftManager = null;
+                window.__walnutActiveDraftFlush = null;
+                window.__walnutActiveDraftForm = null;
+                window.__walnutActiveDraftDestroy = null;
+            }
+            boundForm = null;
         }
 
         function markClean() {
@@ -268,7 +302,9 @@
             if (nk) {
                 try { localStorage.removeItem(nk); } catch {}
             }
-            baseline = capture();
+            if (!destroyed) {
+                baseline = capture(boundForm);
+            }
             dirty = false;
             document.getElementById(config.bannerId || 'editor-local-draft-banner')?.classList.add('hidden');
             updateStatusUi(0);
@@ -305,8 +341,13 @@
         function init() {
             const form = getForm();
             if (!form || form.dataset.localDraftBound === '1') return;
+            if (typeof window.__walnutActiveDraftDestroy === 'function') {
+                window.__walnutActiveDraftDestroy();
+            }
+            destroyed = false;
+            boundForm = form;
             form.dataset.localDraftBound = '1';
-            baseline = capture();
+            baseline = capture(form);
             dirty = false;
             ready = true;
 
@@ -338,22 +379,44 @@
                 window.removeEventListener('beforeunload', window.__walnutEditorBeforeUnload);
             }
             window.__walnutEditorBeforeUnload = function(e) {
-                if (!getForm()) return;
+                if (destroyed || !boundForm || !boundForm.isConnected) return;
                 if (!dirty) return;
                 flush();
                 e.preventDefault();
                 e.returnValue = '';
             };
             window.addEventListener('beforeunload', window.__walnutEditorBeforeUnload);
+            window.__walnutActiveDraftManager = managerApi;
+            window.__walnutActiveDraftForm = boundForm;
+            window.__walnutActiveDraftFlush = function() {
+                if (!destroyed && boundForm && boundForm.isConnected && dirty) flush();
+            };
+            window.__walnutActiveDraftDestroy = destroy;
             if (!window.__walnutEditorHtmxFlushBound && typeof document.addEventListener === 'function') {
                 window.__walnutEditorHtmxFlushBound = true;
                 document.addEventListener('htmx:beforeRequest', function() {
-                    if (getForm() && dirty) flush();
+                    if (typeof window.__walnutActiveDraftFlush === 'function') {
+                        window.__walnutActiveDraftFlush();
+                    }
+                });
+                document.addEventListener('htmx:beforeCleanupElement', function(evt) {
+                    const target = evt && evt.detail && evt.detail.elt;
+                    const activeForm = window.__walnutActiveDraftForm;
+                    if (!target || !activeForm) return;
+                    if (target === activeForm || (typeof target.contains === 'function' && target.contains(activeForm))) {
+                        if (typeof window.__walnutActiveDraftFlush === 'function') {
+                            window.__walnutActiveDraftFlush();
+                        }
+                        if (typeof window.__walnutActiveDraftDestroy === 'function') {
+                            window.__walnutActiveDraftDestroy();
+                        }
+                    }
                 });
             }
         }
 
-        return { init, schedule, flush, markClean, restore, discard };
+        const managerApi = { init, schedule, flush, markClean, restore, discard, destroy };
+        return managerApi;
     }
 
     const SCHEMA_INPUT_TYPES = new Set(['text', 'url', 'number', 'email', 'password', 'date', 'tel']);
@@ -557,14 +620,205 @@
         return syncUi;
     }
 
+    const TRANS_GROUP_KEY_RE = /^[a-z0-9_-]{1,64}$/;
+
+    function createTransGroupController(cfg) {
+        const els = function() {
+            return {
+                wrap: document.getElementById(cfg.wrapId),
+                menu: document.getElementById(cfg.menuId),
+                input: document.getElementById(cfg.inputId),
+                combobox: document.getElementById(cfg.comboboxId),
+                leaveBtn: document.getElementById(cfg.leaveBtnId),
+                createRow: document.getElementById(cfg.createRowId),
+                createKeyEl: document.getElementById(cfg.createKeyId),
+                invalidHint: document.getElementById(cfg.invalidHintId)
+            };
+        };
+
+        const syncUi = function(groupId) {
+            const cleanId = String(groupId || '').trim().toLowerCase();
+            const e = els();
+            if (e.input) e.input.value = cleanId;
+            if (e.combobox) e.combobox.value = cleanId;
+            if (e.leaveBtn) e.leaveBtn.classList.toggle('hidden', !cleanId);
+            if (e.invalidHint) e.invalidHint.classList.add('hidden');
+            if (typeof cfg.onSync === 'function') cfg.onSync(cleanId);
+        };
+
+        const filterMenu = function(rawQuery) {
+            const e = els();
+            if (!e.menu) return;
+            const norm = String(rawQuery || '').trim().toLowerCase();
+            const isInvalid = Boolean(norm) && !TRANS_GROUP_KEY_RE.test(norm);
+            if (e.invalidHint) e.invalidHint.classList.toggle('hidden', !isInvalid);
+
+            let exactMatch = false;
+            e.menu.querySelectorAll('[data-value]').forEach(function(row) {
+                const val = (row.getAttribute('data-value') || '').toLowerCase();
+                if (!val) {
+                    row.classList.toggle('hidden', Boolean(norm));
+                    return;
+                }
+                if (val === norm) exactMatch = true;
+                const hay = (row.getAttribute('data-search') || val).toLowerCase();
+                row.classList.toggle('hidden', Boolean(norm) && !hay.includes(norm));
+            });
+
+            if (e.createRow && e.createKeyEl) {
+                e.createKeyEl.textContent = norm;
+                e.createRow.classList.toggle('hidden', !(Boolean(norm) && !isInvalid && !exactMatch));
+            }
+        };
+
+        const openMenu = function() {
+            const e = els();
+            if (!e.menu) return;
+            e.menu.classList.remove('hidden');
+            if (e.combobox) e.combobox.setAttribute('aria-expanded', 'true');
+            filterMenu('');
+        };
+
+        const closeMenu = function() {
+            const e = els();
+            if (e.menu) e.menu.classList.add('hidden');
+            if (e.combobox) e.combobox.setAttribute('aria-expanded', 'false');
+        };
+
+        const onInput = function(rawVal) {
+            const e = els();
+            if (e.menu) e.menu.classList.remove('hidden');
+            if (e.combobox) e.combobox.setAttribute('aria-expanded', 'true');
+            const norm = String(rawVal || '').trim().toLowerCase();
+            if (!norm) {
+                if (e.input) e.input.value = '';
+                if (e.leaveBtn) e.leaveBtn.classList.add('hidden');
+            } else if (TRANS_GROUP_KEY_RE.test(norm)) {
+                if (e.input) e.input.value = norm;
+                if (e.leaveBtn) e.leaveBtn.classList.remove('hidden');
+            }
+            filterMenu(norm);
+        };
+
+        const commitCombobox = function() {
+            const e = els();
+            const norm = e.combobox ? e.combobox.value.trim().toLowerCase() : '';
+            if (!norm) {
+                syncUi('');
+                closeMenu();
+                return;
+            }
+            if (!TRANS_GROUP_KEY_RE.test(norm)) {
+                if (e.invalidHint) e.invalidHint.classList.remove('hidden');
+                if (window.showToast) window.showToast(t('editor.trans_group_key_invalid_hint'), 'warning');
+                return;
+            }
+            syncUi(norm);
+            closeMenu();
+            if (cfg.toastOnCommit && window.showToast) {
+                window.showToast(t('articles.col_trans_group') + ': ' + norm, 'info');
+            }
+        };
+
+        const selectGroup = function(groupId) {
+            syncUi(groupId);
+            closeMenu();
+            if (cfg.toastOnSelect && window.showToast) {
+                const label = groupId ? String(groupId).trim().toLowerCase() : t('editor.trans_group_not_joined');
+                window.showToast(t('articles.col_trans_group') + ': ' + label, 'info');
+            }
+        };
+
+        const deleteGroup = async function(groupId) {
+            const doDelete = async function() {
+                const deleteBase = cfg.deleteUrl || '/admin/articles/api/translation-groups/delete/';
+                const r = await fetchJson(deleteBase + encodeURIComponent(groupId), { method: 'DELETE' }, t('common.error'));
+                if (!r.ok) {
+                    if (window.showToast) window.showToast(r.error || t('common.error'), 'error');
+                    return;
+                }
+                const e = els();
+                if (e.input && e.input.value === groupId) syncUi('');
+                const item = document.getElementById(cfg.itemPrefix + groupId);
+                if (item) item.remove();
+                if (window.showToast) window.showToast(t('common.success'), 'success');
+            };
+            if (window.showConfirmDialog) {
+                window.showConfirmDialog({ title: t('editor.delete_trans_group'), message: t('common.prompt_confirm'), onConfirm: doDelete });
+            } else {
+                doDelete();
+            }
+        };
+
+        const leave = function() {
+            syncUi('');
+            closeMenu();
+        };
+
+        const fillFromSlug = function(slugVal) {
+            const rawVal = slugVal !== undefined
+                ? slugVal
+                : (cfg.slugInputId ? (document.getElementById(cfg.slugInputId)?.value || '') : '');
+            const key = typeof window.extractSlugLastSegmentForTransGroup === 'function'
+                ? window.extractSlugLastSegmentForTransGroup(rawVal)
+                : String(rawVal || '').trim().toLowerCase().split('/').filter(Boolean).pop()?.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || '';
+            if (!key || !TRANS_GROUP_KEY_RE.test(key)) {
+                if (window.showToast) window.showToast(t('editor.trans_group_from_slug_empty'), 'warning');
+                return false;
+            }
+            syncUi(key);
+            closeMenu();
+            if (cfg.toastOnSlugFill && window.showToast) {
+                window.showToast(t('articles.col_trans_group') + ': ' + key, 'info');
+            }
+            return true;
+        };
+
+        if (cfg.outsideFlag && !document[cfg.outsideFlag]) {
+            document[cfg.outsideFlag] = true;
+            document.addEventListener('click', function(ev) {
+                const wrap = document.getElementById(cfg.wrapId);
+                if (wrap && !wrap.contains(ev.target)) closeMenu();
+            });
+        }
+
+        return {
+            KEY_RE: TRANS_GROUP_KEY_RE,
+            syncUi: syncUi,
+            filterMenu: filterMenu,
+            openMenu: openMenu,
+            closeMenu: closeMenu,
+            onInput: onInput,
+            commitCombobox: commitCombobox,
+            selectGroup: selectGroup,
+            deleteGroup: deleteGroup,
+            leave: leave,
+            fillFromSlug: fillFromSlug
+        };
+    }
+
+    function downloadTextFile(filename, content, mimeType) {
+        const blob = new Blob([content], { type: mimeType || 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+    }
+
     window.__WALNUT_UTILS__ = {
         escapeHtml: escapeHtml,
         t: t,
         fetchJson: fetchJson,
+        downloadTextFile: downloadTextFile,
         refreshVcsPanelFromCurrentPage: refreshVcsPanelFromCurrentPage,
         captureFormDraftFields: captureFormDraftFields,
         applyFormDraftFields: applyFormDraftFields,
         createLocalDraftManager: createLocalDraftManager,
+        createTransGroupController: createTransGroupController,
         renderSchemaFormFields: renderSchemaFormFields,
         normalizeFolderPath: normalizeFolderPath,
         parentFolderPath: parentFolderPath,

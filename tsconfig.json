@@ -6,9 +6,6 @@
     "resolveJsonModule": true,
     "strict": true,
     "skipLibCheck": true,
-    "paths": {
-      "assets/*": ["./public/assets/*"]
-    },
     "lib": [
       "ESNext"
     ],

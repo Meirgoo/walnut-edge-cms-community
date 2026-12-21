@@ -1,11 +1,28 @@
 // Read static assets via env.ASSETS (with local fs fallback) to keep them out of the Worker JS bundle.
-const assetCache = new Map<string, string>();
+interface AssetCacheEntry {
+    value: string;
+    expiresAt: number;
+}
+
+const UNVERSIONED_THEME_ASSET_TTL_MS = 60_000;
+const LONG_LIVED_ASSET_TTL_MS = 3_600_000;
+const assetCache = new Map<string, AssetCacheEntry>();
+
+export function clearAssetCache(): void {
+    assetCache.clear();
+}
 
 export async function fetchAsset(assetPath: string, env?: any, cacheVersion?: string | number): Promise<string> {
     const cleanPath = assetPath.startsWith('/') ? assetPath : `/${assetPath}`;
-    const cacheKey = cacheVersion ? `${cleanPath}?v=${String(cacheVersion)}` : cleanPath;
-    if (assetCache.has(cacheKey)) {
-        return assetCache.get(cacheKey)!;
+    const hasExplicitVersion = Boolean(cacheVersion !== undefined && cacheVersion !== null && String(cacheVersion).trim() !== '');
+    const cacheKey = hasExplicitVersion ? `${cleanPath}?v=${String(cacheVersion)}` : cleanPath;
+    const now = Date.now();
+    const cached = assetCache.get(cacheKey);
+    if (cached && now < cached.expiresAt) {
+        return cached.value;
+    }
+    if (cached) {
+        assetCache.delete(cacheKey);
     }
 
     let content = '';
@@ -54,10 +71,17 @@ export async function fetchAsset(assetPath: string, env?: any, cacheVersion?: st
 
     if (content) {
         if (assetCache.size >= 200) {
-            const oldestKey = assetCache.keys().next().value;
-            if (oldestKey !== undefined) assetCache.delete(oldestKey);
+            for (const [k, entry] of assetCache.entries()) {
+                if (now >= entry.expiresAt) assetCache.delete(k);
+                if (assetCache.size < 180) break;
+            }
+            if (assetCache.size >= 200) {
+                const oldestKey = assetCache.keys().next().value;
+                if (oldestKey !== undefined) assetCache.delete(oldestKey);
+            }
         }
-        assetCache.set(cacheKey, content);
+        const ttlMs = (isThemePath && !hasExplicitVersion) ? UNVERSIONED_THEME_ASSET_TTL_MS : LONG_LIVED_ASSET_TTL_MS;
+        assetCache.set(cacheKey, { value: content, expiresAt: now + ttlMs });
     }
 
     return content;

@@ -4,16 +4,14 @@
     class="flex-1 flex flex-col h-full w-full min-h-0 bg-[var(--admin-canvas)] overflow-hidden"
     onsubmit="event.preventDefault(); window.submitWithStatus();"
 >
-    <input type="hidden" id="form-node-id" name="id" value="{{node_id}}" />
+    <input type="hidden" id="form-node-id" name="id" value="{{id}}" />
     <input type="hidden" id="form-expected-version-id" name="expected_version_id" value="{{expected_version_id}}" />
     <input type="hidden" name="site_id" value="{{site_id}}" />
     <input type="hidden" name="is_edit" value="{{is_edit}}" />
     <input type="hidden" id="form-type-input" name="type" value="{{initial_type}}" />
     <input type="hidden" id="form-locale-input" name="locale" value="{{current_locale}}" />
-    <input type="hidden" id="form-maturity-input" name="maturity" value="{{current_maturity}}" />
     <input type="hidden" id="form-progress-input" name="progress" value="{{current_progress}}" />
-    <input type="hidden" id="form-template-id-input" name="meta_template_id" value="{{selected_template_id}}" />
-    <input type="hidden" id="form-template-slug-input" name="meta_template_slug" value="{{selected_template_slug}}" />
+    <input type="hidden" id="form-template-page-id-input" name="meta_template_page_id" value="{{selected_template_page_id}}" />
     <input type="hidden" id="form-schema-input" name="meta_schema_type" value="{{meta_schema_type}}" />
     <input type="hidden" id="form-status-input" name="status" value="{{node_status}}" />
     <input type="hidden" id="form-visibility-input" name="visibility" value="{{node_visibility}}" />
@@ -64,12 +62,13 @@
                 <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">auto_awesome</span>
                 <span class="hidden md:inline">{{content_transfer.btn_entry}}</span>
             </button>
-            {{preview_top_btn_html}}
+            {{{share_preview_top_btn_html}}}
+            {{{preview_top_btn_html}}}
 
             <button
                 type="button"
                 id="article-save-top-btn"
-                onclick="const st = document.getElementById('form-status-input')?.value || 'published'; window.submitWithStatus(st);"
+                onclick="const st = document.getElementById('form-status-input')?.value || 'draft'; window.submitWithStatus(st);"
                 class="h-8 bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] font-semibold text-[13px] px-3.5 rounded-lg transition-colors duration-75 flex items-center space-x-1.5 cursor-pointer"
             >
                 <span class="material-symbols-outlined text-[16px]">save</span>
@@ -103,7 +102,7 @@
                             <button type="button" onclick="insertHeading('## ')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md text-sm font-semibold leading-none cursor-pointer" title="{{format_h2}}">H2</button>
                             <button type="button" onclick="insertHeading('### ')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md text-sm font-semibold leading-none cursor-pointer" title="{{format_h3}}">H3</button>
                             <span class="w-px h-4 bg-[var(--admin-border)] mx-0.5 shrink-0"></span>
-                            <button type="button" onclick="insertFormat('> ')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_quote}}"><span class="material-symbols-outlined text-[16px]">format_quote</span></button>
+                            <button type="button" onclick="insertHeading('> ')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_quote}}"><span class="material-symbols-outlined text-[16px]">format_quote</span></button>
                             <button type="button" onclick="insertFormat('`', '`')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_code_inline}}"><span class="material-symbols-outlined text-[16px]">code</span></button>
                             <button type="button" onclick="insertFormat('```typescript\n', '\n```')" class="w-7 h-7 shrink-0 inline-flex items-center justify-center hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] rounded-md cursor-pointer" title="{{format_code_block}}"><span class="material-symbols-outlined text-[16px]">data_object</span></button>
                             <span class="w-px h-4 bg-[var(--admin-border)] mx-0.5 shrink-0"></span>
@@ -141,7 +140,7 @@
                                 name="content_raw"
                                 placeholder="{{placeholder_content}}"
                                 spellcheck="false"
-                                class="relative z-10 w-full h-full font-mono text-sm leading-[1.75] outline-none resize-none bg-transparent text-[var(--admin-text)] caret-[var(--admin-text)] whitespace-pre-wrap break-words placeholder-stone-400 dark:placeholder-stone-600 overflow-y-auto overflow-x-hidden no-scrollbar"
+                                class="relative z-10 w-full h-full font-mono text-sm leading-[1.75] outline-none resize-none bg-transparent text-[var(--admin-text)] caret-[var(--admin-text)] whitespace-pre-wrap break-words placeholder-[var(--admin-text-muted)] overflow-y-auto overflow-x-hidden no-scrollbar"
                             >{{latest_content_raw}}</textarea>
                             <button
                                 type="button"
@@ -173,27 +172,29 @@
             style="width: 330px; min-width: 330px; max-width: 330px;"
             class="bg-[var(--admin-chrome)] flex flex-col overflow-hidden shrink-0 border-l border-[var(--admin-border)] transition-colors duration-75 ease-out"
         >
-            {{inspector_sidebar_html}}
+            {{{inspector_sidebar_html}}}
         </aside>
     </div>
 </form>
 
-<script type="application/json" id="vcs-versions-data">{{vcs_versions_json}}</script>
-<script type="application/json" id="article-tags-data">{{article_tags_json}}</script>
+<script type="application/json" id="vcs-versions-data">{{{vcs_versions_json}}}</script>
+<script type="application/json" id="vcs-versions-meta-data">{{{vcs_versions_meta_json}}}</script>
+<script type="application/json" id="article-tags-data">{{{article_tags_json}}}</script>
 <script type="application/json" id="theme-md-components-data">WALNUT_MD_COMPONENTS_JSON_PLACEHOLDER</script>
 <input type="hidden" id="msg-no-outgoing-links" value="{{no_outgoing_links}}" />
 
-<script src="/shared/md-core.js?v={{engine_version}}"></script>
-<script src="/admin/js/md-preview.js?v={{engine_version}}"></script>
-{{modal_new_schema}}
-{{content_transfer_modal}}
-{{editor_image_modal}}
-{{editor_md_comp_modal}}
-<script type="application/json" id="content-transfer-data">{{content_transfer_json}}</script>
-<script type="application/json" id="article-contract-data">{{article_contract_json}}</script>
-<script src="/admin/js/editor.js?v={{engine_version}}"></script>
-<script src="/admin/js/editor-media-modal.js?v={{engine_version}}"></script>
-<script src="/admin/js/editor-vcs-meta.js?v={{engine_version}}"></script>
-<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
-<script src="/admin/js/article-contract-modal.js?v={{engine_version}}"></script>
+<script src="/shared/md-core.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/md-preview.js?v={{engine_version}}" defer></script>
+{{{modal_new_schema}}}
+{{{content_transfer_modal}}}
+{{{editor_image_modal}}}
+{{{editor_md_comp_modal}}}
+<script type="application/json" id="content-transfer-data">{{{content_transfer_json}}}</script>
+<script type="application/json" id="article-contract-data">{{{article_contract_json}}}</script>
+<script src="/admin/js/editor.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/editor-media-modal.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/vcs-diff.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/editor-vcs-meta.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}" defer></script>
+<script src="/admin/js/article-contract-modal.js?v={{engine_version}}" defer></script>
 <script src="/admin/js/datasets-schemas.js?v={{engine_version}}" defer></script>

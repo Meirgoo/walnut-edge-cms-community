@@ -14,7 +14,7 @@ import {
     isSecureContext
 } from '../../engine';
 import { MediaListPage } from '../pages/MediaList';
-import { getAdminRouteContext, runAdminPipeline } from './common';
+import { getAdminRouteContext, runAdminPipeline, resolveAdminErrorStatus } from './common';
 
 const mediaRouter = new Hono<AppHonoEnv>();
 
@@ -107,7 +107,7 @@ mediaRouter.delete('/api/delete/:id', async (c) => {
         return c.body(null, 200);
     } catch (err: any) {
         console.error('Delete media action error:', err);
-        return c.body(null, 500);
+        return c.body(null, resolveAdminErrorStatus(err) as any);
     }
 });
 
@@ -213,7 +213,7 @@ mediaRouter.post('/api/batch-move', async (c) => {
         if (!targetSiteId) return c.json({ success: false, error: 'Forbidden' }, 403);
 
         const ids = Array.isArray(body?.ids) ? body.ids.map((v: any) => String(v || '').trim()).filter(Boolean) : [];
-        if (ids.length === 0) return c.json({ success: false, error: t(ctx.locale, 'common.no_nodes_selected') }, 400);
+        if (ids.length === 0) return c.json({ success: false, error: t(ctx.locale, 'common.no_items_selected') }, 400);
         if (ids.length > 50) return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 50 items per batch' }, 422);
 
         const folder = typeof body?.folder === 'string' ? body.folder : '';
@@ -228,84 +228,55 @@ mediaRouter.post('/api/batch-move', async (c) => {
     }
 });
 
-mediaRouter.post('/api/folders/create', async (c) => {
+async function handleMediaFolderMutation(
+    c: any,
+    execute: (body: Record<string, any>, siteId: string) => Promise<Record<string, any>>,
+    failMsg: string
+) {
     try {
         const ctx = await getAdminRouteContext(c);
-        const body = await c.req.json().catch(() => ({}));
+        const body = await c.req.json().catch(() => ({})) as Record<string, any>;
         const targetSiteId = resolveTargetSiteId(ctx, typeof body?.site_id === 'string' ? body.site_id : undefined);
         if (!targetSiteId) return c.json({ success: false, error: 'Forbidden' }, 403);
+        return c.json({ success: true, ...(await execute(body, targetSiteId)) });
+    } catch (err: any) {
+        return c.json({ success: false, error: err?.message || failMsg }, 400);
+    }
+}
 
-        const result = await runAdminPipeline<
-            { path?: string; parentPath?: string; name?: string; siteId?: string },
-            { success: boolean; path: string; folders: string[] }
-        >(c, 'MEDIA_FOLDER_CREATE', {
+mediaRouter.post('/api/folders/create', (c) =>
+    handleMediaFolderMutation(c, async (body, siteId) => {
+        const r = await runAdminPipeline<Record<string, any>, { path: string; folders: string[] }>(c, 'MEDIA_FOLDER_CREATE', {
             path: typeof body?.path === 'string' ? body.path : undefined,
             parentPath: typeof body?.parentPath === 'string' ? body.parentPath : undefined,
             name: typeof body?.name === 'string' ? body.name : undefined,
-            siteId: targetSiteId
-        }, targetSiteId);
+            siteId
+        }, siteId);
+        return { path: r.path, folders: r.folders };
+    }, 'Create folder failed')
+);
 
-        return c.json({ success: true, path: result.path, folders: result.folders });
-    } catch (err: any) {
-        return c.json({ success: false, error: err?.message || 'Create folder failed' }, 400);
-    }
-});
-
-mediaRouter.post('/api/folders/rename', async (c) => {
-    try {
-        const ctx = await getAdminRouteContext(c);
-        const body = await c.req.json().catch(() => ({}));
-        const targetSiteId = resolveTargetSiteId(ctx, typeof body?.site_id === 'string' ? body.site_id : undefined);
-        if (!targetSiteId) return c.json({ success: false, error: 'Forbidden' }, 403);
-
-        const result = await runAdminPipeline<
-            { oldPath: string; newName?: string; newPath?: string; siteId?: string },
-            { success: boolean; oldPath: string; newPath: string; updatedCount: number; folders: string[] }
-        >(c, 'MEDIA_FOLDER_RENAME', {
+mediaRouter.post('/api/folders/rename', (c) =>
+    handleMediaFolderMutation(c, async (body, siteId) => {
+        const r = await runAdminPipeline<Record<string, any>, { oldPath: string; newPath: string; updatedCount: number; folders: string[] }>(c, 'MEDIA_FOLDER_RENAME', {
             oldPath: String(body?.oldPath || ''),
             newName: typeof body?.newName === 'string' ? body.newName : undefined,
             newPath: typeof body?.newPath === 'string' ? body.newPath : undefined,
-            siteId: targetSiteId
-        }, targetSiteId);
+            siteId
+        }, siteId);
+        return { oldPath: r.oldPath, newPath: r.newPath, updatedCount: r.updatedCount, folders: r.folders };
+    }, 'Rename folder failed')
+);
 
-        return c.json({
-            success: true,
-            oldPath: result.oldPath,
-            newPath: result.newPath,
-            updatedCount: result.updatedCount,
-            folders: result.folders
-        });
-    } catch (err: any) {
-        return c.json({ success: false, error: err?.message || 'Rename folder failed' }, 400);
-    }
-});
-
-mediaRouter.post('/api/folders/delete', async (c) => {
-    try {
-        const ctx = await getAdminRouteContext(c);
-        const body = await c.req.json().catch(() => ({}));
-        const targetSiteId = resolveTargetSiteId(ctx, typeof body?.site_id === 'string' ? body.site_id : undefined);
-        if (!targetSiteId) return c.json({ success: false, error: 'Forbidden' }, 403);
-
-        const result = await runAdminPipeline<
-            { path: string; siteId?: string },
-            { success: boolean; path: string; parentPath: string; updatedCount: number; folders: string[] }
-        >(c, 'MEDIA_FOLDER_DELETE', {
+mediaRouter.post('/api/folders/delete', (c) =>
+    handleMediaFolderMutation(c, async (body, siteId) => {
+        const r = await runAdminPipeline<Record<string, any>, { path: string; parentPath: string; updatedCount: number; folders: string[] }>(c, 'MEDIA_FOLDER_DELETE', {
             path: String(body?.path || ''),
-            siteId: targetSiteId
-        }, targetSiteId);
-
-        return c.json({
-            success: true,
-            path: result.path,
-            parentPath: result.parentPath,
-            updatedCount: result.updatedCount,
-            folders: result.folders
-        });
-    } catch (err: any) {
-        return c.json({ success: false, error: err?.message || 'Delete folder failed' }, 400);
-    }
-});
+            siteId
+        }, siteId);
+        return { path: r.path, parentPath: r.parentPath, updatedCount: r.updatedCount, folders: r.folders };
+    }, 'Delete folder failed')
+);
 
 export { mediaRouter };
 

@@ -23,7 +23,7 @@
             >
                 <span class="material-symbols-outlined text-[15px]">delete</span>
                 <span>{{btn_trash}}</span>
-                {{trash_badge_html}}
+                {{{trash_badge_html}}}
             </a>
 
             <div class="relative more-actions-wrapper" id="column-picker-wrapper-datasets">
@@ -106,33 +106,33 @@
             </div>
         </div>
 
-        <div class="overflow-x-auto flex-1">
-            <table class="w-full text-left border-collapse" id="datasets-table">
+        <div class="walnut-table-tray overflow-x-auto flex-1">
+            <table class="walnut-data-table w-full text-left" id="datasets-table">
                 <thead>
-                    <tr class="bg-[var(--admin-chrome)]/60 border-b border-[var(--admin-border)] text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider whitespace-nowrap">
+                    <tr class="text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider whitespace-nowrap">
                         <th class="w-12 px-4 py-3 text-center whitespace-nowrap">
-                            <input type="checkbox" id="dataset-select-all" onclick="window.toggleAllDatasetCheckboxes && window.toggleAllDatasetCheckboxes(this)" class="w-4 h-4 rounded border-stone-300 dark:border-stone-600 bg-[var(--admin-surface)] text-amber-600 focus:ring-amber-500 cursor-pointer accent-amber-600 dark:accent-amber-500" />
+                            <input type="checkbox" id="dataset-select-all" onclick="window.toggleAllDatasetCheckboxes && window.toggleAllDatasetCheckboxes(this)" class="w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]" />
                         </th>
                         <th class="min-w-[200px] px-6 py-3 text-left whitespace-nowrap">{{col_collection}}</th>
-                        <th class="px-6 py-3 text-center hidden whitespace-nowrap" data-col="schema_slug">{{datasets.col_schema_slug}}</th>
-                        <th class="px-6 py-3 text-center whitespace-nowrap">{{col_schema}}</th>
-                        <th class="px-6 py-3 text-center whitespace-nowrap">{{col_items_count}}</th>
-                        <th class="px-6 py-3 text-center hidden whitespace-nowrap" data-col="ref_pages">{{datasets.col_ref_pages}}</th>
-                        <th class="px-6 py-3 text-center hidden whitespace-nowrap" data-col="created">{{datasets.col_created}}</th>
-                        <th class="px-6 py-3 text-center whitespace-nowrap">{{col_updated}}</th>
+                        <th class="px-6 py-3 text-center hidden whitespace-nowrap" data-col="schema_slug" data-priority="tertiary">{{datasets.col_schema_slug}}</th>
+                        <th class="px-6 py-3 text-center whitespace-nowrap" data-priority="secondary">{{col_schema}}</th>
+                        <th class="px-6 py-3 text-center whitespace-nowrap" data-priority="secondary">{{col_items_count}}</th>
+                        <th class="px-6 py-3 text-center hidden whitespace-nowrap" data-col="ref_pages" data-priority="tertiary">{{datasets.col_ref_pages}}</th>
+                        <th class="px-6 py-3 text-center hidden whitespace-nowrap" data-col="created" data-priority="tertiary">{{datasets.col_created}}</th>
+                        <th class="px-6 py-3 text-center whitespace-nowrap" data-priority="secondary">{{col_updated}}</th>
                         <th class="px-6 py-3 text-center whitespace-nowrap">{{col_actions}}</th>
                     </tr>
                 </thead>
-                <tbody class="divide-y divide-stone-100 dark:divide-stone-700/60 text-xs text-[var(--admin-text)]">
-                    {{dataset_rows_html}}
+                <tbody class="text-xs text-[var(--admin-text)]">
+                    {{{dataset_rows_html}}}
                 </tbody>
             </table>
         </div>
 
-        <div id="datasets-empty-state" class="hidden p-12 text-center text-stone-400 text-xs">
+        <div id="datasets-empty-state" class="hidden p-12 text-center text-[var(--admin-text-muted)] text-xs">
             {{common.no_matching_records}}
         </div>
-        {{pagination_html}}
+        <div class="walnut-list-pagination-sticky">{{{pagination_html}}}</div>
     </div>
 </div>
 
@@ -166,7 +166,7 @@
                     </button>
                 </div>
                 <edge-select id="new-collection-schema" class="w-full h-9 px-3 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg text-xs font-medium text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]">
-                    {{schema_options_html}}
+                    {{{schema_options_html}}}
                 </edge-select>
             </div>
         </div>
@@ -178,7 +178,7 @@
     </div>
 </div>
 
-{{content_transfer_modal}}
+{{{content_transfer_modal}}}
 <div id="manage-schemas-modal" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4" onclick="if(event.target===this) window.closeManageSchemasModal && window.closeManageSchemasModal()">
     <div class="bg-[var(--admin-surface)] rounded-2xl max-w-2xl w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[85vh]">
         <div class="px-5 py-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between gap-3 shrink-0">
@@ -237,9 +237,9 @@
     </div>
 </div>
 
-{{modal_new_schema}}
+{{{modal_new_schema}}}
 
-<script id="dataset-schemas-data" type="application/json">{{schemas_json}}</script>
+<script id="dataset-schemas-data" type="application/json">{{{schemas_json}}}</script>
 <script src="/admin/js/admin-tables.js?v={{engine_version}}" defer></script>
-<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}"></script>
+<script src="/admin/js/content-transfer-modal.js?v={{engine_version}}" defer></script>
 <script src="/admin/js/datasets-schemas.js?v={{engine_version}}" defer></script>

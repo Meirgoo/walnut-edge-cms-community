@@ -296,6 +296,17 @@
                     slots: ['main', 'sidebar', 'footer', 'header', 'subnav'],
                     fields: [
                         slugField,
+                        {
+                            key: 'mode',
+                            label: t('pages.ext_island_mode'),
+                            widget: 'select',
+                            type: 'select',
+                            options: [
+                                { value: 'html', label: 'HTML Fragment (Default)' },
+                                { value: 'mount', label: 'Custom Mount (Shadow DOM / Web Component)' }
+                            ],
+                            default: 'html'
+                        },
                         { key: 'path', label: t('pages.ext_island_path'), type: 'text', placeholder: '/widget', default: '/widget' },
                         { key: 'params', label: t('pages.ext_island_params'), type: 'text', placeholder: '{"limit":5}', default: '' }
                     ]
@@ -389,8 +400,7 @@
     const blockActiveTabMap = new Map();
 
     function escapeHtmlText(str) {
-        if (window.escapeAdminHtml) return window.escapeAdminHtml(str);
-        return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        return window.escapeAdminHtml(str);
     }
 
     window.__EDGE_RUNTIME__ = window.__EDGE_RUNTIME__ || {};
@@ -875,7 +885,6 @@
 
         const templateBox = document.getElementById('field-box-page-template');
         const slugBox = document.getElementById('field-box-page-slug');
-        const folderBox = document.getElementById('field-box-page-folder');
         const localeBox = document.getElementById('dropdown-box-locale');
         const redirectBox = document.getElementById('field-box-page-redirect');
         const seoSection = document.getElementById('page-inspector-tab-seo');
@@ -883,14 +892,12 @@
         if (val === 'single') {
             templateBox?.classList.remove('hidden');
             slugBox?.classList.remove('hidden');
-            folderBox?.classList.remove('hidden');
             localeBox?.classList.remove('hidden');
             redirectBox?.classList.add('hidden');
             seoSection?.classList.remove('hidden');
         } else if (val === 'template') {
             templateBox?.classList.add('hidden');
             slugBox?.classList.add('hidden');
-            folderBox?.classList.add('hidden');
             localeBox?.classList.remove('hidden');
             redirectBox?.classList.add('hidden');
             seoSection?.classList.add('hidden');
@@ -912,7 +919,6 @@
         } else if (val === 'redirect') {
             templateBox?.classList.add('hidden');
             slugBox?.classList.remove('hidden');
-            folderBox?.classList.remove('hidden');
             localeBox?.classList.add('hidden');
             redirectBox?.classList.remove('hidden');
             seoSection?.classList.add('hidden');
@@ -955,13 +961,51 @@
         document.getElementById('dropdown-menu-redirect-code')?.classList.add('hidden');
     };
 
+    let userEditedPageRobots = false;
     window.selectPageRobotsOption = function(val) {
+        userEditedPageRobots = true;
         const input = document.getElementById('form-robots-input');
         const labelElem = document.getElementById('page-robots-selected-label');
         if (input) input.value = val;
         if (labelElem) labelElem.textContent = val;
         document.getElementById('dropdown-menu-robots')?.classList.add('hidden');
     };
+
+    function countBlocksBindingPageParam(blocks) {
+        if (!Array.isArray(blocks)) return 0;
+        let count = 0;
+        function hasPageBinding(val) {
+            if (typeof val === 'string') {
+                return val.includes('@api:') && /(?:[:?&])page=:page(?:&|$)/.test(val);
+            }
+            if (Array.isArray(val)) return val.some(hasPageBinding);
+            if (val && typeof val === 'object') return Object.values(val).some(hasPageBinding);
+            return false;
+        }
+        blocks.forEach(function(b) {
+            if (b && hasPageBinding(b.props)) count++;
+        });
+        return count;
+    }
+
+    function maybeAutoDefaultParamRobots(slugVal) {
+        if (userEditedPageRobots) return;
+        const pageId = document.getElementById('form-page-id')?.value || '';
+        const pageType = document.getElementById('form-page-type')?.value || 'single';
+        if (pageId || pageType !== 'single') return;
+        const rules = window.WalnutContentRules;
+        const paramRes = rules && typeof rules.validatePageSlugParams === 'function'
+            ? rules.validatePageSlugParams(slugVal, 'single')
+            : { ok: true, params: [] };
+        if (paramRes.ok && Array.isArray(paramRes.params) && paramRes.params.length > 0) {
+            const input = document.getElementById('form-robots-input');
+            const labelElem = document.getElementById('page-robots-selected-label');
+            if (input && input.value !== 'noindex, follow') {
+                input.value = 'noindex, follow';
+                if (labelElem) labelElem.textContent = 'noindex, follow';
+            }
+        }
+    }
 
     function inspectSpecialRouteSlug(rawVal, fullPath) {
         return typeof window.inspectEdgeSpecialRouteSlug === 'function'
@@ -1003,6 +1047,7 @@
         } else {
             const check = inspectSpecialRouteSlug(rawVal, fullPath);
             renderSpecialRouteHint(hintEl, slugInput, check);
+            maybeAutoDefaultParamRobots(normSlug);
         }
     }
 
@@ -1056,10 +1101,26 @@
                 return { ok: false };
             }
 
+            if (window.WalnutContentRules && typeof window.WalnutContentRules.validatePageSlugParams === 'function') {
+                const paramValidation = window.WalnutContentRules.validatePageSlugParams(norm, currentPageType);
+                if (!paramValidation.ok) {
+                    const errMsg = t('pages.err_' + String(paramValidation.errorCode || 'invalid_page_param').toLowerCase())
+                        || t('pages.save_failed');
+                    if (window.showToast) window.showToast(errMsg, 'error');
+                    slugInput.focus();
+                    return { ok: false };
+                }
+            }
+
             if (norm) {
                 slugInput.value = norm;
             }
             updatePageSlugPreview();
+        }
+
+        if (countBlocksBindingPageParam(currentBlocks) > 1) {
+            if (window.showToast) window.showToast(t('pages.err_multiple_pagination_blocks') || t('pages.save_failed'), 'error');
+            return { ok: false };
         }
 
         const saveBtn = document.getElementById('page-save-btn');
@@ -1089,7 +1150,7 @@
                 const pageIdInput = document.getElementById('form-page-id');
                 const expectedVerInput = document.getElementById('form-expected-version-id');
                 const isEditInput = form.querySelector('input[name="is_edit"]');
-                if (data.nodeId && pageIdInput) pageIdInput.value = data.nodeId;
+                if (data.id && pageIdInput) pageIdInput.value = data.id;
                 if (data.versionId && expectedVerInput) expectedVerInput.value = data.versionId;
                 if (isEditInput) isEditInput.value = 'true';
 
@@ -1105,16 +1166,16 @@
                 if (data.unchanged) {
                     if (!options.silentUnchanged && window.showToast) window.showToast('ℹ️ ' + t('pages.no_changes_detected'), 'warning');
                 } else if (data.isNew) {
-                    if (options.stayInEditor && data.nodeId) {
+                    if (options.stayInEditor && data.id) {
                         if (window.history && typeof window.history.replaceState === 'function') {
-                            window.history.replaceState({}, '', '/admin/pages/edit/' + data.nodeId);
+                            window.history.replaceState({}, '', '/admin/pages/edit/' + data.id);
                         }
                         if (window.showToast) window.showToast(t('pages.save_success') + (data.versionNumber ? (' (v' + data.versionNumber + ')') : ''), 'success');
-                        if (window.refreshVcsPanel) window.refreshVcsPanel('/admin/pages/edit/' + data.nodeId);
+                        if (window.refreshVcsPanel) window.refreshVcsPanel('/admin/pages/edit/' + data.id);
                     } else {
                         if (window.showToast) window.showToast(t('pages.create_success_redirecting'), 'success');
                         setTimeout(function() {
-                            const targetUrl = data.nodeId ? ('/admin/pages/edit/' + data.nodeId) : (data.redirectUrl || '/admin/pages');
+                            const targetUrl = data.id ? ('/admin/pages/edit/' + data.id) : (data.redirectUrl || '/admin/pages');
                             window.location.href = targetUrl;
                         }, 350);
                     }
@@ -1124,7 +1185,7 @@
                     if (window.refreshVcsPanel) window.refreshVcsPanel();
                 }
                 const resolvedPath = document.getElementById('page-preview-full-path')?.innerText || ('/' + (slugInput ? slugInput.value : ''));
-                return { ok: true, path: resolvedPath, title: titleInput.value.trim(), isNew: !!data.isNew, nodeId: data.nodeId };
+                return { ok: true, path: resolvedPath, title: titleInput.value.trim(), isNew: !!data.isNew, id: data.id };
             } else {
                 const errReason = (data && data.error) || (rawRespText && !rawRespText.trim().startsWith('<') ? rawRespText.trim() : ('HTTP ' + response.status));
                 if (window.showToast) window.showToast('❌ ' + (errReason || t('pages.save_failed')), 'error');
@@ -1145,13 +1206,11 @@
         const previewBtn = document.getElementById('page-preview-top-btn');
         const form = document.getElementById('page-edit-form');
         if (!form || (previewBtn && previewBtn.disabled)) return;
+        if (typeof window.syncBlocksToTextarea === 'function') {
+            window.syncBlocksToTextarea();
+        }
         const fd = new FormData(form);
-        const contentRaw = String(fd.get('content_raw') || document.getElementById('page-blocks-json')?.value || '[]');
-        let parsedBlocks = [];
-        try {
-            const p = JSON.parse(contentRaw);
-            parsedBlocks = Array.isArray(p) ? p : (Array.isArray(p && p.blocks) ? p.blocks : []);
-        } catch {}
+        const contentRaw = String(fd.get('content_raw') || document.getElementById('page-content-core')?.value || '[]');
         const rawSlug = String(fd.get('slug') || document.getElementById('page-slug-input')?.value || '/').trim();
         const titleVal = String(fd.get('title') || document.getElementById('page-title-input')?.value || '').trim();
         const previewPath = document.getElementById('page-preview-full-path')?.innerText || (rawSlug === '/' ? '/' : ('/' + rawSlug.replace(/^\/+/, '')));
@@ -1165,19 +1224,17 @@
             status: String(fd.get('status') || 'draft'),
             visibility: String(fd.get('visibility') || 'public'),
             summary: String(fd.get('summary') || ''),
+            cover_image_url: String(fd.get('cover_image_url') || fd.get('meta_cover_image_url') || '').trim(),
             content_raw: contentRaw,
-            translation_group_id: String(fd.get('meta_translation_group_id') || '').trim() || undefined,
+            translation_group_id: String(fd.get('translation_group_id') || '').trim() || undefined,
             metadata: {
                 page_type: String(fd.get('meta_page_type') || 'single'),
                 template_page_id: String(fd.get('meta_template_page_id') || '').trim(),
-                template_id: String(fd.get('meta_template_page_id') || '').trim(),
-                folder: String(fd.get('meta_folder') || '').trim(),
                 og_image: String(fd.get('meta_og_image') || '').trim(),
                 canonical_url: String(fd.get('meta_canonical_url') || '').trim(),
                 robots: String(fd.get('meta_robots') || '').trim(),
                 redirect_url: String(fd.get('meta_redirect_url') || '').trim(),
-                redirect_code: String(fd.get('meta_redirect_code') || '').trim(),
-                blocks: parsedBlocks
+                redirect_code: String(fd.get('meta_redirect_code') || '').trim()
             }
         };
         if (previewBtn) {
@@ -1201,169 +1258,44 @@
     };
     window.saveAndOpenPageSandboxedPreview = window.previewPageInMemory;
 
-    const TRANSLATION_GROUP_KEY_RE = /^[a-z0-9_-]{1,64}$/;
-
-    function syncPageTransGroupUi(tgId) {
-        const cleanId = String(tgId || '').trim().toLowerCase();
-        const input = document.getElementById('form-page-trans-group-id');
-        const combobox = document.getElementById('page-trans-group-combobox');
-        const leaveBtn = document.getElementById('btn-leave-page-trans-group');
-        const invalidHint = document.getElementById('page-tg-invalid-hint');
-        const addLink = document.getElementById('btn-add-page-translation');
-        const pageId = document.getElementById('form-page-id')?.value || '';
-        const joined = Boolean(cleanId);
-        if (input) input.value = cleanId;
-        if (combobox) combobox.value = cleanId;
-        if (leaveBtn) leaveBtn.classList.toggle('hidden', !joined);
-        if (invalidHint) invalidHint.classList.add('hidden');
-        if (addLink) {
-            if (pageId) {
-                addLink.href = joined
-                    ? ('/admin/pages/new?translation_group_id=' + encodeURIComponent(cleanId) + '&source_id=' + encodeURIComponent(pageId))
-                    : ('/admin/pages/new?source_id=' + encodeURIComponent(pageId));
-            }
-            addLink.classList.toggle('hidden', !pageId);
-        }
-    }
-
-    function filterPageTransGroupMenu(rawQuery) {
-        const menu = document.getElementById('dropdown-menu-page-tg');
-        const createRow = document.getElementById('page-tg-create-row');
-        const createKeyEl = document.getElementById('page-tg-create-key');
-        const invalidHint = document.getElementById('page-tg-invalid-hint');
-        if (!menu) return;
-        const norm = String(rawQuery || '').trim().toLowerCase();
-        const isInvalid = Boolean(norm) && !TRANSLATION_GROUP_KEY_RE.test(norm);
-        if (invalidHint) invalidHint.classList.toggle('hidden', !isInvalid);
-
-        let exactMatch = false;
-        const rows = menu.querySelectorAll('[data-value]');
-        rows.forEach(function(row) {
-            const val = (row.getAttribute('data-value') || '').toLowerCase();
-            if (!val) {
-                row.classList.toggle('hidden', Boolean(norm));
-                return;
-            }
-            if (val === norm) exactMatch = true;
-            const hay = (row.getAttribute('data-search') || val).toLowerCase();
-            row.classList.toggle('hidden', Boolean(norm) && !hay.includes(norm));
-        });
-
-        if (createRow && createKeyEl) {
-            const canOfferCreate = Boolean(norm) && !isInvalid && !exactMatch;
-            createKeyEl.textContent = norm;
-            createRow.classList.toggle('hidden', !canOfferCreate);
-        }
-    }
-
-    window.openPageTransGroupMenu = function() {
-        const menu = document.getElementById('dropdown-menu-page-tg');
-        const combobox = document.getElementById('page-trans-group-combobox');
-        if (!menu) return;
-        menu.classList.remove('hidden');
-        if (combobox) combobox.setAttribute('aria-expanded', 'true');
-        filterPageTransGroupMenu('');
-    };
-
-    window.closePageTransGroupMenu = function() {
-        const menu = document.getElementById('dropdown-menu-page-tg');
-        const combobox = document.getElementById('page-trans-group-combobox');
-        if (menu) menu.classList.add('hidden');
-        if (combobox) combobox.setAttribute('aria-expanded', 'false');
-    };
-
-    window.onPageTransGroupComboboxInput = function(rawVal) {
-        const menu = document.getElementById('dropdown-menu-page-tg');
-        const combobox = document.getElementById('page-trans-group-combobox');
-        const hiddenInput = document.getElementById('form-page-trans-group-id');
-        const leaveBtn = document.getElementById('btn-leave-page-trans-group');
-        if (menu) menu.classList.remove('hidden');
-        if (combobox) combobox.setAttribute('aria-expanded', 'true');
-        const norm = String(rawVal || '').trim().toLowerCase();
-        if (!norm) {
-            if (hiddenInput) hiddenInput.value = '';
-            if (leaveBtn) leaveBtn.classList.add('hidden');
-        } else if (TRANSLATION_GROUP_KEY_RE.test(norm)) {
-            if (hiddenInput) hiddenInput.value = norm;
-            if (leaveBtn) leaveBtn.classList.remove('hidden');
-        }
-        filterPageTransGroupMenu(norm);
-    };
-
-    window.commitPageTransGroupCombobox = function() {
-        const combobox = document.getElementById('page-trans-group-combobox');
-        const norm = combobox ? combobox.value.trim().toLowerCase() : '';
-        if (!norm) {
-            syncPageTransGroupUi('');
-            window.closePageTransGroupMenu();
-            return;
-        }
-        if (!TRANSLATION_GROUP_KEY_RE.test(norm)) {
-            const invalidHint = document.getElementById('page-tg-invalid-hint');
-            if (invalidHint) invalidHint.classList.remove('hidden');
-            if (window.showToast) window.showToast(t('editor.trans_group_key_invalid_hint'), 'warning');
-            return;
-        }
-        syncPageTransGroupUi(norm);
-        window.closePageTransGroupMenu();
-    };
-
-    if (!document.__walnutPageTgOutsideBound) {
-        document.__walnutPageTgOutsideBound = true;
-        document.addEventListener('click', function(e) {
-            const wrap = document.getElementById('page-tg-combobox-wrap');
-            if (wrap && !wrap.contains(e.target)) {
-                window.closePageTransGroupMenu();
-            }
-        });
-    }
-
-    window.selectPageTransGroupOption = function(tgId) {
-        syncPageTransGroupUi(tgId);
-        window.closePageTransGroupMenu();
-    };
-    window.unlinkPageTransGroup = function() {
-        syncPageTransGroupUi('');
-        window.closePageTransGroupMenu();
-    };
-
-    window.fillPageTransGroupFromSlug = function() {
-        const slugInput = document.getElementById('page-slug-input');
-        const rawSlug = slugInput ? slugInput.value : '';
-        const key = typeof window.extractSlugLastSegmentForTransGroup === 'function'
-            ? window.extractSlugLastSegmentForTransGroup(rawSlug)
-            : '';
-        if (!key || !TRANSLATION_GROUP_KEY_RE.test(key)) {
-            if (window.showToast) window.showToast(t('editor.trans_group_from_slug_empty'), 'warning');
-            return;
-        }
-        syncPageTransGroupUi(key);
-        window.closePageTransGroupMenu();
-    };
-
-    window.deletePageTransGroup = async function(groupId) {
-        const doDelete = async function() {
-            try {
-                const res = await fetch('/admin/articles/api/translation-groups/delete/' + encodeURIComponent(groupId), { method: 'DELETE' });
-                if (!res.ok) {
-                    if (window.showToast) window.showToast(t('common.error'), 'error');
-                    return;
+    const pageTgCtrl = (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.createTransGroupController === 'function')
+        ? window.__WALNUT_UTILS__.createTransGroupController({
+            wrapId: 'page-tg-combobox-wrap',
+            menuId: 'dropdown-menu-page-tg',
+            inputId: 'form-page-trans-group-id',
+            comboboxId: 'page-trans-group-combobox',
+            leaveBtnId: 'btn-leave-page-trans-group',
+            createRowId: 'page-tg-create-row',
+            createKeyId: 'page-tg-create-key',
+            invalidHintId: 'page-tg-invalid-hint',
+            itemPrefix: 'page-tg-item-',
+            slugInputId: 'page-slug-input',
+            deleteUrl: '/admin/pages/api/translation-groups/delete/',
+            outsideFlag: '__walnutPageTgOutsideBound',
+            onSync: function(cleanId) {
+                const addLink = document.getElementById('btn-add-page-translation');
+                const pageId = document.getElementById('form-page-id')?.value || '';
+                if (addLink) {
+                    if (pageId) {
+                        addLink.href = cleanId
+                            ? ('/admin/pages/new?translation_group_id=' + encodeURIComponent(cleanId) + '&source_id=' + encodeURIComponent(pageId))
+                            : ('/admin/pages/new?source_id=' + encodeURIComponent(pageId));
+                    }
+                    addLink.classList.toggle('hidden', !pageId);
                 }
-                const input = document.getElementById('form-page-trans-group-id');
-                if (input && input.value === groupId) syncPageTransGroupUi('');
-                const item = document.getElementById('page-tg-item-' + groupId);
-                if (item) item.remove();
-                if (window.showToast) window.showToast(t('common.success'), 'success');
-            } catch (e) {
-                if (window.showToast) window.showToast(t('common.error'), 'error');
             }
-        };
-        if (window.showConfirmDialog) {
-            window.showConfirmDialog({ title: t('editor.delete_trans_group'), message: t('common.prompt_confirm'), onConfirm: doDelete });
-        } else {
-            doDelete();
-        }
-    };
+        })
+        : { KEY_RE: /^[a-z0-9_-]{1,64}$/, syncUi: function() {}, openMenu: function() {}, closeMenu: function() {}, onInput: function() {}, commitCombobox: function() {}, selectGroup: function() {}, deleteGroup: function() {}, leave: function() {}, fillFromSlug: function() {} };
+    const syncPageTransGroupUi = pageTgCtrl.syncUi;
+
+    window.openPageTransGroupMenu = pageTgCtrl.openMenu;
+    window.closePageTransGroupMenu = pageTgCtrl.closeMenu;
+    window.onPageTransGroupComboboxInput = pageTgCtrl.onInput;
+    window.commitPageTransGroupCombobox = pageTgCtrl.commitCombobox;
+    window.selectPageTransGroupOption = pageTgCtrl.selectGroup;
+    window.unlinkPageTransGroup = pageTgCtrl.leave;
+    window.fillPageTransGroupFromSlug = function() { pageTgCtrl.fillFromSlug(); };
+    window.deletePageTransGroup = pageTgCtrl.deleteGroup;
 
     function initPageEditor() {
         const form = document.getElementById('page-edit-form');
@@ -1439,8 +1371,8 @@
                     syncBlocksToTextarea();
                     window.renderVisualBlocks && window.renderVisualBlocks();
                     updatePageSlugPreview();
-                    if (typeof fields.meta_translation_group === 'string' || typeof fields.translation_group_id === 'string') {
-                        syncPageTransGroupUi(fields.translation_group_id || fields.meta_translation_group || '');
+                    if (typeof fields.translation_group_id === 'string') {
+                        syncPageTransGroupUi(fields.translation_group_id);
                     }
                 }
             });
@@ -1472,10 +1404,33 @@
             map = el ? JSON.parse(el.textContent || '{}') : {};
         } catch (e) {}
         const raw = map[versionId] || '[]';
+        const textarea = document.getElementById('page-content-core');
+        if (typeof window.openReadableRevisionModal === 'function') {
+            const titleInput = document.getElementById('page-title-input');
+            const summaryInput = document.querySelector('#page-edit-form textarea[name="summary"]');
+            const slugInput = document.querySelector('#page-edit-form input[name="slug"]');
+            const statusInput = document.querySelector('#page-edit-form input[name="status"]');
+            const visInput = document.querySelector('#page-edit-form input[name="visibility"]');
+            window.openReadableRevisionModal({
+                entityType: 'page',
+                versionId: versionId,
+                vNum: vNum,
+                snapshotRaw: raw,
+                currentRaw: textarea ? textarea.value : JSON.stringify(currentBlocks || []),
+                currentMeta: {
+                    title: titleInput ? titleInput.value : '',
+                    summary: summaryInput ? summaryInput.value : '',
+                    slug: slugInput ? slugInput.value : '',
+                    status: statusInput ? statusInput.value : '',
+                    visibility: visInput ? visInput.value : ''
+                },
+                onRollback: window.rollbackToVersionById
+            });
+            return;
+        }
         let formatted = raw;
         try { formatted = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) {}
         window.switchPageEditorTab && window.switchPageEditorTab('code');
-        const textarea = document.getElementById('page-content-core');
         if (textarea) {
             window.showConfirmDialog && window.showConfirmDialog({
                 title: t('editor.viewing_snapshot', { version: vNum }),
@@ -1520,7 +1475,7 @@
             icon: 'delete',
             onConfirm: async function() {
                 const pageId = document.getElementById('form-page-id')?.value || '';
-                const r = await window.walnutFetchJson('/admin/articles/api/version/' + encodeURIComponent(vId) + '?node_id=' + encodeURIComponent(pageId), { method: 'DELETE' }, t('common.error'));
+                const r = await window.walnutFetchJson('/admin/articles/api/version/' + encodeURIComponent(vId) + '?id=' + encodeURIComponent(pageId), { method: 'DELETE' }, t('common.error'));
                 if (r.ok) {
                     document.getElementById('version-card-' + vId)?.remove();
                     if (window.showToast) window.showToast('✔️ ' + t('common.success'), 'success');

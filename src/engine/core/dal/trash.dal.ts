@@ -47,7 +47,7 @@ export async function findTrashNodesAndVersions(
             ORDER BY deleted_at DESC
         `).bind(siteId, siteId, siteId, siteId),
         db.prepare(`
-            SELECT v.entity_id as node_id, v.id as versionId, v.version_number as versionNumber, v.commit_message as commitMessage, v.content_raw as contentRaw, v.deleted_at as deletedAt, v.created_at as createdAt
+            SELECT v.entity_id as entity_id, v.id as versionId, v.version_number as versionNumber, v.commit_message as commitMessage, v.content_raw as contentRaw, v.deleted_at as deletedAt, v.created_at as createdAt
             FROM entity_versions v
             WHERE v.site_id = ? AND v.entity_type IN ('article', 'page', 'micro', 'dataset') AND v.deleted_at IS NOT NULL
         `).bind(siteId)
@@ -55,8 +55,8 @@ export async function findTrashNodesAndVersions(
 
     const versMap = new Map<string, any[]>();
     for (const v of (versRes.results || []) as any[]) {
-        const l = versMap.get(v.node_id);
-        if (l) l.push(v); else versMap.set(v.node_id, [v]);
+        const l = versMap.get(v.entity_id);
+        if (l) l.push(v); else versMap.set(v.entity_id, [v]);
     }
 
     return (nodesRes.results || []).map((node: any) => ({
@@ -79,7 +79,7 @@ export async function getTrashListData(
             else if (node.type === 'dataset') datasetCount++;
             else articleCount++;
             groups.push({
-                nodeId: node.id,
+                id: node.id,
                 title: node.title,
                 slug: node.slug,
                 type: node.type,
@@ -110,7 +110,7 @@ export async function findDeletedItemIdsForEmptyTrash(
 
 export function buildSoftDeleteNodeStatements(
     db: D1Database,
-    nodeId: string,
+    entityId: string,
     entityType?: TrashCategory,
     siteId?: string
 ): D1PreparedStatement[] {
@@ -118,18 +118,17 @@ export function buildSoftDeleteNodeStatements(
         ? ENTITY_TABLE_CONFIGS.filter(c => c.type === entityType)
         : ENTITY_TABLE_CONFIGS;
     const s = siteId ? ' AND site_id = ?' : '';
-    const b1: any[] = siteId ? [nodeId, siteId] : [nodeId];
+    const b1: any[] = siteId ? [entityId, siteId] : [entityId];
     return configs.flatMap(c => [
         db.prepare(`UPDATE ${c.table} SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?${s} AND deleted_at IS NULL`).bind(...b1),
         db.prepare(`UPDATE entity_versions SET deleted_at = CURRENT_TIMESTAMP WHERE entity_type = ? AND entity_id = ?${s} AND deleted_at IS NULL`).bind(c.type, ...b1)
     ]);
 }
 
-export function buildBatchSoftDeleteNodesByTypeStatements(
-    db: D1Database,
+function buildEntityChunkStatements(
     ids: string[],
     entityType: TrashCategory,
-    siteId: string
+    buildForChunk: (table: string, chunk: string[], placeholders: string) => D1PreparedStatement[]
 ): D1PreparedStatement[] {
     if (!ids.length) return [];
     const cfg = ENTITY_TABLE_CONFIGS.find(c => c.type === entityType);
@@ -138,17 +137,26 @@ export function buildBatchSoftDeleteNodesByTypeStatements(
     for (let i = 0; i < ids.length; i += 40) {
         const chunk = ids.slice(i, i + 40);
         const ph = chunk.map(() => '?').join(', ');
-        stmts.push(
-            db.prepare(`UPDATE ${cfg.table} SET deleted_at = CURRENT_TIMESTAMP WHERE site_id = ? AND id IN (${ph}) AND deleted_at IS NULL`).bind(siteId, ...chunk),
-            db.prepare(`UPDATE entity_versions SET deleted_at = CURRENT_TIMESTAMP WHERE site_id = ? AND entity_type = ? AND entity_id IN (${ph}) AND deleted_at IS NULL`).bind(siteId, entityType, ...chunk)
-        );
+        stmts.push(...buildForChunk(cfg.table, chunk, ph));
     }
     return stmts;
 }
 
+export function buildBatchSoftDeleteNodesByTypeStatements(
+    db: D1Database,
+    ids: string[],
+    entityType: TrashCategory,
+    siteId: string
+): D1PreparedStatement[] {
+    return buildEntityChunkStatements(ids, entityType, (table, chunk, ph) => [
+        db.prepare(`UPDATE ${table} SET deleted_at = CURRENT_TIMESTAMP WHERE site_id = ? AND id IN (${ph}) AND deleted_at IS NULL`).bind(siteId, ...chunk),
+        db.prepare(`UPDATE entity_versions SET deleted_at = CURRENT_TIMESTAMP WHERE site_id = ? AND entity_type = ? AND entity_id IN (${ph}) AND deleted_at IS NULL`).bind(siteId, entityType, ...chunk)
+    ]);
+}
+
 export function buildRestoreNodeStatements(
     db: D1Database,
-    nodeId: string,
+    entityId: string,
     activeVersions: { artVerId?: string | null; pageVerId?: string | null; microVerId?: string | null; datasetVerId?: string | null },
     entityType?: TrashCategory,
     siteId?: string,
@@ -166,21 +174,31 @@ export function buildRestoreNodeStatements(
         const verCond = vId && nodeDeletedAt
             ? ` AND (id = ? OR (deleted_at IS NOT NULL AND REPLACE(deleted_at, ' ', 'T') >= REPLACE(datetime(?, '-2 seconds'), ' ', 'T')))`
             : (vId ? ` AND id = ?` : (nodeDeletedAt ? ` AND (deleted_at IS NOT NULL AND REPLACE(deleted_at, ' ', 'T') >= REPLACE(datetime(?, '-2 seconds'), ' ', 'T'))` : ''));
-        const verBinds: any[] = [c.type, nodeId];
+        const verBinds: any[] = [c.type, entityId];
         if (siteId) verBinds.push(siteId);
         if (vId) verBinds.push(vId);
         if (nodeDeletedAt) verBinds.push(nodeDeletedAt);
 
         const s = siteId ? ' AND site_id = ?' : '';
-        const nodeBinds: any[] = siteId ? [vId || null, nodeId, siteId] : [vId || null, nodeId];
+        const nodeBinds: any[] = siteId ? [vId || null, entityId, siteId] : [vId || null, entityId];
         const stmts: D1PreparedStatement[] = [
             db.prepare(`UPDATE ${c.table} SET deleted_at = NULL, current_version_id = COALESCE(?, current_version_id), updated_at = CURRENT_TIMESTAMP WHERE id = ?${s}`).bind(...nodeBinds),
             db.prepare(`UPDATE entity_versions SET deleted_at = NULL WHERE entity_type = ? AND entity_id = ?${s}${verCond}`).bind(...verBinds)
         ];
         if (c.type === 'dataset') {
-            const dsBinds: any[] = siteId ? [siteId, nodeId, siteId] : [nodeId];
+            const dsBinds: any[] = siteId ? [siteId, entityId, siteId] : [entityId];
             stmts.push(
-                db.prepare(`UPDATE dataset_collections SET deleted_at = NULL WHERE ${siteId ? 'site_id = ? AND ' : ''}id = (SELECT collection_id FROM datasets WHERE id = ?${s})`).bind(...dsBinds)
+                db.prepare(`
+                    UPDATE dataset_collections SET deleted_at = NULL
+                    WHERE ${siteId ? 'site_id = ? AND ' : ''}id = (SELECT collection_id FROM datasets WHERE id = ?${s})
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dataset_collections dc2
+                          WHERE dc2.site_id = dataset_collections.site_id
+                            AND dc2.slug = dataset_collections.slug
+                            AND dc2.deleted_at IS NULL
+                            AND dc2.id != dataset_collections.id
+                      )
+                `).bind(...dsBinds)
             );
         }
         return stmts;
@@ -189,7 +207,7 @@ export function buildRestoreNodeStatements(
 
 export function buildHardDeleteNodeStatements(
     db: D1Database,
-    nodeId: string,
+    entityId: string,
     entityType?: TrashCategory,
     siteId?: string
 ): D1PreparedStatement[] {
@@ -197,13 +215,13 @@ export function buildHardDeleteNodeStatements(
         ? ENTITY_TABLE_CONFIGS.filter(c => c.type === entityType)
         : ENTITY_TABLE_CONFIGS;
     const s = siteId ? ' AND site_id = ?' : '';
-    const b1: any[] = siteId ? [nodeId, siteId] : [nodeId];
+    const b1: any[] = siteId ? [entityId, siteId] : [entityId];
     return [
         ...configs.flatMap(c => [
             db.prepare(`DELETE FROM entity_versions WHERE entity_type = ? AND entity_id = ?${s}`).bind(c.type, ...b1),
             db.prepare(`DELETE FROM ${c.table} WHERE id = ?${s}`).bind(...b1)
         ]),
-        db.prepare(`DELETE FROM content_relations WHERE ${siteId ? 'site_id = ? AND ' : ''}(source_id = ? OR target_id = ?)`).bind(...(siteId ? [siteId, nodeId, nodeId] : [nodeId, nodeId]))
+        db.prepare(`DELETE FROM content_relations WHERE ${siteId ? 'site_id = ? AND ' : ''}(source_id = ? OR target_id = ?)`).bind(...(siteId ? [siteId, entityId, entityId] : [entityId, entityId]))
     ];
 }
 
@@ -213,20 +231,11 @@ export function buildBatchHardDeleteNodesByTypeStatements(
     entityType: TrashCategory,
     siteId: string
 ): D1PreparedStatement[] {
-    if (!ids.length) return [];
-    const cfg = ENTITY_TABLE_CONFIGS.find(c => c.type === entityType);
-    if (!cfg) return [];
-    const stmts: D1PreparedStatement[] = [];
-    for (let i = 0; i < ids.length; i += 40) {
-        const chunk = ids.slice(i, i + 40);
-        const ph = chunk.map(() => '?').join(', ');
-        stmts.push(
-            db.prepare(`DELETE FROM entity_versions WHERE site_id = ? AND entity_type = ? AND entity_id IN (${ph})`).bind(siteId, entityType, ...chunk),
-            db.prepare(`DELETE FROM ${cfg.table} WHERE site_id = ? AND id IN (${ph})`).bind(siteId, ...chunk),
-            db.prepare(`DELETE FROM content_relations WHERE site_id = ? AND (source_id IN (${ph}) OR target_id IN (${ph}))`).bind(siteId, ...chunk, ...chunk)
-        );
-    }
-    return stmts;
+    return buildEntityChunkStatements(ids, entityType, (table, chunk, ph) => [
+        db.prepare(`DELETE FROM entity_versions WHERE site_id = ? AND entity_type = ? AND entity_id IN (${ph})`).bind(siteId, entityType, ...chunk),
+        db.prepare(`DELETE FROM ${table} WHERE site_id = ? AND id IN (${ph})`).bind(siteId, ...chunk),
+        db.prepare(`DELETE FROM content_relations WHERE site_id = ? AND (source_id IN (${ph}) OR target_id IN (${ph}))`).bind(siteId, ...chunk, ...chunk)
+    ]);
 }
 
 export function buildCleanupOrphanedDeletedDatasetCollectionsStatement(db: D1Database, siteId: string): D1PreparedStatement {
@@ -256,17 +265,18 @@ export function buildSoftDeleteVersionStatements(db: D1Database, versionId: stri
 export function buildRestoreVersionStatements(
     db: D1Database,
     versionId: string,
-    nodeId?: string,
+    entityId?: string,
     siteId?: string,
     snapshot?: EntityVersionRow | null,
-    microRenderedHtml?: string
+    microRenderedHtml?: string,
+    resolvedTranslationGroupId?: string | null
 ): D1PreparedStatement[] {
     const s = siteId ? ' AND site_id = ?' : '';
     const b1: any[] = siteId ? [versionId, siteId] : [versionId];
     const stmts: D1PreparedStatement[] = [
         db.prepare(`UPDATE entity_versions SET deleted_at = NULL WHERE id = ?${s}`).bind(...b1)
     ];
-    const targetNodeId = nodeId || snapshot?.entity_id;
+    const targetNodeId = entityId || snapshot?.entity_id;
     const targetType = snapshot?.entity_type;
     if (targetNodeId) {
         const configs = targetType && targetType !== 'theme'
@@ -274,8 +284,9 @@ export function buildRestoreVersionStatements(
             : ENTITY_TABLE_CONFIGS;
         for (const c of configs) {
             const hasTgCol = c.type === 'article' || c.type === 'page';
-            let restoredTgId = '';
-            if (hasTgCol && snapshot?.metadata_snapshot) {
+            const clearTg = hasTgCol && resolvedTranslationGroupId === null;
+            let restoredTgId = resolvedTranslationGroupId ? String(resolvedTranslationGroupId).trim() : '';
+            if (!restoredTgId && resolvedTranslationGroupId === undefined && hasTgCol && snapshot?.metadata_snapshot) {
                 try {
                     const parsedSnapMeta = JSON.parse(snapshot.metadata_snapshot);
                     if (typeof parsedSnapMeta?.translation_group_id === 'string') {
@@ -283,16 +294,21 @@ export function buildRestoreVersionStatements(
                     }
                 } catch {}
             }
+            const tgSql = clearTg
+                ? `, translation_group_id = NULL`
+                : `, translation_group_id = COALESCE(NULLIF(?, ''), translation_group_id)`;
             const extraCols = c.type === 'micro'
                 ? `, title = COALESCE(NULLIF(?, ''), title), content_raw = COALESCE(?, content_raw), content_html = COALESCE(?, content_html), metadata = COALESCE(?, metadata)`
                 : hasTgCol
-                    ? `, title = COALESCE(NULLIF(?, ''), title), summary = COALESCE(?, summary), metadata = COALESCE(?, metadata), translation_group_id = COALESCE(NULLIF(?, ''), translation_group_id)`
+                    ? `, title = COALESCE(NULLIF(?, ''), title), summary = COALESCE(?, summary), metadata = COALESCE(?, metadata)${tgSql}`
                     : `, title = COALESCE(NULLIF(?, ''), title), summary = COALESCE(?, summary), metadata = COALESCE(?, metadata)`;
             const extraBinds = snapshot
                 ? (c.type === 'micro'
                     ? [snapshot.title || '', snapshot.content_raw ?? null, microRenderedHtml ?? snapshot.content_rendered ?? null, snapshot.metadata_snapshot ?? null]
                     : hasTgCol
-                        ? [snapshot.title || '', snapshot.summary ?? null, snapshot.metadata_snapshot ?? null, restoredTgId]
+                        ? (clearTg
+                            ? [snapshot.title || '', snapshot.summary ?? null, snapshot.metadata_snapshot ?? null]
+                            : [snapshot.title || '', snapshot.summary ?? null, snapshot.metadata_snapshot ?? null, restoredTgId])
                         : [snapshot.title || '', snapshot.summary ?? null, snapshot.metadata_snapshot ?? null])
                 : null;
             const nodeBinds: any[] = extraBinds
@@ -303,7 +319,17 @@ export function buildRestoreVersionStatements(
             );
             if (c.type === 'dataset') {
                 stmts.push(
-                    db.prepare(`UPDATE dataset_collections SET deleted_at = NULL WHERE ${siteId ? 'site_id = ? AND ' : ''}id = (SELECT collection_id FROM datasets WHERE id = ?${s})`).bind(...(siteId ? [siteId, targetNodeId, siteId] : [targetNodeId]))
+                    db.prepare(`
+                        UPDATE dataset_collections SET deleted_at = NULL
+                        WHERE ${siteId ? 'site_id = ? AND ' : ''}id = (SELECT collection_id FROM datasets WHERE id = ?${s})
+                          AND NOT EXISTS (
+                              SELECT 1 FROM dataset_collections dc2
+                              WHERE dc2.site_id = dataset_collections.site_id
+                                AND dc2.slug = dataset_collections.slug
+                                AND dc2.deleted_at IS NULL
+                                AND dc2.id != dataset_collections.id
+                          )
+                    `).bind(...(siteId ? [siteId, targetNodeId, siteId] : [targetNodeId]))
                 );
             }
         }
