@@ -3801,8 +3801,8 @@ dialog.univers-lightbox::backdrop {
 :where(.univers-lead-inputs) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 @media (min-width: 640px) { :where(.univers-lead-inputs) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 :where(.univers-lead-actions) { display: flex; justify-content: flex-end; padding-top: 0.25rem; }
-:where(.univers-lead-submit) { width: 100%; padding: 0.625rem 1.5rem; border-radius: 0.5rem; font-size: 0.75rem; font-weight: 700; cursor: pointer; }
-@media (min-width: 640px) { :where(.univers-lead-submit) { width: auto; } }
+.univers-lead-submit { width: 100%; padding: 0.625rem 1.5rem; border-radius: 0.5rem; font-size: 0.75rem; font-weight: 700; cursor: pointer; }
+@media (min-width: 640px) { .univers-lead-submit { width: auto; } }
 .univers-article-el { max-width: 48rem; margin-inline: auto; display: flex; flex-direction: column; gap: 2rem; color: var(--univers-text); }
 .univers-article-hdr { display: flex; flex-direction: column; gap: 1rem; border-bottom: 1px solid var(--univers-card-border); padding-bottom: 1.75rem; }
 .univers-article-title { font-size: 1.5rem; line-height: 1.25; font-weight: 700; letter-spacing: -0.025em; color: var(--univers-text); }
@@ -3873,18 +3873,18 @@ dialog.univers-lightbox::backdrop {
 @media (min-width: 640px) { :where(.univers-footer-bottom) { flex-direction: row; align-items: center; } }
 :where(.univers-footer-controls) { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 @media (min-width: 640px) { :where(.univers-footer-controls) { justify-content: flex-end; } }
-:where(.univers-hero-h1) { font-size: 1.875rem; line-height: 1.12; font-weight: 700; letter-spacing: -0.025em; color: var(--univers-text); }
-@media (min-width: 640px) { :where(.univers-hero-h1) { font-size: 3rem; } }
-:where(.univers-hero-sub) { font-size: 1rem; max-width: 42rem; color: var(--univers-text-secondary); line-height: 1.625; }
-@media (min-width: 640px) { :where(.univers-hero-sub) { font-size: 1.125rem; } }
-:where(.univers-hero-btn) { padding: 0.625rem 1.25rem; border-radius: 0.5rem; font-size: 0.875rem; font-weight: 700; display: inline-block; }
+.univers-hero-h1 { font-size: 1.875rem; line-height: 1.12; font-weight: 700; letter-spacing: -0.025em; color: var(--univers-text); }
+@media (min-width: 640px) { .univers-hero-h1 { font-size: 3rem; } }
+.univers-hero-sub { font-size: 1rem; max-width: 42rem; color: var(--univers-text-secondary); line-height: 1.625; }
+@media (min-width: 640px) { .univers-hero-sub { font-size: 1.125rem; } }
+.univers-hero-btn { padding: 0.625rem 1.25rem; border-radius: 0.5rem; font-size: 0.875rem; font-weight: 700; display: inline-block; }
 :where(.univers-gallery-card) { padding: 0.875rem; border-radius: 0.75rem; background-color: var(--univers-card-bg); border: 1px solid var(--univers-card-border); box-shadow: var(--univers-jade-highlight), var(--univers-card-shadow); display: flex; flex-direction: column; gap: 0.75rem; }
 :where(.univers-gallery-frame) { height: 11rem; border-radius: 0.5rem; padding: 1rem; display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; }
 :where(.univers-gallery-mime) { position: absolute; top: 0.625rem; right: 0.625rem; padding: 0.125rem 0.5rem; border-radius: 0.375rem; font-size: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; }
 :where(.univers-gallery-cap) { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding-inline: 0.25rem; }
 :where(.univers-dataset-main) { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
 :where(.univers-dataset-headline) { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; }
-:where(.univers-dataset-title) { font-size: 1rem; font-weight: 700; color: var(--univers-text); line-height: 1.375; }
+.univers-dataset-title { font-size: 1rem; font-weight: 700; color: var(--univers-text); line-height: 1.375; }
 :where(.univers-dataset-summary) { font-size: 0.875rem; color: var(--univers-text-secondary); line-height: 1.625; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 :where(.univers-dataset-footer) { margin-top: auto; }
 :where(.univers-dataset-footer:empty) { display: none; }
@@ -3898,7 +3898,7 @@ dialog.univers-lightbox::backdrop {
 @media (min-width: 768px) { :where(.univers-stream-container) { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 :where(.univers-timeline-summary) { font-size: 0.875rem; color: var(--univers-text-secondary); line-height: 1.625; }
 :where(.univers-toc-section) { border-left: 1px solid var(--univers-card-border); padding-left: 1rem; display: flex; flex-direction: column; gap: 0.625rem; }
-:where(.univers-toc-summary) { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; cursor: pointer; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--univers-text); }
+.univers-toc-summary { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; cursor: pointer; font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--univers-text); }
 :where(.univers-toc-list) { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.75rem; color: var(--univers-text-muted); }
 
 @media (prefers-reduced-motion: reduce) {

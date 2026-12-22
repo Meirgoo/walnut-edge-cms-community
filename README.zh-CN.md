@@ -19,9 +19,9 @@
 > **升级提示（`beta.3` / `beta.4` → `v1.0.0`）**：`beta.3` 及 `beta.4` 存量实例可通过 `node deploy.mjs` 选择**增量升级**模式原地迁移（由 `deploy.mjs` 自动对表结构与索引执行幂等补齐，如 `articles.maturity -> progress`，并同步种子数据；仓库同时提供 `scripts/upgrade-beta4-to-v1.sql` 作为手动 SQL 备用方案）。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./.github/assets/preview_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="./.github/assets/preview.png">
-  <img alt="Walnut Edge CMS 预览" src="./.github/assets/preview.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
+  <img alt="Walnut Edge CMS 预览" src="./repo_static/preview.png">
 </picture>
 
 ---

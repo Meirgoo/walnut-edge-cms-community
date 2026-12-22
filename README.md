@@ -19,9 +19,9 @@
 > **Upgrade Notice (`beta.3` / `beta.4` → `v1.0.0`)**: Instances on `beta.3` or `beta.4` can upgrade in place using `node deploy.mjs` (**Upgrade** mode, which runs `deploy.mjs` schema reconciliation—such as `articles.maturity -> progress`—and seeds; `scripts/upgrade-beta4-to-v1.sql` is also provided as a manual SQL fallback).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./.github/assets/preview_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="./.github/assets/preview.png">
-  <img alt="Walnut Edge CMS Preview" src="./.github/assets/preview.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
+  <img alt="Walnut Edge CMS Preview" src="./repo_static/preview.png">
 </picture>
 
 ---
