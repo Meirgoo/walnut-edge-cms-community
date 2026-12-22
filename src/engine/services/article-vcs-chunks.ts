@@ -510,7 +510,7 @@ export function registerArticleVcsAndChunkServices(engine: IPluginEngine): void 
                     unchanged: false,
                     siteId: sId,
                     slug: ctx.result.slug || ctx.data?.slug || ctx.result.id,
-                    title: ctx.data?.title || 'Untitled Article',
+                    title: ctx.data?.title || '',
                     type: 'article',
                     locale: finalLocale,
                     status: ctx.result.status || 'published',

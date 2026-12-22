@@ -36,7 +36,8 @@ import {
     buildPurgeTrashedBySlugStatements,
     buildUpdateNodeMetadataStatements,
     buildUpdateNodeSlugAndMetaStatement,
-    invalidateSiteCache
+    invalidateSiteCache,
+    purgeEdgeAndZoneCache
 } from '../core/dal';
 import {
     requireScopedSiteAdmin,
@@ -887,30 +888,48 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
                 await ctx.dal.batch(statements.slice(i, i + 50));
             }
             if (category === 'dataset') {
-                await invalidateSiteCache(ctx.dal.db, {
+                const purgePaths = await invalidateSiteCache(ctx.dal.db, {
                     siteId,
                     invalidateSiteMemory: false,
                     invalidateQuery: true,
                     dependencies: ['dataset:*'],
                     includeSystemFeeds: true,
                     env: ctx.env,
-                    host: ctx.host
+                    host: ctx.host,
+                    skipPurge: true
                 });
+                ctx.meta._trashEmptyPurge = { siteId, category, purgePaths, site: null };
             }
             if (fullyDeletedIds.length > 0 && (category === 'article' || category === 'page' || category === 'micro')) {
                 const site = await ctx.dal.findSiteById(siteId);
-                await invalidateSiteCache(ctx.dal.db, {
+                const purgePaths = await invalidateSiteCache(ctx.dal.db, {
                     siteId,
                     invalidateQuery: true,
                     dependencies: [`${category}:*`],
                     includeSystemFeeds: true,
                     siteOverride: site,
                     env: ctx.env,
-                    host: ctx.host
+                    host: ctx.host,
+                    skipPurge: true
                 });
-                if (site) await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
+                ctx.meta._trashEmptyPurge = { siteId, category, purgePaths, site };
             }
             return { success: true };
+        }
+    );
+
+    engine.tapAfter<{ siteId: string; category: string }, { success: boolean }>(
+        'TRASH_EMPTY',
+        async (ctx) => {
+            const p = ctx.meta?._trashEmptyPurge as { siteId: string; category: string; purgePaths: string[]; site: any } | undefined;
+            if (!p?.siteId) return;
+            await purgeEdgeAndZoneCache(ctx.dal.db, p.siteId, p.purgePaths || ['/'], {
+                siteOverride: p.site,
+                env: ctx.env
+            });
+            if (p.site && (p.category === 'article' || p.category === 'page')) {
+                await rebuildSiteSitemapRoute(ctx.dal.db, p.site, ctx.host);
+            }
         }
     );
 }

@@ -25,23 +25,10 @@
 
     const escapeHtml = window.escapeAdminHtml;
 
-    function sanitizeImagePreviewUrl(raw) {
-        const val = String(raw || '').trim();
-        if (!val) return '';
-        if (val.startsWith('/') && !val.startsWith('//')) return val;
-        if (/^https?:\/\//i.test(val)) return val;
-        return '';
-    }
-
-    function stripForbiddenAiFields(obj) {
-        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
-        const clean = {};
-        Object.keys(obj).forEach(function(k) {
-            if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
-            if (!FORBIDDEN_AI_KEYS.has(k)) clean[k] = obj[k];
-        });
-        return clean;
-    }
+    const utils = window.__WALNUT_UTILS__;
+    const stripForbiddenAiFields = function(obj) {
+        return utils.stripForbiddenAiFields(obj, FORBIDDEN_AI_KEYS);
+    };
 
     function readGrantDomains(ctxModeOverride, overrideObj) {
         if (overrideObj && typeof overrideObj === 'object') {
@@ -87,15 +74,15 @@
         if (grants.meta) {
             schema.meta = {
                 title: 'Article Title',
-                slug: 'article-slug-or-essays/topic',
+                slug: 'docs/topic',
                 locale: sampleLocale || 'zh-CN',
                 category: 'Guides',
                 tags: ['edge', 'notes'],
                 template_page_id: '<optional id from available_templates>',
                 translation_group: '<optional key e.g. "post-intro" or from existing_routes[].translation_group>',
-                cover_image_url: '<optional url from recent_media>',
-                published_at: '<optional ISO8601 timestamp>',
-                sort_order: '<optional integer, smaller first with @api:articles:sort=order>'
+                cover_image_url: '<optional url from recent_media matching topic>',
+                published_at: '<optional ISO8601 timestamp; omit by default unless scheduling or backdating>',
+                sort_order: 0
             };
         }
         if (grants.seo) {
@@ -171,16 +158,9 @@
             return row;
         });
         const tax = contractData.siteTaxonomy || {};
-        const rawMdComps = Array.isArray(contractData.mdComponents)
-            ? contractData.mdComponents
-            : (contractData.mdComponents && typeof contractData.mdComponents === 'object' ? Object.keys(contractData.mdComponents) : []);
-        const mdComponents = rawMdComps.map(function(c) {
-            if (typeof c === 'string') return c;
-            if (!c || typeof c !== 'object') return null;
-            const slug = String(c.slug || c.name || '').trim();
-            if (!slug) return null;
-            return c.label && c.label !== slug ? { slug, label: String(c.label).slice(0, 40) } : slug;
-        }).filter(Boolean);
+        const mdComponents = (window.__WALNUT_UTILS__ && window.__WALNUT_UTILS__.normalizeContractMdComponents)
+            ? window.__WALNUT_UTILS__.normalizeContractMdComponents(contractData.mdComponents)
+            : [];
         const recentMedia = Array.isArray(contractData.recentMedia) ? contractData.recentMedia.slice(0, 8) : [];
 
         const supportedLocales = Array.isArray(contractData.supportedLocales) && contractData.supportedLocales.length > 0
@@ -225,13 +205,13 @@
         const sampleLocale = ca.locale || (Array.isArray(ctxPayload.supported_locales) && ctxPayload.supported_locales[0]) || 'zh-CN';
         const outputSchema = buildOutputSchemaSpec(grants, sampleLocale);
         const rules = [
-            'Output a single valid JSON object permitting grant_domains [' + (enabledDomains.join(', ') || 'none') + ']: `' + outputSchema + '` (omit ungranted keys; `hard_locked_fields` in JSON are forbidden and new articles default to `draft`).',
+            'Output a single valid raw JSON object WITHOUT markdown fences, permitting grant_domains [' + (enabledDomains.join(', ') || 'none') + ']: `' + outputSchema + '` (omit ungranted keys; `hard_locked_fields` in JSON are forbidden and new articles default to `draft`).',
             'Write semantics (`' + ca.import_mode + '` / `' + ca.write_policy + '`): ' +
                 (ca.import_mode === 'create_only'
                     ? 'List `Create Article from JSON` (`ARTICLE_CREATE_FROM_JSON`) is strictly `create_only` / `no_overwrite` and rejects same-locale `meta.slug` collisions against `existing_routes` with 409.'
                     : 'Editor import (`content`) replaces the Markdown buffer; `meta`/`seo` merge non-locked fields until Save.'),
-            'Markdown formatting in `content_markdown`: Supported: `#`–`######` headings (auto `#anchor` IDs), single newline -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__` for emphasis; underscores stay literal), `~~strike~~`, nested/task lists, GFM tables, fenced code blocks (incl. `mermaid` / `math`), `\\` escapes, `[[slug]]` / `[[slug|label]]` wiki-links, and `:::<name> [title] ... :::` ONLY from `theme_md_components`. Avoid: Setext `===`, 4-space code blocks, reference links, footnotes (`[^1]`), `==highlight==`, `> [!NOTE]`, and `@api:` / `{@api:...}` placeholders (never expanded in article bodies).',
-            'Templates, translations, media & taxonomy: Pick `meta.template_page_id` from `available_templates[].id`; align `meta.translation_group` (`[a-z0-9_-]{1,64}`) across sibling locales (`existing_routes_columns`); pick `meta.cover_image_url` / `seo.og_image` only from `recent_media` or omit; prefer `site_taxonomy` values.'
+            'Markdown formatting in `content_markdown`: Do not hard-wrap lines inside paragraphs (a single newline renders as <br />). Supported: `#`–`######` headings (auto `#anchor` IDs), single newline -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__` for emphasis; underscores stay literal), `~~strike~~`, `==highlight==`, nested/task lists, `<details>`/`<kbd>`/`<sub>`/`<sup>`, GFM tables, fenced code blocks (incl. `mermaid` / `math` and `title="file"`), `\\` escapes, bare/`<url>` autolinks, `[text][ref]` reference links, `![alt](url "caption")` figure captions, `[^1]` footnotes, `> [!NOTE]` callouts, `[[slug]]` / `[[slug|label]]` wiki-links without leading `/` or locale prefix (e.g. `[[docs/walnut-performance|Performance Notes]]`, resolved in current article locale), and containers `:::<name> [title] ... :::` ONLY from `theme_md_components` (e.g. `:::tip Title\\nBody\\n:::`). Avoid: Setext `===`, 4-space code blocks, and `@api:` / `{@api:...}` placeholders (never expanded in article bodies).',
+            'Meta, templates, translations & media: `meta.slug` must have NO leading `/` and NO locale prefix (write `docs/topic`, never `/zh/docs/topic`); `meta.sort_order` is an optional integer number (`0`, smaller first for `@api:articles:sort=order`, never a string); omit `meta.published_at` by default unless scheduling future release or backdating; `meta.progress` (if used) is a freeform short status badge, not a fixed enum; pick `meta.template_page_id` from `available_templates[].id`; align `meta.translation_group` (`[a-z0-9_-]{1,64}`) across sibling locales (`existing_routes_columns`); set `meta.cover_image_url` / `seo.og_image` ONLY when a `recent_media` item alt/filename clearly matches the topic (otherwise omit); prefer `site_taxonomy` values.'
         ];
 
         return '# Walnut Article Authoring Context\n\n## Authoring & Output Rules\n' +
@@ -287,23 +267,12 @@
                 stripForbiddenAiFields(parsed.metadata),
                 stripForbiddenAiFields(parsed.meta)
             );
-            const titleIn = document.getElementById('article-title-input');
-            const slugIn = document.getElementById('slug-input');
             const catIn = document.getElementById('article-category-input');
             const pubAtIn = document.querySelector('#article-edit-form input[name="published_at"]');
             const sortOrderIn = document.getElementById('sort-order-input');
             const progressIn = document.getElementById('progress-input-field');
 
-            if (rawMeta.title && titleIn && (!isAppend || !titleIn.value.trim())) {
-                titleIn.value = String(rawMeta.title);
-                titleIn.dispatchEvent(new Event('input', { bubbles: true }));
-                appliedCount++;
-            }
-            if (rawMeta.slug && slugIn && (!isAppend || !slugIn.value.trim())) {
-                slugIn.value = String(rawMeta.slug);
-                slugIn.dispatchEvent(new Event('input', { bubbles: true }));
-                appliedCount++;
-            }
+            appliedCount += utils.applyGrantedTitleAndSlug('article-title-input', 'slug-input', rawMeta, isAppend);
             if (rawMeta.category !== undefined && catIn && (!isAppend || !catIn.value.trim())) {
                 catIn.value = String(rawMeta.category || '');
                 appliedCount++;
@@ -385,43 +354,16 @@
         }
 
         if (grants.seo) {
-            const rawSeo = Object.assign(
-                {},
-                stripForbiddenAiFields(parsed.metadata),
-                stripForbiddenAiFields(parsed.seo)
-            );
-            const desc = rawSeo.description ?? rawSeo.summary ?? (parsed.summary !== undefined ? parsed.summary : undefined);
-            const summaryIn = document.getElementById('summary-input');
-            if (desc !== undefined && summaryIn && (!isAppend || !summaryIn.value.trim())) {
-                summaryIn.value = String(desc || '');
-                appliedCount++;
-            }
-            const kwIn = document.querySelector('#article-edit-form input[name="meta_keywords"]');
-            if (rawSeo.keywords !== undefined && kwIn && (!isAppend || !kwIn.value.trim())) {
-                kwIn.value = Array.isArray(rawSeo.keywords) ? rawSeo.keywords.join(', ') : String(rawSeo.keywords || '');
-                appliedCount++;
-            }
-            const ogIn = document.getElementById('article-og-image-input');
-            const ogPreview = document.getElementById('article-og-image-preview');
-            if (rawSeo.og_image !== undefined && ogIn && (!isAppend || !ogIn.value.trim())) {
-                ogIn.value = String(rawSeo.og_image || '');
-                if (ogPreview) {
-                    const safeSrc = sanitizeImagePreviewUrl(ogIn.value);
-                    if (safeSrc) {
-                        ogPreview.src = safeSrc;
-                        ogPreview.classList.remove('hidden');
-                    } else {
-                        ogPreview.removeAttribute('src');
-                        ogPreview.classList.add('hidden');
-                    }
-                }
-                appliedCount++;
-            }
-            const aliasesIn = document.querySelector('#article-edit-form textarea[name="meta_aliases"]');
-            if (Array.isArray(rawSeo.aliases) && aliasesIn && (!isAppend || !aliasesIn.value.trim())) {
-                aliasesIn.value = rawSeo.aliases.join('\n');
-                appliedCount++;
-            }
+            appliedCount += utils.applyGrantedSeoFields({
+                parsed: parsed,
+                isAppend: isAppend,
+                forbiddenSet: FORBIDDEN_AI_KEYS,
+                summaryId: 'summary-input',
+                keywordsSelector: '#article-edit-form input[name="meta_keywords"]',
+                ogInputId: 'article-og-image-input',
+                ogPreviewId: 'article-og-image-preview',
+                aliasesSelector: '#article-edit-form textarea[name="meta_aliases"]'
+            });
         }
 
         if (grants.content) {
@@ -518,45 +460,25 @@
                 return;
             }
 
-            const cleanMeta = grants.meta
-                ? Object.assign(
-                    {},
-                    stripForbiddenAiFields(obj.metadata),
-                    stripForbiddenAiFields(obj.meta),
-                    {
-                        ...(titleIn ? { title: titleIn } : (obj.title && !obj.meta?.title ? { title: obj.title } : {})),
-                        ...(slugIn ? { slug: slugIn } : (obj.slug && !obj.meta?.slug ? { slug: obj.slug } : {})),
-                        ...(obj.locale && !obj.meta?.locale ? { locale: obj.locale } : {}),
-                        ...(obj.tags && !obj.meta?.tags ? { tags: obj.tags } : {}),
-                        ...(obj.category && !obj.meta?.category ? { category: obj.category } : {})
-                    }
-                )
-                : {
-                    ...(titleIn ? { title: titleIn } : {}),
-                    ...(slugIn ? { slug: slugIn } : {})
-                };
-
-            const cleanSeo = grants.seo
-                ? Object.assign(
-                    {},
-                    stripForbiddenAiFields(obj.seo),
-                    (!obj.seo?.description && obj.summary ? { description: obj.summary } : {})
-                )
-                : undefined;
-
-            const grantedList = GRANT_DOMAIN_KEYS.filter(function(k) { return grants[k]; });
+            const createReq = utils.buildContractCreateRequest({
+                obj: obj,
+                grants: grants,
+                forbiddenSet: FORBIDDEN_AI_KEYS,
+                grantDomainKeys: GRANT_DOMAIN_KEYS,
+                titleIn: titleIn,
+                slugIn: slugIn,
+                extraGrantedMeta: {
+                    ...(obj.locale && !obj.meta?.locale ? { locale: obj.locale } : {}),
+                    ...(obj.tags && !obj.meta?.tags ? { tags: obj.tags } : {}),
+                    ...(obj.category && !obj.meta?.category ? { category: obj.category } : {})
+                },
+                contentPayload: (grants.content && typeof rawContent === 'string') ? { content_markdown: rawContent } : {}
+            });
             try {
                 const r = await window.walnutFetchJson('/admin/articles/api/create-from-json', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        grantedDomains: grantedList.length > 0 ? grantedList : (titleIn || slugIn ? ['meta'] : []),
-                        payload: {
-                            ...(Object.keys(cleanMeta).length ? { meta: cleanMeta } : {}),
-                            ...(cleanSeo && Object.keys(cleanSeo).length ? { seo: cleanSeo } : {}),
-                            ...(grants.content && typeof rawContent === 'string' ? { content_markdown: rawContent } : {})
-                        }
-                    })
+                    body: JSON.stringify(createReq)
                 }, t('common.error'));
                 const data = r.data || {};
                 if (!r.ok) {

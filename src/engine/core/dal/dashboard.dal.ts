@@ -139,7 +139,7 @@ export async function getDashboardOverviewData(
     siteId: string,
     siteName: string,
     locale = 'zh-CN',
-    timezone = '+08:00',
+    timezone = 'UTC',
     hasR2Bucket = true,
     includeGlobalTasks = false
 ): Promise<{
@@ -540,12 +540,13 @@ export async function findContentEditorDependencies(
     translationGroups: Array<{ id: string; name: string }>;
     peerTranslations: Array<{ id: string; title: string; slug: string; locale: string }>;
     existingCategories: string[];
+    existingProgress: string[];
 }> {
     const safeNodeId = nodeId ?? '';
     const qVersStmt = (entityType: string) =>
         db.prepare(`SELECT id, version_number, title, summary, content_raw, metadata_snapshot, commit_message, created_at FROM entity_versions WHERE entity_type = ? AND entity_id = ? AND deleted_at IS NULL ORDER BY version_number DESC LIMIT 50`).bind(entityType, safeNodeId);
     const qNodesStmt = (t: 'articles' | 'micros', type: 'article' | 'micro') => {
-        const extraCols = t === 'articles' ? 'locale, translation_group_id, ' : '';
+        const extraCols = t === 'articles' ? 'locale, translation_group_id, ' : 'locale, progress, ';
         return db.prepare(`SELECT id, title, slug, ${extraCols}status, visibility, metadata, '${type}' as type FROM ${t} WHERE site_id = ? AND id != ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`).bind(siteId, safeNodeId);
     };
 
@@ -610,6 +611,12 @@ export async function findContentEditorDependencies(
         if (c) catSet.add(c);
     }
     const existingCategories = Array.from(catSet).sort((a, b) => a.localeCompare(b));
+    const progSet = new Set<string>();
+    for (const item of microsList) {
+        const pv = typeof item?.progress === 'string' ? item.progress.trim() : '';
+        if (pv && pv !== 'none') progSet.add(pv);
+    }
+    const existingProgress = Array.from(progSet).sort((a, b) => a.localeCompare(b));
 
     return {
         versions,
@@ -620,7 +627,8 @@ export async function findContentEditorDependencies(
         schemas,
         translationGroups: transGroupsRes,
         peerTranslations,
-        existingCategories
+        existingCategories,
+        existingProgress
     };
 }
 

@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { parseWranglerJsonc } from './sync-theme-assets.mjs';
 import { buildMdCoreAsset } from './build-md-core.mjs';
 import { ensureMaterialSymbolsSubset } from './sync-material-symbols-subset.mjs';
+import { syncStaticAssetVersions } from './sync-asset-versions.mjs';
 
 export const SKIP_COPY_DIRS = new Set([
     '.git',
@@ -20,8 +21,7 @@ export const SKIP_COPY_DIRS = new Set([
     'release-artifacts',
     '.wrangler',
     'keys',
-    'tests',
-    'univers-theme'
+    'tests'
 ]);
 
 export const SKIP_COPY_FILES = new Set([
@@ -62,7 +62,7 @@ export function readCoreVersion(rootDir = process.cwd()) {
         const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
         if (pkg?.version) return String(pkg.version).trim();
     }
-    return '0.9.0.beta.4';
+    return '1.0.0';
 }
 
 export function createMinifyTemplatePlugin() {
@@ -220,6 +220,16 @@ export function stageDeployableAssets(stageDir, options = {}) {
         removeIfExists(path.join(stageDir, 'LICENSE'));
     }
 
+    if (Array.isArray(options.extraRootFiles)) {
+        for (const item of options.extraRootFiles) {
+            const srcFile = typeof item === 'string' ? path.join(sourceDir, item) : item?.src;
+            const destName = typeof item === 'string' ? path.basename(item) : item?.destName;
+            if (srcFile && destName && fs.existsSync(srcFile)) {
+                fs.copyFileSync(srcFile, path.join(stageDir, destName));
+            }
+        }
+    }
+
     const rawWrangler = fs.readFileSync(path.join(sourceDir, 'wrangler.jsonc'), 'utf8');
     const wranglerObj = parseWranglerJsonc(rawWrangler);
     wranglerObj.main = 'dist/index.js';
@@ -288,12 +298,56 @@ export function measureWorkerBundle(filePath, label, strictCap = true) {
     return { rawKb: rawKb.toFixed(2), gzKb: gzKb.toFixed(2), ratio: ratio.toFixed(2) };
 }
 
+export function packThemeZipArtifacts(sourceDir, artifactsDir) {
+    const packScript = path.join(sourceDir, 'scripts/pack-theme.mjs');
+    const result = {
+        universZipPath: '',
+        universZipKb: '',
+        folioZipPath: '',
+        folioZipKb: ''
+    };
+    if (!fs.existsSync(packScript)) return result;
+
+    const packTargets = [
+        { dir: path.join(sourceDir, 'themes/standalone/univers'), slugFallback: 'univers', key: 'univers' },
+        { dir: path.join(sourceDir, 'themes/standalone/folio'), slugFallback: 'folio', key: 'folio' }
+    ];
+    for (const target of packTargets) {
+        const manifestPath = path.join(target.dir, 'manifest.json');
+        if (!fs.existsSync(manifestPath)) continue;
+        execFileSync(process.execPath, [packScript, `--theme-dir=${target.dir}`, `--out=${artifactsDir}`], {
+            stdio: 'inherit'
+        });
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        const slug = String(manifest.slug || target.slugFallback).trim();
+        const zipPath = path.join(artifactsDir, `${slug}.zip`);
+        if (fs.existsSync(zipPath)) {
+            const kb = (fs.statSync(zipPath).size / 1024).toFixed(2);
+            if (target.key === 'univers') {
+                result.universZipPath = zipPath;
+                result.universZipKb = kb;
+            } else {
+                result.folioZipPath = zipPath;
+                result.folioZipKb = kb;
+            }
+        }
+    }
+    return result;
+}
+
 export async function buildCommunityReleaseArtifacts(options = {}) {
     const sourceDir = options.sourceDir ? path.resolve(options.sourceDir) : process.cwd();
     const artifactsDir = options.artifactsDir ? path.resolve(options.artifactsDir) : path.resolve('release');
     const version = readCoreVersion(sourceDir);
     const extraPlugins = Array.isArray(options.esbuildPlugins) ? options.esbuildPlugins : [];
     fs.mkdirSync(artifactsDir, { recursive: true });
+
+    const themeZips = packThemeZipArtifacts(sourceDir, artifactsDir);
+    const communityExtraFiles = [
+        'README.md',
+        'README.zh-CN.md',
+        ...(themeZips.folioZipPath ? [{ src: themeZips.folioZipPath, destName: path.basename(themeZips.folioZipPath) }] : [])
+    ];
 
     const commStageDir = path.join(artifactsDir, '.tmp-community');
     const commCfaStageDir = path.join(artifactsDir, '.tmp-community-cfa');
@@ -323,6 +377,7 @@ export async function buildCommunityReleaseArtifacts(options = {}) {
             sourceDir,
             cfaEnabled: false,
             includeLicense: true,
+            extraRootFiles: communityExtraFiles,
             cleanStagePublic: options.cleanStagePublic
         });
         verifyWorkerBundleStartup(path.join(commStageDir, 'dist/index.js'), 'walnut-edge-cms-community');
@@ -351,6 +406,7 @@ export async function buildCommunityReleaseArtifacts(options = {}) {
             sourceDir,
             cfaEnabled: true,
             includeLicense: true,
+            extraRootFiles: communityExtraFiles,
             cleanStagePublic: options.cleanStagePublic
         });
         verifyWorkerBundleStartup(path.join(commCfaStageDir, 'dist/index.js'), 'walnut-edge-cms-community-cfa');
@@ -364,7 +420,8 @@ export async function buildCommunityReleaseArtifacts(options = {}) {
             commTarKb: (fs.statSync(commTarPath).size / 1024).toFixed(2),
             commCfaTarKb: (fs.statSync(commCfaTarPath).size / 1024).toFixed(2),
             commStats: measureWorkerBundle(path.join(commStageDir, 'dist/index.js'), 'walnut-edge-cms-community', false),
-            commCfaStats: measureWorkerBundle(path.join(commCfaStageDir, 'dist/index.js'), 'walnut-edge-cms-community-cfa', false)
+            commCfaStats: measureWorkerBundle(path.join(commCfaStageDir, 'dist/index.js'), 'walnut-edge-cms-community-cfa', false),
+            ...themeZips
         };
     } finally {
         removeIfExists(commStageDir);
@@ -375,6 +432,7 @@ export async function buildCommunityReleaseArtifacts(options = {}) {
 async function runCommunityPackageCli() {
     await ensureMaterialSymbolsSubset();
     await buildMdCoreAsset();
+    syncStaticAssetVersions();
     const distDir = path.resolve('dist');
     fs.mkdirSync(distDir, { recursive: true });
     const outfile = path.join(distDir, 'index.js');
@@ -408,11 +466,16 @@ async function runCommunityPackageCli() {
     verifyWorkerBundleStartup(outfile, 'dist/index.js');
 
     const rel = await buildCommunityReleaseArtifacts();
+    const themeLines = [
+        ...(rel.universZipPath ? [`- \`${path.basename(rel.universZipPath)}\` (${rel.universZipKb} KB): 独立抽离的 Univers 主题可编辑/可导入包。`] : []),
+        ...(rel.folioZipPath ? [`- \`${path.basename(rel.folioZipPath)}\` (${rel.folioZipKb} KB): 独立极简参考主题包（已同步内置于社区版发行包根路径）。`] : [])
+    ];
     const releaseNotes = [
         '# Walnut Edge CMS Community Release Artifacts',
         '',
-        `- \`walnut-edge-cms-community-v${rel.version}.tar.gz\` (${rel.commTarKb} KB, Worker: ${rel.commStats.rawKb} KB): 纯免费标准社区版（开箱即用派生初始化密码与登录，无需配置 Cloudflare Access）。`,
-        `- \`walnut-edge-cms-community-cfa-v${rel.version}.tar.gz\` (${rel.commCfaTarKb} KB, Worker: ${rel.commCfaStats.rawKb} KB): 纯免费 CFA 安全强化版（在 \`/admin/setup\`、\`/admin/auth/cf-access\` 与 \`/admin/root/*\` 强制启用 Cloudflare Access Zero Trust 校验）。`,
+        `- \`walnut-edge-cms-community-v${rel.version}.tar.gz\` (${rel.commTarKb} KB, Worker: ${rel.commStats.rawKb} KB): 纯免费标准社区版（开箱即用派生初始化密码与登录，无需配置 Cloudflare Access；含预置 Univers 主题与独立 \`folio.zip\` 主题包）。`,
+        `- \`walnut-edge-cms-community-cfa-v${rel.version}.tar.gz\` (${rel.commCfaTarKb} KB, Worker: ${rel.commCfaStats.rawKb} KB): 纯免费 CFA 安全强化版（在 \`/admin/setup\`、\`/admin/auth/cf-access\` 与 \`/admin/root/*\` 强制启用 Cloudflare Access Zero Trust 校验；含预置 Univers 主题与独立 \`folio.zip\` 主题包）。`,
+        ...themeLines,
         '',
         '## 快速部署 / Quick Deploy',
         '',
@@ -427,6 +490,8 @@ async function runCommunityPackageCli() {
     console.log('\n📦 社区版部署压缩包 (Gzip -9) 生成完成:');
     console.log(`   - 标准版 (免 CFA): release/walnut-edge-cms-community-v${rel.version}.tar.gz (${rel.commTarKb} KB, Worker: ${rel.commStats.rawKb} KB)`);
     console.log(`   - CFA 强化版: release/walnut-edge-cms-community-cfa-v${rel.version}.tar.gz (${rel.commCfaTarKb} KB, Worker: ${rel.commCfaStats.rawKb} KB)`);
+    if (rel.universZipPath) console.log(`   - 独立主题包 (Univers): release/${path.basename(rel.universZipPath)} (${rel.universZipKb} KB)`);
+    if (rel.folioZipPath) console.log(`   - 独立主题包 (Folio): release/${path.basename(rel.folioZipPath)} (${rel.folioZipKb} KB)`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {

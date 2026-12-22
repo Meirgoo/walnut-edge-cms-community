@@ -36,6 +36,7 @@ import {
     normalizeAliasesList
 } from './cache-index.dal';
 import { invalidateSiteMemoryCache, findSiteById } from './sites.dal';
+import { generateSecureAccessPassword } from '../utils';
 import { findPublishedTheme } from './themes.dal';
 import { buildRecentImagesQuery, mapRecentMediaRows, buildExistingPageRoutesSummary } from './pages.dal';
 import { extractCustomTranslationGroupNames, resolveAndValidateEntityTranslationGroupInDb } from './relations.dal';
@@ -73,6 +74,8 @@ export async function findArticlesListBundle(
     sites: any[];
     templatePages: Array<{ id: string; title: string; slug: string; locale?: string; status?: string }>;
     mdComponents: string[];
+    mdComponentsMap?: Record<string, string>;
+    themeLocales?: Record<string, any>;
     siteTaxonomy: { categories: string[]; tags: string[] };
     recentMedia: Array<{ url: string; filename: string; alt: string }>;
     existingRoutes: Array<{ slug: string; path: string; title: string; locale: string; type?: string; translation_group?: string }>;
@@ -178,7 +181,9 @@ export async function findArticlesListBundle(
         locale,
         status
     }));
-    const mdComponents = Object.keys(themeMeta.md_components && typeof themeMeta.md_components === 'object' ? themeMeta.md_components : {});
+    const mdComponentsMap = (themeMeta.md_components && typeof themeMeta.md_components === 'object') ? themeMeta.md_components : {};
+    const mdComponents = Object.keys(mdComponentsMap);
+    const themeLocales = (themeMeta.locales && typeof themeMeta.locales === 'object' && !Array.isArray(themeMeta.locales)) ? themeMeta.locales : undefined;
     const recentMedia = mapRecentMediaRows(mediaRes?.results || []);
     const articleRouteSource = routeArtRows
         ? routeArtRows.map((a: any) => ({ ...a, visibility: a.visibility || 'public', status: a.status || 'published' }))
@@ -194,6 +199,8 @@ export async function findArticlesListBundle(
         sites,
         templatePages,
         mdComponents,
+        mdComponentsMap,
+        themeLocales,
         siteTaxonomy: {
             categories: Array.from(catSet),
             tags: Array.from(tagSet)
@@ -288,24 +295,37 @@ export async function saveArticleChunkInPlace(
 
     if (chunkMode === 'init') {
         const [existingArt, maxVer] = await Promise.all([
-            db.prepare(`SELECT id, slug, locale, translation_group_id, current_version_id, deleted_at FROM articles WHERE id = ? AND site_id = ? LIMIT 1`)
+            db.prepare(`SELECT id, title, slug, locale, translation_group_id, current_version_id, deleted_at FROM articles WHERE id = ? AND site_id = ? LIMIT 1`)
                 .bind(articleId, siteId)
-                .first<{ id: string; slug: string; locale?: string | null; translation_group_id?: string | null; current_version_id?: string | null; deleted_at?: string | null }>(),
+                .first<{ id: string; title?: string | null; slug: string; locale?: string | null; translation_group_id?: string | null; current_version_id?: string | null; deleted_at?: string | null }>(),
             findMaxEntityVersionNumberByType(db, 'article', articleId)
         ]);
         if (existingArt?.deleted_at) {
             throw new Error('CANNOT_EDIT_TRASHED_ENTITY');
+        }
+        const initTitleInput = params.title !== undefined ? String(params.title || '').trim() : undefined;
+        if (initTitleInput !== undefined && !initTitleInput) {
+            throw new Error('TITLE_REQUIRED');
+        }
+        const resolvedInitTitle = initTitleInput || String(existingArt?.title || '').trim();
+        if (!resolvedInitTitle) {
+            throw new Error('TITLE_REQUIRED');
         }
         const expVer = typeof params.expectedVersionId === 'string' ? params.expectedVersionId.trim() : '';
         if (expVer && existingArt?.current_version_id && existingArt.current_version_id !== expVer) {
             throw new Error('VERSION_CONFLICT: Content has been modified in another session, please reload before saving');
         }
         const nextVerNum = maxVer + 1;
-        const targetSlug = cleanSlug(params.slug) || existingArt?.slug || articleId;
-
         const site = await findSiteById(db, siteId).catch(() => null);
         const siteDefaultLocale = site?.default_locale || 'zh-CN';
         const initLocale = params.locale || existingArt?.locale || siteDefaultLocale;
+        if (typeof params.slug === 'string' && params.slug.trim()) {
+            const rawRouteCheck = inspectSpecialRoute(params.slug, null, initLocale);
+            if (rawRouteCheck.level === 'forbidden') {
+                throw new Error(rawRouteCheck.message);
+            }
+        }
+        const targetSlug = cleanSlug(params.slug) || existingArt?.slug || articleId;
 
         const initTgId = await resolveAndValidateEntityTranslationGroupInDb(db, {
             siteId,
@@ -328,7 +348,7 @@ export async function saveArticleChunkInPlace(
 
         const initVisibility = normalizeContentVisibility(params.visibility);
         if (initVisibility === 'password' && sanitizedMetadata && !String(sanitizedMetadata.access_password || '').trim()) {
-            sanitizedMetadata.access_password = String(Math.floor(100000 + Math.random() * 900000));
+            sanitizedMetadata.access_password = generateSecureAccessPassword();
         }
         const metaStr = sanitizedMetadata ? JSON.stringify(sanitizedMetadata) : '{}';
         const stmts: D1PreparedStatement[] = [];
@@ -346,7 +366,7 @@ export async function saveArticleChunkInPlace(
                     initTgId,
                     params.progress ?? 'none',
                     initVisibility,
-                    params.title || 'Untitled Article',
+                    resolvedInitTitle,
                     params.summary || '',
                     explicitCoverValue,
                     metaStr,
@@ -363,7 +383,7 @@ export async function saveArticleChunkInPlace(
                 entityType: 'article',
                 entityId: articleId,
                 versionNumber: nextVerNum,
-                title: params.title || 'Untitled Article',
+                title: resolvedInitTitle,
                 summary: params.summary || '',
                 contentRaw: chunkText,
                 metadataSnapshot: metaStr,
@@ -407,12 +427,25 @@ export async function saveArticleChunkInPlace(
 
     const site = await findSiteById(db, siteId).catch(() => null);
     const siteDefaultLocale = site?.default_locale || 'zh-CN';
+    const finalLocale = params.locale || existingRow?.locale || siteDefaultLocale;
+    if (typeof params.slug === 'string' && params.slug.trim()) {
+        const rawRouteCheck = inspectSpecialRoute(params.slug, null, finalLocale);
+        if (rawRouteCheck.level === 'forbidden') {
+            throw new Error(rawRouteCheck.message);
+        }
+    }
     const normSlug = cleanSlug(params.slug) || existingRow?.slug || articleId;
     const normPath = normalizeRoutePath(normSlug);
     const requestedStatus = params.status || existingRow?.status || 'draft';
-    const finalLocale = params.locale || existingRow?.locale || siteDefaultLocale;
     const localizedPath = buildLocalizedRoutePath(normPath, finalLocale, siteDefaultLocale);
-    const finalTitle = params.title || existingRow?.title || 'Untitled Article';
+    const incomingTitle = params.title !== undefined ? String(params.title || '').trim() : undefined;
+    if (incomingTitle !== undefined && !incomingTitle) {
+        throw new Error('TITLE_REQUIRED');
+    }
+    const finalTitle = incomingTitle || String(existingRow?.title || '').trim();
+    if (!finalTitle) {
+        throw new Error('TITLE_REQUIRED');
+    }
     const existingMeta = parseJson<Record<string, any>>(existingRow?.metadata, {});
     const oldTranslationGroupId = existingRow?.translation_group_id || null;
     const finalTransGroup = await resolveAndValidateEntityTranslationGroupInDb(db, {
@@ -430,13 +463,13 @@ export async function saveArticleChunkInPlace(
         if (String(existingMeta.access_password || '').trim()) {
             sanitizedMetadata.access_password = String(existingMeta.access_password).trim();
         } else {
-            sanitizedMetadata.access_password = String(Math.floor(100000 + Math.random() * 900000));
+            sanitizedMetadata.access_password = generateSecureAccessPassword();
         }
     }
     const resolvedCoverImageUrl = hasExplicitCoverInput ? explicitCoverValue : (existingRow?.cover_image_url ?? null);
     const clearPub = params.publishedAt === null || params.publishedAt === '';
     const explicitPublishedAt = params.publishedAt && String(params.publishedAt).trim()
-        ? (parseDateTimeLocalInZoneToUtcIso(params.publishedAt, params.timezone || '+08:00') || null)
+        ? (parseDateTimeLocalInZoneToUtcIso(params.publishedAt, params.timezone || 'UTC') || null)
         : (clearPub ? null : undefined);
     const pubState = resolveNormalizedPublishState({
         requestedStatus,
@@ -556,6 +589,7 @@ export async function findNewArticleEditorDependencies(
     schemas: Array<{ id: string; title: string; slug: string; summary?: string; metadata?: any }>;
     translationGroups: Array<{ id: string; name: string }>;
     existingCategories: string[];
+    existingProgress: string[];
 }> {
     const deps = await findContentEditorDependencies(db, siteId, '', '', '');
     return {
@@ -564,6 +598,7 @@ export async function findNewArticleEditorDependencies(
         templatePages: deps.templatePages,
         schemas: deps.schemas,
         translationGroups: deps.translationGroups,
-        existingCategories: deps.existingCategories
+        existingCategories: deps.existingCategories,
+        existingProgress: deps.existingProgress
     };
 }

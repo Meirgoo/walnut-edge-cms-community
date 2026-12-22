@@ -129,7 +129,7 @@ settingsRouter.get('/', async (c) => {
     const activeSite = (ctx.siteId ? ctx.sites.find(s => s.id === ctx.siteId) : ctx.sites[0]) || ctx.sites[0];
     if (activeSite) {
         const parsed = parseJson<Record<string, any>>(activeSite.settings, {});
-        if (parsed.cf_api_token) parsed.cf_api_token = '******';
+        if (parsed.cf_api_token) parsed.cf_api_token = '';
         activeSite.settings = parsed;
     }
 
@@ -157,9 +157,15 @@ settingsRouter.post('/api/save', async (c) => {
     }
     const targetSiteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (sessionSiteId || submittedSiteId);
     const p: Record<string, any> = { siteId: targetSiteId };
-    const textKeys = ['name', 'brandName', 'subtitle', 'primaryDomain', 'logoUrl', 'faviconUrl', 'copyright', 'sitemapDomain', 'titleTemplate', 'description', 'seoKeywords', 'ogImage', 'robotsTxt', 'footerLinks', 'googleAnalyticsId', 'googleSiteVerification', 'footerScripts', 'licenseKey', 'formWebhookUrl', 'cfZoneId', 'cfApiToken'];
+    const textKeys = ['name', 'brandName', 'subtitle', 'primaryDomain', 'logoUrl', 'faviconUrl', 'copyright', 'sitemapDomain', 'titleTemplate', 'description', 'seoKeywords', 'ogImage', 'robotsTxt', 'footerLinks', 'googleAnalyticsId', 'googleSiteVerification', 'licenseKey', 'formWebhookUrl', 'cfZoneId', 'cfApiToken'];
     for (const k of textKeys) {
-        p[k] = str(k.replace(/[A-Z]/g, l => `_${l.toLowerCase()}`));
+        const formKey = k.replace(/[A-Z]/g, l => `_${l.toLowerCase()}`);
+        if (formKey in f) {
+            p[k] = str(formKey);
+        }
+    }
+    if (f.clear_cf_api_token === '1' || f.clear_cf_api_token === 'true') {
+        p.clearCfApiToken = true;
     }
     if (!c.get('isSuperAdmin')) {
         if (f.clear_license === '1' || (typeof f.license_key === 'string' && f.license_key.trim())) {
@@ -175,27 +181,32 @@ settingsRouter.post('/api/save', async (c) => {
     } else if (f.clear_license === '1') {
         p.clearLicense = true;
     }
-    p.defaultLocale = str('default_locale', 'zh-CN');
+    if ('default_locale' in f) p.defaultLocale = str('default_locale', 'zh-CN');
     if ('supported_locales' in f) {
         p.supportedLocales = f.supported_locales as any;
     }
-    p.timezone = str('timezone', '+08:00');
-    p.robotsControl = str('robots_control', 'index, follow');
+    if ('timezone' in f) p.timezone = str('timezone', 'UTC');
+    if ('robots_control' in f) p.robotsControl = str('robots_control', 'index, follow');
     if ('seo_changefreq' in f) p.seoChangefreq = str('seo_changefreq');
     if ('default_template_page_id' in f) p.defaultTemplatePageId = str('default_template_page_id');
-    p.themeMode = f.theme_mode || 'system';
+    if ('theme_mode' in f) p.themeMode = str('theme_mode', 'system');
     if ('primary_color' in f) p.primaryColor = str('primary_color');
     if ('primary_color_dark' in f) p.primaryColorDark = str('primary_color_dark');
-    p.brandColor = str('brand_color') || str('primary_color') || '#10b981';
-    p.maintenanceMode = f.maintenance_mode === '1' ? 1 : 0;
-    p.ogUseFirstImage = f.og_use_first_image === '1' || f.og_use_first_image === 'true';
-    const rawMode = str('site_mode');
-    p.siteMode = (rawMode === 'internal' || rawMode === 'maintenance' || p.maintenanceMode === 1) ? 'internal' : 'standard';
-    p.internalStatus = Number(f.internal_status || 503);
-    p.internalRedirectUrl = str('internal_redirect_url');
-    p.internalPageTitle = str('internal_page_title');
-    p.internalPageMessage = str('internal_page_message');
-    p.canonicalRedirectStatus = Number(f.canonical_redirect_status) === 301 ? 301 : 302;
+    if (f.maintenance_mode_present === '1' || 'maintenance_mode' in f) {
+        p.maintenanceMode = f.maintenance_mode === '1' ? 1 : 0;
+    }
+    if (f.og_use_first_image_present === '1' || 'og_use_first_image' in f) {
+        p.ogUseFirstImage = f.og_use_first_image === '1' || f.og_use_first_image === 'true';
+    }
+    if ('site_mode' in f || 'maintenance_mode' in f || f.maintenance_mode_present === '1') {
+        const rawMode = str('site_mode');
+        p.siteMode = (rawMode === 'internal' || rawMode === 'maintenance' || p.maintenanceMode === 1) ? 'internal' : 'standard';
+    }
+    if ('internal_status' in f) p.internalStatus = Number(f.internal_status || 503);
+    if ('internal_redirect_url' in f) p.internalRedirectUrl = str('internal_redirect_url');
+    if ('internal_page_title' in f) p.internalPageTitle = str('internal_page_title');
+    if ('internal_page_message' in f) p.internalPageMessage = str('internal_page_message');
+    if ('canonical_redirect_status' in f) p.canonicalRedirectStatus = Number(f.canonical_redirect_status) === 301 ? 301 : 302;
     if ('form_inbox_mode' in f) p.formInboxMode = str('form_inbox_mode', 'fallback');
     if (f.route_source_of_truth_present === '1' || 'route_source_of_truth' in f) {
         p.routeSourceOfTruth = f.route_source_of_truth === '1' || f.route_source_of_truth === 'true';
@@ -203,8 +214,9 @@ settingsRouter.post('/api/save', async (c) => {
     if (f.force_https_present === '1' || 'force_https' in f) {
         p.forceHttps = f.force_https === '1' || f.force_https === 'true';
     }
-    const hasAnyWlField = ['wl_brand_name', 'wl_system_title', 'wl_provider_name', 'wl_logo_url', 'wl_favicon_url', 'wl_login_banner_url', 'wl_support_url', 'wl_copyright'].some(k => Boolean(str(k)));
-    if (hasAnyWlField || f.wl_hide_powered_by === '1' || f.wl_hide_powered_by === 'true') {
+    const wlFormKeys = ['wl_brand_name', 'wl_system_title', 'wl_provider_name', 'wl_logo_url', 'wl_favicon_url', 'wl_login_banner_url', 'wl_support_url', 'wl_copyright', 'wl_hide_powered_by'];
+    if (f.wl_whitelabel_present === '1' || wlFormKeys.some(k => k in f)) {
+        const hidePoweredBy = f.wl_hide_powered_by === '1' || f.wl_hide_powered_by === 'true';
         p.whitelabel = {
             brand_name: str('wl_brand_name') || str('wl_system_title'),
             system_title: str('wl_system_title') || str('wl_brand_name'),
@@ -215,7 +227,8 @@ settingsRouter.post('/api/save', async (c) => {
             support_url: str('wl_support_url'),
             copyright: str('wl_copyright'),
             copyright_text: str('wl_copyright'),
-            ...(f.wl_hide_powered_by === '1' || f.wl_hide_powered_by === 'true' ? { hide_powered_by: true, remove_powered_by: true } : {})
+            hide_powered_by: hidePoweredBy,
+            remove_powered_by: hidePoweredBy
         };
     }
     if (f.verify_license_key) {
@@ -343,14 +356,6 @@ settingsRouter.post('/api/vault-reencrypt', apiCall('VAULT_REENCRYPT_SECRETS', a
         oldSessionSecret: typeof body.oldSessionSecret === 'string' ? body.oldSessionSecret : undefined
     };
 }, 'Failed to re-encrypt vault secrets'));
-
-settingsRouter.post('/api/traffic-sync', async (c, next) => {
-    if (!isFeatureEnabled('trafficAnalytics', c.env) || !hasCommercialFeature(c, 'cms:traffic_analytics')) return c.notFound();
-    await next();
-}, apiCall('TRAFFIC_SYNC', async (c, siteId) => {
-    const body = await c.req.json().catch(() => ({}));
-    return { siteId, zoneId: body.cfZoneId || body.zoneId || body.cf_zone_id, cfApiToken: body.cfApiToken || body.cf_api_token };
-}, 'Failed to sync traffic'));
 
 settingsRouter.get('/api/traffic-metrics', async (c, next) => {
     if (!isFeatureEnabled('trafficAnalytics', c.env) || !hasCommercialFeature(c, 'cms:traffic_analytics')) return c.notFound();

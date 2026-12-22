@@ -194,7 +194,7 @@ export function collectPresetThemeAssets(themesDir = resolveDefaultThemesDir(), 
     };
 
     for (const dirEntry of fs.readdirSync(themesDir, { withFileTypes: true })) {
-        if (!dirEntry.isDirectory() || dirEntry.name.startsWith('.')) continue;
+        if (!dirEntry.isDirectory() || dirEntry.name.startsWith('.') || dirEntry.name === 'standalone') continue;
         if (onlyTheme && dirEntry.name !== onlyTheme) continue;
         const themeRoot = path.join(themesDir, dirEntry.name);
         walk(themeRoot, dirEntry.name, themeRoot);

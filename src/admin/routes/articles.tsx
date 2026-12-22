@@ -52,6 +52,8 @@ articlesRouter.get('/', async (c) => {
         sites,
         templatePages,
         mdComponents,
+        mdComponentsMap,
+        themeLocales,
         siteTaxonomy,
         recentMedia,
         existingRoutes
@@ -85,6 +87,8 @@ articlesRouter.get('/', async (c) => {
             pagination={{ page: paging.page, limit: paging.limit, total: totalCount, totalRows }}
             templatePages={templatePages}
             mdComponents={mdComponents}
+            mdComponentsMap={mdComponentsMap}
+            themeLocales={themeLocales}
             siteTaxonomy={siteTaxonomy}
             recentMedia={recentMedia}
             existingRoutes={existingRoutes}
@@ -110,6 +114,7 @@ articlesRouter.get('/new/:type', async (c) => {
             isEdit={false}
             peerTranslations={[]}
             mdComponents={themeMeta.md_components || {}}
+            themeLocales={themeMeta.locales}
             {...deps}
             {...ctx}
         />
@@ -135,6 +140,7 @@ articlesRouter.get('/edit/:id', async (c) => {
             node={node}
             isEdit={true}
             mdComponents={themeMeta.md_components || {}}
+            themeLocales={themeMeta.locales}
             {...deps}
             {...ctx}
         />
@@ -157,7 +163,6 @@ articlesRouter.delete('/api/version/:id', async (c) => {
     }
 });
 
-articlesRouter.post('/api/batch-soft-delete', createBatchSoftDeleteHandler());
 articlesRouter.post('/api/batch-delete', createBatchSoftDeleteHandler());
 
 articlesRouter.post('/api/batch-category', createBatchCategoryHandler());

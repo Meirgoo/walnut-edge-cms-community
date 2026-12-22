@@ -19,15 +19,8 @@
     };
 
     window.updateTrashGroupBatchState = function() {
-        const checked = Array.from(document.querySelectorAll('.trash-group-checkbox:checked'));
-        const toolbar = document.getElementById('trash-batch-toolbar');
-        const badge = document.getElementById('trash-selected-badge');
-        if (checked.length > 0) {
-            if (toolbar) toolbar.classList.remove('hidden');
-            if (badge) badge.innerText = t('common.selected_count', { count: checked.length });
-        } else {
-            if (toolbar) toolbar.classList.add('hidden');
-        }
+        const checked = document.querySelectorAll('.trash-group-checkbox:checked');
+        window.__WALNUT_UTILS__.updateBatchSelectionUi('trash-batch-toolbar', 'trash-selected-badge', checked.length);
     };
 
     window.selectAllTrashGroups = function() {

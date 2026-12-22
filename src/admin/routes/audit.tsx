@@ -151,11 +151,19 @@ auditRouter.post('/api/traffic/sync', async (c) => {
     const ctx = await getAdminRouteContext(c);
     if (!isFeatureEnabled('trafficAnalytics', c.env) || !ctx.canUseFeature?.('cms:traffic_analytics')) return c.notFound();
     const activeSiteId = ctx.activeSite?.id || ctx.siteId || '';
+    const wantsJson = (c.req.header('accept') || '').includes('application/json') && c.req.header('hx-request') !== 'true';
     try {
-        await runAdminPipeline(c, 'TRAFFIC_SYNC', { siteId: activeSiteId });
+        const body = wantsJson ? await c.req.json().catch(() => ({})) as Record<string, any> : {};
+        const data = await runAdminPipeline(c, 'TRAFFIC_SYNC', {
+            siteId: activeSiteId,
+            zoneId: body.cfZoneId || body.zoneId || body.cf_zone_id,
+            cfApiToken: body.cfApiToken || body.cf_api_token
+        });
+        if (wantsJson) return c.json({ success: true, data });
         c.header('HX-Refresh', 'true');
         return renderStatusMessage(c, 'Traffic metrics synchronized', 'success');
     } catch (err: any) {
+        if (wantsJson) return c.json({ success: false, error: err?.message || 'Traffic sync failed' }, resolveAdminErrorStatus(err) as any);
         return renderStatusMessage(c, err?.message || 'Traffic sync failed', 'error', resolveAdminErrorStatus(err));
     }
 });

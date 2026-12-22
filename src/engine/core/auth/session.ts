@@ -148,6 +148,60 @@ export function clearSessionCookie(c: Context<AppHonoEnv>): void {
     });
 }
 
+const ADMIN_CSRF_CONTEXT = 'walnut:admin-csrf:v1';
+
+function resolveAdminCsrfSubject(
+    c: Context<AppHonoEnv>,
+    user?: AuthenticatedUser | null,
+    sessionPayload?: { userId: string; tokenVersion: number; isCfAccess: boolean } | null
+): string | null {
+    if (sessionPayload?.userId) {
+        return `sess:${sessionPayload.userId}:tv${sessionPayload.tokenVersion}`;
+    }
+    const effectiveUser = user ?? c.get?.('user');
+    if (effectiveUser?.id) {
+        const tv = Number((effectiveUser.metadata as any)?.token_version) || 1;
+        return `user:${effectiveUser.id}:tv${tv}`;
+    }
+    return null;
+}
+
+export async function deriveAdminCsrfToken(
+    c: Context<AppHonoEnv>,
+    user?: AuthenticatedUser | null
+): Promise<string> {
+    try {
+        const sessionPayload = await getSessionCookiePayload(c);
+        const subject = resolveAdminCsrfSubject(c, user, sessionPayload);
+        if (!subject) return '';
+        const secret = getSessionSecret(c);
+        const enc = new TextEncoder();
+        const key = await crypto.subtle.importKey(
+            'raw',
+            enc.encode(secret),
+            { name: 'HMAC', hash: 'SHA-256' },
+            false,
+            ['sign']
+        );
+        const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${ADMIN_CSRF_CONTEXT}:${subject}`));
+        return bytesToHex(new Uint8Array(sig)).slice(0, 32);
+    } catch {
+        return '';
+    }
+}
+
+export async function verifyAdminCsrfToken(
+    c: Context<AppHonoEnv>,
+    token: string,
+    user?: AuthenticatedUser | null
+): Promise<boolean> {
+    const trimmed = String(token || '').trim();
+    if (!trimmed) return false;
+    const expected = await deriveAdminCsrfToken(c, user);
+    if (!expected) return false;
+    return timingSafeSha256Equal(trimmed, expected);
+}
+
 export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<AuthenticatedUser | null> {
     const db = getRequestDb(c);
     if (!db) return null;

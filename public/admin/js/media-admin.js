@@ -2,10 +2,7 @@
     'use strict';
 
     const STORAGE_VIEW_KEY = 'walnut_media_view_mode';
-    const t = function(k, params) {
-        const fn = window.__EDGE_I18N__ && window.__EDGE_I18N__.t;
-        return typeof fn === 'function' ? fn(k, params) : k;
-    };
+    const t = window.__WALNUT_UTILS__.t;
 
     const state = {
         siteId: '',
@@ -219,46 +216,20 @@
     function renderBreadcrumbs() {
         const nav = document.getElementById('media-breadcrumb');
         const upBtn = document.getElementById('media-nav-up-btn');
-        if (!nav) return;
-
-        if (upBtn) {
-            upBtn.disabled = !state.currentFolder;
-        }
-
-        nav.innerHTML = '';
-        const makeCrumb = function(label, folderPath, isRoot, isCurrent) {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'inline-flex items-center space-x-1 px-2 py-1 rounded-md text-xs font-semibold transition cursor-pointer '
-                + (isCurrent
-                    ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]'
-                    : 'text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)]');
-            if (isRoot) {
-                const ico = document.createElement('span');
-                ico.className = 'material-symbols-outlined text-[15px]';
-                ico.textContent = 'home';
-                btn.appendChild(ico);
-            }
-            const span = document.createElement('span');
-            span.textContent = label;
-            btn.appendChild(span);
-            btn.onclick = function() { window.navigateMediaFolder(folderPath); };
-            attachFolderDropBehavior(btn, folderPath);
-            return btn;
-        };
-
-        const segs = state.currentFolder ? state.currentFolder.split('/').filter(Boolean) : [];
-        nav.appendChild(makeCrumb(t('media.root_folder'), '', true, segs.length === 0));
-
-        let acc = '';
-        segs.forEach(function(seg, idx) {
-            const sep = document.createElement('span');
-            sep.className = 'material-symbols-outlined text-[14px] text-[var(--admin-text-muted)] select-none';
-            sep.textContent = 'chevron_right';
-            nav.appendChild(sep);
-
-            acc = acc ? (acc + '/' + seg) : seg;
-            nav.appendChild(makeCrumb(seg, acc, false, idx === segs.length - 1));
+        if (upBtn) upBtn.disabled = !state.currentFolder;
+        window.__WALNUT_UTILS__.renderFolderBreadcrumb(nav, state.currentFolder, {
+            rootLabel: t('media.root_folder'),
+            rootIcon: 'home',
+            rootIconClass: 'material-symbols-outlined text-[15px]',
+            separatorClass: 'material-symbols-outlined text-[14px] text-[var(--admin-text-muted)] select-none',
+            buttonClass: function(isCurrent) {
+                return 'inline-flex items-center space-x-1 px-2 py-1 rounded-md text-xs font-semibold transition cursor-pointer '
+                    + (isCurrent
+                        ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]'
+                        : 'text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)]');
+            },
+            onNavigate: function(folderPath) { window.navigateMediaFolder(folderPath); },
+            onDecorateCrumb: function(btn, folderPath) { attachFolderDropBehavior(btn, folderPath); }
         });
     }
 
@@ -475,8 +446,7 @@
             }
             tr.querySelector('.row-copy-btn')?.addEventListener('click', function(ev) {
                 ev.stopPropagation();
-                navigator.clipboard.writeText(asset.public_url || '');
-                window.showToast && window.showToast(t('common.copy_clipboard_success'), 'success');
+                window.walnutCopyText(asset.public_url || '', t('common.copy_clipboard_success'));
             });
             tr.querySelector('.row-move-btn')?.addEventListener('click', function(ev) {
                 ev.stopPropagation();
@@ -531,12 +501,10 @@
     }
 
     async function refreshMediaData() {
-        const qs = state.siteId ? ('?site_id=' + encodeURIComponent(state.siteId)) : '';
-        const res = await fetch('/admin/media/api/list' + qs, { headers: { 'Accept': 'application/json' } });
-        const data = await res.json().catch(function() { return {}; });
-        if (res.ok && data.success) {
-            state.assets = data.assets || [];
-            state.folders = expandFoldersList(data.folders || [], state.assets);
+        const res = await window.__WALNUT_UTILS__.fetchMediaAssetsList({ siteId: state.siteId });
+        if (res.ok) {
+            state.assets = res.assets;
+            state.folders = res.folders;
             if (state.currentFolder && !state.folders.includes(state.currentFolder)) {
                 state.currentFolder = getParentFolder(state.currentFolder);
             }
@@ -627,8 +595,7 @@
     window.batchCopyUrls = function() {
         const checked = Array.from(document.querySelectorAll('.media-select-box:checked'));
         const urls = checked.map(function(cb) { return cb.getAttribute('data-url'); }).join('\n');
-        navigator.clipboard.writeText(urls);
-        window.showToast(t('media.batch_copy_urls_success', { count: checked.length }), 'success');
+        window.walnutCopyText(urls, t('media.batch_copy_urls_success', { count: checked.length }));
     };
 
     window.batchCopyMarkdown = function() {
@@ -636,8 +603,7 @@
         const mds = checked.map(function(cb) {
             return '![' + (cb.getAttribute('data-name') || 'image') + '](' + cb.getAttribute('data-url') + ')';
         }).join('\n');
-        navigator.clipboard.writeText(mds);
-        window.showToast(t('media.batch_copy_md_success', { count: checked.length }), 'success');
+        window.walnutCopyText(mds, t('media.batch_copy_md_success', { count: checked.length }));
     };
 
     window.batchDeleteMediaSelected = function() {
@@ -959,8 +925,7 @@
     window.copyModalInput = function(id) {
         const input = document.getElementById(id);
         if (input) {
-            navigator.clipboard.writeText(input.value);
-            window.showToast(t('common.copy_clipboard_success'), 'success');
+            window.walnutCopyText(input.value, t('common.copy_clipboard_success'));
         }
     };
 

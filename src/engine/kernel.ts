@@ -123,6 +123,9 @@ export class PluginEngine implements IPluginEngine {
     public async runPipeline<TData = any, TResult = any>(
         ctx: HookContext<TData, TResult>
     ): Promise<TResult> {
+        if (!ctx.engine) {
+            ctx.engine = this;
+        }
         const { action } = ctx;
 
         const globalBefore = this.beforeHooks.get('*') ?? [];

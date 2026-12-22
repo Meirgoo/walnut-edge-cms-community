@@ -1,0 +1,42 @@
+{
+  "id": "tpl-univers-projects",
+  "slug": "tpl-univers-projects",
+  "name": "项目展厅",
+  "description": "结构化项目作品与开源仓库展厅：包含支持分类胶囊与搜索的数据集网格、常见问答手风琴与简洁页脚。",
+  "layout": "default",
+  "blocks": [
+    {
+      "id": "blk-prj-nav",
+      "component": "univers-navbar",
+      "target_slot": "header",
+      "props": {}
+    },
+    {
+      "id": "blk-prj-viewer",
+      "component": "univers-dataset-viewer",
+      "target_slot": "main",
+      "props": {
+        "layout": "grid",
+        "show_filters": true,
+        "show_search": true,
+        "items": "@api:dataset:collection=projects&limit=12"
+      }
+    },
+    {
+      "id": "blk-prj-faq",
+      "component": "univers-faq-accordion",
+      "target_slot": "main",
+      "props": {
+        "layout": "stack"
+      }
+    },
+    {
+      "id": "blk-prj-footer",
+      "component": "univers-footer",
+      "target_slot": "footer",
+      "props": {
+        "layout": "simple"
+      }
+    }
+  ]
+}

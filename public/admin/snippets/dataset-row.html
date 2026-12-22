@@ -31,7 +31,7 @@
     </td>
     <td class="px-6 py-2 text-center space-x-2 whitespace-nowrap">
         <a href="/admin/datasets/collection/{{id}}" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition">{{btn_manage_items}}</a>
-        <a href="/admin/datasets/api/export-collection/{{id}}" download="{{collection_slug}}.json" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition">{{btn_export_json}}</a>
+        <button type="button" data-id="{{id}}" onclick="window.exportSingleDatasetCollection && window.exportSingleDatasetCollection(this.getAttribute('data-id'))" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition cursor-pointer">{{btn_export_json}}</button>
         <button
             type="button"
             data-id="{{id}}"

@@ -1,0 +1,11 @@
+{
+  "name": "walnut-theme-univers",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone extracted Univers theme source workspace (base for Univers Pro)",
+  "scripts": {
+    "build": "node ../../../scripts/pack-theme.mjs --theme-dir=.",
+    "build:inline": "node ../../../scripts/pack-theme.mjs --theme-dir=. --inline"
+  }
+}

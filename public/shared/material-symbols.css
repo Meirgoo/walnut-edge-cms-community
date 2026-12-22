@@ -3,7 +3,7 @@
   font-style: normal;
   font-weight: 100 700;
   font-display: block;
-  src: url('/shared/material-symbols-subset.woff2?v=12655409') format('woff2');
+  src: url('/shared/material-symbols-subset.woff2?v=a6dcc9bf') format('woff2');
 }
 
 :where(.material-symbols-outlined) {

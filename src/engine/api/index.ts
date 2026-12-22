@@ -27,6 +27,11 @@ export async function handleMediaUpload(c: Context<AppHonoEnv>) {
     if (!isSuperAdmin && !isSiteAdmin) {
         return c.json({ error: 'Forbidden: Admin privileges required for media upload', code: 'FORBIDDEN' }, 403);
     }
+    const expectedHost = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
+    const originCheck = verifySameOriginRequest(c, expectedHost);
+    if (!originCheck.valid) {
+        return c.json({ success: false, error: originCheck.error || 'Forbidden' }, 403);
+    }
 
     try {
         let body: Record<string, any>;
@@ -92,14 +97,7 @@ export async function handleMediaUpload(c: Context<AppHonoEnv>) {
     }
 }
 
-apiApp.post('/upload', async (c) => {
-    const expectedHost = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
-    const originCheck = verifySameOriginRequest(c, expectedHost);
-    if (!originCheck.valid) {
-        return c.json({ success: false, error: originCheck.error || 'Forbidden' }, 403);
-    }
-    return handleMediaUpload(c);
-});
+apiApp.post('/upload', handleMediaUpload);
 
 async function handleWebhookSubmit(c: Context<AppHonoEnv>) {
     try {

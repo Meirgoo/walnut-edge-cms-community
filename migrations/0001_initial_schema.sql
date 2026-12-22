@@ -1,4 +1,4 @@
--- Walnut Edge CMS - Initial Schema Migration (v0.9.3)
+-- Walnut Edge CMS - Initial Schema Migration (v1.0.0)
 -- Automatically generated for Cloudflare D1 (SQLite)
 
 -- 0. 系统静态元数据表 (installed, schema_version, master_site_id, system_salt, oem_seal)

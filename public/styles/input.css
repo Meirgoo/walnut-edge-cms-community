@@ -419,6 +419,44 @@ table tbody tr {
   color: var(--admin-accent-text);
   border: 1px solid var(--admin-border);
 }
+.md-preview-prose kbd,
+.walnut-prose kbd {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8em;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 0.1rem 0.4rem;
+  border-radius: 0.35rem;
+  background-color: var(--admin-chrome);
+  color: var(--admin-text);
+  border: 1px solid var(--admin-border);
+  border-bottom-width: 2px;
+}
+.md-preview-prose .walnut-code-block,
+.walnut-prose .walnut-code-block {
+  margin: 1.125rem 0;
+  border-radius: 0.75rem;
+  border: 1px solid var(--admin-border);
+  overflow: hidden;
+  background-color: #161822;
+}
+.md-preview-prose .walnut-code-header,
+.walnut-prose .walnut-code-header {
+  padding: 0.45rem 1rem;
+  background-color: rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  color: #cbd5e1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.md-preview-prose .walnut-code-block pre,
+.walnut-prose .walnut-code-block pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
 .md-preview-prose pre,
 .walnut-prose pre {
   margin: 1.125rem 0;
@@ -487,25 +525,39 @@ table tbody tr {
 .md-preview-prose p[align="center"] img,
 .md-preview-prose img[align="center"],
 .md-preview-prose img.walnut-img-center,
+.md-preview-prose figure[align="center"],
+.md-preview-prose figure.walnut-img-center,
 .walnut-prose p[align="center"] img,
 .walnut-prose img[align="center"],
-.walnut-prose img.walnut-img-center {
-  display: inline-block;
+.walnut-prose img.walnut-img-center,
+.walnut-prose figure[align="center"],
+.walnut-prose figure.walnut-img-center {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
   margin-left: auto;
   margin-right: auto;
 }
 .md-preview-prose img[align="left"],
 .md-preview-prose img.walnut-img-left,
+.md-preview-prose figure[align="left"],
+.md-preview-prose figure.walnut-img-left,
 .walnut-prose img[align="left"],
-.walnut-prose img.walnut-img-left {
+.walnut-prose img.walnut-img-left,
+.walnut-prose figure[align="left"],
+.walnut-prose figure.walnut-img-left {
   float: left;
   margin: 0.25rem 1.25rem 0.75rem 0;
   max-width: 55%;
 }
 .md-preview-prose img[align="right"],
 .md-preview-prose img.walnut-img-right,
+.md-preview-prose figure[align="right"],
+.md-preview-prose figure.walnut-img-right,
 .walnut-prose img[align="right"],
-.walnut-prose img.walnut-img-right {
+.walnut-prose img.walnut-img-right,
+.walnut-prose figure[align="right"],
+.walnut-prose figure.walnut-img-right {
   float: right;
   margin: 0.25rem 0 0.75rem 1.25rem;
   max-width: 55%;
@@ -520,13 +572,20 @@ table tbody tr {
   clear: both;
 }
 .md-preview-prose .walnut-img-grid img,
-.walnut-prose .walnut-img-grid img {
+.md-preview-prose .walnut-img-grid figure,
+.walnut-prose .walnut-img-grid img,
+.walnut-prose .walnut-img-grid figure {
   width: 100%;
   margin: 0;
 }
 .md-preview-prose figure,
 .walnut-prose figure {
   margin: 1.25rem 0;
+}
+.md-preview-prose figure > img,
+.walnut-prose figure > img {
+  display: block;
+  margin: 0 auto;
 }
 .md-preview-prose figcaption,
 .walnut-prose figcaption {
@@ -547,6 +606,42 @@ table tbody tr {
 .walnut-prose summary {
   cursor: pointer;
   font-weight: 600;
+}
+
+.md-preview-prose mark,
+.walnut-prose mark,
+#preview-core mark {
+  background-color: color-mix(in srgb, var(--admin-accent) 24%, transparent);
+  color: inherit;
+  padding: 0.06em 0.28em;
+  border-radius: 0.25rem;
+}
+
+.md-preview-prose .walnut-callout,
+.walnut-prose .walnut-callout,
+#preview-core .walnut-callout {
+  margin: 1rem 0;
+  padding: 0.85rem 1rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--admin-border);
+  border-left: 4px solid var(--admin-accent);
+  background-color: var(--admin-chrome);
+  color: var(--admin-text);
+}
+.md-preview-prose .walnut-callout-title,
+#preview-core .walnut-callout-title {
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+.md-preview-prose .walnut-callout-body,
+#preview-core .walnut-callout-body {
+  margin-top: 0.35rem;
+}
+.md-preview-prose .walnut-footnotes,
+#preview-core .walnut-footnotes {
+  margin-top: 1.5rem;
+  font-size: 0.85rem;
+  color: var(--admin-text-muted);
 }
 
 .md-preview-prose [class*="md-"],

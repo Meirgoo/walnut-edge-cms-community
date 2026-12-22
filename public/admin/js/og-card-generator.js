@@ -1,10 +1,7 @@
 (function() {
     'use strict';
 
-    const t = function(k, params) {
-        const fn = window.__EDGE_I18N__ && window.__EDGE_I18N__.t;
-        return typeof fn === 'function' ? fn(k, params) : k;
-    };
+    const t = window.__WALNUT_UTILS__.t;
 
     let currentOptions = {};
     let bgImageObj = null;
@@ -398,25 +395,19 @@
         modal.classList.remove('hidden');
         grid.innerHTML = '<div class="col-span-full py-8 text-center text-stone-400 text-xs">' + t('editor.media_picker_loading') + '</div>';
 
-        const u = window.__WALNUT_UTILS__ || {};
-        const normFolder = u.normalizeFolderPath || function(raw) { return String(raw || '').replace(/\\/g, '/').trim().replace(/^\/+|\/+$/g, ''); };
-        const parentOf = u.parentFolderPath || function(p) { const n = normFolder(p); const i = n.lastIndexOf('/'); return i === -1 ? '' : n.slice(0, i); };
-        const baseOf = u.folderBaseName || function(p) { const n = normFolder(p); const i = n.lastIndexOf('/'); return i === -1 ? n : n.slice(i + 1); };
+        const u = window.__WALNUT_UTILS__;
+        const parentOf = u.parentFolderPath;
+        const baseOf = u.folderBaseName;
 
         try {
             const escHtml = window.escapeAdminHtml;
-            const r = await window.walnutFetchJson('/admin/media/api/list', undefined, t('common.error'));
+            const r = await u.fetchMediaAssetsList({ imagesOnly: true });
             if (!r.ok) {
                 grid.innerHTML = '<div class="col-span-full py-8 text-center text-red-500 text-xs">' + escHtml(r.error || t('common.error')) + '</div>';
                 return;
             }
-            const data = r.data || {};
-            const assets = (data.assets || []).filter(function(a) {
-                return a.mime_type && a.mime_type.startsWith('image/');
-            });
-            const allFolders = typeof u.expandFolderPaths === 'function'
-                ? u.expandFolderPaths(data.folders || [], assets)
-                : Array.from(new Set(assets.map(function(a) { return normFolder(a.folder); }).filter(Boolean))).sort();
+            const assets = r.assets;
+            const allFolders = r.folders;
 
             let currentFolder = '';
             let viewMode = 'grid';
@@ -457,39 +448,21 @@
                     gridBtn.className = viewMode === 'grid' ? act : idle;
                     listBtn.className = viewMode === 'list' ? act : idle;
                 }
-                if (breadcrumb) {
-                    breadcrumb.innerHTML = '';
-                    const addC = function(label, path, isCur) {
-                        const b = document.createElement('button');
-                        b.type = 'button';
-                        b.className = 'px-1.5 py-0.5 rounded font-semibold cursor-pointer ' + (isCur ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]' : 'text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]');
-                        b.textContent = label;
-                        b.onclick = function() { currentFolder = path; renderStandalone(); };
-                        breadcrumb.appendChild(b);
-                    };
-                    const segs = currentFolder ? currentFolder.split('/') : [];
-                    addC(t('editor.media_root_folder'), '', segs.length === 0);
-                    let acc = '';
-                    segs.forEach(function(seg, i) {
-                        const sep = document.createElement('span');
-                        sep.textContent = '/';
-                        sep.className = 'text-[var(--admin-text-muted)]';
-                        breadcrumb.appendChild(sep);
-                        acc = acc ? (acc + '/' + seg) : seg;
-                        const target = acc;
-                        addC(seg, target, i === segs.length - 1);
-                    });
-                }
-
-                const q = searchInp ? String(searchInp.value || '').trim().toLowerCase() : '';
-                const childFolders = q
-                    ? allFolders.filter(function(f) { return f.toLowerCase().includes(q); })
-                    : allFolders.filter(function(f) { return parentOf(f) === currentFolder; });
-                const curAssets = assets.filter(function(a) {
-                    const af = normFolder(a.folder);
-                    if (!q) return af === currentFolder;
-                    return (String(a.file_name || '') + ' ' + String(a.alt || '') + ' ' + af).toLowerCase().includes(q);
+                u.renderFolderBreadcrumb(breadcrumb, currentFolder, {
+                    rootLabel: t('editor.media_root_folder'),
+                    separatorIcon: false,
+                    separatorText: '/',
+                    buttonClass: function(isCur) {
+                        return 'px-1.5 py-0.5 rounded font-semibold cursor-pointer '
+                            + (isCur ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]' : 'text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]');
+                    },
+                    onNavigate: function(folderPath) { currentFolder = folderPath; renderStandalone(); }
                 });
+
+                const view = u.filterMediaFolderView(allFolders, assets, currentFolder, searchInp ? searchInp.value : '');
+                const q = view.query;
+                const childFolders = view.folders;
+                const curAssets = view.assets;
 
                 grid.className = viewMode === 'list'
                     ? 'flex-1 overflow-y-auto thin-scrollbar flex flex-col gap-1.5 p-1 content-start'

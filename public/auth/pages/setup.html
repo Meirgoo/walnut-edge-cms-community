@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{title}}</title>
     <link rel="icon" href="/favicon.ico" />
-    <link rel="stylesheet" href="/shared/material-symbols.css?v={{engine_version}}-12655409" />
+    <link rel="stylesheet" href="/shared/material-symbols.css?v={{engine_version}}" />
     <link rel="stylesheet" href="/shared/app.css?v={{engine_version}}" />
     <link rel="stylesheet" href="/admin/palettes.css?v={{engine_version}}" />
     <script src="/shared/htmx.min.js?v={{engine_version}}"></script>
@@ -26,7 +26,7 @@
             <div class="flex items-center space-x-1.5 shrink-0">
                 <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[16px]">translate</span>
                 <edge-select
-                    onchange="window.location.href='/admin/switch-locale?locale=' + this.value + '&redirect=/admin/setup'"
+                    onchange="window.switchAdminLocale && window.switchAdminLocale(this.value, '/admin/setup')"
                     class="h-8 bg-[var(--admin-surface)] text-[var(--admin-text)] text-xs font-medium rounded-lg px-2.5 border border-[var(--admin-border)] outline-none cursor-pointer"
                 >
                     {{{setup_locale_options_html}}}

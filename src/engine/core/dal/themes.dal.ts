@@ -153,7 +153,21 @@ export function normalizeThemeComponentItem(rawComp: any, siteId: string): any {
         if (!k || (RESERVED_PROPS_BLACKLIST.has(k) && !isExplicitMarkdownContent)) continue;
         const prev = fieldMap.get(k) || {};
         const widget = f.widget || prev.widget || (f.type === 'boolean' || prev.type === 'boolean' ? 'switch' : (f.type || prev.type || 'text'));
-        const def = f.default !== undefined ? f.default : (prev.default !== undefined ? prev.default : (defaultProps[k] !== undefined ? defaultProps[k] : (widget === 'switch' ? false : '')));
+        const fieldType = String(f.type || prev.type || (widget === 'switch' ? 'boolean' : 'text')).toLowerCase();
+        const isStructuralControlField =
+            widget === 'switch'
+            || widget === 'checkbox'
+            || widget === 'select'
+            || widget === 'number'
+            || widget === 'range'
+            || fieldType === 'boolean'
+            || fieldType === 'select'
+            || fieldType === 'number'
+            || fieldType === 'integer';
+        const inheritedDefaultProp = isStructuralControlField ? defaultProps[k] : undefined;
+        const def = f.default !== undefined
+            ? f.default
+            : (prev.default !== undefined ? prev.default : (inheritedDefaultProp !== undefined ? inheritedDefaultProp : (widget === 'switch' ? false : '')));
         const rawGroup = typeof f.group === 'string' ? f.group.trim() : (typeof prev.group === 'string' ? prev.group.trim() : '');
         const resolvedGroup = rawGroup && rawGroup !== 'General' ? rawGroup : undefined;
         const fieldEntry: Record<string, any> = {
@@ -164,7 +178,7 @@ export function normalizeThemeComponentItem(rawComp: any, siteId: string): any {
             type: f.type || prev.type || (widget === 'switch' ? 'boolean' : 'text'),
             widget,
             default: def,
-            placeholder: f.placeholder || prev.placeholder || (def !== undefined && typeof def !== 'boolean' ? String(def) : ''),
+            placeholder: f.placeholder || prev.placeholder || ((typeof def === 'string' || typeof def === 'number') ? String(def) : ''),
             options: f.options || prev.options,
             required: f.required ?? prev.required ?? false
         };
@@ -224,6 +238,257 @@ export function extractThemeComponentsFromTheme(theme: Theme | null, siteId: str
         }
     }
     return result;
+}
+
+function resolveThemeLocaleEditorDict(
+    themeLocales: Record<string, any> | undefined,
+    adminLocale: string
+): Record<string, any> | null {
+    if (!themeLocales || typeof themeLocales !== 'object') return null;
+    const requested = String(adminLocale || '').trim();
+    if (!requested) return null;
+    const direct = themeLocales[requested];
+    if (direct && typeof direct.editor === 'object') return direct.editor;
+    const lowerReq = requested.toLowerCase();
+    const baseReq = lowerReq.split('-')[0];
+    for (const [k, v] of Object.entries(themeLocales)) {
+        const lowerKey = k.toLowerCase();
+        if ((lowerKey === lowerReq || lowerKey.split('-')[0] === baseReq) && v && typeof v.editor === 'object') {
+            return v.editor;
+        }
+    }
+    return null;
+}
+
+function resolveLocalizedFieldSpec(
+    overrideSpec: unknown
+): { label?: string; placeholder?: string } | null {
+    if (typeof overrideSpec === 'string' && overrideSpec.trim()) {
+        return { label: overrideSpec.trim() };
+    }
+    if (overrideSpec && typeof overrideSpec === 'object' && !Array.isArray(overrideSpec)) {
+        const obj = overrideSpec as Record<string, any>;
+        return {
+            ...(typeof obj.label === 'string' && obj.label.trim() ? { label: obj.label.trim() } : {}),
+            ...(typeof obj.placeholder === 'string' ? { placeholder: obj.placeholder } : {})
+        };
+    }
+    return null;
+}
+
+/** Applies optional theme `locales[lang].editor` labels/descriptions/options onto normalized components for PageEditor display. */
+export function localizeThemeComponentsForAdmin(
+    components: any[],
+    themeLocales: Record<string, any> | undefined,
+    adminLocale: string
+): any[] {
+    if (!Array.isArray(components) || components.length === 0) return [];
+    const editorDict = resolveThemeLocaleEditorDict(themeLocales, adminLocale);
+    if (!editorDict) return components;
+
+    const categoriesMap = (editorDict.categories && typeof editorDict.categories === 'object') ? editorDict.categories : {};
+    const commonFields = (editorDict.common_fields && typeof editorDict.common_fields === 'object') ? editorDict.common_fields : {};
+    const commonOptions = (editorDict.common_options && typeof editorDict.common_options === 'object') ? editorDict.common_options : {};
+    const commonItems = (editorDict.common_items && typeof editorDict.common_items === 'object') ? editorDict.common_items : {};
+    const compMap = (editorDict.components && typeof editorDict.components === 'object') ? editorDict.components : {};
+
+    return components.map((comp: any) => {
+        if (!comp || typeof comp !== 'object') return comp;
+        const cMeta = parseJson<Record<string, any>>(comp.metadata, {});
+        const slug = String(comp.slug || comp.componentType || cMeta.slug || cMeta.type || '').trim();
+        const compDict = (slug && compMap[slug] && typeof compMap[slug] === 'object') ? compMap[slug] : null;
+
+        const nextTitle = String(compDict?.name || compDict?.title || comp.title || comp.name || slug);
+        const nextSummary = String(compDict?.description || compDict?.summary || comp.summary || comp.description || '');
+        const rawCat = String(comp.category || cMeta.category || '').trim();
+        const nextCat = (rawCat && typeof categoriesMap[rawCat] === 'string' && categoriesMap[rawCat].trim()) ? categoriesMap[rawCat].trim() : rawCat;
+
+        const srcFields: any[] = Array.isArray(comp.ui_schema) && comp.ui_schema.length > 0
+            ? comp.ui_schema
+            : (Array.isArray(cMeta.ui_schema) ? cMeta.ui_schema : (Array.isArray(comp.fields) ? comp.fields : []));
+
+        const nextFields = srcFields.map((f: any) => {
+            if (!f || typeof f !== 'object') return f;
+            const fk = String(f.key || f.name || f.id || '').trim();
+            if (!fk) return f;
+            const fSpec = resolveLocalizedFieldSpec(compDict?.fields?.[fk] ?? commonFields[fk]);
+            let nextPlaceholder = f.placeholder;
+            if (fSpec?.placeholder !== undefined) {
+                nextPlaceholder = fSpec.placeholder;
+            } else if (fSpec?.label && typeof f.placeholder === 'string' && f.placeholder && f.default !== undefined && (typeof f.default === 'string' || typeof f.default === 'number')) {
+                const rawDefStr = String(f.default);
+                if (f.placeholder === rawDefStr && !rawDefStr.startsWith('@api:') && !rawDefStr.startsWith('/')) {
+                    nextPlaceholder = '';
+                }
+            }
+
+            const optMap = {
+                ...(commonOptions[fk] && typeof commonOptions[fk] === 'object' ? commonOptions[fk] : {}),
+                ...(compDict?.options?.[fk] && typeof compDict.options[fk] === 'object' ? compDict.options[fk] : {})
+            };
+            const nextOptions = Array.isArray(f.options)
+                ? f.options.map((opt: any) => {
+                    if (opt && typeof opt === 'object') {
+                        const ov = String(opt.value ?? '');
+                        const ovLabel = optMap[ov] ?? compDict?.options?.['*']?.[ov] ?? commonOptions['*']?.[ov];
+                        return typeof ovLabel === 'string' && ovLabel.trim() ? { ...opt, label: ovLabel.trim() } : opt;
+                    }
+                    const ovStr = String(opt ?? '');
+                    const ovLabel = optMap[ovStr];
+                    return (typeof ovLabel === 'string' && ovLabel.trim()) ? { value: ovStr, label: ovLabel.trim() } : opt;
+                })
+                : f.options;
+
+            const srcItems = Array.isArray(f.item_schema) ? f.item_schema : (Array.isArray(f.item_fields) ? f.item_fields : null);
+            const itemOvMap = {
+                ...(commonItems && typeof commonItems === 'object' ? commonItems : {}),
+                ...(compDict?.items?.[fk] && typeof compDict.items[fk] === 'object' ? compDict.items[fk] : {})
+            };
+            const nextItemSchema = srcItems
+                ? srcItems.map((sf: any) => {
+                    if (!sf || typeof sf !== 'object') return sf;
+                    const sk = String(sf.key || sf.name || '').trim();
+                    const sSpec = sk ? resolveLocalizedFieldSpec(itemOvMap[sk]) : null;
+                    if (!sSpec) return sf;
+                    return {
+                        ...sf,
+                        ...(sSpec.label ? { label: sSpec.label } : {}),
+                        ...(sSpec.placeholder !== undefined ? { placeholder: sSpec.placeholder } : {})
+                    };
+                })
+                : undefined;
+
+            return {
+                ...f,
+                ...(fSpec?.label ? { label: fSpec.label } : {}),
+                ...(nextPlaceholder !== undefined ? { placeholder: nextPlaceholder } : {}),
+                ...(nextOptions !== undefined ? { options: nextOptions } : {}),
+                ...(nextItemSchema !== undefined ? { item_schema: nextItemSchema } : {})
+            };
+        });
+
+        const srcDataSlots = Array.isArray(comp.data_slots) ? comp.data_slots : (Array.isArray(cMeta.data_slots) ? cMeta.data_slots : undefined);
+        const nextDataSlots = srcDataSlots
+            ? srcDataSlots.map((ds: any) => {
+                if (!ds || typeof ds !== 'object' || !ds.key) return ds;
+                const dsOv = compDict?.slots?.[ds.key] ?? commonFields[ds.key];
+                const dsSpec = resolveLocalizedFieldSpec(dsOv);
+                return dsSpec?.label ? { ...ds, label: dsSpec.label } : ds;
+            })
+            : undefined;
+
+        return {
+            ...comp,
+            title: nextTitle,
+            name: nextTitle,
+            summary: nextSummary,
+            description: nextSummary,
+            category: nextCat,
+            ui_schema: nextFields,
+            fields: nextFields,
+            schema: { fields: nextFields },
+            ...(nextDataSlots ? { data_slots: nextDataSlots } : {}),
+            metadata: {
+                ...cMeta,
+                title: nextTitle,
+                name: nextTitle,
+                summary: nextSummary,
+                description: nextSummary,
+                category: nextCat,
+                ui_schema: nextFields,
+                fields: nextFields,
+                schema: { fields: nextFields },
+                ...(nextDataSlots ? { data_slots: nextDataSlots } : {})
+            }
+        };
+    });
+}
+
+export interface LocalizedThemeMdComponent {
+    key: string;
+    name: string;
+    description: string;
+    template: string;
+}
+
+/** Applies optional theme `locales[lang].editor.templates` titles/descriptions onto normalized template blueprints for Admin display. */
+export function localizeThemeTemplatesForAdmin(
+    templates: any[],
+    themeLocales: Record<string, any> | undefined,
+    adminLocale: string
+): any[] {
+    if (!Array.isArray(templates) || templates.length === 0) return [];
+    const editorDict = resolveThemeLocaleEditorDict(themeLocales, adminLocale);
+    const tplMap = (editorDict?.templates && typeof editorDict.templates === 'object') ? editorDict.templates : null;
+    if (!tplMap) return templates;
+
+    return templates.map((tpl: any) => {
+        if (!tpl || typeof tpl !== 'object') return tpl;
+        const tMeta = parseJson<Record<string, any>>(tpl.metadata, {});
+        const slug = String(tpl.slug || tpl.key || tMeta.slug || tMeta.key || '').trim();
+        const dictEntry = (slug && tplMap[slug] && typeof tplMap[slug] === 'object') ? tplMap[slug] : null;
+        if (!dictEntry) return tpl;
+        const nextTitle = String(dictEntry.name || dictEntry.title || tpl.title || tpl.name || slug);
+        const nextSummary = String(dictEntry.description || dictEntry.summary || tpl.summary || tpl.description || '');
+        return {
+            ...tpl,
+            title: nextTitle,
+            name: nextTitle,
+            summary: nextSummary,
+            description: nextSummary,
+            metadata: {
+                ...tMeta,
+                title: nextTitle,
+                name: nextTitle,
+                summary: nextSummary,
+                description: nextSummary
+            }
+        };
+    });
+}
+
+/** Applies optional theme `locales[lang].editor.md_components` titles/descriptions onto registered Markdown containers. */
+export function localizeThemeMdComponentsForAdmin(
+    mdComponents: Record<string, string> | undefined,
+    themeLocales: Record<string, any> | undefined,
+    adminLocale: string
+): LocalizedThemeMdComponent[] {
+    if (!mdComponents || typeof mdComponents !== 'object') return [];
+    const editorDict = resolveThemeLocaleEditorDict(themeLocales, adminLocale);
+    const mdMap = (editorDict?.md_components && typeof editorDict.md_components === 'object') ? editorDict.md_components : {};
+
+    return Object.entries(mdComponents).map(([key, tpl]) => {
+        const entry = mdMap[key];
+        let name = '';
+        let description = '';
+        if (typeof entry === 'string') {
+            description = entry.trim();
+        } else if (entry && typeof entry === 'object') {
+            name = String(entry.name || entry.title || '').trim();
+            description = String(entry.description || entry.summary || '').trim();
+        }
+        return {
+            key,
+            name,
+            description,
+            template: String(tpl || '')
+        };
+    });
+}
+
+export function buildLocalizedMdComponentContractItems(
+    mdComponents: Record<string, string> | undefined,
+    themeLocales: Record<string, any> | undefined,
+    adminLocale: string
+): Array<string | { slug: string; label?: string; description?: string }> {
+    return localizeThemeMdComponentsForAdmin(mdComponents, themeLocales, adminLocale).map((item) => {
+        if (!item.name && !item.description) return item.key;
+        return {
+            slug: item.key,
+            ...(item.name && item.name !== item.key ? { label: item.name } : {}),
+            ...(item.description ? { description: item.description } : {})
+        };
+    });
 }
 
 export function extractThemeTemplatesFromTheme(theme: Theme | null, siteId: string): any[] {
@@ -352,9 +617,12 @@ export function buildUpsertThemeStatement(
         )
         ON CONFLICT(site_id, slug) DO UPDATE SET
             name = excluded.name,
+            author = excluded.author,
             version = excluded.version,
             description = excluded.description,
+            preview_image = excluded.preview_image,
             metadata = excluded.metadata,
+            current_version_id = excluded.current_version_id,
             updated_at = CURRENT_TIMESTAMP
     `).bind(
         theme.id,

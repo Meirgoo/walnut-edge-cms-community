@@ -205,16 +205,12 @@ mediaRouter.post('/api/batch-rename', async (c) => {
     }
 });
 
-mediaRouter.post('/api/batch-move', async (c) => {
-    try {
+mediaRouter.post('/api/batch-move', (c) =>
+    handleMediaFolderMutation(c, async (body, targetSiteId) => {
         const ctx = await getAdminRouteContext(c);
-        const body = await c.req.json().catch(() => ({}));
-        const targetSiteId = resolveTargetSiteId(ctx, typeof body?.site_id === 'string' ? body.site_id : undefined);
-        if (!targetSiteId) return c.json({ success: false, error: 'Forbidden' }, 403);
-
         const ids = Array.isArray(body?.ids) ? body.ids.map((v: any) => String(v || '').trim()).filter(Boolean) : [];
-        if (ids.length === 0) return c.json({ success: false, error: t(ctx.locale, 'common.no_items_selected') }, 400);
-        if (ids.length > 50) return c.json({ success: false, code: 'BATCH_LIMIT_EXCEEDED', error: 'Maximum 50 items per batch' }, 422);
+        if (ids.length === 0) throw new Error(t(ctx.locale, 'common.no_items_selected'));
+        if (ids.length > 50) throw new Error('BATCH_LIMIT_EXCEEDED: Maximum 50 items per batch');
 
         const folder = typeof body?.folder === 'string' ? body.folder : '';
         const result = await runAdminPipeline<
@@ -222,11 +218,9 @@ mediaRouter.post('/api/batch-move', async (c) => {
             { success: boolean; count: number; folder: string }
         >(c, 'MEDIA_BATCH_MOVE_FOLDER', { ids, folder, siteId: targetSiteId }, targetSiteId);
 
-        return c.json({ success: true, count: result.count, folder: result.folder });
-    } catch (err: any) {
-        return c.json({ success: false, error: err?.message || 'Batch move failed' }, 400);
-    }
-});
+        return { count: result.count, folder: result.folder };
+    }, 'Batch move failed')
+);
 
 async function handleMediaFolderMutation(
     c: any,

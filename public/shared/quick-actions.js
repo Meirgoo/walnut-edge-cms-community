@@ -5,44 +5,12 @@
     if (rt.quickActionInitialized) return;
     rt.quickActionInitialized = true;
 
-    const t = (k, params) => {
-        const i18n = window.__EDGE_I18N__;
-        return i18n && typeof i18n.t === 'function' ? i18n.t(k, params) : k;
-    };
-
-    if (typeof window.showToast !== 'function') {
-        window.showToast = function(message, type = 'info') {
-            let container = document.getElementById('walnut-toast-container');
-            if (!container) {
-                container = document.createElement('div');
-                container.id = 'walnut-toast-container';
-                container.className = 'fixed bottom-5 left-1/2 -translate-x-1/2 z-[99999] flex flex-col items-center space-y-2 pointer-events-none';
-                document.body.appendChild(container);
-            }
-
-            const toast = document.createElement('div');
-            const bgClass = type === 'success'
-                ? 'bg-[#B45309] text-white'
-                : (type === 'error'
-                    ? 'bg-rose-600 text-white'
-                    : (type === 'warning' ? 'bg-amber-500 text-white' : 'bg-stone-900 text-white'));
-
-            toast.className = `pointer-events-auto px-4 py-2.5 rounded-2xl text-xs font-semibold shadow-2xl backdrop-blur-md flex items-center space-x-2 transition-all transform duration-200 translate-y-2 opacity-0 ${bgClass}`;
-            const labelSpan = document.createElement('span');
-            labelSpan.textContent = String(message ?? '');
-            toast.appendChild(labelSpan);
-            container.appendChild(toast);
-
-            requestAnimationFrame(() => {
-                toast.classList.remove('translate-y-2', 'opacity-0');
-            });
-
-            setTimeout(() => {
-                toast.classList.add('opacity-0', 'translate-y-2');
-                setTimeout(() => toast.remove(), 250);
-            }, 3200);
+    const t = window.__WALNUT_UTILS__ && window.__WALNUT_UTILS__.t
+        ? window.__WALNUT_UTILS__.t
+        : (k, params) => {
+            const i18n = window.__EDGE_I18N__;
+            return i18n && typeof i18n.t === 'function' ? i18n.t(k, params) : k;
         };
-    }
 
     class EdgeQuickActionEngine {
         constructor() {
@@ -105,8 +73,19 @@
 
                 // Load icon font stylesheet only for authenticated admins so anonymous visitors incur zero font-CSS overhead.
                 if (document.head && !document.querySelector('link[href*="/shared/material-symbols.css"]')) {
+                    let cssHash = '';
+                    try {
+                        const rawMap = document.body && typeof document.body.getAttribute === 'function'
+                            ? document.body.getAttribute('data-asset-versions')
+                            : '';
+                        if (rawMap && rawMap.startsWith('{')) {
+                            cssHash = JSON.parse(rawMap)['/shared/material-symbols.css'] || '';
+                        }
+                    } catch {}
                     const qaScript = document.querySelector('script[src*="/shared/quick-actions.js"]');
-                    const qaQuery = qaScript && qaScript.src.includes('?') ? qaScript.src.slice(qaScript.src.indexOf('?')) : '';
+                    const qaQuery = cssHash
+                        ? ('?v=' + cssHash)
+                        : (qaScript && qaScript.src.includes('?') ? qaScript.src.slice(qaScript.src.indexOf('?')) : '');
                     const iconLink = document.createElement('link');
                     iconLink.rel = 'stylesheet';
                     iconLink.href = '/shared/material-symbols.css' + qaQuery;

@@ -39,6 +39,7 @@ export interface WebhookConfigItem {
     name: string;
     form_webhook_url: string;
     form_webhook_secret?: string | null;
+    has_secret?: boolean;
     is_active: number;
     created_at?: string;
     updated_at?: string;
@@ -98,7 +99,7 @@ export const pillBadge = (cls: string, text: string, title = '') =>
 export function buildSchedulerHealthBadgeHtml(
     health: SchedulerHealthSummary | undefined,
     locale: string,
-    timeZone = '+08:00'
+    timeZone = 'UTC'
 ): string {
     const status = health?.status || 'unknown';
     const statusKey = status === 'healthy'
@@ -118,7 +119,7 @@ export function buildSchedulerHealthBadgeHtml(
     );
 }
 
-export function buildHourlyAggregatedLogsHtml(logs: AuditLogRow[], locale: string, timeZone = '+08:00'): string {
+export function buildHourlyAggregatedLogsHtml(logs: AuditLogRow[], locale: string, timeZone = 'UTC'): string {
     const hourlyMap = new Map<string, { total: number; success: number; failed: number; actions: Record<string, number> }>();
     for (const l of logs) {
         const hourKey = formatHourBucketInZone(l.created_at, timeZone);
@@ -161,7 +162,7 @@ export function buildUserRowsHtml(
     locale: string,
     currentUser: any,
     userRowTemplate: string,
-    timezone = '+08:00'
+    timezone = 'UTC'
 ): string {
     if (users.length === 0) return renderEmptyTableRow('8', i18n.users?.empty || i18n.empty);
     return users.map(u => {
@@ -322,7 +323,8 @@ export function buildWebhookConfigRowsHtml(
             ? pillBadge(BADGE_OK, i18n.status_active)
             : pillBadge(BADGE_MUTED, i18n.status_disabled);
         const platformInfo = resolveWebhookPlatformBadge(c.form_webhook_url, i18n);
-        const secretBadgeHtml = c.form_webhook_secret
+        const hasSecret = Boolean(c.has_secret ?? c.form_webhook_secret);
+        const secretBadgeHtml = hasSecret
             ? pillBadge(BADGE_OK, escapeHtml(i18n.webhooks?.secret_label || 'HMAC'))
             : '<span class="text-xs text-[var(--admin-text-muted)]">-</span>';
 

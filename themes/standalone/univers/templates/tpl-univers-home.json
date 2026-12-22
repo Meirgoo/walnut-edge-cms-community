@@ -1,0 +1,67 @@
+{
+  "id": "tpl-univers-home",
+  "slug": "tpl-univers-home",
+  "name": "极简个人主页",
+  "description": "适用个人首页与作品概览：包含顶部导航、首屏主视觉、3 项作品网格、6 篇近期文章、6 条微动态与底部行动号召。",
+  "layout": "default",
+  "blocks": [
+    {
+      "id": "blk-home-nav",
+      "component": "univers-navbar",
+      "target_slot": "header",
+      "props": {}
+    },
+    {
+      "id": "blk-home-hero",
+      "component": "univers-hero",
+      "target_slot": "main",
+      "props": {
+        "layout": "auto",
+        "cover_image": ""
+      }
+    },
+    {
+      "id": "blk-home-projects",
+      "component": "univers-dataset-viewer",
+      "target_slot": "main",
+      "props": {
+        "layout": "grid",
+        "items": "@api:dataset:collection=projects&limit=3"
+      }
+    },
+    {
+      "id": "blk-home-articles",
+      "component": "univers-article-archive",
+      "target_slot": "main",
+      "props": {
+        "variant": "clean",
+        "items": "@api:articles:limit=6"
+      }
+    },
+    {
+      "id": "blk-home-micros",
+      "component": "univers-content-feed",
+      "target_slot": "main",
+      "props": {
+        "variant": "clean",
+        "items": "@api:micro:limit=6"
+      }
+    },
+    {
+      "id": "blk-home-cta",
+      "component": "univers-cta-banner",
+      "target_slot": "main",
+      "props": {
+        "tone": "soft"
+      }
+    },
+    {
+      "id": "blk-home-footer",
+      "component": "univers-footer",
+      "target_slot": "footer",
+      "props": {
+        "layout": "rich"
+      }
+    }
+  ]
+}

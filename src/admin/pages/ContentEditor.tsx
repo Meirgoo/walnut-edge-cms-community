@@ -1,7 +1,7 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Article, EntityVersion } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, buildLocalizedRoutePath, t, parseJson, isFeatureEnabled, getCommercialSnippet, escapeHtmlAttr, escapeJsAttr, ENGINE_CORE_VERSION, normalizeContentVisibility, resolveLegacyCoverImageUrl } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, buildLocalizedRoutePath, t, parseJson, isFeatureEnabled, getCommercialSnippet, escapeHtmlAttr, escapeJsAttr, ENGINE_CORE_VERSION, normalizeContentVisibility, localizeThemeMdComponentsForAdmin, buildLocalizedMdComponentContractItems } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
 import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, renderNewSchemaModalHtml, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, renderSchemaFieldsHtml, formatDatetimeLocalInput } from '../routes/common';
 
@@ -28,9 +28,11 @@ export const ContentEditorPage = async (props: {
     translationGroups?: Array<{ id: string; name: string; locales?: string[]; isCustomName?: boolean }>;
     peerTranslations?: Array<{ id: string; title: string; slug: string; locale: string }>;
     existingCategories?: string[];
+    existingProgress?: string[];
     backlinks?: WikiRelationNode[];
     isEdit?: boolean;
     mdComponents?: Record<string, string>;
+    themeLocales?: Record<string, any>;
     sites: Site[];
     currentSiteId: string;
     currentDomain?: string;
@@ -95,7 +97,7 @@ export const ContentEditorPage = async (props: {
     const sourceUrl = metaObj.source_url || '';
     const selectedTemplatePageId = metaObj.template_page_id || '';
     const currentTemplateObj = templatePages.find(t => t.id === selectedTemplatePageId || t.slug === selectedTemplatePageId);
-    const coverImageUrl = resolveLegacyCoverImageUrl(node.cover_image_url, metaObj.cover_image_url);
+    const coverImageUrl = String(node.cover_image_url || '').trim();
     const ogImage = metaObj.og_image || '';
     const currentTemplateLabel = currentTemplateObj ? currentTemplateObj.title : i18n.editor.default_site_template;
 
@@ -353,6 +355,13 @@ export const ContentEditorPage = async (props: {
         });
     const resolvedArticleRoutes = Array.isArray(props.existingRoutes) ? props.existingRoutes : fallbackArticleRoutes;
 
+    const localizedMdMetaMap = Object.fromEntries(
+        localizeThemeMdComponentsForAdmin(props.mdComponents, props.themeLocales, locale)
+            .filter((item) => item.name || item.description)
+            .map((item) => [item.key, { ...(item.name ? { name: item.name } : {}), ...(item.description ? { description: item.description } : {}) }])
+    );
+    const contractMdComponents = buildLocalizedMdComponentContractItems(props.mdComponents, props.themeLocales, locale);
+
     const articleContractDataObj: Record<string, any> = isMicro
         ? {}
         : {
@@ -363,7 +372,7 @@ export const ContentEditorPage = async (props: {
                 categories: props.existingCategories || [],
                 tags: existingTags
             },
-            mdComponents: Object.keys(props.mdComponents || {}),
+            mdComponents: contractMdComponents,
             recentMedia: []
         };
 
@@ -372,11 +381,12 @@ export const ContentEditorPage = async (props: {
             supportedLocales: siteSupportedLocales,
             categories: props.existingCategories || [],
             tags: existingTags,
-            mdComponents: Object.keys(props.mdComponents || {}),
+            existingProgress: Array.isArray(props.existingProgress) ? props.existingProgress : [],
+            mdComponents: contractMdComponents,
             existingRoutes: (props.siteNodes || []).filter(n => n.type === 'article' || n.type === 'page').slice(0, 25).map(n => ({
                 slug: n.slug,
-                path: `/${String(n.slug || '').replace(/^\/+/, '')}`,
                 title: n.title,
+                locale: n.locale || activeSite?.default_locale || 'zh-CN',
                 type: n.type
             }))
         }
@@ -429,7 +439,9 @@ export const ContentEditorPage = async (props: {
         vcs_versions_json: safeJsonStringify(vcsVersionsMap),
         vcs_versions_meta_json: safeJsonStringify(vcsVersionsMetaMap),
         article_tags_json: safeJsonStringify(existingTags)
-    }, i18n).replace('WALNUT_MD_COMPONENTS_JSON_PLACEHOLDER', () => safeJsonStringify(props.mdComponents || {}));
+    }, i18n)
+        .replace('WALNUT_MD_COMPONENTS_JSON_PLACEHOLDER', () => safeJsonStringify(props.mdComponents || {}))
+        .replace('WALNUT_MD_COMPONENTS_META_JSON_PLACEHOLDER', () => safeJsonStringify(localizedMdMetaMap));
 
     return (
         <AdminLayout

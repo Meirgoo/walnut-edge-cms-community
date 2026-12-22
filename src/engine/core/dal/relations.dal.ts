@@ -791,6 +791,123 @@ export function resolveTopologyEntityMergeKey(type: string, slug?: string | null
     return norm ? `${type}:${norm}` : String(fallbackId || '');
 }
 
+export function resolveTopologyRouteNodeId(route: { id?: string | null; path?: string | null }): string {
+    if (route.id) return String(route.id);
+    const p = String(route.path || '/');
+    return `route_${p === '/' ? 'root' : p.replace(/^\/+/, '').replace(/[\/\-]/g, '_')}`;
+}
+
+export interface TopologyRouteInput {
+    id?: string | null;
+    path: string;
+    entity_type?: string | null;
+    entity_id?: string | null;
+    locale?: string | null;
+    translation_group_id?: string | null;
+    title?: string | null;
+    status_code?: number | null;
+    is_dirty?: number | null;
+    created_at?: string | null;
+}
+
+export interface TopologyRouteTargetRef {
+    id: string;
+    type: string;
+    translationGroupId?: string | null;
+}
+
+export interface CollapsedTopologyRouteGroup<R extends TopologyRouteInput = TopologyRouteInput> {
+    canonicalId: string;
+    primary: { route: R; routeId: string; target?: TopologyRouteTargetRef; effTgId: string };
+    members: Array<{ route: R; routeId: string; target?: TopologyRouteTargetRef; effTgId: string }>;
+}
+
+/**
+ * Collapse multilingual routes sharing a translation group or merged target entity into one primary-locale route node.
+ */
+export function collapseTopologyRouteGroups<R extends TopologyRouteInput>(
+    routes: R[],
+    defaultLocale: string,
+    resolveTarget: (route: R) => TopologyRouteTargetRef | undefined
+): { groups: CollapsedTopologyRouteGroup<R>[]; routeIdToCanonicalId: Map<string, string> } {
+    const n = routes.length;
+    const parent = Array.from({ length: n }, (_, i) => i);
+    const find = (x: number): number => {
+        while (parent[x] !== x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    };
+    const unite = (a: number, b: number) => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent[rb] = ra;
+    };
+
+    const entries = routes.map((route) => {
+        const target = resolveTarget(route);
+        const routeId = resolveTopologyRouteNodeId(route);
+        const effTgId = String(route.translation_group_id || target?.translationGroupId || '').trim().toLowerCase();
+        return { route, routeId, target, effTgId };
+    });
+
+    const tgIndex = new Map<string, number>();
+    const targetIndex = new Map<string, number>();
+    for (let i = 0; i < n; i++) {
+        const e = entries[i];
+        const family = e.route.entity_type === 'article' ? 'article' : 'page';
+        if (e.effTgId) {
+            const tgKey = `${family}:${e.effTgId}`;
+            const prev = tgIndex.get(tgKey);
+            if (prev !== undefined) unite(prev, i);
+            else tgIndex.set(tgKey, i);
+        }
+        if (e.target?.id) {
+            const prev = targetIndex.get(e.target.id);
+            if (prev !== undefined) unite(prev, i);
+            else targetIndex.set(e.target.id, i);
+        }
+    }
+
+    const buckets = new Map<number, typeof entries>();
+    for (let i = 0; i < n; i++) {
+        const root = find(i);
+        const list = buckets.get(root);
+        if (list) list.push(entries[i]);
+        else buckets.set(root, [entries[i]]);
+    }
+
+    const defLocNorm = normalizeLocaleCode(defaultLocale || 'zh-CN');
+    const defLocLower = defLocNorm.toLowerCase();
+    const groups: CollapsedTopologyRouteGroup<R>[] = [];
+    const routeIdToCanonicalId = new Map<string, string>();
+
+    for (const members of buckets.values()) {
+        members.sort((a, b) => {
+            const aDef = normalizeLocaleCode(a.route.locale || defLocNorm).toLowerCase() === defLocLower ? 0 : 1;
+            const bDef = normalizeLocaleCode(b.route.locale || defLocNorm).toLowerCase() === defLocLower ? 0 : 1;
+            if (aDef !== bDef) return aDef - bDef;
+            const aOk = Number(a.route.status_code ?? 200) === 200 ? 0 : 1;
+            const bOk = Number(b.route.status_code ?? 200) === 200 ? 0 : 1;
+            if (aOk !== bOk) return aOk - bOk;
+            const aPath = String(a.route.path || '');
+            const bPath = String(b.route.path || '');
+            if (aPath.length !== bPath.length) return aPath.length - bPath.length;
+            const cmpPath = aPath.localeCompare(bPath);
+            if (cmpPath !== 0) return cmpPath;
+            return a.routeId.localeCompare(b.routeId);
+        });
+        const primary = members[0];
+        for (const m of members) {
+            routeIdToCanonicalId.set(m.routeId, primary.routeId);
+        }
+        groups.push({ canonicalId: primary.routeId, primary, members });
+    }
+
+    return { groups, routeIdToCanonicalId };
+}
+
 export interface ImpactGraphNode {
     id: string;
     slug: string;
@@ -828,7 +945,7 @@ export async function findSiteImpactAnalysisGraph(
     siteId: string
 ): Promise<{ nodes: ImpactGraphNode[]; relations: ImpactGraphRelation[] }> {
     const [routesBatch, entityBatch, relBatch, siteBatch] = await db.batch([
-        db.prepare(`SELECT id, path, entity_type, entity_id, title, status_code, is_dirty, created_at FROM site_routes WHERE site_id = ? AND entity_type IN ('home', 'page', 'article', 'redirect') ORDER BY priority DESC, path ASC`).bind(siteId),
+        db.prepare(`SELECT id, path, entity_type, entity_id, locale, translation_group_id, title, status_code, is_dirty, created_at FROM site_routes WHERE site_id = ? AND entity_type IN ('home', 'page', 'article', 'redirect') ORDER BY priority DESC, path ASC`).bind(siteId),
         db.prepare(`SELECT p.id, p.slug, p.locale, p.title, 'page' as type, 'page' as layer, 1 as level, p.status, p.metadata, pv.content_raw as content_raw, NULL as progress, p.translation_group_id, NULL as schema_slug, p.created_at FROM pages p LEFT JOIN entity_versions pv ON p.current_version_id = pv.id AND pv.entity_type = 'page' WHERE p.site_id = ? AND p.deleted_at IS NULL UNION ALL SELECT id, slug, locale, title, 'article', 'article', 1, status, metadata, NULL as content_raw, progress, translation_group_id, NULL as schema_slug, created_at FROM articles WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, NULL as locale, title, 'micro', 'micro', 2, status, metadata, NULL as content_raw, progress, NULL as translation_group_id, NULL as schema_slug, created_at FROM micros WHERE site_id = ? AND deleted_at IS NULL UNION ALL SELECT id, slug, NULL as locale, title, 'dataset', 'dataset', 2, status, metadata, NULL as content_raw, NULL, NULL as translation_group_id, schema_slug, created_at FROM datasets WHERE site_id = ? AND deleted_at IS NULL`).bind(siteId, siteId, siteId, siteId),
         db.prepare(`SELECT source_id, source_type, target_id, target_type, target_slug, relation_type FROM content_relations WHERE site_id = ? ORDER BY created_at DESC`).bind(siteId),
         db.prepare(`SELECT default_locale FROM sites WHERE id = ? LIMIT 1`).bind(siteId)
@@ -854,24 +971,6 @@ export async function findSiteImpactAnalysisGraph(
         relations.push({ source_id: srcId, source_title: srcTitle, source_slug: srcSlug, source_type: srcType, target_id: tgt.id, target_title: tgt.title, target_slug: tgt.slug, target_type: tgt.type, relation_type: relType });
     };
 
-    for (const r of routesRes.results || []) {
-        const routeId = r.id || `route_${r.path === '/' ? 'root' : r.path.replace(/^\/+/, '').replace(/[\/\-]/g, '_')}`;
-        indexNode({
-            id: routeId,
-            slug: r.path,
-            title: r.title || r.path,
-            type: 'route',
-            layer: 'route',
-            level: 0,
-            path: r.path,
-            status: String(r.status_code || 200),
-            is_dirty: r.is_dirty === 1,
-            heat: 0,
-            entity_type: r.entity_type || null,
-            entity_id: r.entity_id || null,
-            created_at: r.created_at || null
-        });
-    }
     const datasetHubs = new Map<string, { schemaSlug: string; count: number }>();
     const microHubs = new Map<string, { category: string; count: number; firstId: string }>();
     let totalMicroCount = 0;
@@ -991,24 +1090,59 @@ export async function findSiteImpactAnalysisGraph(
             entity_id: count === 1 ? firstId : null
         });
     }
-    for (const r of routesRes.results || []) {
-        const routeId = r.id || `route_${r.path === '/' ? 'root' : r.path.replace(/^\/+/, '').replace(/[\/\-]/g, '_')}`;
-        let target = r.entity_id ? nodeMap.get(r.entity_id) : undefined;
-        if (!target) {
-            if (r.path === '/' || r.path === '') {
-                target = nodeMap.get('/') || nodeMap.get('home') || nodeMap.get('index') || nodeMap.get('page_home');
-            } else {
-                const clean = r.path.replace(/^\/+/, '');
-                target = nodeMap.get(clean) || nodeMap.get(r.path);
-            }
+    const resolveRouteTarget = (r: any): ImpactGraphNode | undefined => {
+        if (r.entity_id) {
+            const direct = nodeMap.get(r.entity_id);
+            if (direct) return direct;
         }
-        if (target) {
-            const routeNode = nodeMap.get(routeId);
-            if (routeNode && !routeNode.entity_id) {
-                routeNode.entity_id = target.id;
-                routeNode.entity_type = target.type;
+        const rawPath = String(r.path || '/');
+        if (rawPath === '/' || rawPath === '') {
+            return nodeMap.get('/') || nodeMap.get('home') || nodeMap.get('index') || nodeMap.get('page_home');
+        }
+        const clean = rawPath.replace(/^\/+/, '');
+        const stripped = clean.replace(/^[a-z]{2}(?:-[a-z0-9]{2,4})?\//i, '');
+        return nodeMap.get(clean) || nodeMap.get(rawPath) || (stripped !== clean ? nodeMap.get(stripped) : undefined);
+    };
+    const { groups: routeGroups } = collapseTopologyRouteGroups(
+        routesRes.results || [],
+        defaultLocale,
+        (r) => {
+            const tgt = resolveRouteTarget(r);
+            return tgt ? { id: tgt.id, type: tgt.type, translationGroupId: tgt.translation_group_id } : undefined;
+        }
+    );
+    for (const grp of routeGroups) {
+        const { primary, members } = grp;
+        const r = primary.route;
+        const primaryTarget = primary.target ? nodeMap.get(primary.target.id) : undefined;
+        const anyDirty = members.some(m => m.route.is_dirty === 1);
+        const routeLocales = Array.from(new Set(members.map(m => normalizeLocaleCode(m.route.locale || defaultLocale)).filter(Boolean)));
+        const routeNode: ImpactGraphNode = {
+            id: grp.canonicalId,
+            slug: r.path,
+            title: r.title || r.path,
+            type: 'route',
+            layer: 'route',
+            level: 0,
+            path: r.path,
+            status: String(r.status_code || 200),
+            is_dirty: anyDirty,
+            heat: 0,
+            translation_group_id: primary.effTgId || null,
+            locales: routeLocales.length > 0 ? routeLocales : undefined,
+            entity_type: primaryTarget ? primaryTarget.type : (r.entity_type || null),
+            entity_id: primaryTarget ? primaryTarget.id : (r.entity_id || null),
+            created_at: r.created_at || null
+        };
+        indexNode(routeNode);
+        for (const m of members) {
+            nodeMap.set(m.routeId, routeNode);
+            if (m.target) {
+                const targetNode = nodeMap.get(m.target.id);
+                if (targetNode) {
+                    addRel(routeNode.id, r.path, r.path, 'route', targetNode, 'route_binds');
+                }
             }
-            addRel(routeId, r.path, r.path, 'route', target, 'route_binds');
         }
     }
     for (const r of relRes.results || []) {

@@ -9,7 +9,6 @@ import {
     normalizeContentVisibility
 } from '../core/dal';
 import { normalizeContentSlug, normalizeOptionalSortOrder } from '../../shared/content-rules';
-import { extractLegacyCoverImageInput, resolveLegacyCoverImageUrl, resolveLegacyMaturityToProgress, stripLegacyCoverImageField } from '../../shared/legacy-adapters';
 import { parseUtcDate } from '../core/i18n';
 import { resolveActiveSiteId, assertAdminUser, assertSiteAdmin } from './common.helper';
 
@@ -70,19 +69,16 @@ function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defa
         ? (itemType === 'page' && normSlug === '/' ? '/' : normSlug.replace(/^\/+/, '') || (itemType === 'page' ? '/' : ''))
         : (itemType === 'micro' ? `memo-${Date.now().toString(36)}-${index}` : '');
     const contentRaw = String(raw.content ?? raw.contentRaw ?? raw.body ?? raw.markdown ?? raw.content_raw ?? '');
-    const rawMeta = typeof raw.metadata === 'string'
-        ? (() => { try { return JSON.parse(raw.metadata); } catch { return {}; } })()
+    const rawMeta = typeof raw.meta === 'object' && raw.meta !== null
+        ? { ...raw.meta }
         : (typeof raw.metadata === 'object' && raw.metadata !== null ? { ...raw.metadata } : {});
 
-    // Normalize legacy v0.9 export metadata keys (top-level template_id/seo/blocks/schema_slug) into v1.0 entity shapes.
-    if (raw.template_id && !rawMeta.template_id) rawMeta.template_id = raw.template_id;
-    if (raw.template_slug && !rawMeta.template_slug) rawMeta.template_slug = raw.template_slug;
+    if (raw.template_page_id && !rawMeta.template_page_id) rawMeta.template_page_id = raw.template_page_id;
     if (raw.seo && typeof raw.seo === 'object' && !rawMeta.seo) rawMeta.seo = raw.seo;
     if (raw.page_type && !rawMeta.page_type) rawMeta.page_type = raw.page_type;
-    // Outer import boundary: migrate legacy folder -> category on articles/micros and strip folder from pages.
     if (itemType === 'article' || itemType === 'micro') {
-        const legacyCategory = String(rawMeta.category ?? raw.category ?? rawMeta.folder ?? raw.folder ?? '').trim();
-        if (legacyCategory && legacyCategory !== '/') rawMeta.category = legacyCategory;
+        const cleanCat = String(rawMeta.category ?? raw.category ?? '').trim();
+        if (cleanCat && cleanCat !== '/') rawMeta.category = cleanCat;
     }
     delete rawMeta.folder;
     const rawSortOrder = rawMeta.sort_order !== undefined
@@ -99,29 +95,19 @@ function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defa
         ? (raw.status as 'published' | 'scheduled' | 'draft')
         : ('draft' as const);
     const hasExplicitVis = raw.visibility !== undefined && raw.visibility !== null && String(raw.visibility).trim() !== '';
-    const visibility = normalizeContentVisibility(
-        hasExplicitVis ? raw.visibility : rawMeta.visibility,
-        hasExplicitVis ? undefined : rawMeta.access_permission
-    );
-    if (hasExplicitVis && rawMeta.access_permission !== undefined && normalizeContentVisibility(rawMeta.access_permission) !== visibility) {
-        delete rawMeta.access_permission;
-    }
+    const visibility = normalizeContentVisibility(hasExplicitVis ? raw.visibility : rawMeta.visibility);
+    delete rawMeta.access_permission;
     const translationGroupId = raw.translation_group_id ?? raw.translationGroupId ?? rawMeta.translation_group_id ?? rawMeta.translation_group;
-    const progress = resolveLegacyMaturityToProgress(
-        raw.progress ?? rawMeta.progress,
-        raw.maturity ?? rawMeta.maturity,
-        itemType === 'micro' ? 'micro' : 'article'
-    );
+    const rawProg = String(raw.progress ?? rawMeta.progress ?? '').trim();
+    const progress = itemType === 'micro' ? (rawProg === 'none' ? '' : rawProg) : (rawProg || 'none');
     const rawPub = raw.published_at !== undefined ? raw.published_at : raw.publishedAt;
     const publishedAt = normalizeNaiveUtcIso(rawPub);
 
-    const covInput = extractLegacyCoverImageInput({
-        coverImageUrl: raw.coverImageUrl,
-        cover_image_url: raw.cover_image_url,
-        cover_image: raw.cover_image,
-        metadata: rawMeta
-    });
-    stripLegacyCoverImageField(rawMeta);
+    const hasExplicitCoverInput = raw.coverImageUrl !== undefined
+        || raw.cover_image_url !== undefined
+        || rawMeta.cover_image_url !== undefined;
+    const explicitCoverVal = String(raw.coverImageUrl ?? raw.cover_image_url ?? rawMeta.cover_image_url ?? '').trim();
+    delete rawMeta.cover_image_url;
 
     return {
         itemType,
@@ -136,7 +122,7 @@ function normalizeLegacyPorterItem(raw: Record<string, any>, index: number, defa
         progress,
         translationGroupId: translationGroupId ? String(translationGroupId).trim() : undefined,
         pageType: rawMeta.page_type || 'single',
-        ...(covInput.hasExplicitInput ? { coverImageUrl: covInput.value } : {}),
+        ...(hasExplicitCoverInput ? { coverImageUrl: explicitCoverVal } : {}),
         meta: rawMeta
     };
 }
@@ -187,14 +173,12 @@ export const ContentPorterPlugin: WalnutPlugin = {
                     delete meta.access_password;
                     delete meta.password;
                     delete meta.password_hash;
-                    const coverImageUrl = resolveLegacyCoverImageUrl((r as any).cover_image_url, meta.cover_image_url);
-                    stripLegacyCoverImageField(meta);
+                    const coverImageUrl = String((r as any).cover_image_url || '').trim();
+                    delete meta.cover_image_url;
 
                     const hasDbVis = Boolean(r.visibility && String(r.visibility).trim());
-                    const expVis = normalizeContentVisibility(
-                        hasDbVis ? r.visibility : meta.visibility,
-                        hasDbVis ? undefined : meta.access_permission
-                    );
+                    const expVis = normalizeContentVisibility(hasDbVis ? r.visibility : meta.visibility);
+                    const rawExpProg = String((r as any).progress || '').trim();
                     return {
                         id: r.id,
                         slug: r.slug,
@@ -204,7 +188,7 @@ export const ContentPorterPlugin: WalnutPlugin = {
                         status: r.status || 'draft',
                         visibility: expVis,
                         progress: (r.type === 'micro' || r.type === 'article')
-                            ? resolveLegacyMaturityToProgress((r as any).progress, (r as any).maturity, r.type)
+                            ? (r.type === 'micro' ? (rawExpProg === 'none' ? '' : rawExpProg) : (rawExpProg || 'none'))
                             : undefined,
                         translation_group_id: (r as any).translation_group_id || meta.translation_group_id || null,
                         summary: r.summary || '',
@@ -354,11 +338,8 @@ export const ContentPorterPlugin: WalnutPlugin = {
             if (importedCount > 0) {
                 const site = await ctx.dal.findSiteById(siteId);
                 const sysPaths = buildSiteFeedAndSystemPaths(site);
-                await markRoutesDirtyByDependency(ctx.dal.db, siteId, ['article:*', 'page:*', 'micro:*'], sysPaths);
-                if (site) {
-                    await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
-                }
-                await purgeEdgeAndZoneCache(ctx.dal.db, siteId, sysPaths);
+                await markRoutesDirtyByDependency(ctx.dal.db, siteId, ['article:*', 'page:*', 'micro:*'], sysPaths, { skipPurge: true });
+                ctx.meta._batchImportPurge = { siteId, sysPaths, site };
             }
 
             return {
@@ -375,5 +356,13 @@ export const ContentPorterPlugin: WalnutPlugin = {
             'CONTENT_BATCH_IMPORT',
             executeBatchImport
         );
+        engine.tapAfter('CONTENT_BATCH_IMPORT', async (ctx) => {
+            const p = ctx.meta?._batchImportPurge as { siteId: string; sysPaths: string[]; site: any } | undefined;
+            if (!p?.siteId) return;
+            await purgeEdgeAndZoneCache(ctx.dal.db, p.siteId, p.sysPaths, { siteOverride: p.site, env: ctx.env });
+            if (p.site) {
+                await rebuildSiteSitemapRoute(ctx.dal.db, p.site, ctx.host);
+            }
+        });
     }
 };

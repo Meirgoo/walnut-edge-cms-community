@@ -427,13 +427,8 @@
         closeBtn.onclick = close;
         closeTopBtn.onclick = close;
 
-        copyBtn.onclick = async function() {
-            try {
-                await navigator.clipboard.writeText(snapshotRaw);
-                window.showToast && window.showToast(t('common.copied'), 'success');
-            } catch {
-                window.showToast && window.showToast(t('common.error'), 'error');
-            }
+        copyBtn.onclick = function() {
+            window.walnutCopyText(snapshotRaw, t('common.copied'), t('common.error'));
         };
 
         if (typeof opts?.onRollback === 'function') {
@@ -466,10 +461,8 @@
                 return;
             }
             const fullUrl = window.location.origin + data.previewPath;
-            try {
-                await navigator.clipboard.writeText(fullUrl);
-                window.showToast && window.showToast(t('editor.share_preview_copied'), 'success');
-            } catch {
+            const copied = await window.walnutCopyText(fullUrl, t('editor.share_preview_copied'));
+            if (!copied) {
                 window.showConfirmDialog && window.showConfirmDialog({
                     title: t('editor.btn_share_preview'),
                     message: fullUrl,

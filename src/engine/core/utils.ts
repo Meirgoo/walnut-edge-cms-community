@@ -185,6 +185,7 @@ export function verifySameOriginRequest(
         return { valid: false, error: 'Forbidden: Cross-site requests are strictly prohibited' };
     }
     const origin = c.req.header('origin');
+    const referer = c.req.header('referer');
     const targetHost = normalizeHostKey((c.get ? c.get('host') : undefined) || c.req.header('host') || fallbackHost);
     if (origin) {
         try {
@@ -195,17 +196,21 @@ export function verifySameOriginRequest(
         } catch {
             return { valid: false, error: 'Forbidden: Invalid Origin header' };
         }
-    } else {
-        const referer = c.req.header('referer');
-        if (referer) {
-            try {
-                const refHost = normalizeHostKey(new URL(referer).host);
-                if (refHost !== targetHost) {
-                    return { valid: false, error: 'Forbidden: Referer origin mismatch' };
-                }
-            } catch {
-                return { valid: false, error: 'Forbidden: Invalid Referer header' };
+    } else if (referer) {
+        try {
+            const refHost = normalizeHostKey(new URL(referer).host);
+            if (refHost !== targetHost) {
+                return { valid: false, error: 'Forbidden: Referer origin mismatch' };
             }
+        } catch {
+            return { valid: false, error: 'Forbidden: Invalid Referer header' };
+        }
+    } else if (secFetchSite !== 'same-origin' && secFetchSite !== 'same-site' && secFetchSite !== 'none') {
+        const authHeader = c.req.header('authorization') || '';
+        const hasStatelessAuth = (authHeader.startsWith('Bearer ') || Boolean(c.req.header('x-api-key')))
+            && !getCookieValue(c.req.header('cookie') || '', 'edge_session');
+        if (!hasStatelessAuth) {
+            return { valid: false, error: 'Forbidden: Missing Origin, Referer, or Sec-Fetch-Site header' };
         }
     }
     return { valid: true };
@@ -423,4 +428,16 @@ export function getIsolateSingleton<T>(symbolName: string, create: () => T): T {
         g[sym] = create();
     }
     return g[sym] as T;
+}
+
+// Rejection-sample uniform 6-digit access codes using CSPRNG instead of biased Math.random().
+export function generateSecureAccessPassword(): string {
+    const maxUnbiased = 0x100000000 - (0x100000000 % 900000);
+    const buf = new Uint32Array(1);
+    let val = 0;
+    do {
+        crypto.getRandomValues(buf);
+        val = buf[0];
+    } while (val >= maxUnbiased);
+    return String(100000 + (val % 900000));
 }

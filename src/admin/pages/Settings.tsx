@@ -84,7 +84,6 @@ export const SettingsPage = async (props: {
     );
     const isCommercial = !isCommunityEdition && (props.canUseFeature ? props.canUseFeature('cms:*') : false);
     const canWhitelabel = !isCommunityEdition && (props.canUseFeature ? props.canUseFeature('cms:whitelabel') : isCommercial);
-    const currentBrandColor = themeCfg.brand_color || appearance.brand_color || '#10b981';
     const currentPrimaryColor = sanitizeHexColor(themeCfg.primary_color);
     const currentPrimaryColorDark = sanitizeHexColor(themeCfg.primary_color_dark);
 
@@ -195,16 +194,19 @@ export const SettingsPage = async (props: {
             wl_favicon_url: whitelabel.favicon_url || '',
             wl_login_banner_url: whitelabel.login_banner_url || '',
             wl_support_url: whitelabel.support_url || '',
-            wl_copyright: whitelabel.copyright_text || whitelabel.copyright || settings.copyright || ''
+            wl_copyright: whitelabel.copyright_text || whitelabel.copyright || settings.copyright || '',
+            wl_whitelabel_present: showWhitelabelSection ? '1' : '0',
+            wl_hide_powered_by_checked: (whitelabel.hide_powered_by || whitelabel.remove_powered_by) ? 'checked' : '',
+            wl_disabled_attr: isOemEnforced ? 'disabled' : ''
         }, i18n)
         : '';
 
     const webColorPickerModalHtml = renderTemplate(webColorPickerTemplate, {
-        brand_color: currentBrandColor,
+        default_color: currentPrimaryColor || '#10b981',
     }, i18n);
 
-    const currentTimezone = normalizeTimezoneOptionValue(settings.timezone || '+08:00');
-    const activeTz = SUPPORTED_TIMEZONES.find(t => t.value === currentTimezone) || SUPPORTED_TIMEZONES.find(t => t.value === '+08:00') || SUPPORTED_TIMEZONES[0];
+    const currentTimezone = normalizeTimezoneOptionValue(settings.timezone || 'UTC');
+    const activeTz = SUPPORTED_TIMEZONES.find(t => t.value === currentTimezone) || SUPPORTED_TIMEZONES.find(t => t.value === 'UTC') || SUPPORTED_TIMEZONES[0];
     const tzDisplayLabel = locale === 'en-US' ? activeTz.labelEn : activeTz.labelZh;
     const timezoneOptionsHtml = SUPPORTED_TIMEZONES.map(tz => {
         const label = locale === 'en-US' ? tz.labelEn : tz.labelZh;
@@ -236,12 +238,14 @@ export const SettingsPage = async (props: {
     let commercialApiTokensHtml = '';
 
     if (!isCommunityEdition) {
-        if (props.canUseFeature?.('cms:traffic_analytics') && isFeatureEnabled('trafficAnalytics')) {
+        if (props.isSuperAdmin && props.canUseFeature?.('cms:traffic_analytics') && isFeatureEnabled('trafficAnalytics')) {
             const edgeServicesTpl = getCommercialSnippet('settings-edge-services.html', props.commercialVfs);
             if (edgeServicesTpl) {
                 commercialEdgeServicesHtml = renderTemplate(edgeServicesTpl, {
                     cf_zone_id: String(settings.cf_zone_id || ''),
-                    cf_api_token: settings.cf_api_token ? '••••••••' : ''
+                    cf_api_token: '',
+                    cf_api_token_placeholder: settings.cf_api_token ? t(locale, 'common.secret_keep_placeholder') : 'CF_Analytics_Read_Token',
+                    cf_api_token_clear_class: settings.cf_api_token ? 'flex' : 'hidden'
                 }, i18n);
             }
         }
@@ -367,7 +371,8 @@ export const SettingsPage = async (props: {
         seo_changefreq_label: seoChangefreqLabels[currentSeoChangefreq] || seoChangefreqLabels.weekly,
         robots_txt: site.robots_txt
             ? String(site.robots_txt).replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n')
-            : `User-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\n\nSitemap: ${buildAbsoluteUrl('/sitemap.xml', site.primary_domain || DEFAULT_DEV_HOST)}`,
+            : '',
+        robots_txt_placeholder: `User-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\n\nSitemap: ${buildAbsoluteUrl('/sitemap.xml', site.primary_domain || DEFAULT_DEV_HOST)}`,
         description: seo.description || '',
         seo_keywords: Array.isArray(seo.keywords)
             ? seo.keywords.map((k: any) => String(k || '').trim()).filter(Boolean).join(', ')
@@ -379,23 +384,19 @@ export const SettingsPage = async (props: {
         default_template_page_id: currentDefaultTemplateId,
         default_template_display_label: defaultTemplateDisplayLabel,
         default_template_options_html: defaultTemplateOptionsHtml,
-        current_brand_color: currentBrandColor,
         current_primary_color: currentPrimaryColor,
         current_primary_color_swatch: currentPrimaryColor || '#2563eb',
         current_primary_color_dark: currentPrimaryColorDark,
         current_primary_color_dark_swatch: currentPrimaryColorDark || currentPrimaryColor || '#2563eb',
         footer_links: appearance.footer_links || '',
-        slot_footer_scripts_badge: isCommercial
-            ? `<span class="text-[10px] bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2 py-0.5 rounded-full font-semibold font-mono">${escapeHtmlAttr(i18n.badge_pro_extension || t(locale, 'settings.badge_pro_extension'))}</span>`
-            : '',
         google_analytics_id: seo.ga_id || '',
         google_site_verification: seo.google_site_verification || '',
-        footer_scripts_class: '',
-        footer_scripts: seo.footer_scripts || '',
         current_form_inbox_mode: currentFormInboxMode,
         form_inbox_mode_label: formInboxLabels[currentFormInboxMode] || formInboxLabels.fallback,
         cf_zone_id: String(settings.cf_zone_id || ''),
-        cf_api_token: settings.cf_api_token ? '••••••••' : '',
+        cf_api_token: '',
+        cf_api_token_placeholder: settings.cf_api_token ? t(locale, 'common.secret_keep_placeholder') : 'CF_Analytics_Read_Token',
+        cf_api_token_clear_class: settings.cf_api_token ? 'flex' : 'hidden',
         dirty_stats_label: t(locale, 'settings.dirty_stats_label', { total: props.routeStats?.total ?? 0, dirty: props.routeStats?.dirty ?? 0 }),
         web_color_picker_modal: webColorPickerModalHtml
     }, i18n);

@@ -59,8 +59,10 @@
                     name="form_webhook_url"
                     required
                     placeholder="{{webhooks.field_target_url_ph}}"
+                    data-default-placeholder="{{webhooks.field_target_url_ph}}"
                     class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 font-mono text-[var(--admin-text)] focus:outline-none focus:border-[var(--admin-accent)]"
                 />
+                <p id="wh-url-masked-hint" class="hidden text-[11px] font-mono text-[var(--admin-text-muted)] mt-1 break-all"></p>
                 <div class="mt-1.5 flex flex-wrap gap-1.5 text-[10px]">
                     <span class="bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] px-1.5 py-0.5 rounded border border-[var(--admin-border)]">{{webhooks.platform_feishu}}</span>
                     <span class="bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] px-1.5 py-0.5 rounded border border-[var(--admin-border)]">{{webhooks.platform_dingtalk}}</span>
@@ -79,8 +81,13 @@
                     id="wh-input-secret"
                     name="form_webhook_secret"
                     placeholder="{{webhooks.field_secret_ph}}"
+                    data-default-placeholder="{{webhooks.field_secret_ph}}"
                     class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 font-mono text-[var(--admin-text)] focus:outline-none focus:border-[var(--admin-accent)]"
                 />
+                <label id="wh-clear-secret-row" class="hidden items-center space-x-2 mt-1.5 cursor-pointer select-none">
+                    <input type="checkbox" id="wh-clear-secret" name="clear_secret" value="1" class="w-3.5 h-3.5 rounded accent-[var(--admin-accent)] cursor-pointer" />
+                    <span class="text-[11px] text-[var(--admin-text-muted)]">{{webhooks.field_secret_clear}}</span>
+                </label>
             </div>
 
             <div class="pt-1">

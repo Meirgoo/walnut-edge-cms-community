@@ -206,6 +206,8 @@
         const formIdInput = document.getElementById('wh-input-form-id');
         const urlInput = document.getElementById('wh-input-url');
         const secretInput = document.getElementById('wh-input-secret');
+        const clearSecretRow = document.getElementById('wh-clear-secret-row');
+        const clearSecretCheckbox = document.getElementById('wh-clear-secret');
         const activeInput = document.getElementById('wh-input-active');
         const previewFormId = document.getElementById('wh-preview-form-id');
 
@@ -219,8 +221,36 @@
                 formIdInput.value = config.form_id || '';
                 formIdInput.readOnly = true;
             }
-            if (urlInput) urlInput.value = config.form_webhook_url || '';
-            if (secretInput) secretInput.value = config.form_webhook_secret || '';
+            const urlHint = document.getElementById('wh-url-masked-hint');
+            const hasStoredUrl = Boolean(config.has_url || config.form_webhook_url);
+            if (urlInput) {
+                urlInput.value = '';
+                urlInput.required = !hasStoredUrl;
+                urlInput.placeholder = hasStoredUrl
+                    ? (t('common.secret_keep_placeholder') || urlInput.getAttribute('data-default-placeholder') || '')
+                    : (urlInput.getAttribute('data-default-placeholder') || '');
+            }
+            if (urlHint) {
+                if (config.form_webhook_url) {
+                    urlHint.textContent = config.form_webhook_url;
+                    urlHint.classList.remove('hidden');
+                } else {
+                    urlHint.textContent = '';
+                    urlHint.classList.add('hidden');
+                }
+            }
+            const hasSecret = Boolean(config.has_secret || config.form_webhook_secret);
+            if (secretInput) {
+                secretInput.value = '';
+                secretInput.placeholder = hasSecret
+                    ? (t('common.secret_keep_placeholder') || secretInput.getAttribute('data-default-placeholder') || '')
+                    : (secretInput.getAttribute('data-default-placeholder') || '');
+            }
+            if (clearSecretCheckbox) clearSecretCheckbox.checked = false;
+            if (clearSecretRow) {
+                clearSecretRow.classList.toggle('hidden', !hasSecret);
+                clearSecretRow.classList.toggle('flex', hasSecret);
+            }
             if (activeInput) activeInput.checked = config.is_active !== 0;
             if (previewFormId) previewFormId.textContent = config.form_id || 'contact-us';
         } else {
@@ -228,6 +258,25 @@
             form.reset();
             if (idInput) idInput.value = '';
             if (formIdInput) formIdInput.readOnly = false;
+            const urlHint = document.getElementById('wh-url-masked-hint');
+            if (urlInput) {
+                urlInput.value = '';
+                urlInput.required = true;
+                urlInput.placeholder = urlInput.getAttribute('data-default-placeholder') || '';
+            }
+            if (urlHint) {
+                urlHint.textContent = '';
+                urlHint.classList.add('hidden');
+            }
+            if (secretInput) {
+                secretInput.value = '';
+                secretInput.placeholder = secretInput.getAttribute('data-default-placeholder') || '';
+            }
+            if (clearSecretCheckbox) clearSecretCheckbox.checked = false;
+            if (clearSecretRow) {
+                clearSecretRow.classList.add('hidden');
+                clearSecretRow.classList.remove('flex');
+            }
             if (activeInput) activeInput.checked = true;
             if (previewFormId) previewFormId.textContent = 'contact-us';
         }
@@ -247,6 +296,7 @@
         const form_id = (document.getElementById('wh-input-form-id')?.value || '').trim();
         const form_webhook_url = (document.getElementById('wh-input-url')?.value || '').trim();
         const form_webhook_secret = (document.getElementById('wh-input-secret')?.value || '').trim();
+        const clear_secret = Boolean(document.getElementById('wh-clear-secret')?.checked);
         const is_active = document.getElementById('wh-input-active')?.checked ? 1 : 0;
 
         if (!name || !form_id || !form_webhook_url) {
@@ -255,7 +305,7 @@
         }
 
         try {
-            const r = await window.walnutFetchJson('/admin/root/webhooks/save', {
+            const r = await window.walnutFetchJson('/admin/webhooks/api/save', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -264,6 +314,7 @@
                     form_id: form_id,
                     form_webhook_url: form_webhook_url,
                     form_webhook_secret: form_webhook_secret || null,
+                    ...(clear_secret ? { clear_secret: true } : {}),
                     is_active: is_active
                 })
             }, t('webhooks.save_failed'));
@@ -288,7 +339,7 @@
             title: t('webhooks.delete_title'),
             message: confirmMsg,
             onConfirm: async function() {
-                const r = await window.walnutFetchJson('/admin/root/webhooks/' + encodeURIComponent(id), {
+                const r = await window.walnutFetchJson('/admin/webhooks/api/' + encodeURIComponent(id), {
                     method: 'DELETE'
                 }, t('webhooks.delete_failed'));
                 if (r.ok) {

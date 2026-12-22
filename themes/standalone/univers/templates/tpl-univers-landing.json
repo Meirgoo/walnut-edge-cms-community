@@ -1,0 +1,84 @@
+{
+  "id": "tpl-univers-landing",
+  "slug": "tpl-univers-landing",
+  "name": "产品发布页",
+  "description": "完整产品与服务营销落地页：含分栏首屏、三列卖点网格、图文穿插特写、对比卡片、折叠问答、号召横幅与线索表单。",
+  "layout": "default",
+  "blocks": [
+    {
+      "id": "blk-lp-nav",
+      "component": "univers-navbar",
+      "target_slot": "header",
+      "props": {
+        "variant": "default"
+      }
+    },
+    {
+      "id": "blk-lp-hero",
+      "component": "univers-hero",
+      "target_slot": "main",
+      "props": {
+        "layout": "split",
+        "badge_text": "EDGE NATIVE",
+        "cover_image": "/theme/univers/assets/pipeline.svg"
+      }
+    },
+    {
+      "id": "blk-lp-grid",
+      "component": "univers-grid",
+      "target_slot": "main",
+      "props": {
+        "columns": "3",
+        "variant": "card"
+      }
+    },
+    {
+      "id": "blk-lp-split",
+      "component": "univers-split-feature",
+      "target_slot": "main",
+      "props": {
+        "variant": "boxed",
+        "image_url": "/theme/univers/assets/slots.svg"
+      }
+    },
+    {
+      "id": "blk-lp-cards",
+      "component": "univers-cards",
+      "target_slot": "main",
+      "props": {}
+    },
+    {
+      "id": "blk-lp-faq",
+      "component": "univers-faq-accordion",
+      "target_slot": "main",
+      "props": {
+        "layout": "split"
+      }
+    },
+    {
+      "id": "blk-lp-cta",
+      "component": "univers-cta-banner",
+      "target_slot": "main",
+      "props": {
+        "tone": "contrast"
+      }
+    },
+    {
+      "id": "blk-lp-form",
+      "component": "univers-lead-form",
+      "target_slot": "main",
+      "props": {
+        "layout": "split",
+        "tone": "soft"
+      }
+    },
+    {
+      "id": "blk-lp-footer",
+      "component": "univers-footer",
+      "target_slot": "footer",
+      "props": {
+        "layout": "rich"
+      }
+    }
+  ]
+}

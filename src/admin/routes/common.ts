@@ -4,6 +4,7 @@ import {
     createHookContext,
     findActiveSites,
     findUserAdminSites,
+    findPublishedTheme,
     getAdminLocale,
     getUserTimezone,
     parseDateTimeLocalInZoneToUtcIso,
@@ -116,8 +117,10 @@ export async function getAdminRouteContext(c: Context<AppHonoEnv>, preloadedSite
         currentSiteId: activeSiteId,
         currentDomain,
         requestHost,
+        autoClaimedDomain: String(c.get('autoClaimedDomain' as any) || ''),
         cfAccessEmail: c.get('cfAccessEmail') || '',
-        cfAccessTeam: c.get('cfAccessTeam') || ''
+        cfAccessTeam: c.get('cfAccessTeam') || '',
+        csrfToken: String(c.get('adminCsrfToken' as any) || '')
     };
 }
 
@@ -184,8 +187,6 @@ export async function handleSaveEntity(c: Context<AppHonoEnv>) {
         ? (preCheck.normPath.startsWith('/') ? preCheck.normPath.slice(1) : preCheck.normPath)
         : normalizeContentSlug(rawSlug, slugKind);
 
-    // pages.parent_id is deprecated; explicit multi-segment slugs define URL paths.
-    const parentId = null;
     const nodeLocale = ((formData.locale as string) || '').trim() || siteDefaultLocale;
     const progress = formData.progress !== undefined && formData.progress !== null ? String(formData.progress).trim() : '';
     const status = typeof formData.status === 'string' && formData.status.trim() ? (formData.status.trim() as any) : undefined;
@@ -271,13 +272,38 @@ export async function handleSaveEntity(c: Context<AppHonoEnv>) {
                 : formData.metadata_fields_json;
         } catch {}
     }
+    const schemaSlug = String(formData.meta_schema_type || '').trim();
+    const schemaBoolKeys = new Set<string>();
+    for (const key of Object.keys(formData)) {
+        if (key.startsWith('meta___bool_')) {
+            schemaBoolKeys.add(key.slice('meta___bool_'.length));
+        }
+    }
+    if (schemaSlug && targetSite?.id) {
+        const theme = await findPublishedTheme(ctx.db, targetSite.id).catch(() => null);
+        const schemaDef = (theme?.metadata?.schemas || []).find((s: any) => s?.slug === schemaSlug || s?.id === schemaSlug);
+        const schemaFields: any[] = Array.isArray(schemaDef?.fields) ? schemaDef.fields : [];
+        for (const sf of schemaFields) {
+            if (sf?.type === 'boolean' && (sf.key || sf.name)) {
+                schemaBoolKeys.add(String(sf.key || sf.name).trim());
+            }
+        }
+    }
+    for (const boolKey of schemaBoolKeys) {
+        const rawBool = String(formData[`meta_${boolKey}`] ?? '').trim();
+        metadata[boolKey] = rawBool === 'true' || rawBool === '1' || rawBool === 'on';
+    }
     const explicitlyClearedMetaKeys = new Set(['category', 'source_url', 'tags', 'keywords', 'aliases', 'sort_order', 'template_page_id', 'cover_image_url', ...metaDirectFields]);
     Object.keys(formData).forEach(key => {
-        if (!key.startsWith('meta_')) return;
-        const cleanKey = key.replace('meta_', '');
-        if (explicitlyClearedMetaKeys.has(cleanKey)) return;
-        if (!metadata[cleanKey] && String(formData[key] ?? '').trim() !== '') {
-            metadata[cleanKey] = formData[key];
+        if (!key.startsWith('meta_') || key.startsWith('meta___bool_')) return;
+        const cleanKey = key.slice('meta_'.length);
+        if (explicitlyClearedMetaKeys.has(cleanKey) || schemaBoolKeys.has(cleanKey)) return;
+        const rawVal = formData[key];
+        const trimmedVal = typeof rawVal === 'string' ? rawVal.trim() : rawVal;
+        if (trimmedVal === '' || trimmedVal === null || trimmedVal === undefined) {
+            delete metadata[cleanKey];
+        } else if (metadata[cleanKey] === undefined) {
+            metadata[cleanKey] = trimmedVal;
         }
     });
 
@@ -336,7 +362,6 @@ export async function handleSaveEntity(c: Context<AppHonoEnv>) {
             siteId,
             slug: finalSlug,
             type: finalType,
-            parentId,
             translationGroupId: rawTgInput !== undefined ? (String(rawTgInput).trim() || null) : undefined,
             locale: nodeLocale,
             title: finalTitle,
@@ -355,25 +380,40 @@ export async function handleSaveEntity(c: Context<AppHonoEnv>) {
             isEdit
         }, siteId);
 
+        const noticesPayload = result.notices && result.notices.length > 0 ? { notices: result.notices } : {};
         if (isEdit) {
             if (result.unchanged) {
                 const msg = t(locale, 'editor.no_changes_detected');
-                return respond({ success: true, unchanged: true, message: msg, versionNumber: result.versionNumber, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, id: result.id }, `ℹ️ ${msg}`, 'text-amber-600 bg-amber-50 border-amber-200');
+                return respond({ success: true, unchanged: true, message: msg, versionNumber: result.versionNumber, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, id: result.id, ...noticesPayload }, `ℹ️ ${msg}`, 'text-amber-600 bg-amber-50 border-amber-200');
             }
             const msg = t(locale, 'articles.save_success_version', { version: result.versionNumber });
-            return respond({ success: true, unchanged: false, message: msg, versionNumber: result.versionNumber, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, id: result.id }, msg, okCls);
+            return respond({ success: true, unchanged: false, message: msg, versionNumber: result.versionNumber, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, id: result.id, ...noticesPayload }, msg, okCls);
         } else {
             const redirectTarget = type === 'page' ? '/admin/pages' : (type === 'micro' ? '/admin/micros' : '/admin/articles');
             c.header('HX-Redirect', redirectTarget);
             const msg = t(locale, 'articles.save_success_redirect');
-            return respond({ success: true, isNew: true, redirectUrl: redirectTarget, message: msg, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, id: result.id }, msg, okCls);
+            return respond({ success: true, isNew: true, redirectUrl: redirectTarget, message: msg, versionId: result.versionId, slug: result.slug, rawSlug: finalSlug, id: result.id, ...noticesPayload }, msg, okCls);
         }
     } catch (err: any) {
         console.error('Save node action error:', err);
-        const msg = String(err?.message || '');
-        const statusCode = /conflict|occupied|exists|TRANSLATION_GROUP_LOCALE_CONFLICT/i.test(msg) ? 409 : 400;
-        const errMsg = t(locale, 'articles.save_rejected', { reason: err.message || t(locale, 'common.error') });
-        return respond({ success: false, error: err.message || t(locale, 'common.save_failed') }, errMsg, 'text-red-600 bg-red-50 border-red-200', statusCode);
+        const rawCode = String(err?.message || '');
+        const statusCode = /conflict|occupied|exists|TRANSLATION_GROUP_LOCALE_CONFLICT/i.test(rawCode) ? 409 : 400;
+        const localizedCodeMap: Record<string, string> = {
+            INLINE_API_PICK_REQUIRED: 'pages.err_inline_api_pick_required',
+            INLINE_API_INVALID_SYNTAX: 'pages.err_inline_api_invalid_syntax',
+            MULTIPLE_PAGE_PAGINATION_BLOCKS_FORBIDDEN: 'pages.err_multiple_pagination_blocks',
+            INVALID_PAGE_PARAM: 'pages.err_invalid_page_param',
+            PAGE_PARAM_NOT_ALLOWED_FOR_TYPE: 'pages.err_page_param_not_allowed_for_type',
+            MULTIPLE_PAGE_PARAMS_FORBIDDEN: 'pages.err_multiple_page_params_forbidden'
+        };
+        const mappedKey = localizedCodeMap[rawCode];
+        const localizedReason = mappedKey ? t(locale, mappedKey) : (rawCode || t(locale, 'common.error'));
+        const errMsg = t(locale, 'articles.save_rejected', { reason: localizedReason });
+        return respond({
+            success: false,
+            error: localizedReason,
+            ...(mappedKey ? { errorCode: rawCode } : {})
+        }, errMsg, 'text-red-600 bg-red-50 border-red-200', statusCode);
     }
 }
 

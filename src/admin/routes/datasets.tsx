@@ -382,6 +382,7 @@ datasetRouter.post('/api/batch-import', async (c) => {
     try {
         const body = await c.req.json();
         const collectionId = String(body.collection_id || '').trim() || undefined;
+        const collectionSlug = String(body.collection_slug || '').trim() || undefined;
         const schemaSlug = (body.schema_slug || '').trim();
         const onConflict = body.on_conflict === 'skip' ? 'skip' : 'error';
         const clearExisting = Boolean(body.clear_existing);
@@ -390,7 +391,7 @@ datasetRouter.post('/api/batch-import', async (c) => {
             ? body.items
             : (body && !Array.isArray(body) && body.items && Array.isArray(body.items.items) ? body.items.items : null);
 
-        if ((!collectionId && !schemaSlug) || !Array.isArray(items) || items.length === 0) {
+        if ((!collectionId && !collectionSlug && !schemaSlug) || !Array.isArray(items) || items.length === 0) {
             return c.json({ success: false, error: i18n.datasets.error_import_empty }, 400);
         }
         if (items.length > 15) {
@@ -398,12 +399,12 @@ datasetRouter.post('/api/batch-import', async (c) => {
         }
 
         const { count, skippedCount } = await runAdminPipeline<
-            { siteId: string; collectionId?: string; schemaSlug?: string; onConflict: 'error' | 'skip'; clearExisting?: boolean; statusMode?: 'preserve' | 'draft'; items: any[] },
+            { siteId: string; collectionId?: string; collectionSlug?: string; schemaSlug?: string; onConflict: 'error' | 'skip'; clearExisting?: boolean; statusMode?: 'preserve' | 'draft'; items: any[] },
             { count: number; skippedCount: number; success: boolean }
         >(
             c,
             'DATASET_BATCH_IMPORT',
-            { siteId, collectionId, schemaSlug, onConflict, clearExisting, statusMode, items },
+            { siteId, collectionId, collectionSlug, schemaSlug, onConflict, clearExisting, statusMode, items },
             siteId
         );
 

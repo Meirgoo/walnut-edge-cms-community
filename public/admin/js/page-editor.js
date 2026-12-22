@@ -85,7 +85,7 @@
                 ? comp.fields
                 : ((meta.schema && Array.isArray(meta.schema.fields)) ? meta.schema.fields : (Array.isArray(meta.fields) ? meta.fields : [])));
 
-        const fallback = comp.lowlevel_fallback || meta.lowlevel_fallback || {};
+        const fallback = comp.lowlevel_fallback || meta.lowlevel_fallback || comp.default_props || meta.default_props || {};
         const map = new Map();
 
         schemaFields.forEach(function(sf) {
@@ -120,7 +120,7 @@
                     type: prev.type || uf.type || (widget === 'switch' ? 'boolean' : 'text'),
                     widget: widget,
                     default: uf.default !== undefined ? uf.default : prev.default,
-                    placeholder: uf.placeholder || prev.placeholder || (prev.default !== undefined && typeof prev.default !== 'boolean' ? String(prev.default) : ''),
+                    placeholder: uf.placeholder || prev.placeholder || ((typeof prev.default === 'string' || typeof prev.default === 'number') ? String(prev.default) : ''),
                     group: normalizeExplicitGroup(uf.group) || prev.group || '',
                     options: Array.isArray(uf.options) && uf.options.length > 0 ? uf.options : prev.options,
                     item_fields: uf.item_fields || uf.itemFields || prev.item_fields,
@@ -136,7 +136,7 @@
                     type: uf.type || (widget === 'switch' ? 'boolean' : (widget === 'list' || widget === 'array' ? 'array' : 'text')),
                     widget: widget,
                     default: defVal,
-                    placeholder: uf.placeholder || (defVal !== undefined && typeof defVal !== 'boolean' ? String(defVal) : ''),
+                    placeholder: uf.placeholder || ((typeof defVal === 'string' || typeof defVal === 'number') ? String(defVal) : ''),
                     group: normalizeExplicitGroup(uf.group),
                     options: Array.isArray(uf.options) ? uf.options : undefined,
                     item_fields: uf.item_fields || uf.itemFields,
@@ -207,8 +207,7 @@
                             allow_custom_js: allowCustomJs,
                             fields: fields,
                             slots: slots,
-                            data_slots: dataSlots,
-                            preview_srcdoc: comp.preview_srcdoc || ''
+                            data_slots: dataSlots
                         };
 
                         THEME_COMPONENTS_MAP[slug] = schemaObj;
@@ -453,11 +452,11 @@
 
         if (tplBlocks.length > 0) {
             const tplBanner = document.createElement('div');
-            tplBanner.className = 'p-3.5 rounded-2xl bg-stone-100 dark:bg-stone-900/90 border border-stone-300 dark:border-stone-700 space-y-2';
+            tplBanner.className = 'p-3.5 rounded-2xl bg-[var(--admin-chrome)] border border-[var(--admin-border)] space-y-2';
             tplBanner.innerHTML = `
                 <div class="flex items-center justify-between text-xs">
-                    <div class="flex items-center space-x-2 font-black text-stone-700 dark:text-stone-200">
-                        <span class="material-symbols-outlined text-[16px] text-stone-500">lock</span>
+                    <div class="flex items-center space-x-2 font-black text-[var(--admin-text)]">
+                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)]">lock</span>
                         <span>${escapeHtmlText(t('pages.inherited_from_template'))}: ${escapeHtmlText(activeTpl.title || '')} (${escapeHtmlText(t('pages.readonly_skeleton'))})</span>
                     </div>
                 </div>
@@ -465,11 +464,11 @@
                     ${tplBlocks.map(function(tb) {
                         const cSlug = String(tb.component || tb.type || tb.id || '');
                         if (cSlug === '@slot:page_content' || cSlug === 'slot:page_content') {
-                            return `<span class="px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[11px] font-mono font-bold border border-amber-300 dark:border-amber-700">${escapeHtmlText(t('pages.slot_page_content_badge'))}</span>`;
+                            return `<span class="px-2.5 py-1 rounded-lg bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] text-[11px] font-mono font-bold border border-[var(--admin-accent-border)]">${escapeHtmlText(t('pages.slot_page_content_badge'))}</span>`;
                         }
                         const tSlot = resolveEditorBlockSlot(tb);
                         const sch = getComponentSchema(cSlug);
-                        return `<span class="px-2.5 py-1 rounded-lg bg-stone-200/80 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-[11px] font-mono border border-stone-300 dark:border-stone-700">🔒 ${escapeHtmlText(sch.title || cSlug)} [${escapeHtmlText(tSlot)}]</span>`;
+                        return `<span class="px-2.5 py-1 rounded-lg bg-[var(--admin-surface)] text-[var(--admin-text-muted)] text-[11px] font-mono border border-[var(--admin-border)]">🔒 ${escapeHtmlText(sch.title || cSlug)} [${escapeHtmlText(tSlot)}]</span>`;
                     }).join('')}
                 </div>
             `;
@@ -495,19 +494,19 @@
 
             if (compName === '@slot:page_content' || compName === 'slot:page_content') {
                 const slotCard = document.createElement('div');
-                slotCard.className = 'p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/40 border-2 border-dashed border-amber-400 dark:border-amber-700 flex items-center justify-between';
+                slotCard.className = 'p-4 rounded-2xl bg-[var(--admin-accent-soft)] border-2 border-dashed border-[var(--admin-accent-border)] flex items-center justify-between';
                 slotCard.innerHTML = `
                     <div class="flex items-center space-x-3">
-                        <span class="material-symbols-outlined text-amber-600">dynamic_feed</span>
+                        <span class="material-symbols-outlined text-[var(--admin-accent-text)]">dynamic_feed</span>
                         <div>
-                            <div class="text-xs font-black text-amber-900 dark:text-amber-200">${t('pages.slot_page_content_title')}</div>
-                            <div class="text-[11px] text-amber-700 dark:text-amber-400">${t('pages.slot_page_content_desc')}</div>
+                            <div class="text-xs font-black text-[var(--admin-text)]">${t('pages.slot_page_content_title')}</div>
+                            <div class="text-[11px] text-[var(--admin-accent-text)]">${t('pages.slot_page_content_desc')}</div>
                         </div>
                     </div>
                 `;
                 const delSlotBtn = document.createElement('button');
                 delSlotBtn.type = 'button';
-                delSlotBtn.className = 'p-1.5 rounded-lg text-stone-400 hover:text-red-600 cursor-pointer';
+                delSlotBtn.className = 'p-1.5 rounded-lg text-[var(--admin-text-muted)] hover:text-red-600 cursor-pointer';
                 delSlotBtn.onclick = function() { window.deleteBlock(index); };
                 delSlotBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">delete</span>';
                 slotCard.appendChild(delSlotBtn);
@@ -538,8 +537,8 @@
             card.className = isMissingComponent
                 ? 'relative bg-red-50/40 dark:bg-red-950/20 rounded-xl border-2 border-red-400 dark:border-red-500/80 shadow-xs transition-colors duration-75'
                 : (isSuspended
-                    ? 'relative bg-amber-50/40 dark:bg-stone-800/50 rounded-xl border-2 border-dashed border-amber-400 dark:border-amber-500/80 shadow-xs opacity-75 transition-colors duration-75'
-                    : 'relative bg-white dark:bg-stone-800 rounded-xl border border-stone-200/80 dark:border-stone-700 shadow-xs transition-colors duration-75 hover:border-amber-500/40');
+                    ? 'relative bg-[var(--admin-accent-soft)] rounded-xl border-2 border-dashed border-[var(--admin-accent-border)] shadow-xs opacity-75 transition-colors duration-75'
+                    : 'relative bg-[var(--admin-surface)] rounded-xl border border-[var(--admin-border)] shadow-xs transition-colors duration-75 hover:border-[var(--admin-accent-border)]');
 
             if (isMissingComponent) {
                 const missingBanner = document.createElement('div');
@@ -548,18 +547,18 @@
                 card.appendChild(missingBanner);
             } else if (isSuspended) {
                 const warnBanner = document.createElement('div');
-                warnBanner.className = 'rounded-t-xl px-3 py-1.5 bg-amber-100/90 dark:bg-amber-950/80 border-b border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 text-[11px] font-bold flex items-center space-x-2';
+                warnBanner.className = 'rounded-t-xl px-3 py-1.5 bg-[var(--admin-accent-soft)] border-b border-[var(--admin-accent-border)] text-[var(--admin-accent-text)] text-[11px] font-bold flex items-center space-x-2';
                 warnBanner.textContent = t('pages.slot_quota_suspended');
                 card.appendChild(warnBanner);
             }
 
             const header = document.createElement('div');
-            header.className = 'h-11 px-3 flex items-center justify-between gap-3 cursor-pointer select-none hover:bg-stone-50/80 dark:hover:bg-stone-700/40 transition-colors duration-75' + (isExpanded ? ' border-b border-stone-100 dark:border-stone-700/80' : '');
+            header.className = 'h-11 px-3 flex items-center justify-between gap-3 cursor-pointer select-none hover:bg-[var(--admin-surface-hover)] transition-colors duration-75' + (isExpanded ? ' border-b border-[var(--admin-border)]' : '');
 
             const headerLeft = document.createElement('div');
             headerLeft.className = 'flex items-center space-x-2.5 min-w-0 flex-1';
             const slotBadgeHtml = allowedSlots.length === 1
-                ? `<span class="text-[10px] font-mono text-stone-400 bg-stone-100 dark:bg-stone-900 px-1.5 py-0.5 rounded shrink-0">${escapeHtmlText(targetSlot)}</span>`
+                ? `<span class="text-[10px] font-mono text-[var(--admin-text-muted)] bg-[var(--admin-chrome)] border border-[var(--admin-border)] px-1.5 py-0.5 rounded shrink-0">${escapeHtmlText(targetSlot)}</span>`
                 : '';
             const missingPillHtml = isMissingComponent
                 ? `<span class="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-700 text-[10px] font-bold shrink-0">${escapeHtmlText(t('pages.comp_invalid_badge'))}</span>`
@@ -570,10 +569,10 @@
                     <span class="material-symbols-outlined text-[16px]">${escapeHtmlText(schema.icon || 'widgets')}</span>
                 </div>
                 <div class="flex items-center space-x-2 min-w-0 flex-1">
-                    <span class="font-bold text-xs ${isMissingComponent ? 'text-red-700 dark:text-red-300' : 'text-stone-900 dark:text-white'} shrink-0">${escapeHtmlText(schema.title || compName)}</span>
-                    <span class="text-[11px] font-mono text-stone-400 shrink-0">(${escapeHtmlText(compName)})</span>
+                    <span class="font-bold text-xs ${isMissingComponent ? 'text-red-700 dark:text-red-300' : 'text-[var(--admin-text)]'} shrink-0">${escapeHtmlText(schema.title || compName)}</span>
+                    <span class="text-[11px] font-mono text-[var(--admin-text-muted)] shrink-0">(${escapeHtmlText(compName)})</span>
                     ${missingPillHtml}
-                    ${snippetText ? `<span class="text-xs text-stone-400 dark:text-stone-500 truncate min-w-0">· ${escapeHtmlText(snippetText)}</span>` : ''}
+                    ${snippetText ? `<span class="text-xs text-[var(--admin-text-muted)] opacity-80 truncate min-w-0">· ${escapeHtmlText(snippetText)}</span>` : ''}
                 </div>
                 ${slotBadgeHtml}
             `;
@@ -585,7 +584,7 @@
 
             if (allowedSlots.length > 1) {
                 const slotCapsule = document.createElement('edge-select');
-                slotCapsule.className = 'edge-select-compact bg-amber-50 dark:bg-amber-950/80 border border-amber-300 dark:border-amber-700 rounded-full px-2 py-0.5 text-[11px] font-mono font-bold text-amber-700 dark:text-amber-300 cursor-pointer';
+                slotCapsule.className = 'edge-select-compact bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] rounded-full px-2 py-0.5 text-[11px] font-mono font-bold text-[var(--admin-accent-text)] cursor-pointer';
                 allowedSlots.forEach(function(sOpt) {
                     const optEl = document.createElement('option');
                     optEl.setAttribute('value', sOpt);
@@ -603,7 +602,7 @@
 
             const upBtn = document.createElement('button');
             upBtn.type = 'button';
-            upBtn.className = 'p-1 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-stone-700 transition-colors duration-75 cursor-pointer ' + (index === 0 ? 'opacity-30 cursor-not-allowed' : '');
+            upBtn.className = 'p-1 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 cursor-pointer ' + (index === 0 ? 'opacity-30 cursor-not-allowed' : '');
             upBtn.disabled = index === 0;
             upBtn.onclick = function() { window.moveBlock(index, -1); };
             upBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">arrow_upward</span>';
@@ -611,7 +610,7 @@
 
             const downBtn = document.createElement('button');
             downBtn.type = 'button';
-            downBtn.className = 'p-1 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-stone-700 transition-colors duration-75 cursor-pointer ' + (index === currentBlocks.length - 1 ? 'opacity-30 cursor-not-allowed' : '');
+            downBtn.className = 'p-1 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 cursor-pointer ' + (index === currentBlocks.length - 1 ? 'opacity-30 cursor-not-allowed' : '');
             downBtn.disabled = index === currentBlocks.length - 1;
             downBtn.onclick = function() { window.moveBlock(index, 1); };
             downBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">arrow_downward</span>';
@@ -619,13 +618,13 @@
 
             const delBtn = document.createElement('button');
             delBtn.type = 'button';
-            delBtn.className = 'p-1 rounded-lg text-stone-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors duration-75 cursor-pointer';
+            delBtn.className = 'p-1 rounded-lg text-[var(--admin-text-muted)] hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors duration-75 cursor-pointer';
             delBtn.onclick = function() { window.deleteBlock(index); };
             delBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">delete</span>';
             headerRight.appendChild(delBtn);
 
             const chevronIcon = document.createElement('span');
-            chevronIcon.className = 'material-symbols-outlined text-[16px] text-stone-400 transition-transform duration-150 ml-0.5 ' + (isExpanded ? 'rotate-180' : '');
+            chevronIcon.className = 'material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] transition-transform duration-150 ml-0.5 ' + (isExpanded ? 'rotate-180' : '');
             chevronIcon.textContent = 'expand_more';
             headerRight.appendChild(chevronIcon);
 
@@ -644,7 +643,7 @@
                 const storedTab = blockActiveTabMap.get(block.id);
                 const initialTab = tabDefs.some(function(tb) { return tb.key === storedTab; }) ? storedTab : tabDefs[0].key;
                 const tabBar = document.createElement('div');
-                tabBar.className = 'flex flex-wrap items-center gap-1.5 pb-3 mb-3 border-b border-stone-100 dark:border-stone-700/80';
+                tabBar.className = 'flex flex-wrap items-center gap-1.5 pb-3 mb-3 border-b border-[var(--admin-border)]';
 
                 const tabEntries = tabDefs.map(function(tb) {
                     const btn = document.createElement('button');
@@ -666,8 +665,8 @@
 
                 const syncSubTabs = function(nextTab) {
                     blockActiveTabMap.set(block.id, nextTab);
-                    const activeCls = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#B45309] text-white shadow-xs cursor-pointer transition-colors duration-75';
-                    const idleCls = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold text-stone-600 dark:text-stone-300 bg-stone-100 dark:bg-stone-900 hover:bg-stone-200 dark:hover:bg-stone-700 cursor-pointer transition-colors duration-75';
+                    const activeCls = 'px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[var(--admin-accent)] text-[var(--admin-accent-on)] shadow-xs cursor-pointer transition-colors duration-75';
+                    const idleCls = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[var(--admin-text-muted)] bg-[var(--admin-chrome)] hover:bg-[var(--admin-surface-hover)] hover:text-[var(--admin-text)] cursor-pointer transition-colors duration-75';
                     tabEntries.forEach(function(entry) {
                         const isActive = entry.key === nextTab;
                         entry.btn.className = isActive ? activeCls : idleCls;
@@ -700,12 +699,12 @@
                 if (nowOpen) {
                     expandedBlockIds.delete(block.id);
                     bodyWrap.classList.add('hidden');
-                    header.classList.remove('border-b', 'border-stone-100', 'dark:border-stone-700/80');
+                    header.classList.remove('border-b', 'border-[var(--admin-border)]');
                     chevronIcon.classList.remove('rotate-180');
                 } else {
                     expandedBlockIds.add(block.id);
                     bodyWrap.classList.remove('hidden');
-                    header.classList.add('border-b', 'border-stone-100', 'dark:border-stone-700/80');
+                    header.classList.add('border-b', 'border-[var(--admin-border)]');
                     chevronIcon.classList.add('rotate-180');
                 }
             });
@@ -863,11 +862,7 @@
         const box = document.getElementById('page-preview-url-box');
         if (!box) return;
         const text = (box.textContent || '').trim();
-        if (text && navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(function() {
-                if (window.showToast) window.showToast(t('editor.copied_url') || 'URL copied', 'success');
-            }).catch(function() {});
-        }
+        if (text) window.walnutCopyText(text, t('editor.copied_url') || 'URL copied');
     };
 
     window.selectPageTypeOption = function(val, label) {
@@ -937,7 +932,17 @@
         if (labelElem) labelElem.textContent = label;
         document.getElementById('dropdown-menu-template-page')?.classList.add('hidden');
 
-        // Retain existing page blocks so displaced blocks recover automatically if the template is detached.
+        // Seed starter blocks only when the admin explicitly selects a blueprint on an empty canvas.
+        if ((!currentBlocks || currentBlocks.length === 0) && val) {
+            const tplObj = THEME_TEMPLATES_MAP[val];
+            if (tplObj && Array.isArray(tplObj.blocks) && tplObj.blocks.length > 0) {
+                currentBlocks = JSON.parse(JSON.stringify(tplObj.blocks));
+                syncBlocksToTextarea();
+                if (window.showToast) {
+                    window.showToast(t('pages.notice_template_cloned', { count: currentBlocks.length }), 'info');
+                }
+            }
+        }
         window.renderVisualBlocks();
         if (typeof window.renderAddComponentMenu === 'function') window.renderAddComponentMenu();
     };
@@ -962,12 +967,18 @@
     };
 
     let userEditedPageRobots = false;
+    function syncParamRobotsHint(show) {
+        const hint = document.getElementById('page-robots-auto-hint');
+        if (hint) hint.classList.toggle('hidden', !show);
+    }
+
     window.selectPageRobotsOption = function(val) {
         userEditedPageRobots = true;
         const input = document.getElementById('form-robots-input');
         const labelElem = document.getElementById('page-robots-selected-label');
         if (input) input.value = val;
         if (labelElem) labelElem.textContent = val;
+        syncParamRobotsHint(false);
         document.getElementById('dropdown-menu-robots')?.classList.add('hidden');
     };
 
@@ -989,22 +1000,29 @@
     }
 
     function maybeAutoDefaultParamRobots(slugVal) {
-        if (userEditedPageRobots) return;
         const pageId = document.getElementById('form-page-id')?.value || '';
         const pageType = document.getElementById('form-page-type')?.value || 'single';
-        if (pageId || pageType !== 'single') return;
+        if (pageType !== 'single') {
+            syncParamRobotsHint(false);
+            return;
+        }
         const rules = window.WalnutContentRules;
         const paramRes = rules && typeof rules.validatePageSlugParams === 'function'
             ? rules.validatePageSlugParams(slugVal, 'single')
             : { ok: true, params: [] };
-        if (paramRes.ok && Array.isArray(paramRes.params) && paramRes.params.length > 0) {
-            const input = document.getElementById('form-robots-input');
-            const labelElem = document.getElementById('page-robots-selected-label');
-            if (input && input.value !== 'noindex, follow') {
-                input.value = 'noindex, follow';
-                if (labelElem) labelElem.textContent = 'noindex, follow';
-            }
+        const isParamSlug = Boolean(paramRes.ok && Array.isArray(paramRes.params) && paramRes.params.length > 0);
+        if (!isParamSlug) {
+            syncParamRobotsHint(false);
+            return;
         }
+        if (userEditedPageRobots) return;
+        const input = document.getElementById('form-robots-input');
+        const labelElem = document.getElementById('page-robots-selected-label');
+        if (!pageId && input && input.value !== 'noindex, follow') {
+            input.value = 'noindex, follow';
+            if (labelElem) labelElem.textContent = 'noindex, follow';
+        }
+        syncParamRobotsHint(Boolean(input && input.value === 'noindex, follow'));
     }
 
     function inspectSpecialRouteSlug(rawVal, fullPath) {
@@ -1123,6 +1141,16 @@
             return { ok: false };
         }
 
+        if (window.WalnutContentRules && typeof window.WalnutContentRules.inspectBlockInlineApiSyntax === 'function') {
+            const schemaList = Array.from(new Set(Object.values(THEME_COMPONENTS_MAP)));
+            const inlineApiCheck = window.WalnutContentRules.inspectBlockInlineApiSyntax(currentBlocks, schemaList);
+            if (!inlineApiCheck.ok) {
+                const errKey = 'pages.err_' + String(inlineApiCheck.errorCode || 'inline_api_pick_required').toLowerCase();
+                if (window.showToast) window.showToast(t(errKey) || t('pages.save_failed'), 'error');
+                return { ok: false };
+            }
+        }
+
         const saveBtn = document.getElementById('page-save-btn');
         if (saveBtn) {
             saveBtn.disabled = true;
@@ -1184,6 +1212,9 @@
                     if (window.showToast) window.showToast(t('pages.save_success') + verTip, 'success');
                     if (window.refreshVcsPanel) window.refreshVcsPanel();
                 }
+                if (window.walnutShowSaveNotices && Array.isArray(data.notices)) {
+                    window.walnutShowSaveNotices(data.notices);
+                }
                 const resolvedPath = document.getElementById('page-preview-full-path')?.innerText || ('/' + (slugInput ? slugInput.value : ''));
                 return { ok: true, path: resolvedPath, title: titleInput.value.trim(), isNew: !!data.isNew, id: data.id };
             } else {
@@ -1214,19 +1245,10 @@
         const rawSlug = String(fd.get('slug') || document.getElementById('page-slug-input')?.value || '/').trim();
         const titleVal = String(fd.get('title') || document.getElementById('page-title-input')?.value || '').trim();
         const previewPath = document.getElementById('page-preview-full-path')?.innerText || (rawSlug === '/' ? '/' : ('/' + rawSlug.replace(/^\/+/, '')));
-        const payload = {
-            type: 'page',
-            id: String(fd.get('id') || '').trim() || undefined,
-            site_id: String(fd.get('site_id') || '').trim() || undefined,
-            title: titleVal,
-            slug: rawSlug,
-            locale: String(fd.get('locale') || '').trim() || undefined,
-            status: String(fd.get('status') || 'draft'),
-            visibility: String(fd.get('visibility') || 'public'),
-            summary: String(fd.get('summary') || ''),
-            cover_image_url: String(fd.get('cover_image_url') || fd.get('meta_cover_image_url') || '').trim(),
-            content_raw: contentRaw,
-            translation_group_id: String(fd.get('translation_group_id') || '').trim() || undefined,
+        const payload = window.__WALNUT_UTILS__.buildSandboxedPreviewPayload(fd, 'page', {
+            titleVal: titleVal,
+            rawSlug: rawSlug,
+            contentRaw: contentRaw,
             metadata: {
                 page_type: String(fd.get('meta_page_type') || 'single'),
                 template_page_id: String(fd.get('meta_template_page_id') || '').trim(),
@@ -1236,7 +1258,7 @@
                 redirect_url: String(fd.get('meta_redirect_url') || '').trim(),
                 redirect_code: String(fd.get('meta_redirect_code') || '').trim()
             }
-        };
+        });
         if (previewBtn) {
             previewBtn.disabled = true;
             previewBtn.style.opacity = '0.7';
@@ -1305,18 +1327,11 @@
         if (window.renderAddComponentMenu) window.renderAddComponentMenu();
 
         currentBlocks = parseBlocksFromTextarea();
-
-        // Pre-populate template blocks onto an empty page so inherited component props can be edited immediately.
-        const tplInput = document.getElementById('form-template-page-id');
-        if ((!currentBlocks || currentBlocks.length === 0) && tplInput && tplInput.value) {
-            const tplObj = THEME_TEMPLATES_MAP[tplInput.value];
-            if (tplObj && Array.isArray(tplObj.blocks) && tplObj.blocks.length > 0) {
-                currentBlocks = JSON.parse(JSON.stringify(tplObj.blocks));
-                syncBlocksToTextarea();
-            }
-        }
-
         window.renderVisualBlocks();
+        const slugInputEl = document.getElementById('page-slug-input');
+        if (slugInputEl && slugInputEl.value) {
+            maybeAutoDefaultParamRobots(normalizeSlugInputValue(slugInputEl.value));
+        }
 
         const isCollapsed = localStorage.getItem('walnut_page_sidebar_collapsed') === 'true';
         const sidebar = document.getElementById('page-inspector-sidebar');

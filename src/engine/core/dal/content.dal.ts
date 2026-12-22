@@ -247,8 +247,6 @@ export async function queryContentEntities(
         status?: string;
         locale?: string;
         tag?: string;
-        target?: string;
-        fields?: string[] | string;
         page?: number | string;
         limit?: number | string;
         offset?: number | string;

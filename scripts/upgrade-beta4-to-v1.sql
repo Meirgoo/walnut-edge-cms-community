@@ -1,6 +1,6 @@
--- Fallback database upgrade script: Walnut Edge CMS 0.9.0-beta.4 (2026-12-09) -> current schema (0.9.4 consolidated baseline).
+-- Fallback database upgrade script: Walnut Edge CMS 0.9.0-beta.4 (2026-12-09) -> v1.0.0 schema baseline.
 -- Usage (manual fallback when not using scripts/deploy.mjs):
---   npx wrangler d1 execute <DB_NAME> --remote --file=scripts/upgrade-beta4-to-current.sql
+--   npx wrangler d1 execute <DB_NAME> --remote --file=scripts/upgrade-beta4-to-v1.sql
 -- Note: SQLite does not support IF EXISTS on RENAME COLUMN. If `articles.progress` already exists on the target DB,
 -- skip statement #1 and run the remaining idempotent statements (sections 2-6).
 
@@ -248,5 +248,5 @@ SET is_dirty = 1,
     updated_at = CURRENT_TIMESTAMP
 WHERE entity_type IN ('home', 'page', 'article', 'sitemap', 'error');
 
-INSERT INTO system_meta (key, value) VALUES ('schema_version', '0.9.4')
-ON CONFLICT(key) DO UPDATE SET value = '0.9.4', updated_at = CURRENT_TIMESTAMP;
+INSERT INTO system_meta (key, value) VALUES ('schema_version', '1.0.0')
+ON CONFLICT(key) DO UPDATE SET value = '1.0.0', updated_at = CURRENT_TIMESTAMP;

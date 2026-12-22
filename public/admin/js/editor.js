@@ -184,11 +184,7 @@
         const box = document.getElementById('preview-url-box');
         if (!box) return;
         const text = (box.textContent || '').trim();
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(function() {
-                if (window.showToast) window.showToast(t('editor.copied_url'), 'success');
-            }).catch(function() {});
-        }
+        if (text) window.walnutCopyText(text, t('editor.copied_url'));
     };
 
     window.selectTemplateOption = function(id, label) {
@@ -490,6 +486,7 @@
     };
 
     let cachedThemeMdComps = null;
+    let cachedThemeMdCompMeta = null;
     function getThemeMdComps() {
         if (cachedThemeMdComps !== null) return cachedThemeMdComps;
         cachedThemeMdComps = {};
@@ -498,6 +495,15 @@
             try { cachedThemeMdComps = JSON.parse(el.textContent) || {}; } catch (_) {}
         }
         return cachedThemeMdComps;
+    }
+    function getThemeMdCompMeta() {
+        if (cachedThemeMdCompMeta !== null) return cachedThemeMdCompMeta;
+        cachedThemeMdCompMeta = {};
+        const el = document.getElementById('theme-md-components-meta');
+        if (el && el.textContent) {
+            try { cachedThemeMdCompMeta = JSON.parse(el.textContent) || {}; } catch (_) {}
+        }
+        return cachedThemeMdCompMeta;
     }
 
     function escText(str) {
@@ -758,6 +764,9 @@
                     };
                 const res = await window.walnutSaveLongArticleChunks(chunkPayload);
                 if (window.showToast) window.showToast(t('common.success'), 'success');
+                if (window.walnutShowSaveNotices && res && Array.isArray(res.notices)) {
+                    window.walnutShowSaveNotices(res.notices);
+                }
                 markEditorLocalDraftClean();
                 if (!fd.get('id') && res && res.id) {
                     if (opts.stayInEditor) {
@@ -812,6 +821,9 @@
                     }
                     if (window.refreshVcsPanel) window.refreshVcsPanel();
                 }
+                if (window.walnutShowSaveNotices && Array.isArray(data.notices)) {
+                    window.walnutShowSaveNotices(data.notices);
+                }
                 return { ok: true, slug: data.slug || data.rawSlug || slugVal };
             } else {
                 window.showToast(t('articles.save_rejected', { reason: data.error || '' }), 'error');
@@ -851,21 +863,13 @@
             robots: String(fd.get('meta_robots') || '').trim(),
             og_use_first_image: fd.get('meta_og_use_first_image') === '1' || fd.get('meta_og_use_first_image') === 'true'
         };
-        const payload = {
-            type: String(fd.get('type') || 'article'),
-            id: String(fd.get('id') || '').trim() || undefined,
-            site_id: String(fd.get('site_id') || '').trim() || undefined,
-            title: titleVal,
-            slug: rawSlug,
-            locale: String(fd.get('locale') || '').trim() || undefined,
-            status: String(fd.get('status') || 'draft'),
-            visibility: String(fd.get('visibility') || 'public'),
-            summary: String(fd.get('summary') || ''),
-            cover_image_url: coverImageUrl,
-            content_raw: contentRaw,
-            translation_group_id: String(fd.get('translation_group_id') || '').trim() || undefined,
+        const payload = window.__WALNUT_UTILS__.buildSandboxedPreviewPayload(fd, String(fd.get('type') || 'article'), {
+            titleVal: titleVal,
+            rawSlug: rawSlug,
+            coverImageUrl: coverImageUrl,
+            contentRaw: contentRaw,
             metadata: meta
-        };
+        });
         const previewPath = rawSlug.startsWith('/') ? rawSlug : ('/' + rawSlug);
         if (previewBtn) {
             previewBtn.disabled = true;
@@ -1212,9 +1216,14 @@
         const q = searchEl ? String(searchEl.value || '').trim().toLowerCase() : '';
         const bodySample = (bodyEl && String(bodyEl.value || '').trim()) || t('editor.md_comp_sample_text');
         const comps = getThemeMdComps();
+        const metaMap = getThemeMdCompMeta();
         const keys = Object.keys(comps).filter(function(k) {
             if (!q) return true;
-            return k.toLowerCase().indexOf(q) !== -1 || String(comps[k] || '').toLowerCase().indexOf(q) !== -1;
+            const meta = metaMap[k] || {};
+            return k.toLowerCase().indexOf(q) !== -1
+                || String(meta.name || '').toLowerCase().indexOf(q) !== -1
+                || String(meta.description || '').toLowerCase().indexOf(q) !== -1
+                || String(comps[k] || '').toLowerCase().indexOf(q) !== -1;
         });
 
         grid.innerHTML = '';
@@ -1248,9 +1257,17 @@
             const leftInfo = document.createElement('div');
             leftInfo.className = 'flex items-center space-x-2 min-w-0';
             const badge = document.createElement('span');
-            badge.className = 'px-2 py-0.5 rounded-md bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] font-mono text-xs font-bold';
+            badge.className = 'px-2 py-0.5 rounded-md bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] font-mono text-xs font-bold shrink-0';
             badge.textContent = tagName;
             leftInfo.appendChild(badge);
+
+            const metaInfo = metaMap[tagName] || {};
+            if (metaInfo.name && metaInfo.name !== tagName) {
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'text-xs font-semibold text-[var(--admin-text)] truncate';
+                nameSpan.textContent = String(metaInfo.name);
+                leftInfo.appendChild(nameSpan);
+            }
 
             const codeHint = document.createElement('span');
             codeHint.className = 'text-[11px] font-mono text-[var(--admin-text-muted)] truncate';
@@ -1276,6 +1293,12 @@
 
             const previewBody = document.createElement('div');
             previewBody.className = 'p-3.5 text-xs space-y-2';
+            if (metaInfo.description) {
+                const descEl = document.createElement('p');
+                descEl.className = 'text-[11px] text-[var(--admin-text-muted)] leading-relaxed';
+                descEl.textContent = String(metaInfo.description);
+                previewBody.appendChild(descEl);
+            }
             const renderedWrap = document.createElement('div');
             renderedWrap.className = 'md-preview-prose walnut-prose rounded-lg border border-dashed border-[var(--admin-border)] bg-[var(--admin-canvas)]/60 px-3 py-2 text-[var(--admin-text)]';
             renderedWrap.innerHTML = safeRendered;
@@ -1312,6 +1335,7 @@
         const editor = document.getElementById('editor-core');
         if (!modal) return;
         cachedThemeMdComps = null;
+        cachedThemeMdCompMeta = null;
         if (editor) {
             const start = typeof editor.selectionStart === 'number' ? editor.selectionStart : (editor.value || '').length;
             const end = typeof editor.selectionEnd === 'number' ? editor.selectionEnd : start;
@@ -1376,6 +1400,7 @@
 
     function initArticleEditor() {
         cachedThemeMdComps = null;
+        cachedThemeMdCompMeta = null;
         const form = document.getElementById('article-edit-form');
         const editor = document.getElementById('editor-core');
         const slugInput = document.getElementById('slug-input');

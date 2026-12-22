@@ -3,11 +3,11 @@ import type { WalnutPlugin, HookContext, ArticleStatus } from '../types';
 import { nanoId } from '../kernel';
 import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone } from '../core/i18n';
 import { isValidRedirectTarget, sanitizeRedirectTarget } from '../core/utils';
-import { validatePageSlugParams, isParameterizedPageSlug } from '../../shared/content-rules';
-import { extractLegacyCoverImageInput, stripLegacyCoverImageField } from '../../shared/legacy-adapters';
+import { validatePageSlugParams, isParameterizedPageSlug, inspectBlockInlineApiSyntax } from '../../shared/content-rules';
 import { inspectBlockApiRouteParams } from '../render/api-protocol';
 import {
     normalizeRoutePath,
+    inspectSpecialRoute,
     removeEntityFromSiteRoutes,
     markTranslationGroupPeersDirty,
     markDescendantRoutesDirty,
@@ -57,6 +57,7 @@ import {
     resolveAndValidateEntityTranslationGroup,
     resolveTemplateRefFromJsonContract,
     pruneEmptyOptionalMetaFields,
+    resolveAndStripEntityCoverInput,
     sortJsonValue,
     normalizeMetaForDiff,
     isJsonSemanticallyEqual,
@@ -70,7 +71,7 @@ export interface SetDefaultTemplatePayload {
     templateId: string;
 }
 
-import { parseJson } from '../core/utils';
+import { parseJson, generateSecureAccessPassword } from '../core/utils';
 
 function collectStringsFromBlocks(val: unknown, out: string[] = []): string {
     if (typeof val === 'string') {
@@ -90,20 +91,26 @@ function normalizePageMetaForDiff(meta: Record<string, any>): string {
     );
 }
 
-export function stripDisallowedBlockCustomJs(blocks: any[], allowCustomJsSlugs: Set<string>): boolean {
+export function stripDisallowedBlockCustomJs(blocks: any[], allowCustomJsSlugs: Set<string>, strippedComponentsOut?: string[]): boolean {
     if (!Array.isArray(blocks) || blocks.length === 0) return false;
     let stripped = false;
     for (const block of blocks) {
         if (!block || typeof block !== 'object') continue;
         const compSlug = String(block.component || '').trim().toLowerCase();
         if (allowCustomJsSlugs.has(compSlug)) continue;
+        let blockStripped = false;
         if ('custom_js' in block) {
             delete block.custom_js;
             stripped = true;
+            blockStripped = true;
         }
         if (block.props && typeof block.props === 'object' && 'custom_js' in block.props) {
             delete block.props.custom_js;
             stripped = true;
+            blockStripped = true;
+        }
+        if (blockStripped && strippedComponentsOut && compSlug && !strippedComponentsOut.includes(compSlug)) {
+            strippedComponentsOut.push(compSlug);
         }
     }
     return stripped;
@@ -141,21 +148,18 @@ export async function persistPageWithVcs(
     const isPageContentSlotBlock = (b: any) =>
         b && typeof b === 'object' && b.component === '@slot:page_content';
 
+    const notices: string[] = [];
     const metaObj: Record<string, any> = { ...(data.metadata || {}) };
-    const covInput = extractLegacyCoverImageInput({
-        coverImageUrl: data.coverImageUrl,
-        cover_image_url: (data as any).cover_image_url,
-        metadata: data.metadata
-    });
-    const hasExplicitCoverInput = covInput.hasExplicitInput;
-    const explicitCoverImageUrl = covInput.value || null;
-    stripLegacyCoverImageField(metaObj);
+    if (isRedirectPage && typeof metaObj.redirect_url === 'string' && metaObj.redirect_url.trim()) {
+        metaObj.redirect_url = sanitizeRedirectTarget(metaObj.redirect_url, '');
+        if (!metaObj.redirect_url || !isValidRedirectTarget(metaObj.redirect_url)) {
+            throw new Error('INVALID_REDIRECT_URL');
+        }
+    }
+    const { hasExplicitCoverInput, explicitCoverImageUrl } = resolveAndStripEntityCoverInput(data, metaObj);
     delete metaObj.folder;
     delete metaObj.blocks;
     pruneEmptyOptionalMetaFields(metaObj);
-    if (visibility === 'password' && !String(metaObj.access_password || '').trim()) {
-        metaObj.access_password = String(Math.floor(100000 + Math.random() * 900000));
-    }
     const parsedBlocks = parseJson<any>(contentRaw, null);
     let effectiveContentRaw = contentRaw;
     let workingBlocks: any[] = [];
@@ -164,10 +168,14 @@ export async function persistPageWithVcs(
         workingBlocks = filtered;
         if (!isTemplatePage && filtered.length !== parsedBlocks.length) {
             effectiveContentRaw = JSON.stringify(filtered);
+            notices.push('page_slot_stripped');
         }
     } else if (parsedBlocks && Array.isArray(parsedBlocks.blocks)) {
         const filtered = isTemplatePage ? parsedBlocks.blocks : parsedBlocks.blocks.filter((b: any) => !isPageContentSlotBlock(b));
         workingBlocks = filtered;
+        if (!isTemplatePage && filtered.length !== parsedBlocks.blocks.length) {
+            notices.push('page_slot_stripped');
+        }
         effectiveContentRaw = JSON.stringify(filtered);
     }
 
@@ -175,16 +183,22 @@ export async function persistPageWithVcs(
     if (!isEdit && isTemplatePage && workingBlocks.length === 0) {
         workingBlocks = [{ id: '@slot:page_content', component: '@slot:page_content', target_slot: 'main' }];
         effectiveContentRaw = JSON.stringify(workingBlocks);
+        notices.push('page_slot_added');
     }
 
-    // Strip custom_js unless the component explicitly opts in via allow_custom_js === true in the active theme.
+    // Strip custom_js unless the component explicitly opts in via allow_custom_js === true in the active theme,
+    // and validate inline {@api:...} expressions against component markdown schemas in one theme lookup.
     const hasIncomingCustomJs = workingBlocks.some((b: any) =>
         b && typeof b === 'object' && (b.custom_js !== undefined || b.props?.custom_js !== undefined)
     );
+    const hasInlineApiToken = effectiveContentRaw.toLowerCase().includes('{@api:');
+    const theme = (hasIncomingCustomJs || hasInlineApiToken)
+        ? await findPublishedTheme(dal.db, siteId)
+        : null;
+    const themeComps: any[] = theme?.metadata?.components || [];
+
     if (hasIncomingCustomJs) {
-        const theme = await findPublishedTheme(dal.db, siteId);
         const allowCustomJsSlugs = new Set<string>();
-        const themeComps: any[] = theme?.metadata?.components || [];
         for (const comp of themeComps) {
             const cMeta = parseJson<Record<string, any>>(comp?.metadata, {});
             if (comp?.allow_custom_js === true || cMeta?.allow_custom_js === true) {
@@ -192,8 +206,19 @@ export async function persistPageWithVcs(
                 if (s) allowCustomJsSlugs.add(s);
             }
         }
-        if (stripDisallowedBlockCustomJs(workingBlocks, allowCustomJsSlugs)) {
+        const strippedCustomJsComps: string[] = [];
+        if (stripDisallowedBlockCustomJs(workingBlocks, allowCustomJsSlugs, strippedCustomJsComps)) {
             effectiveContentRaw = JSON.stringify(workingBlocks);
+            if (strippedCustomJsComps.length > 0) {
+                notices.push(`custom_js_stripped:${strippedCustomJsComps.join(',')}`);
+            }
+        }
+    }
+
+    if (hasInlineApiToken) {
+        const inlineCheck = inspectBlockInlineApiSyntax(workingBlocks, themeComps);
+        if (!inlineCheck.ok) {
+            throw new Error(inlineCheck.errorCode || 'INLINE_API_PICK_REQUIRED');
         }
     }
 
@@ -203,6 +228,12 @@ export async function persistPageWithVcs(
     }
 
     let title = (data.title || '').trim() || 'Untitled Page';
+    if (!isTemplatePage && typeof data.slug === 'string' && data.slug.trim()) {
+        const rawRouteCheck = inspectSpecialRoute(data.slug, null, locale);
+        if (rawRouteCheck.level === 'forbidden') {
+            throw new Error(rawRouteCheck.message || 'Reserved system path');
+        }
+    }
     const slug = normalizeEntitySlug(data.slug, 'page');
     const paramCheck = validatePageSlugParams(slug, pageType);
     if (!paramCheck.ok) {
@@ -321,7 +352,8 @@ export async function persistPageWithVcs(
         isTemplate: isTemplatePage,
         publishedAt: extra?.publishedAt,
         visibility,
-        metadata: pageMeta
+        metadata: pageMeta,
+        ...(notices.length > 0 ? { notices } : {})
     });
 
     if (isEdit && existing) {
@@ -351,6 +383,11 @@ export async function persistPageWithVcs(
             metaObj
         });
         status = pubState.status;
+        if (explicitStatus === 'scheduled' && status === 'published') notices.push('status_to_published');
+        else if (explicitStatus === 'published' && status === 'scheduled') notices.push('status_to_scheduled');
+        if (visibility === 'password' && !String(metaObj.access_password || '').trim()) {
+            metaObj.access_password = String(existingMetaObj.access_password || '').trim() || generateSecureAccessPassword();
+        }
         const resolvedCoverImageUrl = hasExplicitCoverInput ? explicitCoverImageUrl : (existing.cover_image_url || null);
         const isCoverUnchanged = (existing.cover_image_url || null) === resolvedCoverImageUrl;
         const effectiveMetaStr = JSON.stringify(metaObj);
@@ -499,6 +536,11 @@ export async function persistPageWithVcs(
         metaObj
     });
     status = pubStateNew.status;
+    if (explicitStatus === 'scheduled' && status === 'published') notices.push('status_to_published');
+    else if (explicitStatus === 'published' && status === 'scheduled') notices.push('status_to_scheduled');
+    if (visibility === 'password' && !String(metaObj.access_password || '').trim()) {
+        metaObj.access_password = generateSecureAccessPassword();
+    }
     const publishedAt = pubStateNew.publishedAt;
     const finalNewMetadataStr = JSON.stringify(metaObj);
 
@@ -609,11 +651,7 @@ export const pagePlugin: WalnutPlugin = {
 
             const rawBlocks = grants.blocks && Array.isArray(raw.blocks) ? raw.blocks : [];
             const coverImageUrl = grants.meta
-                ? extractLegacyCoverImageInput({
-                    cover_image_url: raw.cover_image_url,
-                    metadata: rawMeta,
-                    legacyMetadata: rawLegacyMeta
-                }).value
+                ? String(raw.cover_image_url ?? raw.coverImageUrl ?? rawMeta.cover_image_url ?? rawLegacyMeta.cover_image_url ?? '').trim()
                 : '';
 
             // Hard-lock security-sensitive fields so AI JSON payloads cannot publish or bypass site/access/robots guardrails.
@@ -650,7 +688,7 @@ export const pagePlugin: WalnutPlugin = {
                 }
             };
 
-            const res = await persistPageWithVcs(saveCtx);
+            const res = await ctx.engine.runPipeline(saveCtx);
             return {
                 ...res,
                 success: true,
@@ -658,83 +696,6 @@ export const pagePlugin: WalnutPlugin = {
                 editUrl: `/admin/pages/edit/${res.id}`
             };
         });
-
-        engine.tapAfter<CreatePageFromJsonPayload, CreatePageFromJsonResult>('PAGE_CREATE_FROM_JSON', async (ctx) => {
-            await syncSavedEntityCacheAfterHook(ctx as any);
-        });
-
-        engine.registerService<{ id: string; siteId?: string }, { success: boolean; siteId?: string; slug?: string; isTemplate?: boolean; translationGroupId?: string | null; localizedPath?: string; descendantPurgePaths?: string[] }>(
-            'PAGE_DELETE',
-            async (ctx) => {
-                const pageId = ctx.data.id;
-                const scopeSiteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
-                await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
-                const isSuper = ctx.user?.global_role === 'superadmin';
-                const node = await findNodeSiteAndSlug(ctx.dal.db, pageId, isSuper ? undefined : scopeSiteId);
-                if (!node || node.type !== 'page') denyCrossSite();
-                const pageRow = await findPageForVcs(ctx.dal.db, pageId, node.site_id);
-                const pageMeta = parseJson<Record<string, any>>(pageRow?.metadata, {});
-                const isTemplate = pageMeta.page_type === 'template';
-                if (isTemplate) {
-                    const deps = await findActiveTemplateDependents(ctx.dal.db, node.site_id, pageId, node.slug);
-                    if (deps.isDefaultTemplate || deps.referencingPageCount > 0) {
-                        throw new Error('TEMPLATE_IN_USE_CANNOT_DELETE');
-                    }
-                }
-                const site = await ctx.dal.findSiteById(node.site_id);
-                const siteDefaultLocale = site?.default_locale || 'zh-CN';
-                const localizedPath = buildLocalizedRoutePath(normalizeRoutePath(node.slug), pageRow?.locale || siteDefaultLocale, siteDefaultLocale);
-                const translationGroupId = (pageRow as any)?.translation_group_id || null;
-
-                await ctx.dal.batch([
-                    ...buildSoftDeleteNodeStatements(ctx.dal.db, pageId, 'page', node.site_id),
-                    buildDeleteEntitySiteRoutesStatement(ctx.dal.db, node.site_id, pageId)
-                ]);
-
-                return {
-                    success: true,
-                    siteId: node.site_id,
-                    slug: node.slug,
-                    isTemplate,
-                    translationGroupId,
-                    localizedPath,
-                    descendantPurgePaths: []
-                };
-            }
-        );
-
-        engine.tapAfter<{ id: string }, { success: boolean; siteId?: string; slug?: string; isTemplate?: boolean; translationGroupId?: string | null; localizedPath?: string; descendantPurgePaths?: string[] }>(
-            'PAGE_DELETE',
-            async (ctx) => {
-                if (ctx.result?.siteId) {
-                    const sId = ctx.result.siteId;
-                    const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, sId, ctx.data.id, ctx.result.translationGroupId);
-                    await removeEntityFromSiteRoutes(ctx.dal.db, sId, ctx.data.id);
-                    const descendantPaths = (!ctx.result.isTemplate && ctx.result.localizedPath)
-                        ? await markDescendantRoutesDirty(ctx.dal.db, sId, ctx.result.localizedPath)
-                        : [];
-                    const site = await ctx.dal.findSiteById(sId);
-                    const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, sId, ctx.data.id, ctx.result.slug ? [ctx.result.slug] : [], site?.default_locale || 'zh-CN');
-                    const extraDirty = Array.from(new Set([...buildSiteFeedAndSystemPaths(site), ...inboundPaths]));
-                    const isTpl = Boolean(ctx.result.isTemplate);
-                    await invalidateSiteCache(ctx.dal.db, {
-                        siteId: sId,
-                        invalidateSiteMemory: true,
-                        dependencies: ['page:*'],
-                        dirtyPaths: extraDirty,
-                        purgePaths: [ctx.result.localizedPath || '/', ...(ctx.result.descendantPurgePaths || []), ...descendantPaths, ...peerPaths],
-                        markAllNonRedirectDirty: isTpl,
-                        purgeEverything: isTpl,
-                        siteOverride: site,
-                        host: ctx.host,
-                        env: ctx.env
-                    });
-                    if (site) {
-                        await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
-                    }
-                }
-            }
-        );
 
         engine.tapBefore<SetDefaultTemplatePayload>('PAGE_SET_DEFAULT_TEMPLATE', async (ctx) => {
             if (!ctx.data.siteId) {

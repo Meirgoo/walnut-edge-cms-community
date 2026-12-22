@@ -238,7 +238,7 @@ export async function renderNewSchemaModalHtml(
     }, schemasI18n);
 }
 
-export function formatDatetimeLocalInput(raw: unknown, timeZone = '+08:00'): string {
+export function formatDatetimeLocalInput(raw: unknown, timeZone = 'UTC'): string {
     return formatDateTimeLocalInZone(raw, timeZone);
 }
 
@@ -262,6 +262,7 @@ export async function renderEditorAccessControlHtml(opts: {
             return apiOnlyTpl ? renderTemplate(apiOnlyTpl, { vis_api_only_selected: normVis === 'api_only' ? 'selected' : '' }, i18n) : '';
         })()
         : '';
+    const hasExistingPassword = Boolean(String(opts.accessPassword || '').trim());
     return renderTemplate(tpl, {
         node_status: normStatus,
         status_published_selected: normStatus === 'published' ? 'selected' : '',
@@ -276,7 +277,10 @@ export async function renderEditorAccessControlHtml(opts: {
         scheduled_box_class: normStatus === 'scheduled' ? '' : 'hidden',
         scheduled_at: formatDatetimeLocalInput(opts.scheduledAt, opts.timezone),
         password_box_class: normVis === 'password' ? '' : 'hidden',
-        access_password: String(opts.accessPassword || '')
+        access_password: '',
+        access_password_has_existing: hasExistingPassword ? 'true' : 'false',
+        access_password_placeholder: hasExistingPassword ? t(opts.locale, 'common.secret_keep_placeholder') : t(opts.locale, 'editor.access_password_placeholder'),
+        access_password_hint: t(opts.locale, hasExistingPassword ? 'editor.access_password_keep_hint' : 'editor.access_password_new_hint')
     }, i18n);
 }
 
@@ -345,34 +349,30 @@ export function serializePageContractContext(opts: {
     recentMedia?: Array<{ url: string; filename: string; alt: string }>;
     externalExtensions?: any[];
     slotQuotas?: Record<string, number | null>;
+    mdComponents?: string[];
     existingRoutes?: Array<{ slug: string; path: string; title: string; locale: string }>;
     supportedLocales?: string[];
     currentPageType?: string;
     extIslandEnabled?: boolean;
     includeTemplateHtmlAndPreview?: boolean;
-    themeAssetPrefix?: string;
-    buildPreviewSrcdoc?: (html: string, prefix: string) => string;
 }) {
     const componentsPayload = (opts.themeComponents || []).map((comp: any) => {
         const cMeta = parseJson<Record<string, any>>(comp.metadata, {});
         const tplHtml = String(cMeta.template_html || cMeta.templateHtml || comp.template_html || '');
         const hasArticleSlot = hasTopLevelArticleContentSlot(tplHtml);
-        const description = String(cMeta.description || comp.description || comp.summary || cMeta.summary || '').trim();
+        const description = String(cMeta.description || comp.description || comp.summary || cMeta.summary || comp.title || comp.name || '').trim();
         const role = cMeta.role || comp.role || (hasArticleSlot ? 'article_content_slot' : undefined);
         const enrichedMeta: Record<string, any> = {
             ...cMeta,
             ...(description ? { description } : {}),
             ...(role ? { role } : {})
         };
-        if (opts.includeTemplateHtmlAndPreview && opts.buildPreviewSrcdoc) {
-            const defaultProps = cMeta.default_props || cMeta.defaultProps || {};
-            const previewHtml = tplHtml ? renderTemplate(tplHtml, defaultProps) : '';
+        if (opts.includeTemplateHtmlAndPreview) {
             return {
                 ...comp,
                 ...(description ? { description } : {}),
                 ...(role ? { role } : {}),
-                metadata: enrichedMeta,
-                preview_srcdoc: previewHtml ? opts.buildPreviewSrcdoc(previewHtml, opts.themeAssetPrefix || '') : ''
+                metadata: enrichedMeta
             };
         }
         // PagesList only renders contract metadata, so strip raw template_html at SSR.
@@ -393,7 +393,7 @@ export function serializePageContractContext(opts: {
         if (blocks.length === 0) {
             try {
                 const raw = tp.content_raw ? JSON.parse(tp.content_raw) : meta.blocks;
-                blocks = Array.isArray(raw) ? raw : [];
+                blocks = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.blocks) ? raw.blocks : []);
             } catch {
                 blocks = Array.isArray(meta.blocks) ? meta.blocks : [];
             }
@@ -404,13 +404,15 @@ export function serializePageContractContext(opts: {
             blocks.filter((b: any) => !isContentHole(b)).map((b: any) => String(b?.target_slot || 'main').trim()).filter(Boolean)
         ));
         const tplTg = String(tp.translation_group_id || meta?.translation_group_id || '').trim();
+        const tplLocale = String(tp.locale || meta?.locale || '').trim();
         return {
             id: tp.id,
             slug: tp.slug,
             title: tp.title,
+            ...(tplLocale ? { locale: tplLocale } : {}),
             ...(tplTg ? { translation_group: tplTg } : {}),
             occupied_slots: occupiedSlots,
-            has_page_content_slot: blocks.some((b: any) => b?.component === '@slot:page_content'),
+            has_page_content_slot: blocks.some(isContentHole),
             ...(opts.includeTemplateHtmlAndPreview ? { blocks } : {})
         };
     });
@@ -420,6 +422,7 @@ export function serializePageContractContext(opts: {
         schemas: opts.datasetSchemas || [],
         ...(opts.siteTaxonomy ? { siteTaxonomy: opts.siteTaxonomy } : {}),
         ...(Array.isArray(opts.recentMedia) ? { recentMedia: opts.recentMedia } : {}),
+        ...(Array.isArray(opts.mdComponents) ? { mdComponents: opts.mdComponents } : {}),
         externalExtensions: opts.externalExtensions || [],
         extIslandEnabled: Boolean(opts.extIslandEnabled),
         slotQuotas: opts.slotQuotas || {},
@@ -457,7 +460,7 @@ export async function renderContentTransferModalHtml(opts: {
             `<span class="text-[11px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">${escapeHtml(i18n.articles?.contract_grant_domains_label || i18n.pages?.contract_grant_domains_label || '')}</span>` +
             `<div class="flex flex-wrap items-center gap-3 text-xs text-[var(--admin-text)]">${checkboxes}</div>` +
             `</div>` +
-            `<div class="flex items-center space-x-1.5 text-[11px] text-[var(--admin-text-muted)]">` +
+            `<div class="transfer-grant-lock-notice flex items-center space-x-1.5 text-[11px] text-[var(--admin-text-muted)]">` +
             `${mi('lock', 'text-[13px] text-amber-500 shrink-0')}` +
             `<span>${escapeHtml(notice)}</span></div>`;
     };
@@ -568,7 +571,7 @@ export function renderSchemaFieldsHtml(
         }
         if (f.type === 'boolean') {
             const checkedAttr = (val === true || val === 'true' || val === 1 || val === '1') ? 'checked' : '';
-            return `<div class="flex items-center space-x-2 ${isCompact ? 'pt-1' : 'pt-2'}"><input type="checkbox" id="${fid}" name="${fieldName}" value="true" ${checkedAttr} class="rounded text-amber-600 focus:ring-0 cursor-pointer w-4 h-4" /><label class="${checkLabelCls}" for="${fid}">${safeLabel}${reqMark}</label></div>`;
+            return `<div class="flex items-center space-x-2 ${isCompact ? 'pt-1' : 'pt-2'}"><input type="hidden" name="${namePrefix}__bool_${safeKey}" value="1" /><input type="checkbox" id="${fid}" name="${fieldName}" value="true" ${checkedAttr} class="rounded text-amber-600 focus:ring-0 cursor-pointer w-4 h-4" /><label class="${checkLabelCls}" for="${fid}">${safeLabel}${reqMark}</label></div>`;
         }
         const safeType = SCHEMA_ALLOWED_INPUT_TYPES.has(String(f.type || '')) ? String(f.type) : 'text';
         return `<div>${labelHtml}<input type="${safeType}" id="${fid}" name="${fieldName}" value="${escapeHtmlAttr(String(val ?? ''))}" ${reqAttr} placeholder="${safePlaceholder}" class="${baseInputCls}" /></div>`;

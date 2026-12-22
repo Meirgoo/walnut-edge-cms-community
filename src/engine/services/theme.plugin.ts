@@ -19,6 +19,7 @@ import {
     isThemeActiveOnAnySite,
     findSiteIdsUsingTheme,
     invalidateSiteCache,
+    purgeEdgeAndZoneCache,
     buildSoftDeleteThemeStatement,
     buildRestoreThemeStatement,
     buildPurgeThemeStatements,
@@ -62,6 +63,49 @@ export {
     mergeThemeComponentsThreeWay
 };
 
+const THEME_ASSET_SAFE_TEXT_MIME: Record<string, { mime: string; mode: 'css' | 'js' | 'html' }> = {
+    '.css': { mime: 'text/css; charset=utf-8', mode: 'css' },
+    '.js': { mime: 'application/javascript; charset=utf-8', mode: 'js' },
+    '.mjs': { mime: 'application/javascript; charset=utf-8', mode: 'js' },
+    '.svg': { mime: 'image/svg+xml; charset=utf-8', mode: 'html' },
+    '.txt': { mime: 'text/plain; charset=utf-8', mode: 'html' },
+    '.webmanifest': { mime: 'application/manifest+json; charset=utf-8', mode: 'html' }
+};
+
+const THEME_ASSET_BINARY_MIME: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.avif': 'image/avif',
+    '.ico': 'image/x-icon',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
+    '.eot': 'application/vnd.ms-fontobject'
+};
+
+function resolveSafeThemeAssetSpec(cleanPath: string): { mime: string; scanMode?: 'css' | 'js' | 'html' } {
+    const dotIdx = cleanPath.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? cleanPath.slice(dotIdx).toLowerCase() : '';
+    const textSpec = THEME_ASSET_SAFE_TEXT_MIME[ext];
+    if (textSpec) return { mime: textSpec.mime, scanMode: textSpec.mode };
+    const binMime = THEME_ASSET_BINARY_MIME[ext];
+    if (binMime) return { mime: binMime };
+    throw new Error(`THEME_ASSET_FORBIDDEN_TYPE: Disallowed theme asset extension "${ext || '(none)'}" for "${cleanPath}"`);
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+    const binaryStr = atob(b64);
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+        bytes[i] = binaryStr.charCodeAt(i);
+    }
+    return bytes;
+}
+
 export const themePlugin: WalnutPlugin = {
     name: 'theme',
     setup(engine) {
@@ -73,7 +117,7 @@ export const themePlugin: WalnutPlugin = {
             'THEME_COMPONENT_ACCEPT_UPSTREAM', 'THEME_COMPONENT_DISMISS_CONFLICT'
         ].forEach(act => engine.tapBefore(act, assertAdminUser));
 
-        engine.registerService<{ pkg: Record<string, any> }, { themeNodeId: string; success: boolean }>(
+        engine.registerService<{ pkg: Record<string, any> }, { themeNodeId: string; versionId?: string; success: boolean }>(
             'THEME_IMPORT',
             async (ctx) => {
                 const siteId = await resolveThemeSiteId(ctx);
@@ -106,12 +150,16 @@ export const themePlugin: WalnutPlugin = {
 
                 const metadataStr = JSON.stringify(fullPkgMetadata);
                 const themeId = existingSameSlug?.id || nanoId('theme', 10);
-                const versionId = `ver_${themeId}_${Date.now().toString(36)}`;
+                const existingVersions = existingSameSlug ? await findThemeVersions(ctx.dal.db, themeId) : [];
+                const nextVersionNumber = existingVersions.length > 0
+                    ? Math.max(...existingVersions.map((v) => Number(v.version_number || 0))) + 1
+                    : 1;
+                const versionId = `ver_${themeId}_v${nextVersionNumber}_${Date.now().toString(36)}`;
 
                 await ctx.dal.batch(makeThemeUpsertBatch(
                     ctx.dal.db,
                     { id: themeId, siteId, slug: themeSlug, name: themeTitle, author: pkg.author, version: String(pkg.version || '1.0.0'), description: themeSummary, previewImage: pkg.preview_image || pkg.previewImage || '', metadataJson: metadataStr, versionId },
-                    { id: versionId, versionTag: String(pkg.version || '1.0.0'), metadataSnapshot: metadataStr, authorId }
+                    { id: versionId, versionNumber: nextVersionNumber, versionTag: String(pkg.version || '1.0.0'), metadataSnapshot: metadataStr, authorId }
                 ));
 
                 await invalidateSiteCache(ctx.dal.db, {
@@ -122,10 +170,12 @@ export const themePlugin: WalnutPlugin = {
                     includeSystemFeeds: true,
                     purgeEverything: true,
                     env: ctx.env,
-                    host: ctx.host
+                    host: ctx.host,
+                    skipPurge: true
                 });
+                ctx.meta._themePurgeTarget = { siteIds: [siteId] };
 
-                return { themeNodeId: themeId, success: true };
+                return { themeNodeId: themeId, versionId, success: true };
             }
         );
 
@@ -152,7 +202,12 @@ export const themePlugin: WalnutPlugin = {
                 try { return JSON.parse(String(params.metadataJson || '{}')); } catch { return {}; }
             })();
             assertThemeManifestSafe(parsedChunkMeta);
-            const versionId = `ver_${themeNodeId}_${Date.now().toString(36)}`;
+            const existingVersions = existingSameSlug ? await findThemeVersions(ctx.dal.db, themeNodeId) : [];
+            const nextVersionNumber = existingVersions.length > 0
+                ? Math.max(...existingVersions.map((v) => Number(v.version_number || 0))) + 1
+                : 1;
+            const versionTag = String(parsedChunkMeta.version || '1.0.0');
+            const versionId = `ver_${themeNodeId}_v${nextVersionNumber}_${Date.now().toString(36)}`;
 
             await ctx.dal.batch([
                 buildUpsertThemeStatement(ctx.dal.db, {
@@ -160,7 +215,10 @@ export const themePlugin: WalnutPlugin = {
                     siteId,
                     slug: safeSlug,
                     name: params.themeTitle,
+                    author: parsedChunkMeta.author,
+                    version: versionTag,
                     description: params.themeSummary,
+                    previewImage: parsedChunkMeta.preview_image || parsedChunkMeta.previewImage || '',
                     metadataJson: params.metadataJson,
                     currentVersionId: versionId
                 }),
@@ -168,8 +226,8 @@ export const themePlugin: WalnutPlugin = {
                     id: versionId,
                     siteId,
                     themeId: themeNodeId,
-                    versionNumber: 1,
-                    versionTag: '1.0.0',
+                    versionNumber: nextVersionNumber,
+                    versionTag,
                     metadataSnapshot: params.metadataJson,
                     commitMessage: 'Chunked theme import',
                     authorId: ctx.user?.id || 'admin'
@@ -191,7 +249,7 @@ export const themePlugin: WalnutPlugin = {
             { r2Key: string; success: boolean }
         >('THEME_CHUNK_ASSET', async (ctx) => {
             const siteId = await resolveThemeSiteId(ctx);
-            const { themeSlug, relPath, content, isBase64, contentType } = ctx.data;
+            const { themeSlug, relPath, content, isBase64 } = ctx.data;
             const safeSlug = sanitizeSafeThemeSlug(themeSlug);
             const allThemes = await findThemesBySite(ctx.dal.db, siteId, true);
             const existingSameSlug = allThemes.find((t) => t.slug === safeSlug && t.site_id === siteId) || allThemes.find((t) => t.slug === safeSlug);
@@ -207,33 +265,25 @@ export const themePlugin: WalnutPlugin = {
                 return { r2Key: '', success: true, skipped: true } as any;
             }
             const cleanPath = sanitizeSafeThemeAssetRelPath(normalizedPath, true);
-            if (/\.(js|mjs|html|svg|css)$/i.test(cleanPath)) {
-                const decodedText = isBase64 ? atob(content) : content;
-                const scanMode = cleanPath.endsWith('.css') ? 'css' : ((cleanPath.endsWith('.js') || cleanPath.endsWith('.mjs')) ? 'js' : 'html');
-                assertThemeSafe(String(decodedText || ''), `Asset [${cleanPath}]`, scanMode);
+            const assetSpec = resolveSafeThemeAssetSpec(cleanPath);
+            if (assetSpec.scanMode) {
+                const decodedText = isBase64
+                    ? new TextDecoder().decode(decodeBase64ToBytes(content))
+                    : content;
+                assertThemeSafe(String(decodedText || ''), `Asset [${cleanPath}]`, assetSpec.scanMode);
             }
             const r2Key = `theme/${safeSlug}/${cleanPath}`;
 
             if (bucket && typeof bucket.put === 'function') {
-                let fileData: Uint8Array | string = content;
-                if (isBase64) {
-                    const binaryStr = atob(content);
-                    const bytes = new Uint8Array(binaryStr.length);
-                    for (let i = 0; i < binaryStr.length; i++) {
-                        bytes[i] = binaryStr.charCodeAt(i);
-                    }
-                    fileData = bytes;
-                }
-
-                const mime = contentType || (cleanPath.endsWith('.css') ? 'text/css' : (cleanPath.endsWith('.js') ? 'application/javascript' : 'application/octet-stream'));
+                const fileData: Uint8Array | string = isBase64 ? decodeBase64ToBytes(content) : content;
                 await bucket.put(r2Key, fileData, {
-                    httpMetadata: { contentType: mime }
+                    httpMetadata: { contentType: assetSpec.mime }
                 });
 
                 if (backupBucket && typeof backupBucket.put === 'function') {
                     ctx.executionCtx?.waitUntil(
                         backupBucket.put(r2Key, fileData, {
-                            httpMetadata: { contentType: mime }
+                            httpMetadata: { contentType: assetSpec.mime }
                         })
                     );
                 }
@@ -313,6 +363,10 @@ export const themePlugin: WalnutPlugin = {
                         if (!parsed.success) return null;
                         const tpl = parsed.data.template_html || (parsed.data as any).template || '';
                         if (tpl) assertThemeSafe(String(tpl), `Component [${parsed.data.slug}]`);
+                        const defaultJs = (parsed.data as any).default_props?.custom_js;
+                        if (typeof defaultJs === 'string' && defaultJs) {
+                            assertThemeSafe(defaultJs, `Component [${parsed.data.slug}] custom_js`, 'js');
+                        }
                         return parsed.data;
                     });
                 }
@@ -320,6 +374,15 @@ export const themePlugin: WalnutPlugin = {
                     meta.templates = upsertItems(meta.templates || [], params.templates, t => t.slug || t.key || '', t => {
                         if (t?.templateHtml) assertThemeSafe(String(t.templateHtml), `Template [${t.slug || t.key || ''}]`);
                         if (t?.template_html) assertThemeSafe(String(t.template_html), `Template [${t.slug || t.key || ''}]`);
+                        if (t?.metadata?.html) assertThemeSafe(String(t.metadata.html), `Template [${t.slug || t.key || ''}] metadata.html`);
+                        if (Array.isArray(t?.blocks)) {
+                            for (const blk of t.blocks) {
+                                const blkJs = blk?.props?.custom_js ?? blk?.custom_js;
+                                if (typeof blkJs === 'string' && blkJs) {
+                                    assertThemeSafe(blkJs, `Template [${t.slug || t.key || ''}] block custom_js`, 'js');
+                                }
+                            }
+                        }
                         return t;
                     });
                 }
@@ -366,8 +429,10 @@ export const themePlugin: WalnutPlugin = {
                 includeSystemFeeds: true,
                 purgeEverything: true,
                 env: ctx.env,
-                host: ctx.host
+                host: ctx.host,
+                skipPurge: true
             });
+            ctx.meta._themePurgeTarget = { siteIds: [siteId] };
             return { success: true };
         });
 
@@ -460,8 +525,10 @@ export const themePlugin: WalnutPlugin = {
                     includeSystemFeeds: true,
                     purgeEverything: true,
                     env: ctx.env,
-                    host: ctx.host
+                    host: ctx.host,
+                    skipPurge: true
                 });
+                ctx.meta._themePurgeTarget = { siteIds: [siteId] };
             }
 
             return {
@@ -572,7 +639,7 @@ export const themePlugin: WalnutPlugin = {
                 { id: newVersionId, versionNumber: nextVersionNumber, versionTag: newVersionTag, metadataSnapshot: updatedMetadataJson, commitMessage: `[Repo Update] Updated to version ${newVersionTag}`, authorId }
             ));
 
-            await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId);
+            ctx.meta._themePurgeTarget = { siteIds: await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId, { skipPurge: true }) };
 
             return {
                 success: true,
@@ -622,7 +689,7 @@ export const themePlugin: WalnutPlugin = {
                 )
             ]);
 
-            await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId);
+            ctx.meta._themePurgeTarget = { siteIds: await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId, { skipPurge: true }) };
 
             return {
                 success: true,
@@ -650,8 +717,10 @@ export const themePlugin: WalnutPlugin = {
                 includeSystemFeeds: true,
                 purgeEverything: true,
                 env: ctx.env,
-                host: ctx.host
+                host: ctx.host,
+                skipPurge: true
             });
+            ctx.meta._themePurgeTarget = { siteIds: [siteId] };
 
             return { success: true, themeNodeId: theme.id };
         };
@@ -749,12 +818,32 @@ export const themePlugin: WalnutPlugin = {
                 );
                 meta[primaryKey] = list;
                 await ctx.dal.batch([buildUpdateThemeMetadataStatement(ctx.dal.db, theme.id, JSON.stringify(meta))]);
-                await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId || undefined);
+                ctx.meta._themePurgeTarget = { siteIds: await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId || undefined, { skipPurge: true }) };
             }
             return { success: true };
         };
         engine.registerService<{ siteId: string; templateId: string }, { success: boolean }>('TEMPLATE_DELETE', (ctx) => deleteThemeMetaItem(ctx, ['templates', 'key'], ctx.data.templateId));
         engine.registerService<{ siteId: string; componentId: string }, { success: boolean }>('COMPONENT_DELETE', (ctx) => deleteThemeMetaItem(ctx, ['components', 'type'], ctx.data.componentId));
+
+        for (const themePurgeAct of [
+            'THEME_IMPORT',
+            'THEME_CHUNK_FINISH',
+            'THEME_REPO_IMPORT',
+            'THEME_UPDATE',
+            'THEME_ROLLBACK',
+            'THEME_ACTIVATE',
+            'TEMPLATE_DELETE',
+            'COMPONENT_DELETE'
+        ] as const) {
+            engine.tapAfter(themePurgeAct, async (ctx) => {
+                const target = ctx.meta?._themePurgeTarget as { siteIds?: string[] } | undefined;
+                const siteIds = Array.isArray(target?.siteIds) ? target.siteIds : [];
+                if (siteIds.length === 0) return;
+                await Promise.all(
+                    siteIds.map((sid) => purgeEdgeAndZoneCache(ctx.dal.db, sid, ['/'], { purgeEverything: true, env: ctx.env }))
+                );
+            });
+        }
 
         registerThemeStudioServices(engine);
     }

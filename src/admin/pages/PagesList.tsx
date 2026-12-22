@@ -29,6 +29,7 @@ export const PagesListPage = async (props: {
     recentMedia?: Array<{ url: string; filename: string; alt: string }>;
     externalExtensions?: Array<{ slug: string; name: string }>;
     slotQuotas?: Record<string, number | null>;
+    mdComponents?: string[];
     existingRoutes?: Array<{ slug: string; path: string; title: string; locale: string }>;
     trashCount?: number;
     pagination?: { page: number; limit: number; total: number; totalRows?: number };
@@ -309,6 +310,7 @@ export const PagesListPage = async (props: {
         externalExtensions: hasPublicExtensions ? (props.externalExtensions || []) : [],
         extIslandEnabled: hasPublicExtensions,
         slotQuotas: props.slotQuotas || {},
+        mdComponents: props.mdComponents || [],
         existingRoutes: props.existingRoutes || [],
         supportedLocales: getSiteSupportedLocales(activeSite),
         includeTemplateHtmlAndPreview: false

@@ -1,0 +1,31 @@
+{
+  "slug": "projects",
+  "name": "开源项目与作品集 (Projects)",
+  "description": "展示开源仓库、工具或数字作品条目。",
+  "fields": [
+    {
+      "key": "category",
+      "label": "分类标签",
+      "type": "text",
+      "required": false
+    },
+    {
+      "key": "tech_stack",
+      "label": "技术栈",
+      "type": "text",
+      "required": false
+    },
+    {
+      "key": "site_url",
+      "label": "项目地址 / 链接",
+      "type": "url",
+      "required": false
+    },
+    {
+      "key": "metrics",
+      "label": "状态 / 备注徽章",
+      "type": "text",
+      "required": false
+    }
+  ]
+}

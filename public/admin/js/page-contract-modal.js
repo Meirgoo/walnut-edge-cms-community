@@ -66,7 +66,13 @@
             ? comp.fields
             : (Array.isArray(meta.fields) ? meta.fields : (Array.isArray(meta.props_schema) ? meta.props_schema : []));
         const tplHtml = String(meta.template_html || meta.templateHtml || comp?.template_html || '');
-        const topLevelTpl = tplHtml.replace(/\{\{#each\b[\s\S]*?\{\{\/each\}\}/gi, '');
+        // Strip balanced {{#each ...}}...{{/each}} (up to 2 levels) iteratively from innermost loop outward before detecting top-level article content slots.
+        let topLevelTpl = tplHtml;
+        for (let pass = 0; pass < 3; pass++) {
+            const stripped = topLevelTpl.replace(/\{\{#each\b(?:(?!\{\{#each\b)[\s\S])*?\{\{\/each\}\}/gi, '');
+            if (stripped === topLevelTpl) break;
+            topLevelTpl = stripped;
+        }
         const hasArticleSlot = comp?.role === 'article_content_slot' ||
             meta.role === 'article_content_slot' ||
             /\{\{\{?\s*(?:content_html|page\.content)\s*\}?\}\}/.test(topLevelTpl);
@@ -132,6 +138,8 @@
                 id: tp.id || tp.slug,
                 slug: tp.slug || tp.id,
                 title: tp.title || tp.name || tp.slug || tp.id,
+                ...(tp.locale ? { locale: tp.locale } : {}),
+                ...(tp.translation_group ? { translation_group: tp.translation_group } : {}),
                 occupied_slots: occupied || [],
                 has_page_content_slot: Boolean(
                     tp.has_page_content_slot ||
@@ -171,7 +179,8 @@
     function detectInitialMode(templates) {
         const tplIdEl = document.getElementById('form-template-page-id');
         const ownPageType = readEditorOwnPageType();
-        if (!ownPageType) return 'unspecified';
+        const inEditor = Boolean(document.getElementById('page-edit-form') || ownPageType);
+        if (!inEditor) return 'unspecified';
         if (ownPageType === 'template') return 'template';
         const boundTplId = tplIdEl ? (tplIdEl.value || '').trim() : '';
         if (boundTplId) {
@@ -297,7 +306,7 @@
             schema.meta = {
                 title: 'Page Title',
                 slug: 'page-slug-or-docs/install',
-                page_type: 'single|template|redirect',
+                page_type: 'single|template',
                 locale: sampleLocale || 'zh-CN',
                 template_page_id: '<id from available_templates>',
                 translation_group: '<optional key e.g. "home" or from existing_routes[].translation_group>'
@@ -306,7 +315,7 @@
         if (grants.seo) {
             schema.seo = {
                 description: 'SEO meta description',
-                og_image: '<verified media url>',
+                og_image: '<optional verified media url>',
                 canonical_url: '<optional canonical url>',
                 aliases: ['/optional-old-slug']
             };
@@ -428,12 +437,19 @@
                     id: tp.id,
                     slug: tp.slug,
                     title: tp.title,
+                    ...(tp.locale ? { locale: tp.locale } : {}),
+                    ...(tp.translation_group ? { translation_group: tp.translation_group } : {}),
                     has_page_content_slot: Boolean(tp.has_page_content_slot),
                     occupied_slots: Array.isArray(tp.occupied_slots) ? tp.occupied_slots : []
                 };
             })
             : (targetCtx.kind === 'template_bound' && targetCtx.template
-                ? [{ id: targetCtx.template.id, occupied_slots: Array.isArray(targetCtx.template.occupied_slots) ? targetCtx.template.occupied_slots : [], has_page_content_slot: Boolean(targetCtx.template.has_page_content_slot) }]
+                ? [{
+                    id: targetCtx.template.id,
+                    ...(targetCtx.template.locale ? { locale: targetCtx.template.locale } : {}),
+                    occupied_slots: Array.isArray(targetCtx.template.occupied_slots) ? targetCtx.template.occupied_slots : [],
+                    has_page_content_slot: Boolean(targetCtx.template.has_page_content_slot)
+                }]
                 : []);
         const activeLocale = String(document.getElementById('form-locale-input')?.value || '').trim();
         const existingRoutes = compactRoutesList(datasetsData.existingRoutes, activeLocale, 40);
@@ -502,23 +518,25 @@
             slot_quotas: quotas,
             protocol: {
                 api_sources: [
-                    '@api:dataset:collection=<slug>&sort=order|latest|created&limit=6',
+                    '@api:dataset:collection=<slug>&sort=order|latest|last_read|created&limit=6',
                     '@api:articles:limit=6&sort=latest|oldest|title|order&category=<category>&tag=<tag>&progress=<progress>&locale=auto',
                     '@api:micro:limit=10&sort=latest|oldest|title|order&progress=<progress>&category=<category>&tag=<tag>',
                     '@api:feed:types=article,micro&locale=auto&limit=10',
                     '@api:media:limit=6&mime=image/&folder=<folder>',
                     '@api:backlinks',
-                    '@api:prev:pick=title|url',
-                    '@api:next:pick=title|url',
+                    '@api:prev:pick=title',
+                    '@api:prev:pick=url',
+                    '@api:next:pick=title',
+                    '@api:next:pick=url',
                     '@api:prev_next',
                     '@api:related'
                 ],
                 api_protocol_spec: {
                     pagination: 'limit=1..100 (default 20), page, offset. Parameterized single pages (`tags/:tag`, `category/:category`) + `/page/:n` bind `:tag`, `:category`, `page=:page` (max 1 `page=:page` block/page -> exposes `pagination` & prev/next links).',
                     scalar_pick: 'Append `pick=<field>` onto ANY prop to extract one scalar (`""` fallback); multiple picks share 1 query.',
-                    inline_interpolation: 'Inside page `block.props` strings (not articles/micros), `{@api:<kind>:<query>&pick=<field>}` expands non-recursively (max 20/page, shared cache, code-shielded in `markdown`).',
+                    inline_interpolation: 'Inside page `block.props` strings (not articles/micros), `{@api:<kind>:<query>&pick=<field>}` expands non-recursively (valid `&pick=` strictly required on PAGE_SAVE outside shielded `markdown` code blocks, max 20/page, shared cache).',
                     query_fields: {
-                        dataset: ['collection|schema', 'id', 'slug', 'sort(order|latest|created)', '<field_key>'],
+                        dataset: ['collection|schema', 'id', 'slug', 'sort(order|latest|last_read|created)', '<field_key>'],
                         articles: ['id', 'slug', 'category', 'tag(:tag)', 'progress', 'sort(latest|oldest|title|order)', 'locale(auto|all|code)', 'limit', 'page(:page)', 'offset'],
                         micro: ['id', 'slug', 'progress', 'category', 'tag(:tag)', 'sort(latest|oldest|title|order)', 'locale(auto|all|code)', 'limit', 'page(:page)', 'offset'],
                         media: ['id', 'mime|type', 'folder'],
@@ -544,6 +562,7 @@
                 field_map_format: { '<data_slot_key>': '<schema_field_key>' }
             },
             components: components,
+            theme_md_components: Array.isArray(datasetsData.mdComponents) ? datasetsData.mdComponents : [],
             ...(grants.datasets !== false ? {
                 dataset_schema_spec: {
                     builtin_item_fields: ['title', 'slug', 'summary'],
@@ -553,7 +572,7 @@
                         items: [{ title: 'Item Title', slug: 'item-slug', k: 'val' }]
                     }
                 },
-                ...(apiOnlySlugs.length > 0 ? { api_only_slugs: apiOnlySlugs } : {})
+                api_only_slugs: apiOnlySlugs
             } : {}),
             schemas: publicSchemas,
             dataset_collections: publicCollections,
@@ -579,16 +598,16 @@
         const sampleLocale = cp.locale || (Array.isArray(ctxPayload.supported_locales) && ctxPayload.supported_locales[0]) || 'zh-CN';
         const outputSchema = buildOutputSchemaSpec(grants, sampleLocale);
         const rules = [
-            'Output a single valid JSON object permitting grant_domains [' + (enabledDomains.join(', ') || 'none') + ']: `' + outputSchema + '` (omit ungranted keys; `hard_locked_fields` in JSON are forbidden and new pages default to `draft`).',
+            'Output a single valid JSON object (raw JSON, WITHOUT markdown fences) permitting grant_domains [' + (enabledDomains.join(', ') || 'none') + ']: `' + outputSchema + '` (omit ungranted keys; `hard_locked_fields` in JSON are forbidden and new pages default to `draft`).',
             'Write semantics (`' + (cp.import_mode || 'edit_existing') + '` / `' + (cp.write_policy || 'replace_blocks_merge_fields') + '`): ' +
                 (cp.import_mode === 'create_only'
                     ? 'List `Create Page from JSON` is strictly `create_only` / `no_overwrite` and rejects same-locale `meta.slug` collisions with 409.'
                     : 'Editor import (`blocks`) COMPLETELY REPLACES normal blocks (not additive append; omitted `@slot:page_content` is kept only when `page_type === "template"`); `meta`/`seo` merge non-locked fields against `current_page` until Save. (List `create_only` rejects 409.)'),
-            '`@slot:page_content` is valid ONLY when `meta.page_type === "template"` for page templates (emit `"meta": {"page_type": "template"}`; omit `@slot:page_content` in article templates using an `article_content_slot` component like `univers-article-view`).',
-            'Datasets policy: `datasets[]` reuses existing schemas/collections non-destructively with `on_conflict: "skip"` (max 15/batch); `title` (plus optional `slug`/`summary`) is built-in—never duplicate `title` in `schema.fields`; `collection=<slug>` MUST exist in `dataset_collections[].slug` or be created via `datasets[]` (defining a schema in `schemas[]` without a collection is not queryable yet—no ghost dataset references); avoid colliding with `api_only_slugs` or referencing `api_only` datasets.',
-            'Templates, routes & translations: Pick `meta.template_page_id` from `available_templates[].id` (prefer `has_page_content_slot: true`), avoid collisions with `existing_routes` (`existing_routes_columns`), use `"slug": "/"` for homepage, and align `meta.translation_group` (`[a-z0-9_-]{1,64}`) across sibling locales with matching `page_type`.',
-            'Block contract & boundary: `{ "id", "component", "target_slot", "props", "field_map"? }`; use static `items` arrays (matching `item_schema`/`data_slots` verbatim) for 3-4 one-off cards, or bind `"items": "@api:dataset:collection=<slug>&limit=6"` + top-level `field_map` for reusable data (`field_map` ONLY applies to dynamic datasets—STRICTLY FORBIDDEN when `items` is a static array). Only `type: "markdown"` fields parse Markdown; `text`/`textarea` fields render as escaped plain text (never write `**bold**` or `[md](url)` inside them). On `univers-article-archive`, `page_size` only slices items client-side when no server `page=:page` pager is bound (keep `page_size >= limit`).',
-            'Protocol, taxonomy & media redlines: Only pick filter values from `site_taxonomy` or `:tag`/`:category`/`page=:page`; obey `protocol.api_protocol_spec` (`locale=auto` unless `locale=all`, `{@api:<kind>:<query>&pick=<field>}` inline only in `block.props`, `@api:prev:pick=title|url` and `@api:next:pick=title|url` for pager props); prefer `univers-text-block` over empty `image_url` blocks; reuse `recent_media` URLs only on genuine topic match; move deep long-form prose to `article` type; `block.id` renders as `data-block-id` (never link `#<block-id>`); keep `main` concise (3-6 core blocks), never place wide blocks in `sidebar`, and strictly honor `slot_quotas` & `components`.'
+            '`@slot:page_content` is valid ONLY when `meta.page_type === "template"` for page templates (emit `"meta": {"page_type": "template"}`; omit `@slot:page_content` in article templates using an `article_content_slot` component like `univers-article-view`). Components omitting "slots" default to ["main"]; both `sidebar` and `sidebar_left` are valid sidebar slots.',
+            'Datasets policy: `datasets[]` joint import with `datasets` domain granted auto-creates missing `collection`s and reuses existing schemas/collections non-destructively with `on_conflict: "skip"` (max 15 items per batch); when reusing an existing schema (e.g. `links`), omit its existing `fields` (only pass new fields to append). `title` (plus optional `slug`/`summary`) is built-in—never duplicate `title` in `schema.fields`; `@api:dataset:collection=<slug>` MUST exist in `dataset_collections[].slug` or be created via `datasets[]` (defining a schema in `schemas[]` without a collection is not queryable yet—no ghost dataset references); avoid colliding with `api_only_slugs` or referencing `api_only` datasets.',
+            'Templates, routes & translations: Pick `meta.template_page_id` from `available_templates[].id` (prefer `has_page_content_slot: true`), avoid collisions with `existing_routes` (`existing_routes_columns`), use `"slug": "/"` with `"locale": "zh-CN"` for the default homepage (never `"/zh"`), and align `meta.translation_group` (`[a-z0-9_-]{1,64}`) across sibling locales with matching `page_type`.',
+            'Block contract & boundary: Static example: `{"id":"b1","component":"univers-grid","target_slot":"main","props":{"items":[{"title":"...","url":"/docs"}]}}`; Dynamic dataset example (top-level `field_map` sits alongside `props`, NEVER inside `props`): `{"id":"b2","component":"univers-dataset-viewer","target_slot":"main","props":{"items":"@api:dataset:collection=<slug>&limit=6"},"field_map":{"<data_slot>":"<schema_field>"}}`. Mapping rules: (1) static `items[]` matches `item_schema` directly; (2) `@api:dataset:` top-level `field_map` keys align with component `data_slots` and values with dataset fields (`field_map` ONLY applies to dynamic datasets—STRICTLY FORBIDDEN when `items` is a static array); (3) built-in sources (`@api:articles:`, `@api:micro:`, `@api:media:`, `@api:feed:`, `@api:backlinks`) auto-map with NO `field_map`. Only `type: "markdown"` fields parse Markdown (do not hard-wrap lines—single newline -> `<br />`; supports `#`–`######`, `*italic*`/`**bold**` without `_`/`__`, `==highlight==`, `> [!NOTE]`, `[^1]`, bare/`<url>` autolinks, `title="file"` code fences, `![alt](url "caption")` figures, `<kbd>`/`<details>`, `[[slug]]`, and `:::<name>` ONLY from `theme_md_components`; avoid Setext `===` and 4-space code blocks); `text`/`textarea` fields render escaped plain text (never `**bold**`). On `univers-article-archive`, `page_size` only slices client-side without `page=:page` (keep `page_size >= limit`).',
+            'Protocol, taxonomy & media redlines: Only pick filter values from `site_taxonomy` or `:tag`/`:category`/`page=:page`; obey `protocol.api_protocol_spec` (`locale=auto` unless `locale=all`, `{@api:<kind>:<query>&pick=<field>}` inline only in `block.props`, `@api:prev:pick=title` / `@api:prev:pick=url` / `@api:next:pick=title` / `@api:next:pick=url` for pager props); prefer `univers-text-block` over empty `image_url` blocks; use `recent_media` URLs in `og_image`/images ONLY when `alt`/filename clearly matches the topic (otherwise omit); move deep long-form prose to `article` type; `block.id` renders as `data-block-id` (never link `#<block-id>`); keep `main` concise (3-6 core blocks), never place wide blocks in `sidebar`/`sidebar_left`, and strictly honor `slot_quotas` & `components`.'
         ];
 
         if (cp.mode === 'template_bound') {
@@ -606,7 +625,7 @@
             );
         } else {
             rules.unshift(
-                'CRITICAL (Unspecified Target): Emit `main` (optional `sidebar`) blocks ONLY; DO NOT emit `header`/`footer` or `@slot:page_content` unless asked.'
+                'CRITICAL (Unspecified Target): Emit `main` (optional `sidebar`/`sidebar_left`) blocks ONLY; DO NOT emit `header`/`footer` chrome or `@slot:page_content` unless the user explicitly asks for a full standalone landing page or a template page.'
             );
         }
 
@@ -960,7 +979,8 @@
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             ...(targetCol?.id ? { collection_id: targetCol.id } : {}),
-                            schema_slug: ds.collectionSlug,
+                            schema_slug: targetCol?.schema_key || ds.schemaSlug,
+                            collection_slug: ds.collectionSlug,
                             on_conflict: 'skip',
                             items: batch
                         })
@@ -1029,23 +1049,10 @@
         return [];
     }
 
-    function sanitizeImagePreviewUrl(raw) {
-        const val = String(raw || '').trim();
-        if (!val) return '';
-        if (val.startsWith('/') && !val.startsWith('//')) return val;
-        if (/^https?:\/\//i.test(val)) return val;
-        return '';
-    }
-
-    function stripForbiddenAiFields(obj) {
-        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
-        const clean = {};
-        Object.keys(obj).forEach(function(k) {
-            if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
-            if (!FORBIDDEN_AI_KEYS.has(k)) clean[k] = obj[k];
-        });
-        return clean;
-    }
+    const utils = window.__WALNUT_UTILS__;
+    const stripForbiddenAiFields = function(obj) {
+        return utils.stripForbiddenAiFields(obj, FORBIDDEN_AI_KEYS);
+    };
 
     function applyGrantedEditorFields(parsed, grants, templates, writeMode) {
         let appliedCount = 0;
@@ -1059,18 +1066,7 @@
                 stripForbiddenAiFields(parsed.metadata),
                 stripForbiddenAiFields(parsed.meta)
             );
-            const titleIn = document.getElementById('page-title-input');
-            const slugIn = document.getElementById('page-slug-input');
-            if (rawMeta.title && titleIn && (!isAppend || !titleIn.value.trim())) {
-                titleIn.value = String(rawMeta.title);
-                titleIn.dispatchEvent(new Event('input', { bubbles: true }));
-                appliedCount++;
-            }
-            if (rawMeta.slug && slugIn && (!isAppend || !slugIn.value.trim())) {
-                slugIn.value = String(rawMeta.slug);
-                slugIn.dispatchEvent(new Event('input', { bubbles: true }));
-                appliedCount++;
-            }
+            appliedCount += utils.applyGrantedTitleAndSlug('page-title-input', 'page-slug-input', rawMeta, isAppend);
             if (!isAppend && rawMeta.page_type && ['single', 'template', 'redirect'].includes(String(rawMeta.page_type)) && typeof window.selectPageTypeOption === 'function') {
                 window.selectPageTypeOption(String(rawMeta.page_type));
                 appliedCount++;
@@ -1109,43 +1105,16 @@
         }
 
         if (grants.seo) {
-            const rawSeo = Object.assign(
-                {},
-                stripForbiddenAiFields(parsed.metadata),
-                stripForbiddenAiFields(parsed.seo)
-            );
-            const desc = rawSeo.description ?? rawSeo.summary ?? (parsed.summary !== undefined ? parsed.summary : undefined);
-            const summaryIn = document.getElementById('page-summary-input');
-            if (desc !== undefined && summaryIn && (!isAppend || !summaryIn.value.trim())) {
-                summaryIn.value = String(desc || '');
-                appliedCount++;
-            }
-            const canonicalIn = document.querySelector('input[name="meta_canonical_url"]');
-            if (rawSeo.canonical_url !== undefined && canonicalIn && (!isAppend || !canonicalIn.value.trim())) {
-                canonicalIn.value = String(rawSeo.canonical_url || '');
-                appliedCount++;
-            }
-            const ogIn = document.getElementById('page-og-image-input');
-            const ogPreview = document.getElementById('page-og-image-preview');
-            if (rawSeo.og_image !== undefined && ogIn && (!isAppend || !ogIn.value.trim())) {
-                ogIn.value = String(rawSeo.og_image || '');
-                if (ogPreview) {
-                    const safeSrc = sanitizeImagePreviewUrl(ogIn.value);
-                    if (safeSrc) {
-                        ogPreview.src = safeSrc;
-                        ogPreview.classList.remove('hidden');
-                    } else {
-                        ogPreview.removeAttribute('src');
-                        ogPreview.classList.add('hidden');
-                    }
-                }
-                appliedCount++;
-            }
-            const aliasesIn = document.querySelector('textarea[name="meta_aliases"]');
-            if (Array.isArray(rawSeo.aliases) && aliasesIn && (!isAppend || !aliasesIn.value.trim())) {
-                aliasesIn.value = rawSeo.aliases.join('\n');
-                appliedCount++;
-            }
+            appliedCount += utils.applyGrantedSeoFields({
+                parsed: parsed,
+                isAppend: isAppend,
+                forbiddenSet: FORBIDDEN_AI_KEYS,
+                summaryId: 'page-summary-input',
+                canonicalSelector: 'input[name="meta_canonical_url"]',
+                ogInputId: 'page-og-image-input',
+                ogPreviewId: 'page-og-image-preview',
+                aliasesSelector: 'textarea[name="meta_aliases"]'
+            });
         }
 
         return appliedCount;
@@ -1186,6 +1155,36 @@
             return window.filterConflictingChromeBlocks(blocks, occupied);
         };
 
+        const setImportError = function(msg) {
+            if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(msg) + '</span>';
+        };
+        const runDatasetBundleImport = async function() {
+            if (!shouldImportDatasets) return { ok: true, stats: null };
+            try {
+                return { ok: true, stats: await importBundledDatasets(bundle.datasets) };
+            } catch (err) {
+                setImportError(err?.message || t('common.error'));
+                return { ok: false, stats: null };
+            }
+        };
+        const postContractImportJson = async function(endpoint, bodyObj, onSuccess) {
+            try {
+                const r = await walnutSafeFetchJson(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(bodyObj)
+                }, t('common.error'));
+                if (!r.ok) {
+                    setImportError(r.error || t('common.error'));
+                    return;
+                }
+                window.closePageContractModal();
+                onSuccess(r.data || {});
+            } catch {
+                setImportError(t('common.network_error'));
+            }
+        };
+
         if (ctxMode === 'editor') {
             let incomingBlocks = bundle.blocks;
             let metaObjForEditor = parsed;
@@ -1199,23 +1198,17 @@
             const hasBlocksPayload = grants.blocks && Array.isArray(incomingBlocks);
             const hasMetaOrSeo = Boolean((grants.meta || grants.seo) && metaObjForEditor && typeof metaObjForEditor === 'object' && !Array.isArray(metaObjForEditor));
             if (grants.blocks && !Array.isArray(incomingBlocks) && !hasMetaOrSeo && !shouldImportDatasets) {
-                if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('pages.import_invalid_blocks')) + '</span>';
+                setImportError(t('pages.import_invalid_blocks'));
                 return;
             }
             if (!hasBlocksPayload && !hasMetaOrSeo && !shouldImportDatasets) {
-                if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('pages.import_grant_domain_empty_error')) + '</span>';
+                setImportError(t('pages.import_grant_domain_empty_error'));
                 return;
             }
 
-            let dsStats = null;
-            if (shouldImportDatasets) {
-                try {
-                    dsStats = await importBundledDatasets(bundle.datasets);
-                } catch (err) {
-                    if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(err?.message || t('common.error')) + '</span>';
-                    return;
-                }
-            }
+            const dsImport = await runDatasetBundleImport();
+            if (!dsImport.ok) return;
+            const dsStats = dsImport.stats;
 
             const appliedFieldsCount = hasMetaOrSeo ? applyGrantedEditorFields(metaObjForEditor, grants, templates, writeMode) : 0;
             const isSlotBlock = function(b) {
@@ -1300,61 +1293,24 @@
                 ? applyFilterIfNeeded(bundle.blocks, obj)
                 : { blocks: [], removedCount: 0 };
 
-            const cleanMeta = grants.meta
-                ? Object.assign(
-                    {},
-                    stripForbiddenAiFields(obj.metadata),
-                    stripForbiddenAiFields(obj.meta),
-                    {
-                        ...(titleIn ? { title: titleIn } : (obj.title && !obj.meta?.title ? { title: obj.title } : {})),
-                        ...(slugIn ? { slug: slugIn } : (obj.slug && !obj.meta?.slug ? { slug: obj.slug } : {})),
-                        ...((!obj.meta?.page_type && !obj.page_type && !obj.metadata?.page_type && modeVal === 'template') ? { page_type: 'template' } : {}),
-                        ...(tplIdFromSelect && !obj.meta?.template_page_id && !obj.metadata?.template_page_id ? { template_page_id: tplIdFromSelect } : {})
-                    }
-                )
-                : {
-                    ...(titleIn ? { title: titleIn } : {}),
-                    ...(slugIn ? { slug: slugIn } : {})
-                };
+            const createReq = utils.buildContractCreateRequest({
+                obj: obj,
+                grants: grants,
+                forbiddenSet: FORBIDDEN_AI_KEYS,
+                grantDomainKeys: GRANT_DOMAIN_KEYS,
+                titleIn: titleIn,
+                slugIn: slugIn,
+                extraGrantedMeta: {
+                    ...((!obj.meta?.page_type && !obj.page_type && !obj.metadata?.page_type && modeVal === 'template') ? { page_type: 'template' } : {}),
+                    ...(tplIdFromSelect && !obj.meta?.template_page_id && !obj.metadata?.template_page_id ? { template_page_id: tplIdFromSelect } : {})
+                },
+                contentPayload: grants.blocks ? { blocks: filteredBlocksRes.blocks } : {}
+            });
+            const dsImport = await runDatasetBundleImport();
+            if (!dsImport.ok) return;
+            const dsStats = dsImport.stats;
 
-            const cleanSeo = grants.seo
-                ? Object.assign(
-                    {},
-                    stripForbiddenAiFields(obj.seo),
-                    (!obj.seo?.description && obj.summary ? { description: obj.summary } : {})
-                )
-                : undefined;
-
-            const grantedList = GRANT_DOMAIN_KEYS.filter(function(k) { return grants[k]; });
-            let dsStats = null;
-            if (shouldImportDatasets) {
-                try {
-                    dsStats = await importBundledDatasets(bundle.datasets);
-                } catch (err) {
-                    if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(err?.message || t('common.error')) + '</span>';
-                    return;
-                }
-            }
-
-            try {
-                const r = await walnutSafeFetchJson('/admin/pages/api/create-from-json', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        grantedDomains: grantedList.length > 0 ? grantedList : (titleIn || slugIn ? ['meta'] : []),
-                        payload: {
-                            ...(Object.keys(cleanMeta).length ? { meta: cleanMeta } : {}),
-                            ...(cleanSeo && Object.keys(cleanSeo).length ? { seo: cleanSeo } : {}),
-                            ...(grants.blocks ? { blocks: filteredBlocksRes.blocks } : {})
-                        }
-                    })
-                }, t('common.error'));
-                const data = r.data || {};
-                if (!r.ok) {
-                    if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(r.error || t('common.error')) + '</span>';
-                    return;
-                }
-                window.closePageContractModal();
+            await postContractImportJson('/admin/pages/api/create-from-json', createReq, function(data) {
                 if (window.showToast) {
                     const msg = dsStats
                         ? t('pages.import_joint_list_success', {
@@ -1371,11 +1327,8 @@
                     if (nextUrl) window.location.href = nextUrl;
                     else window.location.reload();
                 }, 350);
-                return;
-            } catch {
-                if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('common.network_error')) + '</span>';
-                return;
-            }
+            });
+            return;
         }
 
         const statusMode = typeof window.getContentTransferStatusMode === 'function' ? window.getContentTransferStatusMode() : 'draft';
@@ -1409,32 +1362,19 @@
                 return cleanItem;
             });
         } else {
-            if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('pages.import_invalid_blocks')) + '</span>';
+            setImportError(t('pages.import_invalid_blocks'));
             return;
         }
 
-        let dsStats = null;
-        if (shouldImportDatasets) {
-            try {
-                dsStats = await importBundledDatasets(bundle.datasets);
-            } catch (err) {
-                if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(err?.message || t('common.error')) + '</span>';
-                return;
-            }
-        }
+        const dsImport = await runDatasetBundleImport();
+        if (!dsImport.ok) return;
+        const dsStats = dsImport.stats;
 
-        try {
-            const r = await walnutSafeFetchJson('/admin/pages/api/batch-import', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ items: itemsToImport, conflict_strategy: 'upsert', status_mode: statusMode })
-            }, t('common.error'));
-            const data = r.data || {};
-            if (!r.ok) {
-                if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(r.error || t('common.error')) + '</span>';
-                return;
-            }
-            window.closePageContractModal();
+        await postContractImportJson('/admin/pages/api/batch-import', {
+            items: itemsToImport,
+            conflict_strategy: 'upsert',
+            status_mode: statusMode
+        }, function(data) {
             if (window.showToast) {
                 const pageCount = data.count || itemsToImport.length;
                 const msg = dsStats
@@ -1448,9 +1388,7 @@
                 window.showToast(msg, 'success');
             }
             setTimeout(function() { window.location.reload(); }, 400);
-        } catch {
-            if (feedback) feedback.innerHTML = '<span class="text-red-500">' + escapeHtml(t('common.network_error')) + '</span>';
-        }
+        });
     };
 
     function buildEditorPageExportObj() {

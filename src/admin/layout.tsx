@@ -1,7 +1,9 @@
 import { html, raw } from 'hono/html';
 import type { AuthenticatedUser, CommercialVfsBundle, Site } from '../engine';
 import { fetchAsset, renderTemplate, getAdminI18nSlice, getClientJsI18nSlice, resolveSiteBrandInfo, SUPPORTED_LOCALES, t, getInlineI18nScript, getUserTimezone, formatTimezoneOffsetLabel, parseJson, getCommercialSnippet, buildAbsoluteUrl, normalizeHostKey, escapeHtml, escapeHtmlAttr, sanitizeUrlAttr, isLocalHost } from '../engine';
-import { ENGINE_CORE_VERSION, isFeatureEnabled } from '../engine';
+import { ENGINE_CORE_VERSION, STATIC_ASSET_VERSIONS, isFeatureEnabled } from '../engine';
+
+const CACHED_STATIC_ASSET_VERSIONS_JSON = JSON.stringify(STATIC_ASSET_VERSIONS);
 
 export interface AdminLayoutProps {
     title: string;
@@ -15,8 +17,10 @@ export interface AdminLayoutProps {
     licenseResult?: any;
     commercialVfs?: CommercialVfsBundle | null;
     locale?: string;
+    autoClaimedDomain?: string;
     clientI18nSections?: string[];
     hideMobileTopbar?: boolean;
+    csrfToken?: string;
 }
 
 export const AdminLayout = async (props: AdminLayoutProps) => {
@@ -160,9 +164,12 @@ export const AdminLayout = async (props: AdminLayoutProps) => {
         system_title: systemTitle,
         provider_name: providerName,
         favicon_url: customFavicon,
+        csrf_token: props.csrfToken || '',
         nav_title: systemTitle,
         current_site_id: currentSite?.id || props.currentSiteId || '',
+        auto_claimed_domain: props.autoClaimedDomain || '',
         user_timezone: userTimezone,
+        asset_versions_json: CACHED_STATIC_ASSET_VERSIONS_JSON,
         cross_site_banner_html: crossSiteBannerHtml,
         mobile_topbar_html: mobileTopbarHtml,
         sidebar: 'WALNUT_SIDEBAR_PLACEHOLDER',

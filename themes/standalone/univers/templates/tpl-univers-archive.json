@@ -1,0 +1,33 @@
+{
+  "id": "tpl-univers-archive",
+  "slug": "tpl-univers-archive",
+  "name": "时间线归档",
+  "description": "按发布时间混排展示文章与微内容动态流，适合站内更新记录、周刊归档或近况时间线单页。",
+  "layout": "default",
+  "blocks": [
+    {
+      "id": "blk-arc-nav",
+      "component": "univers-navbar",
+      "target_slot": "header",
+      "props": {}
+    },
+    {
+      "id": "blk-arc-timeline",
+      "component": "univers-content-feed",
+      "target_slot": "main",
+      "props": {
+        "variant": "timeline",
+        "density": "comfortable",
+        "items": "@api:feed:types=article,micro&limit=20"
+      }
+    },
+    {
+      "id": "blk-arc-footer",
+      "component": "univers-footer",
+      "target_slot": "footer",
+      "props": {
+        "layout": "simple"
+      }
+    }
+  ]
+}

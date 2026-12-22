@@ -24,7 +24,7 @@
         </div>
       </div>
       <edge-select
-          onchange="window.location.href='/admin/switch-locale?locale=' + this.value + '&redirect=/admin/login'"
+          onchange="window.switchAdminLocale && window.switchAdminLocale(this.value, '/admin/login')"
           class="h-7 bg-[var(--admin-surface)] text-[var(--admin-text)] text-xs font-medium rounded-lg px-2 border border-[var(--admin-border)] outline-none cursor-pointer shrink-0"
       >
           {{{login_locale_options_html}}}

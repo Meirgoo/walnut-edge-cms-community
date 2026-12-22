@@ -1,9 +1,8 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Page, EntityVersion } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, ENGINE_CORE_VERSION, t, parseJson, getCommercialSnippet, buildExistingPageRoutesSummary, escapeHtml, escapeHtmlAttr, escapeJsAttr, normalizeContentVisibility, resolveLegacyCoverImageUrl } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, ENGINE_CORE_VERSION, t, parseJson, getCommercialSnippet, buildExistingPageRoutesSummary, escapeHtml, escapeHtmlAttr, escapeJsAttr, normalizeContentVisibility, localizeThemeComponentsForAdmin } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import { buildThemePreviewIframeSrcdoc } from './ThemesList';
 import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, serializePageContractContext, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, formatDatetimeLocalInput } from '../routes/common';
 
 export const PageEditorPage = async (props: {
@@ -22,8 +21,10 @@ export const PageEditorPage = async (props: {
     recentMedia?: Array<{ url: string; filename: string; alt: string }>;
     externalExtensions?: Array<{ slug: string; name: string }>;
     slotQuotas?: Record<string, number | null>;
+    mdComponents?: string[];
     activeThemeId?: string;
     activeThemeSlug?: string;
+    themeLocales?: Record<string, any>;
     translationGroups?: Array<{ id: string; name: string; locales?: string[]; isCustomName?: boolean }>;
     peerTranslations?: Array<{ id: string; title: string; slug: string; locale: string }>;
     sites: Site[];
@@ -43,7 +44,7 @@ export const PageEditorPage = async (props: {
     const node = props.page || props.node || ({} as any);
     const existingPages = props.existingPages || [];
     const templatePages = props.templatePages || props.templateSinglePages || [];
-    const themeComponents = props.themeComponents || [];
+    const themeComponents = localizeThemeComponentsForAdmin(props.themeComponents || [], props.themeLocales, locale);
     const i18n = getAdminI18nSlice(locale, ['pages', 'editor', 'common', 'nav']);
     const extIslandCardTpl = hasPublicExtensions ? getCommercialSnippet('page-editor-ext-island-card.html', props.commercialVfs) : '';
     const slotExtIslandCard = extIslandCardTpl
@@ -74,7 +75,7 @@ export const PageEditorPage = async (props: {
     const redirectCode = metaObj.redirect_code || '302';
     const canonicalUrl = metaObj.canonical_url || '';
     const metaRobots = metaObj.robots || 'index, follow';
-    const coverImageUrl = resolveLegacyCoverImageUrl((node as any).cover_image_url, metaObj.cover_image_url);
+    const coverImageUrl = String((node as any).cover_image_url || '').trim();
     const ogImage = metaObj.og_image || '';
     const nodeVisibility = normalizeContentVisibility((node as any).visibility);
     const templatePageId = metaObj.template_page_id || '';
@@ -116,7 +117,17 @@ export const PageEditorPage = async (props: {
         let blks = (isPage && typeof x.content_raw === 'string' && x.content_raw.trim().startsWith('['))
             ? parseJson(x.content_raw, [])
             : [];
-        return { id: x.id || x.slug, slug: x.slug, title: x.title || x.name || x.slug, layout: x.layout || m.layout || 'default', blocks: blks, hasSlot: hasPageContentSlot(x) };
+        return {
+            id: x.id || x.slug,
+            slug: x.slug,
+            locale: x.locale || m.locale || '',
+            translation_group_id: x.translation_group_id || m.translation_group_id || '',
+            title: x.title || x.name || x.slug,
+            layout: x.layout || m.layout || 'default',
+            metadata: x.metadata,
+            blocks: blks,
+            hasSlot: hasPageContentSlot(x)
+        };
     });
     const allEditorTemplates = mapTpl(eligibleTemplatePages, true);
 
@@ -173,7 +184,6 @@ export const PageEditorPage = async (props: {
     const publishedAtInput = formatDatetimeLocalInput((node as any).published_at, timezone);
     const metaAliasesText = Array.isArray(metaObj.aliases) ? metaObj.aliases.join('\n') : '';
 
-    const themeAssetPrefix = props.activeThemeSlug ? `/theme/${props.activeThemeSlug}` : '';
     const {
         componentsPayload: enrichedThemeComponents,
         templatesPayload: serializedTemplates,
@@ -188,12 +198,11 @@ export const PageEditorPage = async (props: {
         externalExtensions: hasPublicExtensions ? (props.externalExtensions || []) : [],
         extIslandEnabled: hasPublicExtensions,
         slotQuotas: props.slotQuotas || {},
+        mdComponents: props.mdComponents || [],
         existingRoutes: buildExistingPageRoutesSummary(existingPages, currentSite?.default_locale || 'zh-CN'),
         supportedLocales: siteSupportedLocales,
         currentPageType: pageType,
-        includeTemplateHtmlAndPreview: true,
-        themeAssetPrefix,
-        buildPreviewSrcdoc: (h, prefix) => buildThemePreviewIframeSrcdoc(h, prefix, true, true)
+        includeTemplateHtmlAndPreview: true
     });
 
     const currentVerId = node.current_version_id || props.latestVersion?.id;

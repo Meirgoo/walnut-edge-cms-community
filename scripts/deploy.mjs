@@ -55,7 +55,7 @@ const I18N = {
         checking_worker: '🔍 正在检查 Worker "{name}" 状态...',
         worker_fresh_exists_blocked: '❌ 纯净安装阻断：Worker "{name}" 已存在于当前 Cloudflare 账号中。为避免覆盖既有服务或配置冲突，请更换新名称，或改用「升级部署」模式。',
         worker_fresh_unverified_blocked: '❌ 纯净安装阻断：无法验证 Worker "{name}" 在当前 Cloudflare 账号中的存在状态，为防止覆盖既有线上服务已拒绝继续。',
-        worker_upgrade_missing_blocked: '❌ 升级部署阻断：当前账号中未找到既有 Worker "{name}"，请核对名称或改用「纯净安装」模式。',
+        worker_upgrade_missing_blocked: '❌ 操作阻断：当前账号中未找到既有 Worker "{name}"，请核对名称或改用「纯净安装」模式。',
         worker_upgrade_verified: '✅ 已确认既有 Worker: {name}',
         d1_scanning: '\n📦 正在查询账号下已有的 D1 数据库...',
         d1_ask_new_name: '请输入新建空白 D1 数据库名称 (默认 {name}): ',
@@ -65,11 +65,11 @@ const I18N = {
         d1_creating: '🚀 正在创建 D1 数据库 "{name}"...',
         d1_created: '✅ 已创建并绑定空白 D1 数据库: {name} ({id})',
         d1_create_failed: '❌ 创建或解析 D1 数据库失败，请检查 Wrangler 权限或手动填写 wrangler.jsonc。',
-        d1_upgrade_none: '❌ 升级部署阻断：当前账号下没有任何既有 D1 数据库可供升级。',
-        d1_upgrade_select_prompt: '请选择要升级的既有 D1 数据库 (必须显式指定):\n{list}\n请输入编号 [1-{max}]: ',
+        d1_upgrade_none: '❌ 操作阻断：当前账号下没有任何既有 D1 数据库可供关联。',
+        d1_upgrade_select_prompt: '请选择要关联的既有 D1 数据库 (必须显式指定):\n{list}\n请输入编号 [1-{max}]: ',
         invalid_selection: '⚠️ 输入无效，请输入 1 到 {max} 之间的编号。',
-        d1_upgrade_invalid_db: '❌ 升级部署阻断：所选 D1 数据库 "{name}" 不是已安装的 Walnut Edge CMS 库（缺少 system_meta 或 site_routes），已拒绝写入。',
-        d1_upgrade_unreachable_db: '❌ 升级部署阻断：无法连接或查询远端 D1 数据库 "{name}"（{reason}），已拒绝写入。',
+        d1_upgrade_invalid_db: '❌ 操作阻断：所选 D1 数据库 "{name}" 不是已安装的 Walnut Edge CMS 库（缺少 system_meta 或 site_routes），已拒绝写入。',
+        d1_upgrade_unreachable_db: '❌ 操作阻断：无法连接或查询远端 D1 数据库 "{name}"（{reason}），已拒绝写入。',
         d1_upgrade_linked: '✅ 已显式绑定既有 D1: {name} ({id}) [schema_version: {ver}, installed: {inst}]',
         d1_upgrade_check: '\n🗄️ 正在比对 D1 版本与增量迁移脚本 (远端: {remoteVer}, 目标: {targetVer})...',
         d1_upgrade_skip_uptodate: '✅ D1 结构已是最新版本，无待执行的增量脚本，跳过迁移。',
@@ -88,19 +88,22 @@ const I18N = {
         r2_creating: '🚀 正在创建 R2 存储桶 ({binding}): {name}...',
         r2_created: '✅ 已创建并绑定空白 R2 存储桶 ({binding}): {name}',
         r2_warn: '❌ 创建 R2 存储桶 "{name}" 失败（请确认账号已启用 R2 服务）: {msg}',
-        r2_upgrade_none: '❌ 升级部署阻断：当前账号下没有任何既有 R2 存储桶。',
+        r2_upgrade_none: '❌ 操作阻断：当前账号下没有任何既有 R2 存储桶可供关联。',
         r2_upgrade_select_prompt: '请显式指定既有 {binding} R2 存储桶:\n{list}\n请输入编号 [1-{max}]: ',
         r2_reused: '✅ 已显式绑定既有 R2 存储桶 ({binding}): {name}',
         r2_backup_single_prompt: '\n💾 检测到商业版备份桶 (BUCKET_BACKUP)，当前账号仅发现 1 个主 R2 桶。\n   输入新桶名将立即创建并绑定专用冷备桶（默认 {defaultName}，直接回车即创建；输入 skip 跳过暂不绑定）: ',
         r2_backup_multi_prompt: '\n💾 请配置商业版备份 R2 存储桶 (BUCKET_BACKUP):\n{list}\n输入编号 [1-{max}] 复用已有桶，输入 new 新建默认桶 ({defaultName}) 或 new:<桶名>，或输入 skip 跳过: ',
         r2_backup_skipped: '⏭️ 已跳过绑定 BUCKET_BACKUP（可在 Cloudflare 建桶并绑定 BUCKET_BACKUP 后重新关联；未绑定时冷备将回退主桶）。',
-        pro_upgrade_cfa_notice: '\n============================================================\n⚠️ [商业版升级 CFA 提醒] 若本次是从免 CFA 社区版升级至商业版，请确认：\n   1) Worker 变量已手动配置 CF_ACCESS_TEAM_NAME 与 CF_ACCESS_AUD；\n   2) Cloudflare Zero Trust 已保护 /admin/setup、/admin/auth/cf-access 与 /admin/root/*（切勿封锁 /admin/*）；\n   3) 管理员需通过登录页 Cloudflare Access 登录一次以绑定 cf_access_sub，方可修改商业授权或全局白标。\n============================================================',
+        pro_upgrade_cfa_notice: '\n============================================================\n⚠️ [商业版升级 CFA 提醒] 若本次是从社区标准版升级至商业版，请确认：\n   1) Worker 变量已手动配置 CF_ACCESS_TEAM_NAME 与 CF_ACCESS_AUD；\n   2) Cloudflare Zero Trust 已保护 /admin/setup、/admin/auth/cf-access 与 /admin/root/*（切勿封锁 /admin/*）；\n   3) 超级管理员需通过 Cloudflare Access 登录一次以完成身份绑定，方可修改商业授权或全局白标。\n============================================================',
         r2_syncing_themes: '\n🎨 正在初始化空白 R2 存储桶 ({name}) 的预置主题资源...',
         r2_sync_themes_ok: '✅ 已同步 {count} 个预置主题静态资源至 R2 (/theme/*)。',
         r2_sync_themes_warn: '⚠️ 预置主题资源上传 R2 失败，可稍后手动运行 `node sync-theme-assets.mjs --remote`: {msg}',
-        r2_upgrade_untouched: '\n⏭️ 升级部署跳过 R2 同步：R2（含多媒体与主题资产，包括预置主题）属于站点动态数据，保持原样不作任何覆盖或清理。',
-        cf_access_disabled_info: '\n🛡️ 检测到当前为免 CFA 精简版，已跳过 Cloudflare Access 配置（开箱即用密码初始化与登录）。',
+        r2_upgrade_untouched: '\n⏭️ 复用既有存储，跳过 R2 同步：R2（含多媒体与主题资产，包括预置主题）属于站点动态数据，保持原样不作任何覆盖或清理。',
+        cf_access_disabled_info: '\n🛡️ 检测到社区标准版（未启用 Cloudflare Access），已跳过 Access 配置（开箱即用密码初始化与登录）。',
         cf_access_team_prompt: '\n🛡️ [可选] Cloudflare Zero Trust Access Team Name (当前: {cur}，如 myteam，留空跳过): ',
+        cf_access_team_prompt_optional_keep: '\n🛡️ [可选] Cloudflare Zero Trust Access Team Name (当前: {cur}，直接回车保留当前值): ',
+        cf_access_team_prompt_required: '\n🛡️ [必填] Cloudflare Zero Trust Access Team Name (如 myteam): ',
+        cf_access_team_prompt_required_keep: '\n🛡️ [必填] Cloudflare Zero Trust Access Team Name (当前: {cur}，直接回车保留当前值): ',
         cf_access_aud_prompt: '🛡️ [必填] Cloudflare Access Application AUD Tag (当前: {cur}): ',
         cf_access_aud_missing: '⚠️ 未填写 CF_ACCESS_AUD，出于安全原因暂不启用 CF Access JWT 校验（可稍后补充后重部署）。',
         cf_access_enabled: '✅ 已启用生产环境 Cloudflare Access JWT 强验签 (Team: {team}, AUD: {aud})\n📌 请在 Cloudflare Zero Trust 中仅保护以下 3 个精确路径（严禁封锁 /admin/*，否则将导致密码登录与 AJAX 失效）：\n   1) /admin/setup\n   2) /admin/auth/cf-access\n   3) /admin/root/*',
@@ -113,22 +116,23 @@ const I18N = {
         secret_preserved: '✅ 检测到已存在 {key}，已保留既有密钥（不会覆盖现有会话/令牌）。',
         secret_upgrade_conservative_skip: '⏭️ 升级部署保守策略：未检测到或无法读取远端 {key}，已保持原样，绝不自动生成或覆盖密钥。',
         secret_creating: '🔑 未检测到 {key}，已生成随机密钥，将在 Worker 首次上线后自动写入 Cloudflare Secrets...',
-        vars_upgrade_preserved: '🛡️ 升级部署保守策略：跳过环境变量修改并附带 `--keep-vars`，完整保留线上既有 CFA 与自定义 `vars`。',
+        vars_upgrade_preserved: '🛡️ 升级部署保守策略：跳过环境变量修改并附带 `--keep-vars`，完整保留线上既有环境变量配置。',
         secret_uploading: '\n🔑 正在写入新建 Worker 密钥 ({key})...',
         secret_created: '✅ 已安全写入 {key}。',
         secret_warn: '⚠️ 写入 {key} 失败，请手动执行 `npx wrangler secret put {key} --name {name}` 完成写入。',
         migrating: '\n🗄️ 正在执行远程 D1 数据库初始化迁移 (`wrangler d1 migrations apply --remote`)...',
         migrate_ok: '✅ 远程 D1 数据库迁移完成。',
+        d1_aligning_maturity_col: '🔄 正在对齐历史字段 articles.maturity -> articles.progress ...',
         assets_purging_stale: '\n🧹 升级部署：正在清理本地残留旧静态文件并强制过期远端 Workers Static Assets (`--old-asset-ttl 0`)...',
         assets_pruned_local: '✅ 已清理 {count} 个不在新版本清单中的本地旧 ./public 文件。',
-        subdomain_checking: '\n🌐 升级部署保守策略：正在同步远端 *.workers.dev 与预览链接开关...',
+        subdomain_checking: '\n🌐 保守策略：正在同步远端 *.workers.dev 与预览链接开关...',
         subdomain_preserved: '✅ 已同步并保留远端路由开关：workers_dev={workersDev}, preview_urls={previewUrls}（不会擅自重开已关闭的默认路由）。',
         subdomain_explicit_kept: '✅ 已保留本地 wrangler.jsonc 中显式配置的路由开关：workers_dev={workersDev}。',
         subdomain_probe_failed_prompt: '⚠️ 无法自动读取远端 *.workers.dev 开关状态。若你已绑定自定义域名并手动关闭了默认路由，请选 Y 保持关闭；若仍通过 *.workers.dev 访问请选 n。\n是否在本次升级中禁用默认 *.workers.dev 路由？(y/N): ',
         deploying: '\n🚀 正在部署 Walnut Edge CMS 到 Cloudflare Workers...',
-        deploy_ok: '\n🎉 部署完成！请访问上方输出的 *.workers.dev 地址完成或进入站点管理。',
+        deploy_ok: '\n🎉 部署完成！请访问上方输出的 *.workers.dev 地址（首次安装请打开 /admin/setup 完成建站初始化）。',
         upgrade_ok: '\n🎉 升级部署完成！新版本 Worker 与 Static Assets 已全量替换上线，D1 与 R2 动态数据已按策略处理。',
-        rebind_ok: '\n🎉 关联部署完成！新 Worker 已绑定既有 D1 与 R2 存储上线，原静态与媒体资产保持完好。',
+        rebind_ok: '\n🎉 关联部署完成！新 Worker 已绑定既有 D1 与 R2 存储上线，原静态与媒体资产保持完好。\n⚠️ 提示：新 Worker 已生成独立 SESSION_SECRET，原有登录会话将失效；库内加密配置（Webhook/API Token）需在后台重新保存或手动写入原 SESSION_SECRET。',
         nocfa_setup_banner: '\n============================================================\n🔐 一次性初始化密码（仅首次 /admin/setup 有效，请立即保存）：\n   {password}\n👉 请访问部署站点路径 /admin/setup 输入该凭证完成建站。\n============================================================',
         aborted: '\n❌ 部署过程已中断。'
     },
@@ -149,7 +153,7 @@ const I18N = {
         checking_worker: '🔍 Checking Worker "{name}"...',
         worker_fresh_exists_blocked: '❌ Clean install blocked: Worker "{name}" already exists on this Cloudflare account. Use a new name or switch to Upgrade mode.',
         worker_fresh_unverified_blocked: '❌ Clean install blocked: Could not verify whether Worker "{name}" already exists on this Cloudflare account; aborting to avoid overwriting an existing service.',
-        worker_upgrade_missing_blocked: '❌ Upgrade blocked: Worker "{name}" was not found on this Cloudflare account. Verify the name or switch to Clean Install mode.',
+        worker_upgrade_missing_blocked: '❌ Operation blocked: Worker "{name}" was not found on this Cloudflare account. Verify the name or switch to Clean Install mode.',
         worker_upgrade_verified: '✅ Verified existing Worker: {name}',
         d1_scanning: '\n📦 Listing existing D1 databases...',
         d1_ask_new_name: 'Enter new blank D1 database name (default {name}): ',
@@ -159,11 +163,11 @@ const I18N = {
         d1_creating: '🚀 Creating D1 database "{name}"...',
         d1_created: '✅ Created and bound blank D1 database: {name} ({id})',
         d1_create_failed: '❌ Failed to create or parse D1 database. Please check Wrangler permissions or edit wrangler.jsonc manually.',
-        d1_upgrade_none: '❌ Upgrade blocked: no existing D1 databases found on this Cloudflare account.',
-        d1_upgrade_select_prompt: 'Explicitly select the existing D1 database to upgrade:\n{list}\nEnter choice [1-{max}]: ',
+        d1_upgrade_none: '❌ Operation blocked: no existing D1 databases found on this Cloudflare account.',
+        d1_upgrade_select_prompt: 'Explicitly select the existing D1 database to bind:\n{list}\nEnter choice [1-{max}]: ',
         invalid_selection: '⚠️ Invalid selection. Enter a number between 1 and {max}.',
-        d1_upgrade_invalid_db: '❌ Upgrade blocked: D1 database "{name}" is not an initialized Walnut Edge CMS database (missing system_meta or site_routes).',
-        d1_upgrade_unreachable_db: '❌ Upgrade blocked: failed to query remote D1 database "{name}" ({reason}).',
+        d1_upgrade_invalid_db: '❌ Operation blocked: D1 database "{name}" is not an initialized Walnut Edge CMS database (missing system_meta or site_routes).',
+        d1_upgrade_unreachable_db: '❌ Operation blocked: failed to query remote D1 database "{name}" ({reason}).',
         d1_upgrade_linked: '✅ Bound existing D1: {name} ({id}) [schema_version: {ver}, installed: {inst}]',
         d1_upgrade_check: '\n🗄️ Checking D1 schema version & pending migrations (remote: {remoteVer}, target: {targetVer})...',
         d1_upgrade_skip_uptodate: '✅ D1 schema is already up to date with no pending incremental migrations; skipping.',
@@ -182,19 +186,22 @@ const I18N = {
         r2_creating: '🚀 Creating R2 bucket ({binding}): {name}...',
         r2_created: '✅ Created and bound blank R2 bucket ({binding}): {name}',
         r2_warn: '❌ Failed to create R2 bucket "{name}" (ensure R2 is enabled on your Cloudflare account): {msg}',
-        r2_upgrade_none: '❌ Upgrade blocked: no existing R2 buckets found on this Cloudflare account.',
+        r2_upgrade_none: '❌ Operation blocked: no existing R2 buckets found on this Cloudflare account.',
         r2_upgrade_select_prompt: 'Explicitly select existing {binding} R2 bucket:\n{list}\nEnter choice [1-{max}]: ',
         r2_reused: '✅ Bound existing R2 bucket ({binding}): {name}',
         r2_backup_single_prompt: '\n💾 Pro edition supports dedicated backup bucket (BUCKET_BACKUP), while only 1 primary bucket exists.\n   Enter a new bucket name to create now (default {defaultName}, Enter to create, or "skip" to skip): ',
         r2_backup_multi_prompt: '\n💾 Configure Pro backup R2 bucket (BUCKET_BACKUP):\n{list}\nEnter [1-{max}] to reuse, "new" / "new:<name>" to create (default {defaultName}), or "skip" to skip: ',
         r2_backup_skipped: '⏭️ Skipped BUCKET_BACKUP binding (snapshots fall back to primary BUCKET until a dedicated BUCKET_BACKUP is attached).',
-        pro_upgrade_cfa_notice: '\n============================================================\n⚠️ [Pro Upgrade CFA Notice] If upgrading from a no-CFA Community Edition, make sure:\n   1) Worker vars include CF_ACCESS_TEAM_NAME and CF_ACCESS_AUD;\n   2) Cloudflare Zero Trust protects /admin/setup, /admin/auth/cf-access, and /admin/root/* (never block /admin/*);\n   3) Superadmin logs in once via Cloudflare Access on /admin/login to bind cf_access_sub before saving commercial license/whitelabel.\n============================================================',
+        pro_upgrade_cfa_notice: '\n============================================================\n⚠️ [Pro Upgrade CFA Notice] If upgrading from a Community Edition without CFA, make sure:\n   1) Worker vars include CF_ACCESS_TEAM_NAME and CF_ACCESS_AUD;\n   2) Cloudflare Zero Trust protects /admin/setup, /admin/auth/cf-access, and /admin/root/* (never block /admin/*);\n   3) Superadmin logs in once via Cloudflare Access on /admin/login to bind their identity before saving commercial license/whitelabel.\n============================================================',
         r2_syncing_themes: '\n🎨 Initializing blank R2 bucket ({name}) with preset theme assets...',
         r2_sync_themes_ok: '✅ Uploaded {count} preset theme asset(s) to R2 (/theme/*).',
         r2_sync_themes_warn: '⚠️ Failed to upload preset theme assets to R2; run `node sync-theme-assets.mjs --remote` manually: {msg}',
-        r2_upgrade_untouched: '\n⏭️ Upgrade skipped R2 sync: R2 (media & theme assets, including preset themes) holds dynamic site data and is left untouched.',
-        cf_access_disabled_info: '\n🛡️ No-CFA community build detected; skipping Cloudflare Access setup (password init & login work out of the box).',
+        r2_upgrade_untouched: '\n⏭️ Reusing existing storage, skipping R2 sync: R2 (media & theme assets, including preset themes) holds dynamic site data and is left untouched.',
+        cf_access_disabled_info: '\n🛡️ Standard community build detected (Cloudflare Access not enabled); skipping Access setup (password init & login work out of the box).',
         cf_access_team_prompt: '\n🛡️ [Optional] Cloudflare Zero Trust Access Team Name (current: {cur}, e.g. myteam, Enter to skip): ',
+        cf_access_team_prompt_optional_keep: '\n🛡️ [Optional] Cloudflare Zero Trust Access Team Name (current: {cur}, Enter to keep current): ',
+        cf_access_team_prompt_required: '\n🛡️ [Required] Cloudflare Zero Trust Access Team Name (e.g. myteam): ',
+        cf_access_team_prompt_required_keep: '\n🛡️ [Required] Cloudflare Zero Trust Access Team Name (current: {cur}, Enter to keep current): ',
         cf_access_aud_prompt: '🛡️ [Required] Cloudflare Access Application AUD Tag (current: {cur}): ',
         cf_access_aud_missing: '⚠️ CF_ACCESS_AUD is missing; skipping CF Access JWT verification for safety.',
         cf_access_enabled: '✅ Enabled production Cloudflare Access JWT verification (Team: {team}, AUD: {aud})\n📌 Protect ONLY these 3 exact paths in Cloudflare Zero Trust Access (never block /admin/* or password login/AJAX will fail):\n   1) /admin/setup\n   2) /admin/auth/cf-access\n   3) /admin/root/*',
@@ -207,22 +214,23 @@ const I18N = {
         secret_preserved: '✅ Existing {key} detected and preserved (sessions/tokens remain valid).',
         secret_upgrade_conservative_skip: '⏭️ Upgrade conservative policy: remote {key} not confirmed or unavailable; left untouched and never overwritten.',
         secret_creating: '🔑 {key} not found. Generated a random secret; it will be uploaded right after the Worker deploys...',
-        vars_upgrade_preserved: '🛡️ Upgrade conservative policy: skipping vars prompts and passing `--keep-vars` to preserve existing remote CFA and custom vars.',
+        vars_upgrade_preserved: '🛡️ Upgrade conservative policy: skipping vars prompts and passing `--keep-vars` to preserve existing remote environment variables.',
         secret_uploading: '\n🔐 Uploading new Worker secret ({key})...',
         secret_created: '✅ Uploaded {key} to Cloudflare Secrets.',
         secret_warn: '⚠️ Could not upload {key}. Please run `npx wrangler secret put {key} --name {name}` manually.',
         migrating: '\n🗄️ Applying initial remote D1 migrations (`wrangler d1 migrations apply --remote`)...',
         migrate_ok: '✅ Remote D1 migrations applied.',
+        d1_aligning_maturity_col: '🔄 Aligning legacy column articles.maturity -> articles.progress ...',
         assets_purging_stale: '\n🧹 Upgrade: clearing stale local static files and expiring old remote Workers Static Assets (`--old-asset-ttl 0`)...',
         assets_pruned_local: '✅ Removed {count} stale local ./public file(s) absent from the release manifest.',
-        subdomain_checking: '\n🌐 Upgrade conservative policy: checking remote *.workers.dev & preview URL settings...',
+        subdomain_checking: '\n🌐 Conservative policy: checking remote *.workers.dev & preview URL settings...',
         subdomain_preserved: '✅ Preserved remote route toggles: workers_dev={workersDev}, preview_urls={previewUrls} (disabled routes stay off).',
         subdomain_explicit_kept: '✅ Kept explicit local wrangler.jsonc setting: workers_dev={workersDev}.',
         subdomain_probe_failed_prompt: '⚠️ Could not detect remote *.workers.dev state automatically. If you bound custom domains and disabled workers.dev manually, enter Y to keep it off.\nDisable default *.workers.dev route for this upgrade? (y/N): ',
         deploying: '\n🚀 Deploying Walnut Edge CMS to Cloudflare Workers...',
-        deploy_ok: '\n🎉 Clean install complete! Visit the *.workers.dev URL printed above.',
+        deploy_ok: '\n🎉 Clean install complete! Visit the *.workers.dev URL printed above (open /admin/setup for initial site setup).',
         upgrade_ok: '\n🎉 Upgrade deploy complete! Worker code and Static Assets replaced; D1 and R2 handled safely.',
-        rebind_ok: '\n🎉 Rebind deploy complete! New Worker attached to existing D1 & R2 storage; existing assets untouched.',
+        rebind_ok: '\n🎉 Rebind deploy complete! New Worker attached to existing D1 & R2 storage; existing assets untouched.\n⚠️ Note: A new SESSION_SECRET was generated for this Worker—prior login sessions are invalidated, and stored encrypted credentials (Webhook/API Token) must be re-saved in Admin or updated with the original SESSION_SECRET.',
         nocfa_setup_banner: '\n============================================================\n🔐 One-Time Setup Password (valid only for initial /admin/setup):\n   {password}\n👉 Open /admin/setup on your deployed URL and enter this credential.\n============================================================',
         aborted: '\n❌ Deployment aborted.'
     }
@@ -1190,7 +1198,7 @@ export async function runDeployWizard(hooks = {}) {
             const secList = parseWranglerJsonOutput(secRaw);
             if (Array.isArray(secList)) {
                 secretListOk = true;
-                hasSecret = secList.some((s) => s?.name === secretKeyName || s?.name === 'JWT_SECRET');
+                hasSecret = secList.some((s) => s?.name === secretKeyName);
             }
         } catch {
             secretListOk = false;
@@ -1241,8 +1249,12 @@ export async function runDeployWizard(hooks = {}) {
                 delete wranglerConfig.vars.CF_ACCESS_AUD;
                 console.log(msg('cf_access_disabled_info'));
             } else {
-                const curTeam = wranglerConfig.vars.CF_ACCESS_TEAM_NAME || '(none)';
-                const teamAns = (await rl.question(msg('cf_access_team_prompt', { cur: curTeam }))).trim();
+                const existingTeam = String(wranglerConfig.vars.CF_ACCESS_TEAM_NAME || '').trim();
+                const curTeam = existingTeam || '(none)';
+                const teamPromptKey = hooks.requireCFA
+                    ? (existingTeam ? 'cf_access_team_prompt_required_keep' : 'cf_access_team_prompt_required')
+                    : (existingTeam ? 'cf_access_team_prompt_optional_keep' : 'cf_access_team_prompt');
+                const teamAns = (await rl.question(msg(teamPromptKey, { cur: curTeam }))).trim();
                 if (teamAns) {
                     wranglerConfig.vars.CF_ACCESS_TEAM_NAME = teamAns;
                 }
@@ -1325,7 +1337,7 @@ export async function runDeployWizard(hooks = {}) {
                 console.log(msg('migrate_ok'));
             }
             if (existingD1State?.articlesHasLegacyMaturity) {
-                console.log('🔄 Aligning legacy column articles.maturity -> articles.progress ...');
+                console.log(msg('d1_aligning_maturity_col'));
                 runWranglerInteractive(['d1', 'execute', targetDbName, '--remote', '--yes', '--command', 'ALTER TABLE articles RENAME COLUMN maturity TO progress;']);
             }
         } else {

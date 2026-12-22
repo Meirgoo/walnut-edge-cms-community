@@ -4,8 +4,10 @@ import { nanoId } from '../kernel';
 import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone, isFutureUtcTimestamp } from '../core/i18n';
 import {
     normalizeRoutePath,
+    inspectSpecialRoute,
     removeEntityFromSiteRoutes,
     markTranslationGroupPeersDirty,
+    markDescendantRoutesDirty,
     rebuildSiteSitemapRoute,
     assertSiteRouteUnique,
     assertAliasRoutesAvailable,
@@ -28,6 +30,7 @@ import {
     buildSoftDeleteNodeStatements,
     buildPurgeTrashedBySlugStatements,
     findArticleForVcs,
+    invalidateSiteCache,
     buildUpdateArticleMetadataOnlyStatement,
     buildUpdateEntityVersionSnapshotStatement,
     buildInsertArticleVersionStatement,
@@ -54,15 +57,15 @@ import {
     resolveAndValidateEntityTranslationGroup,
     resolveTemplateRefFromJsonContract,
     pruneEmptyOptionalMetaFields,
+    resolveAndStripEntityCoverInput,
     normalizeMetaForDiff,
     denyCrossSite,
     assertPresent,
     SaveEntityPayload,
     SaveEntityResult
 } from './common.helper';
-import { parseJson } from '../core/utils';
+import { parseJson, generateSecureAccessPassword } from '../core/utils';
 import { normalizeOptionalSortOrder } from '../../shared/content-rules';
-import { extractLegacyCoverImageInput, stripLegacyCoverImageField } from '../../shared/legacy-adapters';
 import { registerArticleVcsAndChunkServices } from './article-vcs-chunks';
 import { registerArticleBatchAndTrashServices } from './article-batch-trash';
 
@@ -87,23 +90,23 @@ export async function persistArticleWithVcs(
     const contentRaw = data.contentRaw || '';
     const commitMessage = (data.commitMessage || '').trim();
     const rawMetaObj: Record<string, any> = { ...(data.metadata || {}) };
-    const covInput = extractLegacyCoverImageInput({
-        coverImageUrl: data.coverImageUrl,
-        cover_image_url: (data as any).cover_image_url,
-        metadata: data.metadata
-    });
-    const hasExplicitCoverInput = covInput.hasExplicitInput;
-    const explicitCoverImageUrl = covInput.value || null;
-    stripLegacyCoverImageField(rawMetaObj);
+    const { hasExplicitCoverInput, explicitCoverImageUrl } = resolveAndStripEntityCoverInput(data, rawMetaObj);
     if ((data as any).category !== undefined && rawMetaObj.category === undefined) {
         rawMetaObj.category = (data as any).category;
     }
-    if (visibility === 'password' && !String(rawMetaObj.access_password || '').trim()) {
-        rawMetaObj.access_password = String(Math.floor(100000 + Math.random() * 900000));
-    }
+    const notices: string[] = [];
     let status: ArticleStatus = explicitStatus || 'draft';
 
-    let title = (data.title || '').trim() || 'Untitled Article';
+    const title = (data.title || '').trim();
+    if (!title) {
+        throw new Error('TITLE_REQUIRED');
+    }
+    if (typeof data.slug === 'string' && data.slug.trim()) {
+        const rawRouteCheck = inspectSpecialRoute(data.slug, null, locale);
+        if (rawRouteCheck.level === 'forbidden') {
+            throw new Error(rawRouteCheck.message || 'Reserved system path');
+        }
+    }
     const slug = normalizeEntitySlug(data.slug, 'article');
     const routePath = normalizeRoutePath(slug);
 
@@ -173,7 +176,8 @@ export async function persistArticleWithVcs(
         extraDirtyPaths: extra?.extraDirtyPaths,
         extraPurgePaths: extra?.extraPurgePaths,
         oldTranslationGroupId: extra?.oldTranslationGroupId ?? null,
-        translationGroupId: extra?.translationGroupId ?? null
+        translationGroupId: extra?.translationGroupId ?? null,
+        ...(notices.length > 0 ? { notices } : {})
     });
 
     if (isEdit) {
@@ -207,12 +211,17 @@ export async function persistArticleWithVcs(
                 metaObj: rawMetaObj
             });
             status = pubState.status;
+            if (explicitStatus === 'scheduled' && status === 'published') notices.push('status_to_published');
+            else if (explicitStatus === 'published' && status === 'scheduled') notices.push('status_to_scheduled');
             const resolvedPublishedAt = pubState.publishedAt;
             const resolvedClearPub = pubState.clearPublishedAt;
             const existingMetaStr = typeof existing.metadata === 'string' ? existing.metadata : JSON.stringify(existing.metadata || {});
             const existingMetaObj = parseJson<Record<string, any>>(existingMetaStr, {});
             const { hasExplicitTgField, rawExplicitTg } = extractExplicitTranslationGroupInput(data, rawMetaObj);
             preserveUntouchedCategoryMeta(data, existingMetaObj, rawMetaObj);
+            if (visibility === 'password' && !String(rawMetaObj.access_password || '').trim()) {
+                rawMetaObj.access_password = String(existingMetaObj.access_password || '').trim() || generateSecureAccessPassword();
+            }
             finalMetadataStr = JSON.stringify(rawMetaObj);
             const oldTgId = existing.translation_group_id || null;
             const targetTgId = await resolveAndValidateEntityTranslationGroup(dal, {
@@ -371,7 +380,12 @@ export async function persistArticleWithVcs(
         metaObj: rawMetaObj
     });
     status = pubStateNew.status;
+    if (explicitStatus === 'scheduled' && status === 'published') notices.push('status_to_published');
+    else if (explicitStatus === 'published' && status === 'scheduled') notices.push('status_to_scheduled');
     const publishedAt = pubStateNew.publishedAt;
+    if (visibility === 'password' && !String(rawMetaObj.access_password || '').trim()) {
+        rawMetaObj.access_password = generateSecureAccessPassword();
+    }
     const { hasExplicitTgField, rawExplicitTg } = extractExplicitTranslationGroupInput(data, rawMetaObj);
     finalMetadataStr = JSON.stringify(rawMetaObj);
     const initialTgId = await resolveAndValidateEntityTranslationGroup(dal, {
@@ -509,11 +523,7 @@ export const articlePlugin: WalnutPlugin = {
                         ? Array.from(new Set(rawKwSource.split(/[,，]+/).map(v => v.trim()).filter(Boolean)))
                         : []);
                 const coverImageUrl = grants.meta
-                    ? extractLegacyCoverImageInput({
-                        cover_image_url: raw.cover_image_url,
-                        metadata: rawMeta,
-                        legacyMetadata: rawLegacyMeta
-                    }).value
+                    ? String(raw.cover_image_url ?? raw.coverImageUrl ?? rawMeta.cover_image_url ?? rawLegacyMeta.cover_image_url ?? '').trim()
                     : '';
                 const sortOrder = grants.meta
                     ? normalizeOptionalSortOrder(rawMeta.sort_order ?? raw.sort_order ?? rawLegacyMeta.sort_order)
@@ -562,7 +572,7 @@ export const articlePlugin: WalnutPlugin = {
                     }
                 };
 
-                const res = await persistArticleWithVcs(saveCtx);
+                const res = await ctx.engine.runPipeline(saveCtx);
                 return {
                     ...res,
                     success: true,
@@ -572,11 +582,22 @@ export const articlePlugin: WalnutPlugin = {
             }
         );
 
-        engine.tapAfter<CreateArticleFromJsonPayload, CreateArticleFromJsonResult>('ARTICLE_CREATE_FROM_JSON', async (ctx) => {
-            await syncSavedEntityCacheAfterHook(ctx as any);
-        });
-
-        engine.registerService<{ id: string; siteId?: string }, { success: boolean; siteId?: string; slug?: string; type?: string; localizedPath?: string; translationGroupId?: string | null; isTemplate?: boolean }>(
+        engine.registerService<
+            { id: string; siteId?: string; expectedType?: 'article' | 'page' | 'micro' },
+            {
+                success: boolean;
+                siteId?: string;
+                slug?: string;
+                type?: string;
+                localizedPath?: string;
+                translationGroupId?: string | null;
+                isTemplate?: boolean;
+                deletedTags?: string[];
+                deletedCategory?: string;
+                purgePaths?: string[];
+                siteOverride?: any;
+            }
+        >(
             'CONTENT_DELETE',
             async (ctx) => {
                 const nodeId = ctx.data.id;
@@ -584,6 +605,9 @@ export const articlePlugin: WalnutPlugin = {
                 const isSuper = ctx.user?.global_role === 'superadmin';
                 const node = assertPresent(await findNodeSiteAndSlug(ctx.dal.db, nodeId, isSuper ? undefined : scopeSiteId));
                 const entityType = node.type || 'article';
+                if (ctx.data.expectedType && entityType !== ctx.data.expectedType) {
+                    denyCrossSite();
+                }
                 const existingNode = await findContentEntityById(ctx.dal.db, nodeId, entityType, node.site_id);
                 const nodeMeta = parseJson<Record<string, any>>(existingNode?.metadata, {});
                 const isTemplate = entityType === 'page' && nodeMeta.page_type === 'template';
@@ -603,42 +627,67 @@ export const articlePlugin: WalnutPlugin = {
                         : [])
                 ]);
 
+                const sId = node.site_id;
+                const site = await ctx.dal.findSiteById(sId);
+                const peerType = entityType === 'page' ? 'page' : (entityType === 'article' ? 'article' : undefined);
+                const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, sId, nodeId, translationGroupId, peerType, { skipPurge: true });
+                const descendantPaths = (entityType === 'page' && !isTemplate && localizedPath)
+                    ? await markDescendantRoutesDirty(ctx.dal.db, sId, localizedPath, { skipPurge: true })
+                    : [];
+                const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, sId, nodeId, node.slug ? [node.slug] : [], site?.default_locale || 'zh-CN');
+                await removeEntityFromSiteRoutes(ctx.dal.db, sId, nodeId);
+                const depKey = entityType === 'micro' ? 'micro:*' : (entityType === 'page' ? 'page:*' : 'article:*');
+                const sysPaths = buildSiteFeedAndSystemPaths(site);
+                const normSlugPath = localizedPath || (node.slug !== undefined ? normalizeRoutePath(node.slug) : '/');
+                const paramPurge = (entityType === 'article' || entityType === 'micro')
+                    ? await collectTaxonomyParamPurgePaths(ctx.dal.db, sId, delTerms.tags || [], delTerms.category ? [delTerms.category] : [])
+                    : [];
+                const purgePaths = await invalidateSiteCache(ctx.dal.db, {
+                    siteId: sId,
+                    invalidateSiteMemory: entityType === 'page',
+                    invalidateQuery: true,
+                    dependencies: [depKey],
+                    dirtyPaths: Array.from(new Set([...sysPaths, ...inboundPaths])),
+                    purgePaths: Array.from(new Set([normSlugPath, ...peerPaths, ...descendantPaths, ...inboundPaths, ...sysPaths, ...paramPurge])),
+                    markAllNonRedirectDirty: isTemplate,
+                    purgeEverything: isTemplate,
+                    siteOverride: site,
+                    host: ctx.host,
+                    env: ctx.env,
+                    skipPurge: true
+                });
+
                 return {
                     success: true,
-                    siteId: node.site_id,
+                    siteId: sId,
                     slug: node.slug,
                     type: entityType,
                     localizedPath,
                     translationGroupId,
                     isTemplate,
                     deletedTags: delTerms.tags,
-                    deletedCategory: delTerms.category
+                    deletedCategory: delTerms.category,
+                    purgePaths,
+                    siteOverride: site
                 };
             }
         );
 
-        engine.tapAfter<{ id: string }, { success: boolean; siteId?: string; slug?: string; type?: string; localizedPath?: string; translationGroupId?: string | null; isTemplate?: boolean; deletedTags?: string[]; deletedCategory?: string }>(
+        engine.tapAfter<
+            { id: string },
+            { success: boolean; siteId?: string; slug?: string; type?: string; isTemplate?: boolean; purgePaths?: string[]; siteOverride?: any }
+        >(
             'CONTENT_DELETE',
             async (ctx) => {
                 if (ctx.result?.siteId) {
                     const sId = ctx.result.siteId;
-                    const site = await ctx.dal.findSiteById(sId);
-                    const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, sId, ctx.data.id, ctx.result.translationGroupId, ctx.result.type === 'page' ? 'page' : (ctx.result.type === 'article' ? 'article' : undefined));
-                    const inboundPaths = await findInboundRelationSourcePaths(ctx.dal.db, sId, ctx.data.id, ctx.result.slug ? [ctx.result.slug] : [], site?.default_locale || 'zh-CN');
-                    await removeEntityFromSiteRoutes(ctx.dal.db, sId, ctx.data.id);
-                    const depKey = ctx.result.type === 'micro' ? 'micro:*' : 'article:*';
-                    const sysPaths = buildSiteFeedAndSystemPaths(site);
-                    await markRoutesDirtyByDependency(ctx.dal.db, sId, [depKey], sysPaths);
-                    if (inboundPaths.length > 0) {
-                        await markSiteRoutesDirty(ctx.dal.db, sId, inboundPaths);
-                    }
-                    if (ctx.result.isTemplate) {
-                        await buildMarkAllNonRedirectSiteRoutesDirtyStatement(ctx.dal.db, sId).run();
-                    }
-                    const paramPurge = await collectTaxonomyParamPurgePaths(ctx.dal.db, sId, ctx.result.deletedTags || [], ctx.result.deletedCategory ? [ctx.result.deletedCategory] : []);
-                    const normSlugPath = ctx.result.localizedPath || (ctx.result.slug !== undefined ? normalizeRoutePath(ctx.result.slug) : '/');
-                    await purgeEdgeAndZoneCache(ctx.dal.db, sId, [normSlugPath, ...peerPaths, ...inboundPaths, ...sysPaths, ...paramPurge], { purgeEverything: Boolean(ctx.result.isTemplate) });
-                    if (site) {
+                    const site = ctx.result.siteOverride || await ctx.dal.findSiteById(sId);
+                    await purgeEdgeAndZoneCache(ctx.dal.db, sId, ctx.result.purgePaths || ['/'], {
+                        purgeEverything: Boolean(ctx.result.isTemplate),
+                        siteOverride: site,
+                        env: ctx.env
+                    });
+                    if (site && ctx.result.type !== 'micro') {
                         await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
                     }
                 }

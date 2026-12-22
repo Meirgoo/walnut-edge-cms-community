@@ -14,7 +14,15 @@
 
     (window.__EDGE_RUNTIME__ = window.__EDGE_RUNTIME__ || {}).isCpuLimitResponse = isCpuLimitResponse;
 
-    const CSRF_TOKEN = 'edge-admin-csrf-valid-token';
+    function getAdminCsrfToken() {
+        if (typeof document === 'undefined') return '';
+        const meta = document.querySelector('meta[name="walnut-csrf-token"]');
+        if (meta && meta.content) return meta.content;
+        if (document.body && document.body.dataset && document.body.dataset.csrfToken) {
+            return document.body.dataset.csrfToken;
+        }
+        return '';
+    }
     function getLockedSiteId() {
         return (typeof document !== 'undefined' && document.body && document.body.dataset)
             ? (document.body.dataset.activeSiteId || '')
@@ -33,23 +41,24 @@
             const method = (opts.method || (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')).toUpperCase();
             if (method !== 'GET' && method !== 'HEAD') {
                 opts.headers = opts.headers || {};
+                const csrfToken = getAdminCsrfToken();
                 const attachSiteHeader = shouldAttachLockedSiteHeader(reqUrl);
                 const lockedId = getLockedSiteId();
                 if (opts.headers instanceof Headers) {
-                    if (!opts.headers.has('X-Admin-CSRF-Token')) {
-                        opts.headers.set('X-Admin-CSRF-Token', CSRF_TOKEN);
+                    if (csrfToken && !opts.headers.has('X-Admin-CSRF-Token')) {
+                        opts.headers.set('X-Admin-CSRF-Token', csrfToken);
                     }
                     if (attachSiteHeader && !opts.headers.has('X-Walnut-Site-Id')) {
                         opts.headers.set('X-Walnut-Site-Id', lockedId);
                     }
                 } else if (Array.isArray(opts.headers)) {
                     opts.headers = opts.headers.slice();
-                    opts.headers.push(['X-Admin-CSRF-Token', CSRF_TOKEN]);
+                    if (csrfToken) opts.headers.push(['X-Admin-CSRF-Token', csrfToken]);
                     if (attachSiteHeader) opts.headers.push(['X-Walnut-Site-Id', lockedId]);
                 } else {
                     opts.headers = Object.assign({}, opts.headers);
-                    if (!opts.headers['X-Admin-CSRF-Token']) {
-                        opts.headers['X-Admin-CSRF-Token'] = CSRF_TOKEN;
+                    if (csrfToken && !opts.headers['X-Admin-CSRF-Token']) {
+                        opts.headers['X-Admin-CSRF-Token'] = csrfToken;
                     }
                     if (attachSiteHeader && !opts.headers['X-Walnut-Site-Id']) {
                         opts.headers['X-Walnut-Site-Id'] = lockedId;
@@ -79,7 +88,10 @@
 
     document.addEventListener('htmx:configRequest', function(evt) {
         if (evt.detail && evt.detail.headers) {
-            evt.detail.headers['X-Admin-CSRF-Token'] = CSRF_TOKEN;
+            const csrfToken = getAdminCsrfToken();
+            if (csrfToken) {
+                evt.detail.headers['X-Admin-CSRF-Token'] = csrfToken;
+            }
             const verb = String(evt.detail.verb || '').toUpperCase();
             if (verb && verb !== 'GET' && verb !== 'HEAD' && shouldAttachLockedSiteHeader(evt.detail.path)) {
                 evt.detail.headers['X-Walnut-Site-Id'] = getLockedSiteId();

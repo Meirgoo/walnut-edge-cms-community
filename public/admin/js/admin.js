@@ -1,61 +1,11 @@
 (function() {
     'use strict';
 
-    const t = function(k, params) {
-        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.t === 'function') {
-            return window.__WALNUT_UTILS__.t(k, params);
-        }
-        const fn = window.__EDGE_I18N__ && window.__EDGE_I18N__.t;
-        return typeof fn === 'function' ? fn(k, params) : k;
-    };
+    const t = window.__WALNUT_UTILS__.t;
 
     window.$ = function(selector) { return document.querySelector(selector); };
     window.$$ = function(selector) { return document.querySelectorAll(selector); };
-    window.escapeAdminHtml = window.escapeAdminHtml || (window.__WALNUT_UTILS__ && window.__WALNUT_UTILS__.escapeHtml) || function(str) {
-        return String(str ?? '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    };
-    window.alert = function(msg) { if (window.showToast) window.showToast(msg, 'info'); };
-
-    window.showToast = function(msg, type) {
-        type = type || 'success';
-        const container = document.getElementById('global-toast-container');
-        if (!container) return;
-
-        const toast = document.createElement('div');
-        let colorClasses = 'bg-[var(--admin-surface)] text-[var(--admin-text)] border-[var(--admin-border)]';
-        let iconName = 'check_circle';
-
-        if (type === 'error') {
-            colorClasses = 'bg-red-600 text-white border-red-500';
-            iconName = 'error';
-        } else if (type === 'warning' || type === 'info') {
-            colorClasses = 'bg-[var(--admin-accent)] text-[var(--admin-accent-on)] border-[var(--admin-accent-border)]';
-            iconName = 'info';
-        }
-
-        toast.className = 'toast-animate px-4 py-2.5 rounded-xl shadow-xl border text-xs font-bold flex items-center space-x-2 pointer-events-auto ' + colorClasses;
-        const iconSpan = document.createElement('span');
-        iconSpan.className = 'material-symbols-outlined text-[18px]';
-        iconSpan.textContent = iconName;
-        const textSpan = document.createElement('span');
-        textSpan.textContent = String(msg ?? '');
-        toast.appendChild(iconSpan);
-        toast.appendChild(textSpan);
-
-        container.appendChild(toast);
-
-        setTimeout(function() {
-            toast.style.transition = 'opacity 0.3s ease, transform 0.3s ease';
-            toast.style.opacity = '0';
-            toast.style.transform = 'translateY(15px)';
-            setTimeout(function() { toast.remove(); }, 300);
-        }, 3000);
-    };
+    window.escapeAdminHtml = window.escapeAdminHtml || window.__WALNUT_UTILS__.escapeHtml;
 
     let activeConfirmCleanup = null;
 
@@ -579,9 +529,6 @@
                     </button>
                 </div>
                 <div class="space-y-3 text-xs">
-                    <div class="bg-[var(--admin-accent-soft)] p-2.5 rounded-xl border border-[var(--admin-accent-border)] text-[11px] text-[var(--admin-accent-text)]">
-                        ${t('micro.modal_tip')}
-                    </div>
                     <div>
                         <label class="block font-bold text-[var(--admin-text-muted)] mb-1">${t('micro.field_title_opt')}</label>
                         <input type="text" id="micro-title-input" placeholder="${t('micro.placeholder_title')}" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
@@ -859,10 +806,6 @@
 
         document.documentElement.classList.toggle('dark', isDark);
         document.documentElement.setAttribute('data-theme-mode', mode);
-
-        if (typeof window.syncThemePreviewsDarkMode === 'function') {
-            window.syncThemePreviewsDarkMode(isDark);
-        }
     };
 
     window.toggleAdminThemeMode = function() {
@@ -901,12 +844,26 @@
                     }
                 });
             }
-            setInterval(function() {
-                if (!document.hidden && window.getAdminThemeMode() === 'system') {
-                    window.applyThemeMode('system');
-                }
-            }, 60000);
         }
+    }
+
+    let __qrCodeLoadPromise = null;
+    function ensureQrCodeLoaded() {
+        if (window.WalnutQrCode && typeof window.WalnutQrCode.render === 'function') {
+            return Promise.resolve(true);
+        }
+        if (__qrCodeLoadPromise) return __qrCodeLoadPromise;
+        __qrCodeLoadPromise = new Promise(function(resolve) {
+            const adminScript = document.querySelector('script[src*="/admin/js/admin.js"]');
+            const verMatch = adminScript ? String(adminScript.getAttribute('src') || '').match(/\?([^#]+)/) : null;
+            const script = document.createElement('script');
+            script.src = '/admin/js/qr-code.js' + (verMatch ? '?' + verMatch[1] : '');
+            script.defer = true;
+            script.onload = function() { resolve(Boolean(window.WalnutQrCode)); };
+            script.onerror = function() { resolve(false); };
+            document.head.appendChild(script);
+        });
+        return __qrCodeLoadPromise;
     }
 
     window.authorizeEpubReader = async function(btn) {
@@ -939,6 +896,9 @@
             if (codeEl) codeEl.textContent = json.code;
             if (originEl) originEl.textContent = origin;
             const protocolVersion = Number(json.protocol_version || 1);
+            if (qrEl) {
+                await ensureQrCodeLoaded();
+            }
             if (qrEl && window.WalnutQrCode && typeof window.WalnutQrCode.render === 'function') {
                 let qrTarget = '';
                 try {
@@ -1252,6 +1212,13 @@
         if (adminMainEl && !adminMainEl.hasAttribute('hx-sync')) {
             adminMainEl.setAttribute('hx-sync', 'this:replace');
         }
+        const claimedDomain = document.body && document.body.getAttribute('data-auto-claimed-domain');
+        if (claimedDomain) {
+            document.body.removeAttribute('data-auto-claimed-domain');
+            if (window.showToast) {
+                window.showToast(t('common.domain_auto_claimed_toast', { domain: claimedDomain }), 'info');
+            }
+        }
         unlockFoucCloak();
         initThemeSystemSync();
     });
@@ -1399,61 +1366,49 @@
         }
     };
 
-    window.walnutCopyText = async function(text, okMsg, errMsg) {
-        const str = String(text ?? '');
-        try {
-            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-                await navigator.clipboard.writeText(str);
-            } else {
-                const ta = document.createElement('textarea');
-                ta.value = str;
-                ta.style.position = 'fixed';
-                ta.style.opacity = '0';
-                document.body.appendChild(ta);
-                ta.select();
-                document.execCommand('copy');
-                ta.remove();
-            }
-            if (window.showToast && okMsg) window.showToast(okMsg, 'success');
-            return true;
-        } catch (e) {
-            if (window.showToast && errMsg) window.showToast(errMsg, 'error');
-            return false;
+    window.restoreDefaultRobotsTxt = function() {
+        const el = document.getElementById('settings-robots-txt-input');
+        if (el) el.value = '';
+        if (window.showToast) {
+            window.showToast(t('settings.robots_restored_toast'), 'info');
         }
     };
 
-    window.walnutDownloadFile = function(filename, content, mimeType) {
-        const blob = new Blob([String(content ?? '')], { type: mimeType || 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
-    };
-
-    window.walnutReadFileInput = function(inputEl, onLoaded) {
-        if (!inputEl) return;
-        inputEl.addEventListener('change', function() {
-            const file = inputEl.files && inputEl.files[0];
-            if (!file) return;
-            const reader = new FileReader();
-            reader.onload = function(ev) {
-                if (typeof onLoaded === 'function') {
-                    onLoaded(String(ev.target && ev.target.result || ''), file);
-                }
-            };
-            reader.readAsText(file);
-        });
+    window.walnutShowSaveNotices = function(notices) {
+        if (!Array.isArray(notices) || notices.length === 0 || !window.showToast) return;
+        for (const item of notices) {
+            const raw = String(item || '').trim();
+            if (!raw) continue;
+            if (raw === 'page_slot_added') window.showToast(t('pages.notice_slot_added'), 'info');
+            else if (raw === 'page_slot_stripped') window.showToast(t('pages.notice_slot_stripped'), 'warning');
+            else if (raw.indexOf('custom_js_stripped:') === 0) {
+                window.showToast(t('pages.notice_custom_js_stripped', { components: raw.slice(19) }), 'warning');
+            } else if (raw === 'status_to_published') window.showToast(t('editor.notice_status_to_published'), 'info');
+            else if (raw === 'status_to_scheduled') window.showToast(t('editor.notice_status_to_scheduled'), 'info');
+        }
     };
 
     window.regenerateAccessPassword = function() {
         const input = document.getElementById('article-access-password-input');
         if (!input) return;
-        const code = String(Math.floor(100000 + Math.random() * 900000));
+        let code = '';
+        if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+            const maxUnbiased = 0x100000000 - (0x100000000 % 900000);
+            const buf = new Uint32Array(1);
+            let val = 0;
+            do {
+                window.crypto.getRandomValues(buf);
+                val = buf[0];
+            } while (val >= maxUnbiased);
+            code = String(100000 + (val % 900000));
+        } else {
+            code = String(100000 + (Date.now() % 900000));
+        }
         input.value = code;
+        input.setAttribute('data-has-existing', 'false');
+        if (window.showToast) {
+            window.showToast(t('editor.access_password_generated_toast', { code: code }), 'info');
+        }
         return code;
     };
 
@@ -1493,7 +1448,7 @@
         if (box) {
             const isPassword = val === 'password';
             box.classList.toggle('hidden', !isPassword);
-            if (isPassword && pwInput && !pwInput.value.trim()) {
+            if (isPassword && pwInput && pwInput.getAttribute('data-has-existing') !== 'true' && !pwInput.value.trim()) {
                 window.regenerateAccessPassword();
             }
         }

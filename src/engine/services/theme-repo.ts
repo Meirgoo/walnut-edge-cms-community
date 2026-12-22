@@ -1,5 +1,5 @@
 import { ThemeManifestZod } from '../types';
-import { isSafeCoreWebhookUrl } from './webhook.plugin';
+import { isSafeCoreWebhookUrl, verifySafeOutboundUrlWithDoH } from './webhook.plugin';
 import { isReservedWikiPrefix } from '../../shared/content-rules';
 
 export interface RepoConfig {
@@ -48,7 +48,7 @@ function decodeJsObfuscations(input: string): string {
         })
         .replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16) || 0))
         .replace(/\\x([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16) || 0))
-        .replace(/(['"])\s*\+\s*\1/g, '');
+        .replace(/(['"`])\s*\+\s*(['"`])/g, '');
 }
 
 // Defense-in-depth scan: decodes unicode/hex escapes and string concatenation before matching hazardous sinks.
@@ -61,32 +61,40 @@ export function scanThemeSecurityCode(content: string, mode: ThemeCodeScanMode =
         ? base
             .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16) || 0))
             .replace(/&#([0-9]+);?/g, (_, dec) => String.fromCharCode(parseInt(dec, 10) || 0))
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&quot;/gi, '"')
+            .replace(/&apos;|&#0?39;/gi, "'")
             .replace(/&colon;/gi, ':')
             .replace(/&tab;/gi, '\t')
             .replace(/&newline;/gi, '\n')
         : (mode === 'js' ? decodeJsObfuscations(base) : base);
     const dangerousPatterns = [
-        { pattern: /(?:^|[^\w$.])eval\s*\(|\(\s*0\s*,\s*eval\s*\)|(?:window|self|globalThis)\s*\.\s*eval\b/i, name: 'eval()' },
-        { pattern: /(?:^|[^\w$.])Function\s*\(|(?:\.constructor\s*){2,}|Reflect\s*\.\s*construct\s*\(\s*Function/i, name: 'Function()' },
+        { pattern: /(?:^|[^\w$.])eval\s*\(|\(\s*0\s*,\s*eval\s*\)|(?:window|self|globalThis)\s*(?:\?\.)?\s*\.\s*eval\b/i, name: 'eval()' },
+        { pattern: /(?:^|[^\w$.])Function\s*\(|(?:\?\.\s*constructor|\.constructor)\s*(?:\?\.\s*constructor|\.constructor)|Reflect\s*\.\s*construct\s*\(\s*Function/i, name: 'Function()' },
         { pattern: /\b(?:setTimeout|setInterval|setImmediate)\s*\(\s*['"`]/i, name: 'string-eval timer' },
-        { pattern: /\bdocument\.(?:cookie|domain)\b/i, name: 'document.cookie/domain' },
-        { pattern: /\bdocument\.write(?:ln)?\s*\(/i, name: 'document.write()' },
-        { pattern: /\.(?:innerHTML|outerHTML)\s*=/i, name: 'innerHTML/outerHTML assignment' },
-        { pattern: /\.(?:insertAdjacentHTML|createContextualFragment|setHTMLUnsafe|parseHTMLUnsafe)\s*\(/i, name: 'unsafe DOM HTML sink' },
-        { pattern: /\[\s*['"`](?:eval|Function|constructor|cookie|innerHTML|outerHTML|__proto__|prototype)['"`]\s*\]/i, name: 'computed dangerous property access' },
-        ...(mode === 'js' ? [{ pattern: /\b(?:window|self|globalThis|document)\s*\[/i, name: 'computed global property access' }] : []),
+        { pattern: /\bdocument\s*(?:\?\.)?\s*\.\s*(?:cookie|domain)\b/i, name: 'document.cookie/domain' },
+        { pattern: /\bdocument\s*(?:\?\.)?\s*\.\s*write(?:ln)?\s*\(/i, name: 'document.write()' },
+        { pattern: /(?:\?\.)?\s*\.\s*(?:innerHTML|outerHTML)\s*=/i, name: 'innerHTML/outerHTML assignment' },
+        { pattern: /(?:\?\.)?\s*\.\s*(?:insertAdjacentHTML|createContextualFragment|setHTMLUnsafe|parseHTMLUnsafe)\s*\(/i, name: 'unsafe DOM HTML sink' },
+        { pattern: /(?:\?\.\s*)?\[\s*['"`](?:eval|Function|constructor|cookie|innerHTML|outerHTML|__proto__|prototype)['"`]\s*\]/i, name: 'computed dangerous property access' },
+        ...(mode === 'js' ? [{ pattern: /\b(?:window|self|globalThis|document)\s*(?:\?\.)?\s*\[/i, name: 'computed global property access' }] : []),
         { pattern: /\b(?:import|importScripts)\s*\(/i, name: 'dynamic import()/importScripts()' },
         { pattern: /\bnavigator\.(?:sendBeacon|credentials|clipboard)\b/i, name: 'navigator exfiltration/credential API' },
         { pattern: /\b(?:window\.parent|window\.top|self\.parent)\b/i, name: 'window.parent/top' },
         { pattern: /\b__proto__\b|\b(?:Object|Reflect)\.setPrototypeOf\b/i, name: 'prototype pollution' },
         { pattern: /javascript\s*:/i, name: 'javascript: pseudo-protocol' },
         { pattern: /data\s*:\s*(?:text\/html|image\/svg\+xml)/i, name: 'hazardous data: URL' },
+        { pattern: /<\s*\/\s*(?:style|script)\b/i, name: 'closing style/script tag breakout' },
+        { pattern: /<\s*script\b/i, name: '<script> tag' },
+        { pattern: /\bon[a-z]{2,}\s*=/i, name: 'inline on* handler' },
         ...(mode !== 'css' ? [
-            { pattern: /<\s*script\b/i, name: '<script> tag' },
             { pattern: /<\s*foreignObject\b/i, name: '<foreignObject> tag' },
+            { pattern: /<\s*iframe\b/i, name: '<iframe> tag' },
+            { pattern: /<\s*object\b/i, name: '<object> tag' },
+            { pattern: /<\s*embed\b/i, name: '<embed> tag' },
             { pattern: /<\s*base\b/i, name: '<base> tag' },
-            { pattern: /<\s*meta[^>]*http-equiv\s*=\s*['"]?refresh/i, name: '<meta http-equiv="refresh"> tag' },
-            { pattern: /\bon[a-z]{2,}\s*=/i, name: 'inline on* handler' }
+            { pattern: /<\s*meta[^>]*http-equiv\s*=\s*['"]?refresh/i, name: '<meta http-equiv="refresh"> tag' }
         ] : [
             { pattern: /@import\b/i, name: 'CSS @import' },
             { pattern: /expression\s*\(/i, name: 'CSS expression()' }
@@ -130,17 +138,35 @@ export function inspectThemeTemplateWarnings(meta: Record<string, any> | null | 
         for (const m of tpl.matchAll(/(?<!\{)\{\{(?!\{)\s*(edge_head|edge_foot)\s*\}\}(?!\})/g)) {
             warnings.push(`${label} uses {{${m[1]}}}; prefer {{{${m[1]}}}} for raw document anchors`);
         }
-        // Detect unsupported nested {{#each}} blocks before {{#each}} closes.
-        let eachDepth = 0;
-        for (const tok of tpl.matchAll(/\{\{\s*(#each\b|\/each)\b/g)) {
-            if (tok[1] === '#each') {
-                eachDepth += 1;
-                if (eachDepth > 1) {
-                    warnings.push(`${label} contains nested {{#each}} blocks, which the template engine does not support`);
-                    break;
+        // Allow up to 2-level nested {{#each}} blocks while flagging deeper nesting or self-referential outer key reuse.
+        const eachStack: string[] = [];
+        let warnedDepth = false;
+        let warnedSameKey = false;
+        for (const tok of tpl.matchAll(/\{\{\s*(#each\b\s*([^}]*)|\/each\b)\s*\}\}/g)) {
+            if (tok[1].startsWith('#each')) {
+                const expr = String(tok[2] || '').trim();
+                if (eachStack.length >= 1 && expr && eachStack.includes(expr) && !warnedSameKey) {
+                    warnedSameKey = true;
+                    warnings.push(`${label} nests {{#each ${expr}}} inside an outer loop with the same key; use this.<field> on the inner loop`);
                 }
-            } else {
-                eachDepth = Math.max(0, eachDepth - 1);
+                eachStack.push(expr);
+                if (eachStack.length > 2 && !warnedDepth) {
+                    warnedDepth = true;
+                    warnings.push(`${label} nests {{#each}} more than 2 levels deep; runtime caps nesting at 2 levels`);
+                }
+            } else if (eachStack.length > 0) {
+                eachStack.pop();
+            }
+        }
+        // Keep banning complex boolean logic, partials, and {{#with}} helpers while allowing single == / != and {{else if}} / {{#unless}}.
+        if (/\{\{\s*(?:>\s*[\w./-]+|#with\b)/i.test(tpl)) {
+            warnings.push(`${label} uses unsupported Handlebars syntax ({{> partial}} or {{#with}})`);
+        }
+        for (const m of tpl.matchAll(/\{\{\s*(?:#if|#unless|else\s+if)\s+([^}]+)\}\}/g)) {
+            const cond = String(m[1] || '').trim();
+            if (/(?:&&|\|\||[()<>]|===|!==)/.test(cond)) {
+                warnings.push(`${label} uses unsupported complex condition "${cond}"; only single == / != literal comparisons are supported`);
+                break;
             }
         }
     };
@@ -181,6 +207,20 @@ export function assertThemeManifestSafe(meta: Record<string, any> | null | undef
     for (const tpl of (Array.isArray(meta.templates) ? meta.templates : [])) {
         const html = tpl?.template_html || tpl?.templateHtml || '';
         if (html) assertThemeSafe(String(html), `Template [${tpl?.slug || tpl?.key || 'unknown'}]`, 'html');
+        const metaHtml = tpl?.metadata?.html;
+        if (metaHtml) assertThemeSafe(String(metaHtml), `Template [${tpl?.slug || tpl?.key || 'unknown'}] metadata.html`, 'html');
+        if (Array.isArray(tpl?.blocks)) {
+            for (const blk of tpl.blocks) {
+                const blkJs = blk?.props?.custom_js ?? blk?.custom_js;
+                if (typeof blkJs === 'string' && blkJs) {
+                    assertThemeSafe(blkJs, `Template [${tpl?.slug || tpl?.key || 'unknown'}] block [${blk?.component || 'block'}] custom_js`, 'js');
+                }
+            }
+        }
+    }
+    for (const layout of (Array.isArray(meta.layouts) ? meta.layouts : [])) {
+        const lHtml = layout?.template_html || layout?.templateHtml || layout?.metadata?.html || layout?.html || '';
+        if (lHtml) assertThemeSafe(String(lHtml), `Layout [${layout?.slug || layout?.key || 'unknown'}]`, 'html');
     }
     for (const comp of (Array.isArray(meta.components) ? meta.components : [])) {
         const html = comp?.template_html || comp?.template || '';
@@ -232,8 +272,7 @@ export function parseGitRepoUrl(rawUrl: string, defaultBranch = 'main'): ParsedR
     } else if (host === 'gitea.com' || host.startsWith('gitea.') || host.endsWith('.gitea.io')) {
         repoType = 'gitea';
     } else {
-        // Default custom hosts to GitHub-compatible REST API.
-        repoType = 'github';
+        repoType = 'custom';
     }
 
     return { host, owner, repo, branch, repoType };
@@ -250,8 +289,15 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
     const fetchImpl = options.fetchFn || globalThis.fetch;
     const parsed = parseGitRepoUrl(options.repoUrl, options.branch || 'main');
     const { host, owner, repo, branch, repoType } = parsed;
+    if (repoType === 'custom') {
+        throw new Error('UNSUPPORTED_GIT_HOST');
+    }
+    if (!(await verifySafeOutboundUrlWithDoH(`https://${host}/`, [], fetchImpl))) {
+        throw new Error('INVALID_REPO_URL');
+    }
     const token = options.token?.trim();
     let commitHash: string | undefined = undefined;
+    const githubApiOrigin = host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`;
 
     const headers: Record<string, string> = {
         'User-Agent': 'Edge-Theme-Service/1.0'
@@ -285,7 +331,7 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
                 const res = await fetchImpl(url, { headers, redirect: 'manual' });
                 return res.ok ? await res.text() : null;
             }
-            const url = `https://api.github.com/repos/${encOwner}/${encRepo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
+            const url = `${githubApiOrigin}/repos/${encOwner}/${encRepo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
             const res = await fetchImpl(url, { headers: { ...headers, Accept: 'application/vnd.github.v3+json' }, redirect: 'manual' });
             if (!res.ok) return null;
             const data = await res.json() as any;
@@ -299,7 +345,7 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
                 } catch {
                     return null;
                 }
-                if (dlUrlObj.protocol !== 'https:' || !isSafeCoreWebhookUrl(dlUrlObj.toString())) {
+                if (dlUrlObj.protocol !== 'https:' || !(await verifySafeOutboundUrlWithDoH(dlUrlObj.toString(), [], fetchImpl))) {
                     return null;
                 }
                 const sameOriginAsApi = dlUrlObj.hostname.toLowerCase() === 'api.github.com';
@@ -354,7 +400,7 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
                 if (Array.isArray(c) && typeof c[0]?.sha === 'string') commitHash = c[0].sha;
             }
         } else {
-            const url = `https://api.github.com/repos/${encOwner}/${encRepo}/commits/${encodeURIComponent(branch)}`;
+            const url = `${githubApiOrigin}/repos/${encOwner}/${encRepo}/commits/${encodeURIComponent(branch)}`;
             const res = await fetchImpl(url, { headers: { ...headers, Accept: 'application/vnd.github.v3+json' }, redirect: 'manual' });
             if (res.ok) {
                 const c = await res.json() as any;

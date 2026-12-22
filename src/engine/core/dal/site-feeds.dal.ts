@@ -679,7 +679,7 @@ export async function rebuildSiteFeedRoute(
                 content_html: renderedBodies[idx] || '',
                 date_published: it.published_at || it.created_at || it.updated_at
             }))
-        }, null, 2);
+        });
     } else {
         const rssItems = items.map((it, idx) => {
             const link = buildAbsoluteUrl(buildLocalizedRoutePath(it.slug, feedLocale, defaultLocale), domain);
@@ -696,7 +696,7 @@ export async function rebuildSiteFeedRoute(
             ].join('');
         }).join('');
         const siteSettingsObj = parseJson<Record<string, any>>(site.settings, {});
-        const siteDesc = siteSettingsObj?.site_description || siteSettingsObj?.description || '';
+        const siteDesc = String(siteSettingsObj?.seo?.description || '');
         body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>${escapeXml(publicSiteName)}</title><link>${escapeXml(siteUrl)}</link><description>${escapeXml(siteDesc)}</description><language>${escapeXml(feedLocale)}</language><lastBuildDate>${new Date().toUTCString()}</lastBuildDate><atom:link href="${escapeXml(feedUrl)}" rel="self" type="application/rss+xml" />${rssItems}</channel></rss>`;
     }
 

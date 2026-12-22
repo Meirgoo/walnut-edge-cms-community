@@ -281,8 +281,14 @@ function extractPageContractResources(
         slotQuotas[slotM[1]] = slotM[2] ? Number(slotM[2]) : null;
     }
 
+    const mdComponents = (themeMeta.md_components && typeof themeMeta.md_components === 'object')
+        ? Object.keys(themeMeta.md_components).filter(Boolean)
+        : [];
+
     return {
         themeMeta,
+        themeLocales: (themeMeta.locales && typeof themeMeta.locales === 'object') ? themeMeta.locales : {},
+        mdComponents,
         templates,
         components,
         datasetCollections,
@@ -337,23 +343,72 @@ export function mapRecentMediaRows(rows: any[]): Array<{ url: string; filename: 
     });
 }
 
+export interface PageContractDatasetCollection {
+    id: string;
+    slug: string;
+    name: string;
+    schema_key: string;
+    item_count?: number;
+    sample_item?: Record<string, any>;
+    fields: Array<{ key: string; label: string; type?: string }>;
+}
+
+export interface PageContractDatasetSchema {
+    slug: string;
+    title: string;
+    is_custom: boolean;
+    item_count?: number;
+    sample_item?: Record<string, any>;
+    fields: Array<{ key: string; label: string; type?: string }>;
+}
+
+export interface PageContractMediaSummary {
+    url: string;
+    filename: string;
+    alt: string;
+}
+
+export interface PageContractBundleShared {
+    datasetCollections: PageContractDatasetCollection[];
+    datasetSchemas: PageContractDatasetSchema[];
+    siteTaxonomy: PageAiSiteTaxonomy;
+    recentMedia: PageContractMediaSummary[];
+    externalExtensions: Array<{ slug: string; name: string }>;
+    slotQuotas: Record<string, number | null>;
+    mdComponents?: string[];
+}
+
+function buildPageContractResourcesFromBatchResults(
+    theme: any,
+    siteRow: any,
+    siteId: string,
+    collectionsRows: any[],
+    taxonomyBatches: any[][]
+) {
+    const rawCollections = (collectionsRows || []) as Array<{ id: string; slug: string; name: string; schema_key?: string }>;
+    const stats = buildTaxonomyAndDatasetStats(
+        taxonomyBatches[0] || [],
+        taxonomyBatches[1] || [],
+        taxonomyBatches[2] || [],
+        taxonomyBatches[3] || []
+    );
+    const recentMedia = mapRecentMediaRows(taxonomyBatches[4] || []);
+    const resources = extractPageContractResources(theme, siteRow, rawCollections, siteId, stats);
+    return { stats, recentMedia, resources };
+}
+
 export async function findPagesDataForEditor(
     db: D1Database,
     siteId: string,
     excludePageId?: string
-): Promise<{
+): Promise<PageContractBundleShared & {
     templates: ContentEntity[];
     existingPages: ContentEntity[];
     activeThemeId?: string;
     activeThemeSlug?: string;
     activeThemeMeta?: string;
+    themeLocales?: Record<string, any>;
     components: ContentEntity[];
-    datasetCollections: Array<{ id: string; slug: string; name: string; schema_key: string; item_count?: number; sample_item?: Record<string, any>; fields: Array<{ key: string; label: string; type?: string }> }>;
-    datasetSchemas: Array<{ slug: string; title: string; is_custom: boolean; item_count?: number; sample_item?: Record<string, any>; fields: Array<{ key: string; label: string; type?: string }> }>;
-    siteTaxonomy: PageAiSiteTaxonomy;
-    recentMedia: Array<{ url: string; filename: string; alt: string }>;
-    externalExtensions: Array<{ slug: string; name: string }>;
-    slotQuotas: Record<string, number | null>;
 }> {
     const pageSql = `SELECT p.*, 'page' as type, v.content_raw FROM pages p LEFT JOIN entity_versions v ON v.id = p.current_version_id AND v.entity_type = 'page' WHERE p.site_id = ? ${excludePageId ? 'AND p.id != ?' : ''} AND p.deleted_at IS NULL ORDER BY p.updated_at DESC`;
     const pageBind = excludePageId ? [siteId, excludePageId] : [siteId];
@@ -369,15 +424,13 @@ export async function findPagesDataForEditor(
     ]);
 
     const existingPages = (batchRes[0]?.results || []) as any[];
-    const rawCollections = (batchRes[1]?.results || []) as Array<{ id: string; slug: string; name: string; schema_key?: string }>;
-    const stats = buildTaxonomyAndDatasetStats(
-        batchRes[2]?.results || [],
-        batchRes[3]?.results || [],
-        batchRes[4]?.results || [],
-        batchRes[5]?.results || []
+    const { stats, recentMedia, resources } = buildPageContractResourcesFromBatchResults(
+        theme,
+        siteRow,
+        siteId,
+        batchRes[1]?.results || [],
+        [batchRes[2]?.results || [], batchRes[3]?.results || [], batchRes[4]?.results || [], batchRes[5]?.results || [], batchRes[6]?.results || []]
     );
-    const recentMedia = mapRecentMediaRows(batchRes[6]?.results || []);
-    const resources = extractPageContractResources(theme, siteRow, rawCollections, siteId, stats);
 
     return {
         templates: resources.templates,
@@ -385,13 +438,15 @@ export async function findPagesDataForEditor(
         activeThemeId: theme?.id,
         activeThemeSlug: theme?.slug,
         activeThemeMeta: theme ? JSON.stringify(resources.themeMeta) : undefined,
+        themeLocales: resources.themeLocales,
         components: resources.components,
         datasetCollections: resources.datasetCollections,
         datasetSchemas: resources.datasetSchemas,
         siteTaxonomy: stats.siteTaxonomy,
         recentMedia,
         externalExtensions: resources.externalExtensions,
-        slotQuotas: resources.slotQuotas
+        slotQuotas: resources.slotQuotas,
+        mdComponents: resources.mdComponents
     };
 }
 
@@ -399,32 +454,29 @@ export async function getPageEditorInitData(
     db: D1Database,
     siteId: string,
     excludePageId?: string
-): Promise<{
+): Promise<PageContractBundleShared & {
     templates: ContentEntity[];
     existingPages: ContentEntity[];
     templatePages: ContentEntity[];
     activeThemeId?: string;
     activeThemeSlug?: string;
+    themeLocales?: Record<string, any>;
     themeComponents: any[];
-    datasetCollections: Array<{ id: string; slug: string; name: string; schema_key: string; item_count?: number; sample_item?: Record<string, any>; fields: Array<{ key: string; label: string; type?: string }> }>;
-    datasetSchemas: Array<{ slug: string; title: string; is_custom: boolean; item_count?: number; sample_item?: Record<string, any>; fields: Array<{ key: string; label: string; type?: string }> }>;
-    siteTaxonomy: PageAiSiteTaxonomy;
-    recentMedia: Array<{ url: string; filename: string; alt: string }>;
-    externalExtensions: Array<{ slug: string; name: string }>;
-    slotQuotas: Record<string, number | null>;
 }> {
     const {
         templates,
         existingPages,
         activeThemeId,
         activeThemeSlug,
+        themeLocales,
         components,
         datasetCollections,
         datasetSchemas,
         siteTaxonomy,
         recentMedia,
         externalExtensions,
-        slotQuotas
+        slotQuotas,
+        mdComponents
     } = await findPagesDataForEditor(db, siteId, excludePageId);
 
     const templatePages = existingPages.filter((p) => {
@@ -438,13 +490,15 @@ export async function getPageEditorInitData(
         templatePages,
         activeThemeId,
         activeThemeSlug,
+        themeLocales,
         themeComponents: components,
         datasetCollections,
         datasetSchemas,
         siteTaxonomy,
         recentMedia,
         externalExtensions,
-        slotQuotas
+        slotQuotas,
+        mdComponents
     };
 }
 
@@ -468,7 +522,7 @@ export async function findPagesListBundle(
     db: D1Database,
     siteId: string,
     pagination?: { page?: number | string; limit?: number | string }
-): Promise<{
+): Promise<PageContractBundleShared & {
     pages: Array<ContentEntity & { templateTitle?: string }>;
     templates: ContentEntity[];
     publishedRoutePages: ContentEntity[];
@@ -477,19 +531,15 @@ export async function findPagesListBundle(
     totalRows: number;
     sites: any[];
     themeComponents: any[];
-    datasetCollections: Array<{ id: string; slug: string; name: string; schema_key: string; item_count?: number; sample_item?: Record<string, any>; fields: Array<{ key: string; label: string; type?: string }> }>;
-    datasetSchemas: Array<{ slug: string; title: string; is_custom: boolean; item_count?: number; sample_item?: Record<string, any>; fields: Array<{ key: string; label: string; type?: string }> }>;
-    siteTaxonomy: PageAiSiteTaxonomy;
-    recentMedia: Array<{ url: string; filename: string; alt: string }>;
-    externalExtensions: Array<{ slug: string; name: string }>;
-    slotQuotas: Record<string, number | null>;
 }> {
     const usePagination = Boolean(pagination && (pagination.page !== undefined || pagination.limit !== undefined));
     const norm = usePagination ? normalizePagination({ page: pagination?.page, limit: pagination?.limit, maxLimit: 200 }) : null;
     const pagesStmt = norm
         ? db.prepare(`
-            SELECT p.id, p.site_id, p.slug, p.locale, p.translation_group_id, p.status, p.visibility, p.title, p.summary, p.cover_image_url, p.metadata, p.current_version_id, p.curator_id, p.published_at, p.created_at, p.updated_at, p.deleted_at, 'page' as type
+            SELECT p.id, p.site_id, p.slug, p.locale, p.translation_group_id, p.status, p.visibility, p.title, p.summary, p.cover_image_url, p.metadata, p.current_version_id, p.curator_id, p.published_at, p.created_at, p.updated_at, p.deleted_at, 'page' as type,
+                   CASE WHEN json_extract(p.metadata, '$.page_type') = 'template' THEN v.content_raw ELSE NULL END as content_raw
             FROM pages p
+            LEFT JOIN entity_versions v ON v.id = p.current_version_id AND v.entity_type = 'page'
             WHERE p.site_id = ? AND p.deleted_at IS NULL
               AND COALESCE(NULLIF(TRIM(p.translation_group_id), ''), p.id) IN (
                   SELECT COALESCE(NULLIF(TRIM(translation_group_id), ''), id) as grp_key
@@ -502,8 +552,10 @@ export async function findPagesListBundle(
             ORDER BY p.updated_at DESC
         `).bind(siteId, siteId, norm.limit, norm.offset)
         : db.prepare(`
-            SELECT p.id, p.site_id, p.slug, p.locale, p.translation_group_id, p.status, p.visibility, p.title, p.summary, p.cover_image_url, p.metadata, p.current_version_id, p.curator_id, p.published_at, p.created_at, p.updated_at, p.deleted_at, 'page' as type
+            SELECT p.id, p.site_id, p.slug, p.locale, p.translation_group_id, p.status, p.visibility, p.title, p.summary, p.cover_image_url, p.metadata, p.current_version_id, p.curator_id, p.published_at, p.created_at, p.updated_at, p.deleted_at, 'page' as type,
+                   CASE WHEN json_extract(p.metadata, '$.page_type') = 'template' THEN v.content_raw ELSE NULL END as content_raw
             FROM pages p
+            LEFT JOIN entity_versions v ON v.id = p.current_version_id AND v.entity_type = 'page'
             WHERE p.site_id = ? AND p.deleted_at IS NULL
             ORDER BY p.updated_at DESC
         `).bind(siteId);
@@ -524,8 +576,10 @@ export async function findPagesListBundle(
                 WHERE site_id = ? AND deleted_at IS NULL
             `).bind(siteId),
             db.prepare(`
-                SELECT p.id, p.site_id, p.slug, p.locale, p.translation_group_id, p.status, p.title, p.metadata, p.updated_at, 'page' as type
+                SELECT p.id, p.site_id, p.slug, p.locale, p.translation_group_id, p.status, p.title, p.metadata, p.updated_at, 'page' as type,
+                       CASE WHEN json_extract(p.metadata, '$.page_type') = 'template' THEN v.content_raw ELSE NULL END as content_raw
                 FROM pages p
+                LEFT JOIN entity_versions v ON v.id = p.current_version_id AND v.entity_type = 'page'
                 WHERE p.site_id = ? AND p.deleted_at IS NULL
                   AND (json_extract(p.metadata, '$.page_type') = 'template' OR p.status = 'published')
                 ORDER BY p.updated_at DESC
@@ -560,15 +614,13 @@ export async function findPagesListBundle(
     }
     const sites = sitesRes.results || [];
     const activeSite = sites.find((s: any) => s.id === siteId) || sites[0];
-    const rawCollections = (collectionsRes?.results || []) as Array<{ id: string; slug: string; name: string; schema_key?: string }>;
-    const stats = buildTaxonomyAndDatasetStats(
-        batchRes[4]?.results || [],
-        batchRes[5]?.results || [],
-        batchRes[6]?.results || [],
-        batchRes[7]?.results || []
+    const { stats, recentMedia, resources } = buildPageContractResourcesFromBatchResults(
+        theme,
+        activeSite,
+        siteId,
+        collectionsRes?.results || [],
+        [batchRes[4]?.results || [], batchRes[5]?.results || [], batchRes[6]?.results || [], batchRes[7]?.results || [], batchRes[8]?.results || []]
     );
-    const recentMedia = mapRecentMediaRows(batchRes[8]?.results || []);
-    const resources = extractPageContractResources(theme, activeSite, rawCollections, siteId, stats);
     const trashCount = Number((trashRes.results?.[0] as { total?: number } | undefined)?.total || 0);
     const fallbackGroupCount = new Set(allPages.map(p => String(p.translation_group_id || p.id))).size;
     return {
@@ -585,7 +637,8 @@ export async function findPagesListBundle(
         siteTaxonomy: stats.siteTaxonomy,
         recentMedia,
         externalExtensions: resources.externalExtensions,
-        slotQuotas: resources.slotQuotas
+        slotQuotas: resources.slotQuotas,
+        mdComponents: resources.mdComponents
     };
 }
 

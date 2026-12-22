@@ -200,7 +200,7 @@
                 </span>
 
                 <edge-select
-                    onchange="window.location.href='/admin/switch-locale?locale=' + this.value + '&redirect=' + encodeURIComponent(window.location.pathname + window.location.search)"
+                    onchange="window.switchAdminLocale && window.switchAdminLocale(this.value)"
                     class="edge-select-compact h-6 shrink-0 inline-flex items-center font-mono font-medium bg-transparent hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-[11px] leading-none rounded px-1.5 outline-none cursor-pointer transition-colors duration-75 whitespace-nowrap"
                 >
                     {{{sidebar_locale_options_html}}}

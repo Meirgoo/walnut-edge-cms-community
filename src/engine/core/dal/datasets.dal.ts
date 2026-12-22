@@ -425,14 +425,15 @@ export async function queryDatasetsJson1FromDb(
     bindValues: any[],
     limit: number,
     offset: number,
-    sortMode: 'order' | 'latest' | 'created' = 'order'
+    sortMode: 'order' | 'latest' | 'created' | 'last_read' = 'order'
 ): Promise<{ items: Dataset[]; total: number }> {
-    // Honor semantic lastReadAt (e.g. Grain bookshelf) before HTTP sync updated_at so batch backfills do not scramble recency.
-    const orderClause = sortMode === 'latest'
+    const orderClause = sortMode === 'last_read'
         ? "ORDER BY COALESCE(datetime(json_extract(metadata, '$.fields.lastReadAt')), datetime(updated_at)) DESC, updated_at DESC, created_at DESC"
-        : (sortMode === 'created'
-            ? 'ORDER BY created_at DESC, updated_at DESC'
-            : 'ORDER BY sort_order DESC, updated_at DESC, created_at DESC');
+        : (sortMode === 'latest'
+            ? 'ORDER BY updated_at DESC, created_at DESC'
+            : (sortMode === 'created'
+                ? 'ORDER BY created_at DESC, updated_at DESC'
+                : 'ORDER BY sort_order DESC, updated_at DESC, created_at DESC'));
 
     const querySql = `
         SELECT id, site_id, schema_slug, slug, title, summary, metadata, status, sort_order, updated_at, created_at
@@ -462,7 +463,7 @@ export async function queryDatasetsWithJson1Filter(
     offset = 0,
     onlyPublished = false,
     excludeApiOnly = false,
-    sortMode: 'order' | 'latest' | 'created' = 'order',
+    sortMode: 'order' | 'latest' | 'created' | 'last_read' = 'order',
     maxLimit = 100,
     updatedSince?: string
 ): Promise<{ items: Dataset[]; total: number }> {

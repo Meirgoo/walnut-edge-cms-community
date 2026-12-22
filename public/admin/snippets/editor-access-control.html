@@ -51,18 +51,21 @@
                 id="article-access-password-input"
                 name="meta_access_password"
                 value="{{access_password}}"
+                data-has-existing="{{access_password_has_existing}}"
                 maxlength="32"
-                placeholder="{{editor.access_password_placeholder}}"
+                placeholder="{{access_password_placeholder}}"
                 class="flex-1 min-w-0 h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-mono tracking-wider text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
             />
             <button
                 type="button"
                 onclick="window.regenerateAccessPassword && window.regenerateAccessPassword()"
-                class="h-8 w-8 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] inline-flex items-center justify-center shrink-0 cursor-pointer transition"
+                class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer transition text-[11px] font-medium"
                 title="{{editor.btn_regenerate_password}}"
             >
                 <span class="material-symbols-outlined text-[15px] leading-none">refresh</span>
+                <span>{{editor.btn_regen_password}}</span>
             </button>
         </div>
+        <p class="text-[11px] text-[var(--admin-text-muted)] leading-relaxed">{{access_password_hint}}</p>
     </div>
 </div>

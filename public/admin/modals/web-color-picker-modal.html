@@ -11,13 +11,13 @@
         </div>
 
         <div class="flex items-center space-x-3 bg-stone-50 dark:bg-stone-950 p-3 rounded-xl border border-[var(--admin-border)]">
-            <div id="web-color-preview-swatch" class="w-12 h-12 rounded-xl shadow-md border border-black/10 shrink-0 transition-colors" style="background-color: {{brand_color}};"></div>
+            <div id="web-color-preview-swatch" class="w-12 h-12 rounded-xl shadow-md border border-black/10 shrink-0 transition-colors" style="background-color: {{default_color}};"></div>
             <div class="flex-1 space-y-1">
                 <label class="block text-[10px] font-bold text-stone-400 uppercase tracking-wider">{{color_picker_hex}}</label>
                 <input
                     type="text"
                     id="web-color-hex-input"
-                    value="{{brand_color}}"
+                    value="{{default_color}}"
                     oninput="window.selectColorFromPalette(this.value)"
                     placeholder="#10b981"
                     class="w-full bg-white dark:bg-stone-900 border border-stone-300 dark:border-stone-700 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-stone-900 dark:text-white outline-none focus:border-amber-500"

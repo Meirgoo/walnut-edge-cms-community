@@ -40,11 +40,12 @@ usersRouter.post('/api/create', async (c) => {
     const username = (formData.username as string || '').trim();
     const email = (formData.email as string || '').trim();
     const password = (formData.password as string || '').trim();
-    const role: SiteRole = (formData.role as string || 'admin') === 'visitor' ? 'visitor' : 'admin';
+    const rawRole = String(formData.role ?? '').trim();
 
-    if (!username || !email || !password) {
+    if (!username || !email || !password || (rawRole !== 'admin' && rawRole !== 'visitor')) {
         return htmlError(c, t(locale, 'users.validation_incomplete'), 400);
     }
+    const role: SiteRole = rawRole;
     if (password.length < 6) {
         return htmlError(c, t(locale, 'users.password_too_short'), 400);
     }
@@ -77,7 +78,7 @@ usersRouter.post('/api/edit', async (c) => {
     const userId = (formData.user_id as string || '').trim();
     const username = (formData.username as string || '').trim();
     const email = (formData.email as string || '').trim();
-    const role = (formData.role as string || 'admin') === 'visitor' ? 'visitor' : 'admin';
+    const rawRole = String(formData.role ?? '').trim();
     const globalRole = isSuperAdmin || currentUser?.global_role === 'superadmin'
         ? (formData.global_role as string || 'user')
         : 'user';
@@ -87,9 +88,10 @@ usersRouter.post('/api/edit', async (c) => {
         return htmlError(c, t(locale, 'users.cannot_edit_self_here'), 400);
     }
 
-    if (!userId || !username || !email) {
+    if (!userId || !username || !email || (rawRole !== 'admin' && rawRole !== 'visitor')) {
         return htmlError(c, t(locale, 'users.fill_required'), 400);
     }
+    const role: SiteRole = rawRole;
     if (newPassword && newPassword.length < 6) {
         return htmlError(c, t(locale, 'users.password_too_short'), 400);
     }

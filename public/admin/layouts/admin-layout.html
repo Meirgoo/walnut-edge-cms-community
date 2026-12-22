@@ -5,13 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="provider" content="{{provider_name}}">
     <meta name="generator" content="{{provider_name}}">
+    <meta name="walnut-csrf-token" content="{{csrf_token}}">
     <title>{{title}} - {{system_title}}</title>
     <link rel="icon" href="{{favicon_url}}" />
-    <link rel="preload" href="/shared/material-symbols-subset.woff2?v=12655409" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/shared/material-symbols-subset.woff2?v={{engine_version}}" as="font" type="font/woff2" crossorigin />
     {{{inline_i18n_script}}}
     <script src="/shared/theme-init.js?v={{engine_version}}"></script>
     <script src="/admin/js/admin-head-init.js?v={{engine_version}}"></script>
-    <link rel="stylesheet" href="/shared/material-symbols.css?v={{engine_version}}-12655409" />
+    <link rel="stylesheet" href="/shared/material-symbols.css?v={{engine_version}}" />
     <link rel="stylesheet" href="/shared/app.css?v={{engine_version}}" />
     <link rel="stylesheet" href="/admin/palettes.css?v={{engine_version}}" />
     <script src="/shared/htmx.min.js?v={{engine_version}}" defer></script>
@@ -19,7 +20,7 @@
     <script src="/shared/admin-utils.js?v={{engine_version}}" defer></script>
     <script src="/admin/js/edge-select.js?v={{engine_version}}" defer></script>
 </head>
-<body data-active-site-id="{{current_site_id}}" data-user-tz="{{user_timezone}}" class="bg-[var(--admin-chrome)] flex flex-row h-screen w-full overflow-hidden font-sans text-[var(--admin-text)] antialiased" style="display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; width: 100vw !important; height: 100vh !important; overflow: hidden !important;">
+<body data-active-site-id="{{current_site_id}}" data-auto-claimed-domain="{{auto_claimed_domain}}" data-user-tz="{{user_timezone}}" data-asset-versions="{{asset_versions_json}}" class="bg-[var(--admin-chrome)] flex flex-row h-screen w-full overflow-hidden font-sans text-[var(--admin-text)] antialiased" style="display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; width: 100vw !important; height: 100vh !important; overflow: hidden !important;">
 
 {{{sidebar}}}
 
@@ -88,7 +89,6 @@
     </div>
 </main>
 
-<script src="/admin/js/qr-code.js?v={{engine_version}}" defer></script>
 <script src="/admin/js/admin.js?v={{engine_version}}" defer></script>
 <script src="/shared/admin-session-sync.js?v={{engine_version}}" defer></script>
 <script src="/shared/quick-actions.js?v={{engine_version}}" defer></script>

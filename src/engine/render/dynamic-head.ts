@@ -1,6 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Site } from '../types';
 import { ENGINE_CORE_VERSION, getSharedPluginEngine, createHookContext } from '../kernel';
+import { withStaticAssetVersion } from '../../shared/asset-versions';
 import { renderTemplate } from './template';
 import { resolveSiteBrandInfo, resolveSitePublicName, resolveSiteThemeConfig } from '../core/dal';
 import { sanitizeHexColor } from '../core/utils';
@@ -115,13 +116,15 @@ export function finalizeDocumentHtml(opts: {
     const builtinPage = builtinContext.page;
     const themeRoot = `/theme/${themeSlug}`;
     const toThemeUrl = (p: string) => resolveThemeAssetUrl(p, themeRoot);
-    // Core /shared/* assets track ENGINE_CORE_VERSION so immutable browser caches bust on Worker upgrades regardless of stored theme version.
+    // Core /shared/* assets track per-file SHA-256 short hashes so immutable browser caches bust per changed file independently of theme or engine version.
     const coreAssetVer = encodeURIComponent(ENGINE_CORE_VERSION);
     const cleanThemeUpdated = themeNode?.updated_at ? String(themeNode.updated_at).trim().replace(/[^a-zA-Z0-9._-]/g, '') : '';
     const themeAssetVer = encodeURIComponent([themeMeta.version || themeNode?.version || ENGINE_CORE_VERSION, cleanThemeUpdated].filter(Boolean).join('_'));
     const withAssetVer = (u: string) => {
-        const ver = (u.startsWith('/shared/') || u.startsWith('/admin/')) ? coreAssetVer : themeAssetVer;
-        return u.includes('?') ? `${u}&v=${ver}` : `${u}?v=${ver}`;
+        if (u.startsWith('/shared/') || u.startsWith('/admin/')) {
+            return withStaticAssetVersion(u, coreAssetVer);
+        }
+        return u.includes('?') ? `${u}&v=${themeAssetVer}` : `${u}?v=${themeAssetVer}`;
     };
     const styleSet = new Set<string>([...(themeMeta.global_assets?.styles || []), themeMeta.assets?.css].filter(Boolean).map(toThemeUrl));
     const scriptSet = new Set<string>([...(themeMeta.global_assets?.scripts || []), themeMeta.assets?.js].filter(Boolean).map(toThemeUrl));

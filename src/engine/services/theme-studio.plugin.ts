@@ -8,7 +8,8 @@ import {
     findThemeById,
     findSiteIdsUsingTheme,
     checkThemeSlugExists,
-    markSiteRoutesDirty
+    markSiteRoutesDirty,
+    purgeEdgeAndZoneCache
 } from '../core/dal';
 import {
     computeCodeHash,
@@ -20,12 +21,19 @@ import {
 import { assertThemeSafe, assertThemeManifestSafe } from './theme-repo';
 import { normalizeContentSlug } from '../../shared/content-rules';
 
-export async function markThemeSitesDirty(db: any, themeId: string, themeSlug?: string, fallbackSiteId?: string): Promise<void> {
+export async function markThemeSitesDirty(
+    db: any,
+    themeId: string,
+    themeSlug?: string,
+    fallbackSiteId?: string,
+    opts?: { skipPurge?: boolean }
+): Promise<string[]> {
     const siteIds = await findSiteIdsUsingTheme(db, themeId, themeSlug);
     if (fallbackSiteId && !siteIds.includes(fallbackSiteId)) {
         siteIds.push(fallbackSiteId);
     }
-    await Promise.all(siteIds.map((sid) => markSiteRoutesDirty(db, sid)));
+    await Promise.all(siteIds.map((sid) => markSiteRoutesDirty(db, sid, undefined, { skipPurge: opts?.skipPurge })));
+    return siteIds;
 }
 
 async function assertThemeSlugAvailable(db: any, siteId: string, slug: string): Promise<void> {
@@ -89,7 +97,7 @@ async function mutateThemeComponent(
     const res = await fn(targetComp, comps, meta);
     meta.components = comps;
     await ctx.dal.batch([buildUpdateThemeMetadataStatement(ctx.dal.db, theme.id, JSON.stringify(meta))]);
-    await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId);
+    ctx.meta._themePurgeSites = await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId, { skipPurge: true });
     return res;
 }
 
@@ -142,6 +150,7 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
         forkMetadata.forked_from_slug = sourceTheme.slug;
         forkMetadata.forked_at = new Date().toISOString();
         delete forkMetadata.repo_config;
+        assertThemeManifestSafe(forkMetadata);
 
         const bucket = ctx.dal.bucket;
         if (bucket && typeof (bucket as any).list === 'function') {
@@ -228,7 +237,7 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
             })
         ]);
 
-        await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId);
+        ctx.meta._themePurgeSites = await markThemeSitesDirty(ctx.dal.db, theme.id, theme.slug, siteId, { skipPurge: true });
 
         return { success: true, theme: { ...theme, ...ctx.data, metadata: meta } };
     });
@@ -366,4 +375,20 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
             return { success: true, component: targetComp };
         })
     );
+
+    for (const studioAct of [
+        'THEME_UPDATE_METADATA',
+        'THEME_COMPONENT_CREATE',
+        'THEME_COMPONENT_UPDATE',
+        'THEME_COMPONENT_ACCEPT_UPSTREAM',
+        'THEME_COMPONENT_DISMISS_CONFLICT'
+    ] as const) {
+        engine.tapAfter(studioAct, async (ctx) => {
+            const siteIds: string[] = Array.isArray(ctx.meta?._themePurgeSites) ? ctx.meta._themePurgeSites : [];
+            if (siteIds.length === 0) return;
+            await Promise.all(
+                siteIds.map((sid) => purgeEdgeAndZoneCache(ctx.dal.db, sid, ['/'], { purgeEverything: true, env: ctx.env }))
+            );
+        });
+    }
 }

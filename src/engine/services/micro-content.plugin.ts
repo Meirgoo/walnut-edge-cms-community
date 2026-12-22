@@ -307,50 +307,6 @@ export const microPlugin: WalnutPlugin = {
         engine.tapAfter<SaveEntityPayload, SaveEntityResult>('MICRO_SAVE', async (ctx) => {
             await syncSavedEntityCacheAfterHook(ctx);
         });
-
-        engine.registerService<{ id: string; siteId?: string }, { success: boolean; siteId?: string; slug?: string; deletedTags?: string[]; deletedCategory?: string }>(
-            'MICRO_DELETE',
-            async (ctx) => {
-                const microId = ctx.data.id;
-                const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
-                await assertSiteAdmin(ctx.dal, siteId, ctx.user);
-                const isSuper = ctx.user?.global_role === 'superadmin';
-                const node = await findNodeSiteAndSlug(ctx.dal.db, microId, isSuper ? undefined : siteId);
-                if (!node || node.type !== 'micro') denyCrossSite();
-                const full = await findMicroForVcs(ctx.dal.db, microId);
-                const delTerms = extractEntityTaxonomyTerms(full?.metadata);
-
-                await ctx.dal.batch(buildSoftDeleteNodeStatements(ctx.dal.db, microId, 'micro', node.site_id));
-
-                return {
-                    success: true,
-                    siteId: node.site_id,
-                    slug: node.slug,
-                    deletedTags: delTerms.tags,
-                    deletedCategory: delTerms.category
-                };
-            }
-        );
-
-        engine.tapAfter<{ id: string }, { success: boolean; siteId?: string; slug?: string; deletedTags?: string[]; deletedCategory?: string }>(
-            'MICRO_DELETE',
-            async (ctx) => {
-                if (ctx.result?.siteId) {
-                    const sId = ctx.result.siteId;
-                    const paramPurge = await collectTaxonomyParamPurgePaths(ctx.dal.db, sId, ctx.result.deletedTags || [], ctx.result.deletedCategory ? [ctx.result.deletedCategory] : []);
-                    await invalidateSiteCache(ctx.dal.db, {
-                        siteId: sId,
-                        invalidateSiteMemory: false,
-                        invalidateQuery: true,
-                        dependencies: ['micro:*'],
-                        purgePaths: paramPurge,
-                        includeSystemFeeds: true,
-                        env: ctx.env,
-                        host: ctx.host
-                    });
-                }
-            }
-        );
     }
 };
 

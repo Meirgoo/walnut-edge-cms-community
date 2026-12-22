@@ -73,6 +73,8 @@ export const makeThemeMeta = (m: any, extra: any = {}) => ({
     version: String(m.version || '1.0.0'),
     author: m.author || 'Unknown',
     homepage: m.homepage || '',
+    repo_url: m.repo_url || m.repository || '',
+    demo_url: m.demo_url || m.demo || '',
     license: m.license || 'MIT',
     preview_image: m.preview_image || m.previewImage || '',
     layout_html: extra.layout_html || m.layout_html || '',

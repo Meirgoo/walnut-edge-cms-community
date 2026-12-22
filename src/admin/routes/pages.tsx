@@ -56,7 +56,8 @@ pagesRouter.get('/', async (c) => {
         siteTaxonomy,
         recentMedia,
         externalExtensions,
-        slotQuotas
+        slotQuotas,
+        mdComponents
     } = await findPagesListBundle(getRequestDb(c, 'first-primary') ?? c.env.DB, activeSiteId, paging);
     c.header('Server-Timing', `db;dur=${(performance.now() - tDbStart).toFixed(2)}`);
     const ctx = await getAdminRouteContext(c, sites);
@@ -123,6 +124,7 @@ pagesRouter.get('/', async (c) => {
             recentMedia={recentMedia}
             externalExtensions={externalExtensions}
             slotQuotas={slotQuotas}
+            mdComponents={mdComponents}
             existingRoutes={existingRoutes}
             trashCount={trashCount}
             {...ctx}
@@ -237,7 +239,7 @@ pagesRouter.post('/api/set-default-template', async (c) => {
     }
 });
 
-pagesRouter.delete('/api/delete/:id', createDeleteRouteHandler('PAGE_DELETE'));
+pagesRouter.delete('/api/delete/:id', createDeleteRouteHandler('CONTENT_DELETE'));
 
 pagesRouter.post('/api/batch-delete', createBatchSoftDeleteHandler());
 
@@ -289,7 +291,6 @@ pagesRouter.post('/api/bulk-landing', async (c) => {
             masterTemplateId: body.masterTemplateId || body.master_template_id,
             blueprintPageId: body.blueprintPageId || body.blueprint_page_id,
             datasetSchemaSlug: body.datasetSchemaSlug || body.dataset_schema_slug,
-            parentId: null,
             locale: body.locale,
             status: body.status || 'published',
             slugPattern: body.slugPattern || body.slug_pattern,

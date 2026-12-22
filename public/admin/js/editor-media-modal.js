@@ -48,30 +48,10 @@
         return idx === -1 ? '' : norm.slice(0, idx);
     };
     const getPickerFolderName = function(folderPath) {
-        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.folderBaseName === 'function') {
-            return window.__WALNUT_UTILS__.folderBaseName(folderPath);
-        }
-        const norm = normalizePickerFolder(folderPath);
-        const idx = norm.lastIndexOf('/');
-        return idx === -1 ? norm : norm.slice(idx + 1);
+        return window.__WALNUT_UTILS__.folderBaseName(folderPath);
     };
     const expandPickerFolders = function(folders, assets) {
-        if (window.__WALNUT_UTILS__ && typeof window.__WALNUT_UTILS__.expandFolderPaths === 'function') {
-            return window.__WALNUT_UTILS__.expandFolderPaths(folders, assets);
-        }
-        const set = new Set();
-        const addPath = function(raw) {
-            const norm = normalizePickerFolder(raw);
-            if (!norm) return;
-            let acc = '';
-            norm.split('/').forEach(function(seg) {
-                acc = acc ? (acc + '/' + seg) : seg;
-                set.add(acc);
-            });
-        };
-        (folders || []).forEach(addPath);
-        (assets || []).forEach(function(a) { addPath(a && a.folder); });
-        return Array.from(set).sort(function(a, b) { return a.localeCompare(b); });
+        return window.__WALNUT_UTILS__.expandFolderPaths(folders, assets);
     };
 
     function escHtmlAttrModal(str) {
@@ -336,39 +316,12 @@
         const nav = document.getElementById('editor-media-breadcrumb');
         const upBtn = document.getElementById('editor-media-nav-up-btn');
         if (upBtn) upBtn.disabled = !editorPickerFolder;
-        if (!nav) return;
-
-        nav.innerHTML = '';
-        const addCrumb = function(label, folderPath, isRoot, isCurrent) {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'inline-flex items-center space-x-1 px-1.5 py-0.5 rounded font-semibold transition cursor-pointer '
-                + (isCurrent
-                    ? 'bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)]'
-                    : 'text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)]');
-            if (isRoot) {
-                const ico = document.createElement('span');
-                ico.className = 'material-symbols-outlined text-[13px]';
-                ico.textContent = 'home';
-                btn.appendChild(ico);
-            }
-            const txt = document.createElement('span');
-            txt.textContent = label;
-            btn.appendChild(txt);
-            btn.onclick = function() { window.navigateEditorMediaFolder(folderPath); };
-            nav.appendChild(btn);
-        };
-
-        const segs = editorPickerFolder ? editorPickerFolder.split('/').filter(Boolean) : [];
-        addCrumb(t('editor.media_root_folder'), '', true, segs.length === 0);
-        let acc = '';
-        segs.forEach(function(seg, idx) {
-            const sep = document.createElement('span');
-            sep.className = 'material-symbols-outlined text-[13px] text-[var(--admin-text-muted)]';
-            sep.textContent = 'chevron_right';
-            nav.appendChild(sep);
-            acc = acc ? (acc + '/' + seg) : seg;
-            addCrumb(seg, acc, false, idx === segs.length - 1);
+        window.__WALNUT_UTILS__.renderFolderBreadcrumb(nav, editorPickerFolder, {
+            rootLabel: t('editor.media_root_folder'),
+            rootIcon: 'home',
+            rootIconClass: 'material-symbols-outlined text-[13px]',
+            separatorClass: 'material-symbols-outlined text-[13px] text-[var(--admin-text-muted)]',
+            onNavigate: function(folderPath) { window.navigateEditorMediaFolder(folderPath); }
         });
     }
 
@@ -450,17 +403,10 @@
             : 'flex-1 min-h-[14rem] overflow-y-auto thin-scrollbar p-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 content-start';
 
         const searchEl = document.getElementById('editor-image-media-search');
-        const q = searchEl ? String(searchEl.value || '').trim().toLowerCase() : '';
-        const visibleFolders = q
-            ? editorImageMediaFolders.filter(function(f) { return f.toLowerCase().indexOf(q) !== -1; })
-            : editorImageMediaFolders.filter(function(f) { return getPickerParentFolder(f) === editorPickerFolder; });
-
-        const filtered = editorImageMediaItems.filter(function(item) {
-            const folder = normalizePickerFolder(item.folder);
-            if (!q) return folder === editorPickerFolder;
-            const hay = (String(item.file_name || '') + ' ' + String(item.alt || '') + ' ' + folder).toLowerCase();
-            return hay.indexOf(q) !== -1;
-        });
+        const pickerView = window.__WALNUT_UTILS__.filterMediaFolderView(editorImageMediaFolders, editorImageMediaItems, editorPickerFolder, searchEl ? searchEl.value : '');
+        const q = pickerView.query;
+        const visibleFolders = pickerView.folders;
+        const filtered = pickerView.assets;
 
         grid.innerHTML = '';
         if (visibleFolders.length === 0 && filtered.length === 0) {
@@ -639,15 +585,12 @@
 
         try {
             mediaListFetchAttempted = true;
-            const res = await fetch('/admin/media/api/list', { headers: { 'Accept': 'application/json' } });
-            const data = await res.json().catch(function() { return {}; });
-            if (!res.ok || !data.success) {
-                throw new Error(data.error || 'Failed to load media');
+            const r = await window.__WALNUT_UTILS__.fetchMediaAssetsList({ imagesOnly: true });
+            if (!r.ok) {
+                throw new Error(r.error || 'Failed to load media');
             }
-            editorImageMediaItems = (data.assets || []).filter(function(a) {
-                return a && a.mime_type && a.mime_type.indexOf('image/') === 0 && a.public_url;
-            });
-            editorImageMediaFolders = expandPickerFolders(data.folders || [], editorImageMediaItems);
+            editorImageMediaItems = r.assets;
+            editorImageMediaFolders = r.folders;
             if (editorPickerFolder && !editorImageMediaFolders.includes(editorPickerFolder)) {
                 editorPickerFolder = '';
             }

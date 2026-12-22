@@ -132,8 +132,8 @@
                 </div>
             </div>
 
-            <div id="editor-local-draft-banner" class="hidden w-full px-3 py-2 rounded-lg border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-                <div class="flex items-center space-x-2 min-w-0 text-amber-800 dark:text-amber-300">
+            <div id="editor-local-draft-banner" class="hidden w-full px-3 py-2 rounded-lg border border-[var(--admin-accent-border)] bg-[var(--admin-accent-soft)] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                <div class="flex items-center space-x-2 min-w-0 text-[var(--admin-accent-text)]">
                     <span class="material-symbols-outlined text-[16px] shrink-0">restore</span>
                     <span id="editor-local-draft-banner-text" class="truncate font-medium"></span>
                 </div>
@@ -162,7 +162,7 @@
                     id="page-content-core"
                     name="content_raw"
                     placeholder="{{payload_placeholder}}"
-                    class="w-full flex-1 p-4 font-mono text-xs leading-relaxed border border-[var(--admin-border)] rounded-xl outline-none resize-none bg-stone-900 text-amber-400 focus:ring-1 focus:ring-stone-900 overflow-y-auto thin-scrollbar"
+                    class="w-full flex-1 p-4 font-mono text-xs leading-relaxed border border-[var(--admin-border)] rounded-xl outline-none resize-none bg-[var(--admin-canvas)] text-[var(--admin-text)] focus:border-[var(--admin-accent)] focus:ring-1 focus:ring-[var(--admin-accent-border)] overflow-y-auto thin-scrollbar"
                 >{{{page_blocks_json}}}</textarea>
             </div>
         </div>
@@ -399,6 +399,7 @@
                             <div data-value="noindex, follow" data-label="{{robots_noindex_follow}}" onclick="selectPageRobotsOption('noindex, follow')" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{robots_noindex_follow}}</div>
                             <div data-value="noindex, nofollow" data-label="{{robots_noindex_nofollow}}" onclick="selectPageRobotsOption('noindex, nofollow')" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer">{{robots_noindex_nofollow}}</div>
                         </div>
+                        <div id="page-robots-auto-hint" class="hidden text-[11px] px-2.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 leading-relaxed">{{robots_auto_param_hint}}</div>
                     </edge-select>
 
                     <div class="space-y-1.5">

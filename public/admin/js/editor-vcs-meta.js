@@ -432,11 +432,21 @@
         if (rawFieldsJson) {
             try { chunkMeta.fields = JSON.parse(rawFieldsJson); } catch {}
         }
+        const boolKeys = new Set();
+        for (const pair of fd.entries()) {
+            if (pair[0] && pair[0].startsWith('meta___bool_')) {
+                boolKeys.add(pair[0].slice('meta___bool_'.length));
+            }
+        }
+        boolKeys.forEach(function(bk) {
+            const val = fd.get('meta_' + bk);
+            chunkMeta[bk] = val === 'true' || val === '1' || val === 'on';
+        });
         for (const pair of fd.entries()) {
             const k = pair[0];
-            if (!k || !k.startsWith('meta_')) continue;
+            if (!k || !k.startsWith('meta_') || k.startsWith('meta___bool_')) continue;
             const bare = k.slice(5);
-            if (!bare || bare === 'tags' || bare === 'keywords' || bare === 'og_use_first_image' || bare === 'aliases' || bare === 'sort_order' || bare === 'cover_image_url') continue;
+            if (!bare || boolKeys.has(bare) || bare === 'tags' || bare === 'keywords' || bare === 'og_use_first_image' || bare === 'aliases' || bare === 'sort_order' || bare === 'cover_image_url') continue;
             if (chunkMeta[bare] === undefined) {
                 const v = String(pair[1] || '').trim();
                 if (v) chunkMeta[bare] = v;

@@ -52,7 +52,6 @@ export interface SaveEntityPayload {
     slug?: string;
     type?: string;
     locale?: string;
-    parentId?: string | null;
     translationGroupId?: string | null;
     progress?: MicroProgress;
     visibility?: string;
@@ -113,7 +112,7 @@ export function assertExpectedVersionMatch(
 
 export { normalizeAliasesList };
 
-export function normalizePublishedAtInput(raw: unknown, existingVal?: string | null, timeZone = '+08:00'): string | undefined {
+export function normalizePublishedAtInput(raw: unknown, existingVal?: string | null, timeZone = 'UTC'): string | undefined {
     if (raw === undefined || raw === null) return undefined;
     const s = String(raw).trim();
     if (!s) return undefined;
@@ -269,6 +268,7 @@ export interface SaveEntityResult {
     metadata?: Record<string, any>;
     updatedAt?: string;
     rev?: string;
+    notices?: string[];
 }
 
 export async function resolveActiveSiteId(dal: DAL, candidateSiteId?: string): Promise<string> {
@@ -761,12 +761,29 @@ export function normalizeMetaForDiff(
     for (const [k, rawV] of Object.entries(meta || {})) {
         if (rawV === undefined || rawV === null || rawV === '') continue;
         if (k === 'robots' && rawV === 'index, follow') continue;
-        if (k === 'access_permission' && rawV === 'public') continue;
         if (Array.isArray(rawV) && rawV.length === 0 && (k === 'aliases' || k === 'tags' || k === 'keywords')) continue;
         if (shouldOmit && shouldOmit(k, rawV)) continue;
         out[k] = sortJsonValue(rawV);
     }
     return JSON.stringify(sortJsonValue(out));
+}
+
+export function resolveAndStripEntityCoverInput(
+    data: SaveEntityPayload & Record<string, any>,
+    metaObj: Record<string, any>
+): { hasExplicitCoverInput: boolean; explicitCoverImageUrl: string | null } {
+    const meta = data.metadata && typeof data.metadata === 'object' ? data.metadata : undefined;
+    const hasExplicitCoverInput = data.coverImageUrl !== undefined
+        || data.cover_image_url !== undefined
+        || Boolean(meta && meta.cover_image_url !== undefined);
+    const rawCover = data.coverImageUrl ?? data.cover_image_url ?? meta?.cover_image_url ?? '';
+    if (metaObj && typeof metaObj === 'object' && 'cover_image_url' in metaObj) {
+        delete metaObj.cover_image_url;
+    }
+    return {
+        hasExplicitCoverInput,
+        explicitCoverImageUrl: String(rawCover || '').trim() || null
+    };
 }
 
 export function isJsonSemanticallyEqual(rawA: string, rawB: string): boolean {

@@ -6,12 +6,6 @@ import { pathToFileURL } from 'node:url';
 
 const DEFAULT_FONT_REL_PATH = 'public/shared/material-symbols-subset.woff2';
 const MAX_SUBSET_BYTES = 64 * 1024;
-const VERSIONED_CSS_TARGETS = [
-    'public/admin/layouts/admin-layout.html',
-    'public/auth/pages/setup.html',
-    'public/auth/pages/setup-already-installed.html',
-    'public/shared/connect-grain.html'
-];
 
 // WOFF2 standard known table tags (index 0..62 per WOFF2 spec §5)
 const WOFF2_KNOWN_TAGS = [
@@ -239,41 +233,19 @@ async function fetchGoogleFontsSubsetWoff2(iconNames) {
 
 function syncMaterialSymbolsCacheHashes(rootDir, fontBuffer, checkOnly) {
     const hash = crypto.createHash('sha256').update(fontBuffer).digest('hex').slice(0, 8);
-    const updates = [];
-
-    const checkOrRewrite = (relPath, re, buildNext) => {
-        const abs = path.join(rootDir, relPath);
-        if (!fs.existsSync(abs)) return;
-        const cur = fs.readFileSync(abs, 'utf8');
-        const next = cur.replace(re, buildNext);
+    const cssAbs = path.join(rootDir, 'public/shared/material-symbols.css');
+    if (fs.existsSync(cssAbs)) {
+        const cur = fs.readFileSync(cssAbs, 'utf8');
+        const next = cur.replace(
+            /\/shared\/material-symbols-subset\.woff2(?:\?v=[a-f0-9]+)?/g,
+            () => `/shared/material-symbols-subset.woff2?v=${hash}`
+        );
         if (next !== cur) {
-            if (checkOnly) updates.push(relPath);
-            else fs.writeFileSync(abs, next, 'utf8');
+            if (checkOnly) {
+                throw new Error(`Stale Material Symbols cache hash in public/shared/material-symbols.css. Run \`npm run build:icons\` to sync ?v=${hash}.`);
+            }
+            fs.writeFileSync(cssAbs, next, 'utf8');
         }
-    };
-
-    checkOrRewrite(
-        'public/shared/material-symbols.css',
-        /\/shared\/material-symbols-subset\.woff2(?:\?v=[a-f0-9]+)?/g,
-        () => `/shared/material-symbols-subset.woff2?v=${hash}`
-    );
-    checkOrRewrite(
-        'public/admin/layouts/admin-layout.html',
-        /\/shared\/material-symbols-subset\.woff2(?:\?v=[a-f0-9]+)?/g,
-        () => `/shared/material-symbols-subset.woff2?v=${hash}`
-    );
-    for (const rel of VERSIONED_CSS_TARGETS) {
-        checkOrRewrite(
-            rel,
-            /\/shared\/material-symbols\.css\?v=\{\{engine_version\}\}(?:-[a-f0-9]+)?/g,
-            () => `/shared/material-symbols.css?v={{engine_version}}-${hash}`
-        );
-    }
-
-    if (checkOnly && updates.length > 0) {
-        throw new Error(
-            `Stale Material Symbols cache hash in ${updates.join(', ')}. Run \`npm run build:icons\` to sync ?v=${hash}.`
-        );
     }
     return hash;
 }

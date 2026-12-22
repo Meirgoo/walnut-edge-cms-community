@@ -6,7 +6,7 @@
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-v0.9.0--beta.4-orange.svg)](https://github.com/Meirgoo/walnut-edge-cms-community/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.0-brightgreen.svg)](https://github.com/Meirgoo/walnut-edge-cms-community/releases)
 [![Runtime](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1%20%2B%20R2-F38020.svg)](https://workers.cloudflare.com/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
@@ -14,14 +14,14 @@
 
 </div>
 
-> **Beta Notice (`v0.9.0-beta.4`)**: Walnut Edge CMS Community Edition is currently in public beta. The core engine, multi-site architecture, and official `Univers` theme are running stably in production, while documentation and UX details continue to be refined. Feedback and issue reports are welcome.
+> **Release (`v1.0.0`)**: Walnut Edge CMS Community Edition `v1.0.0` is now available with schema `v1.0.0` and the official `Univers` `v1.0.0` theme.
 >
-> **Upgrade Notice (`beta.3` / `beta.4` → Current `0.9.4`)**: Instances on `beta.3` or earlier `beta.4` builds can upgrade in place using `node deploy.mjs` (**Upgrade** mode, which runs `deploy.mjs` schema reconciliation—such as `articles.maturity -> progress`—and seeds; `scripts/upgrade-beta4-to-current.sql` is also provided as a manual SQL fallback). Upgrading directly from `beta.2` or earlier still requires a fresh install (export data, fresh install, re-import).
+> **Upgrade Notice (`beta.3` / `beta.4` → `v1.0.0`)**: Instances on `beta.3` or `beta.4` can upgrade in place using `node deploy.mjs` (**Upgrade** mode, which runs `deploy.mjs` schema reconciliation—such as `articles.maturity -> progress`—and seeds; `scripts/upgrade-beta4-to-v1.sql` is also provided as a manual SQL fallback).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="./repo_static/preview.png">
-  <img alt="Walnut Edge CMS Preview" src="./repo_static/preview.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./.github/assets/preview_dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="./.github/assets/preview.png">
+  <img alt="Walnut Edge CMS Preview" src="./.github/assets/preview.png">
 </picture>
 
 ---
@@ -44,11 +44,10 @@
 - A [Cloudflare](https://dash.cloudflare.com/) account with Workers, D1, and R2 enabled
 - Node.js `>= 20` installed locally
 - Cloudflare Zero Trust Access *(optional; only required for the `cfa` security-hardened build — Free plan includes up to 50 users)*
-- Analytics Engine *(optional; can be skipped during deployment)*
 
 ### Step 1: Configure Cloudflare Access *(Only required for the `cfa` build; skip for the standard build)*
 
-> By default, the standard `walnut-edge-cms-community-v0.9.0.beta.4.tar.gz` release skips Cloudflare Access and deploys straight in Step 2 using a one-time setup password printed by `deploy.mjs`. If you prefer Cloudflare Zero Trust Access protection on `/admin/setup`, `/admin/auth/cf-access`, and `/admin/root/*`, download the **`cfa`** package (`walnut-edge-cms-community-cfa-v0.9.0.beta.4.tar.gz`) from [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) and complete the steps below first.
+> By default, the standard `walnut-edge-cms-community-v1.0.0.tar.gz` release skips Cloudflare Access and deploys straight in Step 2 using a one-time setup password printed by `deploy.mjs`. If you prefer Cloudflare Zero Trust Access protection on `/admin/setup`, `/admin/auth/cf-access`, and `/admin/root/*`, download the **`cfa`** package (`walnut-edge-cms-community-cfa-v1.0.0.tar.gz`) from [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) and complete the steps below first.
 
 1. Go to **Cloudflare Zero Trust → Access controls → Applications → Add an application → Self-hosted**.
 2. Enter an application name, set **Public Hostname** to your site domain, and configure **ONLY** these 3 exact **Paths** (strictly NEVER block `/admin/*`, which would break `/admin/login` password login and admin AJAX calls):
@@ -63,19 +62,19 @@
 
 #### Option 1: One-Click Deployment via Release Package (Recommended)
 
-Download and extract `walnut-edge-cms-community-v0.9.0.beta.4.tar.gz` (or `walnut-edge-cms-community-cfa-v0.9.0.beta.4.tar.gz` for Zero Trust Access) from [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases), then run the zero-dependency interactive deployment wizard in the root directory:
+Download and extract `walnut-edge-cms-community-v1.0.0.tar.gz` (or `walnut-edge-cms-community-cfa-v1.0.0.tar.gz` for Zero Trust Access) from [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases), then run the zero-dependency interactive deployment wizard in the root directory:
 
 ```bash
 node deploy.mjs          # Auto-detects system language (zh / en)
 node deploy.mjs --lang=en
 ```
 
-The wizard supports both **Fresh Install** and **Upgrade** modes (upgrading from `beta.3` / earlier `beta.4` builds automatically reconciles schema changes to `0.9.4`), automatically verifying authentication, creating or reusing D1/R2 resources, preserving existing secrets, applying incremental database migrations, and syncing theme static assets. *(Upgrading from `beta.2` or earlier still requires a fresh install.)*
+The wizard supports both **Fresh Install** and **Upgrade** modes (upgrading from `beta.3` / `beta.4` builds automatically reconciles schema changes to `1.0.0`), automatically verifying authentication, creating or reusing D1/R2 resources, preserving existing secrets, applying incremental database migrations, and syncing theme static assets.
 
 #### Option 2: Local Development from Source
 
 ```bash
-git clone [https://github.com/Meirgoo/walnut-edge-cms-community.git](https://github.com/Meirgoo/walnut-edge-cms-community.git)
+git clone https://github.com/Meirgoo/walnut-edge-cms-community.git
 cd walnut-edge-cms-community
 npm install
 

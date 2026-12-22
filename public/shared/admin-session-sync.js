@@ -11,6 +11,16 @@
         return typeof fn === 'function' ? fn(key, params) : key;
     };
 
+    function getAssetVersionsMap() {
+        try {
+            const raw = document.body && typeof document.body.getAttribute === 'function'
+                ? document.body.getAttribute('data-asset-versions')
+                : '';
+            if (raw && raw.startsWith('{')) return JSON.parse(raw);
+        } catch {}
+        return {};
+    }
+
     function detectAssetVersionQuery() {
         try {
             const scripts = document.querySelectorAll('script[src*="?v="]');
@@ -83,10 +93,12 @@
         if (shouldSkipPrefetch() || typeof document === 'undefined' || !document.head) return [];
         const assets = getAssetsForAdminRoute(rawHref);
         if (assets.length === 0) return [];
+        const verMap = getAssetVersionsMap();
         const verQuery = detectAssetVersionQuery();
         const appended = [];
         for (const basePath of assets) {
-            const fullHref = basePath + verQuery;
+            const fileHash = verMap[basePath];
+            const fullHref = fileHash ? (basePath + '?v=' + fileHash) : (basePath + verQuery);
             if (prefetchedAssets.has(fullHref)) continue;
             prefetchedAssets.add(fullHref);
             const link = document.createElement('link');

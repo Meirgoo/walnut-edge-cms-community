@@ -10,6 +10,7 @@ import {
     buildUpdateSiteSettingsOnlyStatement,
     countActiveSchemaDependents,
     markSiteRoutesDirty,
+    purgeEdgeAndZoneCache,
     invalidateQueryCache,
     invalidateSiteMemoryCache
 } from '../core/dal';
@@ -71,7 +72,8 @@ export function registerDatasetSchemaServices(engine: IPluginEngine): void {
         ]);
         invalidateSiteMemoryCache(siteId);
         invalidateQueryCache(siteId);
-        await markSiteRoutesDirty(ctx.dal.db, siteId);
+        await markSiteRoutesDirty(ctx.dal.db, siteId, undefined, { skipPurge: true });
+        ctx.meta._schemaPurgeSiteId = siteId;
 
         return { id: schemaId, slug, success: true };
     });
@@ -147,7 +149,8 @@ export function registerDatasetSchemaServices(engine: IPluginEngine): void {
         ]);
         invalidateSiteMemoryCache(siteId);
         invalidateQueryCache(siteId);
-        await markSiteRoutesDirty(ctx.dal.db, siteId);
+        await markSiteRoutesDirty(ctx.dal.db, siteId, undefined, { skipPurge: true });
+        ctx.meta._schemaPurgeSiteId = siteId;
 
         return { slug, addedCount: toAppend.length, fields: mergedFields, success: true };
     });
@@ -201,10 +204,19 @@ export function registerDatasetSchemaServices(engine: IPluginEngine): void {
                 await ctx.dal.batch(batchStmts);
                 invalidateSiteMemoryCache(siteId);
                 invalidateQueryCache(siteId);
-                await markSiteRoutesDirty(ctx.dal.db, siteId);
+                await markSiteRoutesDirty(ctx.dal.db, siteId, undefined, { skipPurge: true });
+                ctx.meta._schemaPurgeSiteId = siteId;
             }
 
             return { success: true };
         }
     );
+
+    for (const schemaAct of ['SCHEMA_CREATE', 'SCHEMA_APPEND_FIELDS', 'SCHEMA_DELETE'] as const) {
+        engine.tapAfter(schemaAct, async (ctx) => {
+            const sId = ctx.meta?._schemaPurgeSiteId as string | undefined;
+            if (!sId) return;
+            await purgeEdgeAndZoneCache(ctx.dal.db, sId, ['/'], { purgeEverything: true, env: ctx.env });
+        });
+    }
 }

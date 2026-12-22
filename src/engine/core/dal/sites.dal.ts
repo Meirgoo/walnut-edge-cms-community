@@ -547,7 +547,6 @@ export function resolveSiteThemeConfig(site?: Site | null): SiteThemeConfigEntry
         || {};
     return {
         theme_mode: entry.theme_mode ?? appearance.theme_mode,
-        brand_color: entry.brand_color ?? appearance.brand_color,
         primary_color: entry.primary_color ?? appearance.primary_color,
         primary_color_dark: entry.primary_color_dark ?? appearance.primary_color_dark,
         ...(entry.variants ? { variants: entry.variants } : {})

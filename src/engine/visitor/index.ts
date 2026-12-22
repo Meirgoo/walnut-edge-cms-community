@@ -55,6 +55,45 @@ function buildVisitorCspHeader(site?: Site | null): string {
     return `default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https: blob:; connect-src 'self' https://cloudflareinsights.com https://www.google-analytics.com https://analytics.google.com https://region1.google-analytics.com https://www.googletagmanager.com; ${VISITOR_CSP_TAIL}`;
 }
 
+function resolveOptionalSessionSecret(c: any): string {
+    try {
+        return getSessionSecret(c);
+    } catch {
+        return '';
+    }
+}
+
+// Restrict recorded POP purge origins to the site's declared host(s) or platform preview hosts so wildcard Host headers cannot poison edge_origins.
+function isTrustedSiteOriginHost(site: Site, candidateHost: string): boolean {
+    const cleanHost = normalizeHostKey(candidateHost);
+    if (!cleanHost) return false;
+    const primaryNorm = normalizeHostKey(site.primary_domain);
+    const seoDomainNorm = normalizeHostKey(site.settings?.seo?.sitemap_domain);
+    if (primaryNorm && primaryNorm !== '*' && !isLocalHost(primaryNorm)) {
+        if (cleanHost === primaryNorm || (seoDomainNorm && cleanHost === seoDomainNorm)) return true;
+        return cleanHost.endsWith('.workers.dev') || cleanHost.endsWith('.pages.dev');
+    }
+    return isLocalHost(cleanHost)
+        || (seoDomainNorm ? cleanHost === seoDomainNorm : false)
+        || cleanHost.endsWith('.workers.dev')
+        || cleanHost.endsWith('.pages.dev');
+}
+
+async function trackTrustedEdgeOrigin(
+    site: Site,
+    protocol: string,
+    cacheHost: string,
+    db?: any,
+    persistToDb = false
+): Promise<void> {
+    if (!isTrustedSiteOriginHost(site, cacheHost)) return;
+    const originUrl = `${protocol}//${cacheHost}`;
+    const isNewOrigin = recordEdgeCacheOrigin(site.id, originUrl);
+    if (persistToDb && db && isNewOrigin && !isLocalHost(cacheHost)) {
+        await persistEdgeOriginIfNeeded(db, site.id, originUrl).catch(() => {});
+    }
+}
+
 function sanitizeHeaderBrand(raw: string | undefined, fallback: string, isWhitelabel: boolean): string {
     const ascii = String(raw || '')
         .replace(/©/g, 'Copyright')
@@ -110,7 +149,7 @@ async function renderPasswordGateResponse(
     targetPath: string,
     locale: string,
     env: any,
-    status: 200 | 401 | 429 = 200,
+    status: 200 | 401 | 429 | 503 = 200,
     hasError = false
 ): Promise<Response> {
     await loadAdminLocales(env);
@@ -286,7 +325,11 @@ visitorApp.post('/_unlock', async (c) => {
         return renderPasswordGateResponse(site, entityId, safeTargetPath, locale, c.env, 401, true);
     }
 
-    const token = await createUnlockToken(getSessionSecret(c), entityId, expectedPw);
+    const secret = resolveOptionalSessionSecret(c);
+    if (!secret) {
+        return renderPasswordGateResponse(site, entityId, safeTargetPath, locale, c.env, 503, true);
+    }
+    const token = await createUnlockToken(secret, entityId, expectedPw);
     setCookie(c, getUnlockCookieName(entityId), token, {
         httpOnly: true,
         sameSite: 'Lax',
@@ -448,6 +491,23 @@ visitorApp.get('/*', async (c) => {
         return handleSpecialRouteFallback(c, site, fallbackCode, locale, executionCtx, db, internalCfg);
     }
 
+    const DISCOVERY_SYSTEM_FILE_PATHS = new Set([
+        '/robots.txt',
+        '/sitemap.xml',
+        '/feed.xml',
+        '/rss.xml',
+        '/feed.json',
+        '/search-index.json',
+        '/llm.txt',
+        '/llms.txt'
+    ]);
+    const reqPathHasTrailingSlash = (reqUrl.pathname || '/').length > 1 && (reqUrl.pathname || '/').endsWith('/');
+    const trimmedDiscoveryPath = (rawPathname.replace(/\/+$/, '') || '/').toLowerCase();
+    const cleanDiscoveryPath = trimmedDiscoveryPath.startsWith('/') ? trimmedDiscoveryPath : `/${trimmedDiscoveryPath}`;
+    if (reqPathHasTrailingSlash && DISCOVERY_SYSTEM_FILE_PATHS.has(cleanDiscoveryPath)) {
+        return handleSpecialRouteFallback(c, site, 404, locale, executionCtx, db);
+    }
+
     const cacheCtrlHeader = (c.req.header('cache-control') || '').toLowerCase();
     const bypassEdgeCache = isPreview
         || Boolean(previewTokenTarget)
@@ -467,15 +527,15 @@ visitorApp.get('/*', async (c) => {
     const edgeKeyPath = normalizeRoutePath(rawReqPathname);
     // Bypass canonical POP/site_routes fast-paths when the request path carries a non-canonical or redundant default-locale prefix.
     const isPathCanonicalMatch = edgeKeyPath === localizedReqPath;
-    const isRootMultiSlash = normPath === '/' && !hasExplicitLocalePrefix && hasTrailingSlash;
+    const isLocaleHomeTrailingSlash = normPath === '/' && hasTrailingSlash;
     const trailingSlashRedirectTarget = `${edgeKeyPath}${reqUrl.search || ''}`;
     const TRAILING_SLASH_REDIRECT_STATUS = 301 as const;
     const redirectTrailingSlashIfAllowed = (forceTemporary = false) => {
         if (!hasTrailingSlash || isPreview || edgeKeyPath === rawReqPathname) {
             return null;
         }
-        // Multi-slash roots (//), non-canonical/redundant locale prefixes, and translation fallbacks must use 302 + no-store (never 301).
-        const useTemporary = forceTemporary || isRootMultiSlash || !isPathCanonicalMatch;
+        // Homepage variants (//, /en/, /zh/), non-canonical/redundant locale prefixes, and translation fallbacks must use 302 + no-store (never 301).
+        const useTemporary = forceTemporary || isLocaleHomeTrailingSlash || !isPathCanonicalMatch;
         const targetPath = !isPathCanonicalMatch ? localizedReqPath : edgeKeyPath;
         const targetUrl = `${targetPath}${reqUrl.search || ''}`;
         if (!useTemporary) {
@@ -553,7 +613,7 @@ visitorApp.get('/*', async (c) => {
                                             status: 200,
                                             headers: makeHtmlHeaders(bgBrand.providerName, bgBrand.copyrightText, 'HIT', bgEtag, bgRoute.version || 1, false, bgIsWl, bgRobots, bgCsp)
                                         });
-                                        recordEdgeCacheOrigin(bgSite.id, `${reqUrl.protocol}//${cacheHost}`);
+                                        await trackTrustedEdgeOrigin(bgSite, reqUrl.protocol, cacheHost);
                                         await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRes));
                                         return;
                                     }
@@ -606,7 +666,7 @@ visitorApp.get('/*', async (c) => {
                                     if (bgPersisted.action === 'upsert' && bgPersisted.statement) {
                                         await bgPersisted.statement.run();
                                     }
-                                    recordEdgeCacheOrigin(bgSite.id, `${reqUrl.protocol}//${cacheHost}`);
+                                    await trackTrustedEdgeOrigin(bgSite, reqUrl.protocol, cacheHost);
                                     const bgClone = cloneForEdgeCache(bgRes, Boolean(bgRendered.isTranslationFallback));
                                     await edgeCache.put(edgeCacheKey, bgClone);
                                 } catch {}
@@ -752,7 +812,8 @@ visitorApp.get('/*', async (c) => {
             const unlockCookieVal = getCookieValue(cookieHeader, unlockCookieName) || undefined;
             const pwMeta = parseJson<Record<string, any>>(pwNode.metadata, {});
             const expectedPw = String(pwMeta.access_password || '').trim();
-            const isUnlocked = Boolean(unlockCookieVal && expectedPw && await verifyUnlockToken(getSessionSecret(c), unlockCookieVal, routeRow.entity_id, expectedPw));
+            const unlockSecret = resolveOptionalSessionSecret(c);
+            const isUnlocked = Boolean(unlockSecret && unlockCookieVal && expectedPw && await verifyUnlockToken(unlockSecret, unlockCookieVal, routeRow.entity_id, expectedPw));
             if (!isUnlocked) {
                 const slashRedirect = redirectTrailingSlashIfAllowed();
                 if (slashRedirect) return slashRedirect;
@@ -810,7 +871,7 @@ visitorApp.get('/*', async (c) => {
             const hitHtml = applyPublicAssetDomainToHtml(routeRow.rendered_html, c.env?.PUBLIC_ASSETS_DOMAIN);
             const hitRes = new Response(hitHtml, { status: routeStatus, headers: hitHeaders });
             if (!bypassEdgeCache && routeStatus === 200 && edgeCache && executionCtx?.waitUntil) {
-                recordEdgeCacheOrigin(site.id, `${reqUrl.protocol}//${cacheHost}`);
+                await trackTrustedEdgeOrigin(site, reqUrl.protocol, cacheHost);
                 executionCtx.waitUntil(edgeCache.put(edgeCacheKey, cloneForEdgeCache(hitRes.clone())).catch(() => {}));
             }
             return hitRes;
@@ -835,9 +896,11 @@ visitorApp.get('/*', async (c) => {
         await loadAdminLocales(c.env);
         const { renderDynamicVisitorPage } = await import('../render');
         const verifyPasswordUnlock = async (nodeId: string, accessPassword: string) => {
+            const unlockSecret = resolveOptionalSessionSecret(c);
+            if (!unlockSecret) return false;
             const { getUnlockCookieName, verifyUnlockToken } = await import('./password-gate');
             const unlockCookie = getCookie(c, getUnlockCookieName(nodeId));
-            return verifyUnlockToken(getSessionSecret(c), unlockCookie, nodeId, accessPassword);
+            return verifyUnlockToken(unlockSecret, unlockCookie, nodeId, accessPassword);
         };
         result = await renderDynamicVisitorPage(db, site, normPath, host, locale, user || undefined, isPreview, verifyPasswordUnlock, {
             requestPath: edgeKeyPath,
@@ -941,11 +1004,7 @@ visitorApp.get('/*', async (c) => {
                         await persisted.statement.run();
                     }
                     if (edgeClone && edgeCache) {
-                        const originUrl = `${reqUrl.protocol}//${cacheHost}`;
-                        const isNewOrigin = recordEdgeCacheOrigin(site.id, originUrl);
-                        if (isNewOrigin && !isLocalHost(cacheHost)) {
-                            await persistEdgeOriginIfNeeded(db, site.id, originUrl).catch(() => {});
-                        }
+                        await trackTrustedEdgeOrigin(site, reqUrl.protocol, cacheHost, db, true);
                         await edgeCache.put(edgeCacheKey, edgeClone).catch(() => {});
                     }
                 } catch (err) {

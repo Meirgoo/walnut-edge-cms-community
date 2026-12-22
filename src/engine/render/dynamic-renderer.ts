@@ -4,7 +4,7 @@ import { SeoPlugin, resolveMostRestrictiveRobots, buildAnalyticsHeadHtml } from 
 import { fetchAsset } from './template';
 import { renderFallbackErrorHtml, resolveSitePublicName, normalizeRoutePath } from '../core/dal';
 import { buildAbsoluteUrl, buildCanonicalUrl, resolveEffectiveDomain } from '../core/url';
-import { sanitizeRedirectTarget, isSiteAdminUser } from '../core/utils';
+import { escapeHtml, sanitizeRedirectTarget, isSiteAdminUser } from '../core/utils';
 import { matchParameterizedPagePattern } from '../../shared/content-rules';
 import { buildLocalizedRoutePath, normalizeLocaleCode, resolveThemeLocaleDict, parseUtcDate } from '../core/i18n';
 import {
@@ -1015,9 +1015,11 @@ export async function renderDynamicVisitorPage(
 
     const mainSlotHtml = (renderedSlots.get('main') || '').trim();
     if ((totalRenderedBlocks === 0 || !mainSlotHtml) && (renderedArticleHtml || builtinPage.title)) {
+        const safeFallbackTitle = escapeHtml(String(builtinPage.title || ''));
+        const safeFallbackSummary = builtinPage.summary ? `<p>${escapeHtml(String(builtinPage.summary))}</p>` : '';
         renderedSlots.set('main', (isArticleLike && renderedArticleHtml)
-            ? `<div data-edge-fallback><h1>${builtinPage.title}</h1><div>${renderedArticleHtml}</div></div>`
-            : `<div data-edge-fallback><h1>${builtinPage.title}</h1>${builtinPage.summary ? `<p>${builtinPage.summary}</p>` : ''}</div>`);
+            ? `<div data-edge-fallback><h1>${safeFallbackTitle}</h1><div>${renderedArticleHtml}</div></div>`
+            : `<div data-edge-fallback><h1>${safeFallbackTitle}</h1>${safeFallbackSummary}</div>`);
     }
 
     // Protect user/content braces inside pre-rendered slots from post-slot template re-evaluation.

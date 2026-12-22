@@ -83,7 +83,7 @@ export const TrashListPage = async (props: {
                     commit_message: ver.commitMessage || i18n.version_snapshot_default,
                     created_at_prefix: i18n.created_at_prefix,
                     created_at_formatted: formatSiteDateTime(ver.createdAt, locale, timezone),
-                    deleted_at_info: ver.deletedAt ? `${i18n.deleted_at_prefix}${formatSiteDateTime(ver.deletedAt, locale, timezone)}` : '',
+                    deleted_at_info: ver.deletedAt ? `${i18n.deleted_time_prefix}${formatSiteDateTime(ver.deletedAt, locale, timezone)}` : '',
                     safe_title: safeTitleJs,
                     content_raw_json: JSON.stringify(ver.contentRaw || ''),
                     btn_preview_snapshot: i18n.btn_preview_snapshot,

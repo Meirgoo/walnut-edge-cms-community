@@ -1,0 +1,55 @@
+{
+  "id": "tpl-univers-ledger",
+  "slug": "tpl-univers-ledger",
+  "name": "编号台账",
+  "description": "理性编辑风编号目录：采用左对齐页头、自动编号台账式文章归档、线框项目清单及带主题切换胶囊的页脚。",
+  "layout": "default",
+  "blocks": [
+    {
+      "id": "blk-lg-nav",
+      "component": "univers-navbar",
+      "target_slot": "header",
+      "props": {
+        "variant": "minimal",
+        "container_width": "medium",
+        "backdrop_style": "clean"
+      }
+    },
+    {
+      "id": "blk-lg-hero",
+      "component": "univers-hero",
+      "target_slot": "main",
+      "props": {
+        "layout": "left"
+      }
+    },
+    {
+      "id": "blk-lg-arc",
+      "component": "univers-article-archive",
+      "target_slot": "main",
+      "props": {
+        "variant": "ledger",
+        "items": "@api:articles:limit=15"
+      }
+    },
+    {
+      "id": "blk-lg-ds",
+      "component": "univers-dataset-viewer",
+      "target_slot": "main",
+      "props": {
+        "layout": "ledger",
+        "surface": "plain",
+        "items": "@api:dataset:collection=projects&limit=12"
+      }
+    },
+    {
+      "id": "blk-lg-ft",
+      "component": "univers-footer",
+      "target_slot": "footer",
+      "props": {
+        "layout": "simple",
+        "theme_switcher": "pill"
+      }
+    }
+  ]
+}

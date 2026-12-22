@@ -128,6 +128,7 @@ export const DatasetListPage = async (props: {
         schema_options_html: schemaOptionsHtml || `<option value="">${i18n.no_schemas}</option>`,
         collection_options_html: safeCollectionOptionsHtml,
         schemas_json: safeJsonStringify(schemasData),
+        collections_json: safeJsonStringify(allCollections.map(c => ({ id: c.id, slug: c.slug, name: c.name, schema_key: c.schema_key }))),
         modal_new_schema: modalNewSchemaHtml,
         content_transfer_modal: contentTransferModalHtml,
         engine_version: ENGINE_CORE_VERSION

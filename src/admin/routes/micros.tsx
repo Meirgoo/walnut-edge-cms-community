@@ -56,7 +56,9 @@ microsRouter.get('/', async (c) => {
             trashCount={trashCount}
             pagination={{ page: paging.page, limit: paging.limit, total: totalCount }}
             mdComponents={themeMeta.md_components || {}}
+            themeLocales={themeMeta.locales}
             siteNodes={deps.siteNodes || []}
+            existingProgress={deps.existingProgress || []}
             {...ctx}
         />
     );
@@ -77,6 +79,7 @@ microsRouter.get('/new', async (c) => {
             isEdit={false}
             peerTranslations={[]}
             mdComponents={themeMeta.md_components || {}}
+            themeLocales={themeMeta.locales}
             {...deps}
             {...ctx}
         />
@@ -102,6 +105,7 @@ microsRouter.get('/edit/:id', async (c) => {
             node={node}
             isEdit={true}
             mdComponents={themeMeta.md_components || {}}
+            themeLocales={themeMeta.locales}
             {...deps}
             {...ctx}
         />
@@ -110,7 +114,7 @@ microsRouter.get('/edit/:id', async (c) => {
 
 microsRouter.post('/api/save', handleSaveEntity);
 
-microsRouter.delete('/api/delete/:id', createDeleteRouteHandler('MICRO_DELETE'));
+microsRouter.delete('/api/delete/:id', createDeleteRouteHandler('CONTENT_DELETE'));
 
 microsRouter.post('/api/batch-delete', createBatchSoftDeleteHandler());
 microsRouter.post('/api/batch-category', createBatchCategoryHandler());

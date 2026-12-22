@@ -1,4 +1,5 @@
-import { isReservedWikiPrefix } from '../../shared/content-rules';
+import { isReservedWikiPrefix, scanInlineCodeSpans, shieldCodeBeforeSyntaxScan } from '../../shared/content-rules';
+export { shieldCodeBeforeSyntaxScan };
 
 /**
  * Pure zero-dependency ESM Markdown & HTML-sanitization core shared by the Cloudflare Worker
@@ -414,6 +415,106 @@ export function sanitizePreviewHtml(html: string): string {
     return sanitizeHtmlFragment(raw, true);
 }
 
+function wrapImageWithFigureIfCaptioned(imgTagHtml: string, wrapperAlign = ''): string | null {
+    const trimmed = String(imgTagHtml || '').trim();
+    const open = trimmed.match(/^<img\b([\s\S]*?)\/?>$/i);
+    if (!open) return null;
+    const rawAttrs = parseRawHtmlTagAttrs(open[1]);
+    const attrMap = new Map<string, string>();
+    for (const a of rawAttrs) {
+        if (a.hasValue) attrMap.set(a.name, a.value);
+    }
+    const rawTitle = decodeHtmlEntitiesOnce(attrMap.get('title') || '').trim();
+    if (!rawTitle) return null;
+
+    const rawAlign = wrapperAlign || (attrMap.get('align') || '').toLowerCase();
+    const cleanAlign = (rawAlign === 'left' || rawAlign === 'center' || rawAlign === 'right') ? rawAlign : '';
+    const figClasses: string[] = [];
+    const imgClasses: string[] = [];
+    for (const cls of (attrMap.get('class') || '').split(/\s+/).filter(Boolean)) {
+        if (cls.startsWith('walnut-img-')) {
+            if (!figClasses.includes(cls)) figClasses.push(cls);
+        } else {
+            imgClasses.push(cls);
+        }
+    }
+    if (cleanAlign && !figClasses.includes(`walnut-img-${cleanAlign}`)) {
+        figClasses.push(`walnut-img-${cleanAlign}`);
+    }
+
+    const figStyles: string[] = [];
+    const imgStyles: string[] = [];
+    for (const decl of (attrMap.get('style') || '').split(';').map((s) => s.trim()).filter(Boolean)) {
+        const colonIdx = decl.indexOf(':');
+        if (colonIdx <= 0) continue;
+        const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+        if (prop === 'width' || prop === 'max-width' || prop === 'min-width' || prop === 'float' || prop === 'margin' || prop.startsWith('margin-')) {
+            figStyles.push(decl);
+        } else {
+            imgStyles.push(decl);
+        }
+    }
+
+    const rawWidth = (attrMap.get('width') || '').trim();
+    const hasFigWidth = figStyles.some((d) => /^width\s*:/i.test(d));
+    if (!hasFigWidth && rawWidth) {
+        const cssWidth = /^\d+(?:\.\d+)?$/.test(rawWidth) ? `${rawWidth}px` : rawWidth;
+        figStyles.push(`width:${cssWidth}`);
+        if (!figStyles.some((d) => /^max-width\s*:/i.test(d))) {
+            figStyles.push('max-width:100%');
+        }
+    }
+    const movedWidthToFigure = figStyles.some((d) => /^width\s*:/i.test(d));
+    if (movedWidthToFigure && !imgStyles.some((d) => /^width\s*:/i.test(d))) {
+        imgStyles.unshift('width:100%');
+        if (!imgStyles.some((d) => /^height\s*:/i.test(d))) {
+            imgStyles.push('height:auto');
+        }
+    }
+
+    const imgOutAttrs: string[] = [];
+    for (const a of rawAttrs) {
+        if (a.name === 'align' || a.name === 'class' || a.name === 'style') continue;
+        if (movedWidthToFigure && (a.name === 'width' || a.name === 'height')) continue;
+        if (a.hasValue) {
+            imgOutAttrs.push(`${a.name}="${a.value}"`);
+        } else {
+            imgOutAttrs.push(a.name);
+        }
+    }
+    if (imgClasses.length > 0) imgOutAttrs.push(`class="${imgClasses.join(' ')}"`);
+    if (imgStyles.length > 0) imgOutAttrs.push(`style="${imgStyles.join(';')}"`);
+
+    const figAttrs: string[] = [];
+    if (figClasses.length > 0) figAttrs.push(`class="${escapeHtmlAttr(figClasses.join(' '))}"`);
+    if (cleanAlign) figAttrs.push(`align="${escapeHtmlAttr(cleanAlign)}"`);
+    if (figStyles.length > 0) {
+        const rawFigStyle = figStyles.map((s) => decodeHtmlEntitiesOnce(s)).join(';');
+        figAttrs.push(`style="${escapeHtmlAttr(rawFigStyle)}"`);
+    }
+    const figAttrStr = figAttrs.length > 0 ? ` ${figAttrs.join(' ')}` : '';
+    const imgAttrStr = imgOutAttrs.length > 0 ? ` ${imgOutAttrs.join(' ')}` : '';
+
+    return `<figure${figAttrStr}><img${imgAttrStr} /><figcaption>${escapeHtmlText(rawTitle)}</figcaption></figure>`;
+}
+
+function maybePromoteImageBlockWithFigure(sanitizedBlock: string): string {
+    const trimmed = sanitizedBlock.trim();
+    if (/^<p(?:\s+[^>]*)?>\s*<img\b[^>]*>\s*<\/p>$/i.test(trimmed)) {
+        const pMatch = trimmed.match(/^<p([^>]*)>\s*(<img\b[^>]*>)\s*<\/p>$/i);
+        if (pMatch) {
+            const pAttrs = parseRawHtmlTagAttrs(pMatch[1] || '');
+            const alignAttr = pAttrs.find((a) => a.name === 'align')?.value || '';
+            const wrapped = wrapImageWithFigureIfCaptioned(pMatch[2], alignAttr);
+            if (wrapped) return wrapped;
+        }
+    }
+    if (/^<div\b[^>]*\bclass="[^"]*\bwalnut-img-grid\b[^"]*"[^>]*>/i.test(trimmed)) {
+        return trimmed.replace(/<img\b[^>]*\/?>/gi, (imgTag) => wrapImageWithFigureIfCaptioned(imgTag) || imgTag);
+    }
+    return sanitizedBlock;
+}
+
 function extractAndSanitizeHtmlTokens(src: string): {
     text: string;
     blockTokens: string[];
@@ -466,7 +567,7 @@ function extractAndSanitizeHtmlTokens(src: string): {
             }
 
             if (closed) {
-                const sanitizedBlock = sanitizeHtmlFragment(collected.join('\n').trim(), false);
+                const sanitizedBlock = maybePromoteImageBlockWithFigure(sanitizeHtmlFragment(collected.join('\n').trim(), false));
                 const blkIdx = blockTokens.length;
                 blockTokens.push(sanitizedBlock);
                 outLines.push(`\x00MDHTMLBLK${blkIdx}\x00`);
@@ -478,7 +579,10 @@ function extractAndSanitizeHtmlTokens(src: string): {
         // Single-line standalone <img> / <br> / <hr> should render as a clean block instead of wrapping in <p>.
         if (leadingOpen && !leadingOpen.isClosing && VOID_HTML_TAGS.has(leadingOpen.tagLower) && leadingOpen.endIdx === trimmedLine.length) {
             const blkIdx = blockTokens.length;
-            blockTokens.push(leadingOpen.sanitized);
+            const blockHtml = leadingOpen.tagLower === 'img'
+                ? (wrapImageWithFigureIfCaptioned(leadingOpen.sanitized) || leadingOpen.sanitized)
+                : leadingOpen.sanitized;
+            blockTokens.push(blockHtml);
             outLines.push(`\x00MDHTMLBLK${blkIdx}\x00`);
             lineIdx++;
             continue;
@@ -588,11 +692,44 @@ function isGfmTableStart(lines: string[], idx: number): boolean {
 
 const decodeBasicEntities = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
-const stripOptionalMdTitle = (rawHref: string): string => {
-    const trimmedHref = String(rawHref || '').trim();
-    const titleMatch = trimmedHref.match(/^(\S+?)\s+(?:"[^"]*"|'[^']*')\s*$/);
-    return titleMatch ? titleMatch[1] : trimmedHref;
+const parseMdTargetAndOptionalTitle = (rawTarget: string): { url: string; title: string } => {
+    const trimmed = String(rawTarget || '').trim();
+    const m = trimmed.match(/^(\S+?)(?:\s+(?:"([^"]*)"|'([^']*)'))?\s*$/);
+    return m
+        ? { url: m[1], title: String(m[2] ?? m[3] ?? '').trim() }
+        : { url: trimmed, title: '' };
 };
+
+const TRAILING_AUTO_URL_CHAR_RE = /[.,;:!?'"，。；：！？、）】」》”’]$/;
+
+function splitTrailingAutoUrlPunctuation(rawUrl: string): { url: string; tail: string } {
+    let url = rawUrl;
+    let tail = '';
+    while (url.length > 0) {
+        if (url.endsWith(')') || url.endsWith(']')) {
+            const closeChar = url[url.length - 1];
+            const openChar = closeChar === ')' ? '(' : '[';
+            let balance = 0;
+            for (let i = 0; i < url.length; i++) {
+                if (url[i] === openChar) balance++;
+                else if (url[i] === closeChar) balance--;
+            }
+            if (balance < 0) {
+                tail = closeChar + tail;
+                url = url.slice(0, -1);
+                continue;
+            }
+            break;
+        }
+        if (TRAILING_AUTO_URL_CHAR_RE.test(url) && !/&(?:amp|lt|gt|quot|apos);$/i.test(url)) {
+            tail = url[url.length - 1] + tail;
+            url = url.slice(0, -1);
+            continue;
+        }
+        break;
+    }
+    return { url, tail };
+}
 
 export function defaultWikiLinkResolver(rawSlug: string): string {
     const clean = String(rawSlug || '')
@@ -632,24 +769,7 @@ export function parseWikiReference(rawTarget: string, rawLabel?: string): Parsed
     };
 }
 
-export function shieldCodeBeforeSyntaxScan(rawInput: string): {
-    masked: string;
-    restore: (s: string) => string;
-} {
-    const fencedPreserved: string[] = [];
-    const inlinePreserved: string[] = [];
-    const withFences = String(rawInput || '').replace(/\r\n?/g, '\n')
-        .replace(/(^|\n)[ ]{0,3}(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)?[ ]{0,3}\2[ \t]*(?=\n|$)/g, (m) => {
-            const idx = fencedPreserved.length;
-            fencedPreserved.push(m);
-            return `\x00WALNUTFENCE${idx}END\x00`;
-        });
-    const masked = maskInlineCodeRawSpans(withFences, inlinePreserved);
-    const restore = (s: string): string => s
-        .replace(/\x00WALNUTINLFENCE(\d+)END\x00/g, (_, idx) => inlinePreserved[Number(idx)] || '')
-        .replace(/\x00WALNUTFENCE(\d+)END\x00/g, (_, idx) => fencedPreserved[Number(idx)] || '');
-    return { masked, restore };
-}
+// Inline code scanning and syntax shielding live in shared/content-rules for server/client parity.
 
 export function extractWikiLinks(markdown: string): ParsedWikiRef[] {
     if (!markdown || typeof markdown !== 'string' || !markdown.includes('[[')) return [];
@@ -673,65 +793,6 @@ export function extractWikiSlugs(markdown: string): string[] {
 
 const mdBlockStartRe = /^(?:#{1,6}\s|(?:-{3,}|\*{3,}|_{3,})$|&gt;(?:$|\s|&gt;)|[-*+]\s|\d+\.\s|\x00MD(?:CODE|HTML)BLK\d+\x00$)/;
 const ESCAPABLE_MD_PUNCT_RE = /^[!"#$%'()*+,\-./:;=?@[\\\]^_`{|}~]$/;
-
-function scanInlineCodeSpans(
-    src: string,
-    skipPrefix: string,
-    onMatch: (rawSlice: string, innerSlice: string) => string
-): string {
-    let out = '';
-    const n = src.length;
-    let i = 0;
-    while (i < n) {
-        if (src[i] === '\x00' && src.startsWith(skipPrefix, i)) {
-            const endTok = src.indexOf('\x00', i + 1);
-            if (endTok !== -1) {
-                out += src.slice(i, endTok + 1);
-                i = endTok + 1;
-                continue;
-            }
-        }
-        // Preserve backslash pairs (\\`) and skip escaped backticks (\`) before matching code spans.
-        if (src[i] === '\\' && i + 1 < n) {
-            out += src[i] + src[i + 1];
-            i += 2;
-            continue;
-        }
-        if (src[i] === '`') {
-            let openEnd = i;
-            while (openEnd < n && src[openEnd] === '`') openEnd++;
-            const openLen = openEnd - i;
-            let matchStart = -1;
-            let matchEnd = -1;
-            let j = openEnd;
-            while (j < n && src[j] !== '\n') {
-                if (src[j] === '`') {
-                    let closeEnd = j;
-                    while (closeEnd < n && src[closeEnd] === '`') closeEnd++;
-                    if (closeEnd - j === openLen) {
-                        matchStart = j;
-                        matchEnd = closeEnd;
-                        break;
-                    }
-                    j = closeEnd;
-                    continue;
-                }
-                j++;
-            }
-            if (matchStart !== -1 && matchStart > openEnd) {
-                out += onMatch(src.slice(i, matchEnd), src.slice(openEnd, matchStart));
-                i = matchEnd;
-                continue;
-            }
-            out += src.slice(i, openEnd);
-            i = openEnd;
-            continue;
-        }
-        out += src[i];
-        i++;
-    }
-    return out;
-}
 
 function extractInlineCodeSpans(src: string, codeTokens: string[]): string {
     return scanInlineCodeSpans(src, '\x00MDCODEBLK', (_, inner) => {
@@ -796,11 +857,47 @@ function restorePreEscapedTokens(text: string, opts?: MarkdownRenderOptions): st
     });
 }
 
+interface RefLinkDef {
+    href: string;
+    title?: string;
+}
+
+interface FootnoteContext {
+    defs: Map<string, string>;
+    orderMap: Map<string, number>;
+    usedOrder: string[];
+    refCounts: Map<string, number>;
+    refIdsByKey: Map<string, string[]>;
+}
+
+interface InlineRenderContext {
+    refLinks?: Map<string, RefLinkDef>;
+    footnotes?: FootnoteContext;
+}
+
+const CALLOUT_LABELS: Record<string, string> = {
+    note: 'Note',
+    tip: 'Tip',
+    important: 'Important',
+    warning: 'Warning',
+    caution: 'Caution',
+    info: 'Info',
+    danger: 'Danger',
+    abstract: 'Abstract',
+    summary: 'Summary',
+    todo: 'Todo',
+    success: 'Success',
+    question: 'Question',
+    example: 'Example',
+    quote: 'Quote'
+};
+
 function renderInlineInternal(
     text: string,
     opts: MarkdownRenderOptions,
     preInlineCodeTokens?: string[],
-    htmlInlineTokens?: string[]
+    htmlInlineTokens?: string[],
+    inlineCtx?: InlineRenderContext
 ): string {
     let src = String(text || '');
     const codeTokens = preInlineCodeTokens ? preInlineCodeTokens.slice() : [];
@@ -837,21 +934,71 @@ function renderInlineInternal(
         mediaTokens.push(rawHtml);
         return `\x00MDINLMEDIA${idx}\x00`;
     };
+    const renderAnchorHtml = (href: string, label: string, titleAttr = ''): string => {
+        const isExt = linkTargetMode === 'all' || (linkTargetMode === 'external' && /^https?:\/\//i.test(href));
+        const extAttr = isExt ? ' target="_blank" rel="noopener noreferrer"' : '';
+        return maskMediaHtml(`<a href="${href}"${titleAttr}${extAttr}>${label}</a>`);
+    };
+
+    const fnCtx = inlineCtx?.footnotes;
+    const refLinks = inlineCtx?.refLinks;
 
     let out = src
-        .replace(/!\[([^\[\]\n]*)\]\(([^)\n]+)\)/g, (_, alt, url) =>
-            maskMediaHtml(`<img src="${sanitizeUrlAttr(stripOptionalMdTitle(decodeBasicEntities(restoreEscapes(url))))}" alt="${escapeHtmlAttr(decodeBasicEntities(restoreEscapes(alt)))}" />`)
-        )
-        .replace(/\[([^\[\]\n]+)\]\(([^)\n]+)\)/g, (_, label, rawHref) => {
-            const href = sanitizeUrlAttr(stripOptionalMdTitle(decodeBasicEntities(restoreEscapes(rawHref))));
-            const isExt = linkTargetMode === 'all' || (linkTargetMode === 'external' && /^https?:\/\//i.test(href));
-            const extAttr = isExt ? ' target="_blank" rel="noopener noreferrer"' : '';
-            return maskMediaHtml(`<a href="${href}"${extAttr}>${label}</a>`);
+        .replace(/!\[([^\[\]\n]*)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)/g, (_, alt, rawTarget) => {
+            const { url, title } = parseMdTargetAndOptionalTitle(decodeBasicEntities(restoreEscapes(rawTarget)));
+            const safeSrc = sanitizeUrlAttr(url);
+            const safeAlt = escapeHtmlAttr(decodeBasicEntities(restoreEscapes(alt)));
+            const titleAttr = title ? ` title="${escapeHtmlAttr(title)}"` : '';
+            return maskMediaHtml(`<img src="${safeSrc}" alt="${safeAlt}"${titleAttr} />`);
+        })
+        .replace(/\[([^\[\]\n]+)\]\(((?:[^()\n]+|\([^()\n]*\))+)\)/g, (_, label, rawTarget) => {
+            const { url, title } = parseMdTargetAndOptionalTitle(decodeBasicEntities(restoreEscapes(rawTarget)));
+            const href = sanitizeUrlAttr(url);
+            const titleAttr = title ? ` title="${escapeHtmlAttr(title)}"` : '';
+            return renderAnchorHtml(href, label, titleAttr);
+        })
+        .replace(/(?<!\[)\[\^([a-zA-Z0-9_-]{1,64})\](?!:)/g, (match, rawId) => {
+            if (!fnCtx || !fnCtx.defs.has(rawId)) return match;
+            let num = fnCtx.orderMap.get(rawId);
+            if (!num) {
+                num = fnCtx.usedOrder.length + 1;
+                fnCtx.orderMap.set(rawId, num);
+                fnCtx.usedOrder.push(rawId);
+            }
+            const nextCount = (fnCtx.refCounts.get(rawId) || 0) + 1;
+            fnCtx.refCounts.set(rawId, nextCount);
+            const refId = nextCount === 1 ? `fnref-${rawId}` : `fnref-${rawId}-${nextCount}`;
+            const ids = fnCtx.refIdsByKey.get(rawId) || [];
+            ids.push(refId);
+            fnCtx.refIdsByKey.set(rawId, ids);
+            return maskMediaHtml(`<sup class="walnut-fn-ref" id="${escapeHtmlAttr(refId)}"><a href="#fn-${escapeHtmlAttr(rawId)}">[${num}]</a></sup>`);
+        })
+        .replace(/(?<!\[)\[([^\[\]\n]+)\]\[([^\[\]\n]*)\](?!\])/g, (match, label, rawRef) => {
+            if (!refLinks || refLinks.size === 0) return match;
+            const lookupSource = rawRef.trim() ? rawRef : label;
+            const refKey = decodeBasicEntities(restoreEscapes(lookupSource)).trim().toLowerCase();
+            const def = refLinks.get(refKey);
+            if (!def) return match;
+            const titleAttr = def.title ? ` title="${def.title}"` : '';
+            return renderAnchorHtml(def.href, label, titleAttr);
         })
         .replace(/\[\[([^\[\]\n|]+)\|([^\[\]\n]+)\]\]/g, (_, target, label) => renderWikiNode(target, label))
         .replace(/\[\[([^\[\]\n]+)\]\]/g, (_, target) => renderWikiNode(target))
+        .replace(/&lt;(https?:\/\/(?:(?!&gt;)[^<>\s\x00])+)&gt;/gi, (match, rawUrl) => {
+            const href = sanitizeUrlAttr(decodeBasicEntities(restoreEscapes(rawUrl)));
+            if (href === '#blocked') return match;
+            return renderAnchorHtml(href, rawUrl);
+        })
+        .replace(/(^|[\s(（【「\[《"'：:])(https?:\/\/[^\s<>&"'\x00]+(?:&(?!lt;|gt;|quot;|apos;|#0?39;)[^\s<>&"'\x00]+)*)/gi, (match, lead, rawUrl) => {
+            const { url, tail } = splitTrailingAutoUrlPunctuation(rawUrl);
+            if (!url) return match;
+            const href = sanitizeUrlAttr(decodeBasicEntities(restoreEscapes(url)));
+            if (href === '#blocked') return match;
+            return `${lead}${renderAnchorHtml(href, url)}${tail}`;
+        })
         .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
         .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+        .replace(/(?<!=)==(?!=)([^=\n]+)(?<!=)==(?!=)/g, '<mark>$1</mark>')
         .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
         .replace(/\x00MDINLMEDIA(\d+)\x00/g, (_, idx) => mediaTokens[Number(idx)] || '');
 
@@ -1045,6 +1192,27 @@ function renderBlockLines(
                 innerLines.push(lines[i].replace(/^\s*&gt;[ \t]?/, ''));
                 i++;
             }
+            const calloutMatch = (innerLines[0] || '').trim().match(/^\[!([a-zA-Z][a-zA-Z0-9_-]{0,24})\]([+-])?(?:[ \t]+(.+))?$/);
+            if (calloutMatch) {
+                const rawType = calloutMatch[1].toLowerCase();
+                const foldMarker = calloutMatch[2] || '';
+                const customTitle = (calloutMatch[3] || '').trim();
+                const titleHtml = customTitle
+                    ? parseInline(customTitle)
+                    : escapeHtmlText(CALLOUT_LABELS[rawType] || (rawType.charAt(0).toUpperCase() + rawType.slice(1)));
+                const bodyLines = innerLines.slice(1);
+                const bodyHtml = bodyLines.some((l) => l.trim().length > 0)
+                    ? renderBlockLines(bodyLines, parseInline, codeBlockTokens, htmlBlockTokens, quoteDepth + 1, usedHeadingIds)
+                    : '';
+                const safeType = escapeHtmlAttr(rawType);
+                if (foldMarker) {
+                    const openAttr = foldMarker === '+' ? ' open' : '';
+                    htmlParts.push(`<details class="walnut-callout walnut-callout-${safeType}" data-callout="${safeType}"${openAttr}><summary class="walnut-callout-title">${titleHtml}</summary>${bodyHtml ? `<div class="walnut-callout-body">${bodyHtml}</div>` : ''}</details>`);
+                } else {
+                    htmlParts.push(`<div class="walnut-callout walnut-callout-${safeType}" data-callout="${safeType}"><div class="walnut-callout-title">${titleHtml}</div>${bodyHtml ? `<div class="walnut-callout-body">${bodyHtml}</div>` : ''}</div>`);
+                }
+                continue;
+            }
             const hasNestedBlock = innerLines.some((l, idx) => {
                 const t = l.trim();
                 return !t || mdBlockStartRe.test(t) || isGfmTableStart(innerLines, idx);
@@ -1075,7 +1243,11 @@ function renderBlockLines(
         }
         if (pLines.length > 0) {
             const body = pLines.join('<br />');
-            htmlParts.push(pLines.length === 1 && /^<img\b[^>]*>$/i.test(body) ? body : `<p>${body}</p>`);
+            if (pLines.length === 1 && /^<img\b[^>]*\/?>$/i.test(body)) {
+                htmlParts.push(wrapImageWithFigureIfCaptioned(body) || body);
+            } else {
+                htmlParts.push(`<p>${body}</p>`);
+            }
         }
 
         if (i <= loopStartIdx) {
@@ -1085,6 +1257,66 @@ function renderBlockLines(
     }
 
     return htmlParts.join('\n');
+}
+
+const REF_LINK_DEF_RE = /^[ \t]{0,3}\[(?!\^)([^\[\]\n]+)\]:[ \t]*(?:<([^>\s\n]+)>|(\S+))(?:[ \t]+(?:"([^"\n]*)"|'([^'\n]*)'|\(([^)\n]*)\)))?[ \t]*$/;
+const FOOTNOTE_DEF_RE = /^[ \t]{0,3}\[\^([a-zA-Z0-9_-]{1,64})\]:[ \t]*(.*)$/;
+
+function extractReferenceLinkDefs(src: string): { text: string; refLinks: Map<string, RefLinkDef> } {
+    const refLinks = new Map<string, RefLinkDef>();
+    const keptLines: string[] = [];
+    for (const line of src.split('\n')) {
+        const m = line.match(REF_LINK_DEF_RE);
+        if (m) {
+            const key = decodeHtmlEntitiesOnce(m[1]).trim().toLowerCase();
+            const rawUrl = m[2] ?? m[3] ?? '';
+            const rawTitle = m[4] ?? m[5] ?? m[6] ?? '';
+            if (key && !refLinks.has(key)) {
+                refLinks.set(key, {
+                    href: sanitizeUrlAttr(decodeHtmlEntitiesOnce(rawUrl)),
+                    ...(rawTitle ? { title: escapeHtmlAttr(decodeHtmlEntitiesOnce(rawTitle)) } : {})
+                });
+            }
+            continue;
+        }
+        keptLines.push(line);
+    }
+    return { text: keptLines.join('\n'), refLinks };
+}
+
+function extractFootnoteDefs(lines: string[]): { bodyLines: string[]; defs: Map<string, string> } {
+    const defs = new Map<string, string>();
+    const bodyLines: string[] = [];
+    let i = 0;
+    while (i < lines.length) {
+        const m = lines[i].match(FOOTNOTE_DEF_RE);
+        if (!m) {
+            bodyLines.push(lines[i]);
+            i++;
+            continue;
+        }
+        const id = m[1];
+        const parts: string[] = [];
+        if (m[2].trim()) parts.push(m[2].trim());
+        i++;
+        while (i < lines.length) {
+            if (/^(?: {2,}|\t)/.test(lines[i]) && !FOOTNOTE_DEF_RE.test(lines[i])) {
+                parts.push(lines[i].replace(/^(?: {1,4}|\t)/, '').trimEnd());
+                i++;
+                continue;
+            }
+            if (!lines[i].trim() && i + 1 < lines.length && /^(?: {2,}|\t)/.test(lines[i + 1]) && !FOOTNOTE_DEF_RE.test(lines[i + 1])) {
+                parts.push('');
+                i++;
+                continue;
+            }
+            break;
+        }
+        if (!defs.has(id)) {
+            defs.set(id, parts.join('\n').trim());
+        }
+    }
+    return { bodyLines, defs };
 }
 
 function renderMarkdownInternal(
@@ -1100,32 +1332,66 @@ function renderMarkdownInternal(
 
     const codeBlockTokens: string[] = [];
     const preInlineCodeTokens: string[] = [];
-    // Extract fenced and inline code first so HTML/script examples inside code spans are never interpreted.
-    const withFencesExtracted = trimmed.replace(/```([a-zA-Z0-9_-]*)[ \t]*\n([\s\S]*?)```/g, (_, lang, code) => {
+    // Extract fenced and inline code first (tolerantly extracting optional title="..." and ignoring extra meta tokens like {1-3}).
+    const withFencesExtracted = trimmed.replace(/```([^\n]*)\n([\s\S]*?)```/g, (_, rawInfo, code) => {
+        const infoTrimmed = String(rawInfo || '').trim();
+        const langMatch = !/^title\s*=/i.test(infoTrimmed) ? infoTrimmed.match(/^([a-zA-Z0-9_+-]+)(?=\s|$)/) : null;
+        const lang = langMatch ? langMatch[1] : 'text';
+        const metaRest = langMatch ? infoTrimmed.slice(langMatch[0].length) : infoTrimmed;
+        const titleMatch = metaRest.match(/(?:^|\s)title\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')/i);
+        const fenceTitle = (titleMatch ? (titleMatch[1] ?? titleMatch[2] ?? '') : '').trim();
         const idx = codeBlockTokens.length;
-        codeBlockTokens.push(`<pre><code class="language-${escapeHtmlAttr(lang || 'text')}">${escapeHtmlText(code.trim())}</code></pre>`);
+        const preHtml = `<pre><code class="language-${escapeHtmlAttr(lang || 'text')}">${escapeHtmlText(code.trim())}</code></pre>`;
+        codeBlockTokens.push(
+            fenceTitle
+                ? `<div class="walnut-code-block" data-lang="${escapeHtmlAttr(lang || 'text')}"><div class="walnut-code-header"><span class="walnut-code-title">${escapeHtmlText(fenceTitle)}</span></div>${preHtml}</div>`
+                : preHtml
+        );
         return `\n\n\x00MDCODEBLK${idx}\x00\n\n`;
     });
     const withCodeExtracted = extractInlineCodeSpans(withFencesExtracted, preInlineCodeTokens);
+    const { text: withRefsExtracted, refLinks } = extractReferenceLinkDefs(withCodeExtracted);
 
-    const { text: htmlMasked, blockTokens: htmlBlockTokens, inlineTokens: htmlInlineTokens } = extractAndSanitizeHtmlTokens(withCodeExtracted);
+    const { text: htmlMasked, blockTokens: htmlBlockTokens, inlineTokens: htmlInlineTokens } = extractAndSanitizeHtmlTokens(withRefsExtracted);
     // Restore already-escaped external scalars right after HTML extraction/escaping so allowed tags cannot be smuggled in and entities are not double-encoded.
     const escaped = restorePreEscapedTokens(escapeHtmlText(htmlMasked), opts);
-    const parseInline = (lineText: string) => renderInlineInternal(lineText, opts, preInlineCodeTokens, htmlInlineTokens);
+    const { bodyLines, defs: footnoteDefs } = extractFootnoteDefs(escaped.split('\n'));
+    const footnoteCtx: FootnoteContext | undefined = footnoteDefs.size > 0
+        ? {
+            defs: footnoteDefs,
+            orderMap: new Map(),
+            usedOrder: [],
+            refCounts: new Map(),
+            refIdsByKey: new Map()
+        }
+        : undefined;
+    const inlineCtx: InlineRenderContext = { refLinks, footnotes: footnoteCtx };
+    const parseInline = (lineText: string) => renderInlineInternal(lineText, opts, preInlineCodeTokens, htmlInlineTokens, inlineCtx);
 
-    return renderBlockLines(escaped.split('\n'), parseInline, codeBlockTokens, htmlBlockTokens, 0, usedHeadingIds);
+    const mainHtml = renderBlockLines(bodyLines, parseInline, codeBlockTokens, htmlBlockTokens, 0, usedHeadingIds);
+    if (!footnoteCtx || footnoteCtx.usedOrder.length === 0) {
+        return mainHtml;
+    }
+
+    const parseFootnoteInline = (lineText: string) => renderInlineInternal(lineText, opts, preInlineCodeTokens, htmlInlineTokens, { refLinks });
+    const fnItemsHtml = footnoteCtx.usedOrder.map((id) => {
+        const rawBody = footnoteCtx.defs.get(id) || '';
+        const bodyRendered = rawBody
+            .split('\n')
+            .map((l) => parseFootnoteInline(l.trimEnd()))
+            .join('<br />');
+        const refIds = footnoteCtx.refIdsByKey.get(id) || [`fnref-${id}`];
+        const backrefs = refIds
+            .map((rid, idx) => `<a href="#${escapeHtmlAttr(rid)}" class="walnut-fn-backref" aria-label="Back to content">${idx === 0 ? '&#8617;' : `&#8617;${idx + 1}`}</a>`)
+            .join(' ');
+        return `<li id="fn-${escapeHtmlAttr(id)}"><p>${bodyRendered}${bodyRendered ? ' ' : ''}${backrefs}</p></li>`;
+    }).join('');
+
+    return `${mainHtml}${mainHtml ? '\n' : ''}<div class="walnut-footnotes"><hr /><ol>${fnItemsHtml}</ol></div>`;
 }
 
 export function renderMarkdownCore(md: string, opts: MarkdownRenderOptions = {}): string {
     return renderMarkdownInternal(md, opts, new Set());
-}
-
-function maskInlineCodeRawSpans(src: string, tokens: string[]): string {
-    return scanInlineCodeSpans(src, '\x00WALNUTFENCE', (raw) => {
-        const idx = tokens.length;
-        tokens.push(raw);
-        return `\x00WALNUTINLFENCE${idx}END\x00`;
-    });
 }
 
 export function interpolateMdComponentTemplate(tpl: string, data: { content: string; raw_content?: string; title?: string }): string {

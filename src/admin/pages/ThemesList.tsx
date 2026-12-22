@@ -1,16 +1,52 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser, Theme, BrokenComponentsDiagnostic } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, t, parseJson, escapeHtmlAttr, escapeJsAttr, ENGINE_CORE_VERSION } from '../../engine';
-import { processThemeMarkdownComponents } from '../../engine/render';
+import {
+    renderTemplate,
+    fetchAsset,
+    getAdminI18nSlice,
+    t,
+    parseJson,
+    escapeHtmlAttr,
+    escapeJsAttr,
+    sanitizeUrlAttr,
+    localizeThemeComponentsForAdmin,
+    localizeThemeTemplatesForAdmin,
+    localizeThemeMdComponentsForAdmin
+} from '../../engine';
 
-export function buildThemePreviewIframeSrcdoc(contentHtml: string, themeAssetPrefix = '', isComp = false, rawMode = false, themeVersion = ''): string {
-    const coreVer = encodeURIComponent(ENGINE_CORE_VERSION);
-    const cssVer = encodeURIComponent(themeVersion || ENGINE_CORE_VERSION);
-    const safePrefix = escapeHtmlAttr(themeAssetPrefix);
-    const themeCssLink = safePrefix ? `<link rel="stylesheet" href="${safePrefix}/assets/css/style.css?v=${cssVer}">` : '';
-    const html = `<!DOCTYPE html><html class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=${isComp ? 1080 : 1280}"><link rel="stylesheet" href="/shared/app.css?v=${coreVer}"><link rel="stylesheet" href="/shared/material-symbols.css?v=${coreVer}">${themeCssLink}<style>*{box-sizing:border-box}html,body{margin:0;padding:0;overflow-x:hidden;font-family:ui-sans-serif,system-ui,sans-serif}.fixed,.sticky{position:relative!important}[id*="mobile"],[class*="mobile"],[class*="drawer"],[class*="backdrop"],.fixed.inset-0,[x-cloak]{display:none!important}${isComp ? 'body{min-height:auto;padding:12px 16px!important}body>*{width:100%}.h-screen,.min-h-screen{height:480px!important;min-height:480px!important}' : ''}</style><script>function __applyDocTheme(isDark){if(isDark){document.documentElement.classList.add('dark');if(document.body){document.body.classList.remove('bg-white','text-stone-900');document.body.classList.add('bg-[#0b1120]','text-stone-100');}}else{document.documentElement.classList.remove('dark');if(document.body){document.body.classList.remove('bg-[#0b1120]','text-stone-100');document.body.classList.add('bg-white','text-stone-900');}}}window.addEventListener('message',function(e){if(e.data&&e.data.type==='walnut:theme_mode'&&typeof e.data.isDark==='boolean'){__applyDocTheme(e.data.isDark);}});${isComp ? "window.addEventListener('load',function(){try{var b=document.body;var ch=b&&b.firstElementChild?(b.firstElementChild.offsetHeight||b.firstElementChild.scrollHeight||0):0;var h=Math.max(b?(b.offsetHeight||b.scrollHeight||0):0,ch);if(h>0&&window.parent)window.parent.postMessage({type:'walnut:preview_height',height:h},'*');}catch(_){}});" : ''}</script></head><body class="bg-[#0b1120] text-stone-100 p-6 antialiased">${contentHtml}</body></html>`;
-    return rawMode ? html : escapeHtmlAttr(html);
+function sanitizeExternalHttpUrl(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    try {
+        const parsed = new URL(trimmed);
+        return (parsed.protocol === 'https:' || parsed.protocol === 'http:') ? parsed.toString() : '';
+    } catch {
+        return '';
+    }
+}
+
+function resolveThemePreviewImageUrl(rawPreview: unknown, themeSlug: string, version: string): string {
+    if (typeof rawPreview !== 'string') return '';
+    const trimmed = rawPreview.trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) {
+        const safe = sanitizeExternalHttpUrl(trimmed);
+        return safe || '';
+    }
+    const verSuffix = version ? `?v=${encodeURIComponent(version)}` : '';
+    if (trimmed.startsWith('/theme/') || trimmed.startsWith('/content/')) {
+        const safe = sanitizeUrlAttr(trimmed);
+        if (!safe || safe === '#blocked' || !safe.startsWith('/')) return '';
+        return safe.includes('?') ? safe : `${safe}${verSuffix}`;
+    }
+    const cleanRel = trimmed.replace(/^\.?\//, '').replace(/^\/+/, '');
+    if (!cleanRel || cleanRel.includes('..') || !themeSlug) return '';
+    const resolved = `/theme/${encodeURIComponent(themeSlug)}/${cleanRel}`;
+    const safe = sanitizeUrlAttr(resolved);
+    if (!safe || safe === '#blocked' || !safe.startsWith('/')) return '';
+    return safe.includes('?') ? safe : `${safe}${verSuffix}`;
 }
 
 export const ThemesListPage = async (props: {
@@ -65,9 +101,12 @@ export const ThemesListPage = async (props: {
     });
     const deletedThemes = props.deletedThemes || [];
     const themeMeta = parseJson<Record<string, any>>(activeTheme?.metadata, {});
-
+    const themeLocales = (themeMeta.locales && typeof themeMeta.locales === 'object' && !Array.isArray(themeMeta.locales)) ? themeMeta.locales : undefined;
+    const localizedTemplates = localizeThemeTemplatesForAdmin(props.templates || [], themeLocales, locale);
+    const localizedComponents = localizeThemeComponentsForAdmin(props.components || [], themeLocales, locale);
     const mdComponents = themeMeta.md_components || {};
-    const mdKeys = Object.keys(mdComponents);
+    const localizedMdComponents = localizeThemeMdComponentsForAdmin(mdComponents, themeLocales, locale);
+    const mdKeys = localizedMdComponents.map((m) => m.key);
 
     const allThemesGridHtml = allThemes.map(th => {
         const isCurrent = th.id === activeTheme?.id || th.slug === activeTheme?.slug;
@@ -79,8 +118,8 @@ export const ThemesListPage = async (props: {
         const borderClass = isProblematic
             ? 'border-red-500 ring-2 ring-red-500/20 bg-red-50/10'
             : isCurrent
-                ? 'border-amber-500 ring-2 ring-amber-500/20'
-                : 'border-stone-200/80 dark:border-stone-700 hover:border-stone-300';
+                ? 'border-[var(--admin-accent)] ring-2 ring-[var(--admin-accent-border)]'
+                : 'border-[var(--admin-border)] hover:border-[var(--admin-accent-border)]';
 
         const statusBadge = isCurrent
             ? `<span class="list-pill list-pill-published">${i18n.active_status}</span>`
@@ -89,18 +128,30 @@ export const ThemesListPage = async (props: {
                 : `<span class="list-pill list-pill-draft">${i18n.installed_status}</span>`;
 
         const isRepoTheme = !!meta.repo_config?.url;
+        const themeVersion = String(th.version || meta.version || '1.0.0');
         const rawTitle = th.title || th.name || '';
         const rawDesc = th.summary || th.description || '';
         const rawAuthor = th.author || meta.author || '';
+        const previewImgUrl = resolveThemePreviewImageUrl(th.preview_image || meta.preview_image || meta.previewImage, String(th.slug || ''), themeVersion);
+        const previewImageHtml = previewImgUrl
+            ? `<img src="${escapeHtmlAttr(previewImgUrl)}" alt="${escapeHtmlAttr(rawTitle || th.slug || '')}" class="w-full h-full object-cover object-top" loading="lazy" />`
+            : `<div class="w-full h-full flex flex-col items-center justify-center gap-1 text-[var(--admin-text-muted)] opacity-60"><span class="material-symbols-outlined text-[28px]">palette</span><span class="text-[11px] font-mono">${escapeHtmlAttr(th.slug || '')}</span></div>`;
+        const repoLinkUrl = sanitizeExternalHttpUrl(meta.repo_config?.url || meta.repo_url || meta.repository);
+        const demoLinkUrl = sanitizeExternalHttpUrl(meta.demo_url || meta.demo || meta.homepage);
 
         return renderTemplate(themeCardTemplate, {
             id: th.id,
             border_class: borderClass,
             slug: th.slug,
+            preview_image_html: previewImageHtml,
             status_badge_html: statusBadge,
             repo_badge_class: isRepoTheme ? '' : 'hidden',
             repo_url: meta.repo_config?.url || '',
-            version: th.version || meta.version || '1.0.0',
+            repo_link_url: repoLinkUrl || '#',
+            repo_link_btn_class: repoLinkUrl ? '' : 'hidden',
+            demo_link_url: demoLinkUrl || '#',
+            demo_link_btn_class: demoLinkUrl ? '' : 'hidden',
+            version: themeVersion,
             title: rawTitle,
             summary: rawDesc,
             author: rawAuthor,
@@ -131,50 +182,24 @@ export const ThemesListPage = async (props: {
         'md:grid-cols-3'
     );
 
-    const compMap = new Map<string, any>();
-    for (const comp of props.components) {
-        const cMeta = parseJson<Record<string, any>>(comp.metadata, {});
-        const cSlug = comp.slug || cMeta.slug;
-        if (cSlug) compMap.set(cSlug, { ...comp, meta: cMeta });
-        if (comp.type) compMap.set(comp.type, { ...comp, meta: cMeta });
-        if (cMeta.type) compMap.set(cMeta.type, { ...comp, meta: cMeta });
-    }
-
-    const themeAssetPrefix = activeTheme?.slug ? `/theme/${activeTheme.slug}` : '';
-    const activeThemeVer = String(themeMeta.version || activeTheme?.version || ENGINE_CORE_VERSION);
-    const buildTemplateIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, false, true, activeThemeVer);
-    const buildComponentIframeSrcdoc = (h: string) => buildThemePreviewIframeSrcdoc(h, themeAssetPrefix, true, true, activeThemeVer);
-
     const templatesContentHtml = gridWrap(
-        props.templates,
+        localizedTemplates,
         renderEmptyBlock('web', i18n.themes.empty_templates, i18n.themes.empty_templates_desc),
         tpl => {
-            const meta = parseJson<Record<string, any>>(tpl.metadata, {});
-            const blocksList = meta.blocks || [];
-            const previewHtml = blocksList.map((b: any) => {
-                const compKey = b.component || '';
-                const comp = compMap.get(compKey);
-                const tplHtml = comp?.meta?.template_html || comp?.meta?.templateHtml || comp?.template_html || '';
-                const defaultProps = comp?.meta?.default_props || comp?.meta?.defaultProps || {};
-                const propsObj = { ...defaultProps, ...(b.props || {}) };
-                return tplHtml ? renderTemplate(tplHtml, propsObj) : '';
-            }).filter(Boolean).join('\n') || `<div class="p-8 text-center text-xs text-stone-400">${i18n.themes?.no_preview_comps || 'No preview components'}</div>`;
-
+            const summaryText = tpl.summary || tpl.description || '';
             const safeTitle = escapeJsAttr(tpl.title || tpl.name || tpl.slug || '');
-            const safeSummary = escapeJsAttr(tpl.summary || tpl.description || '');
+            const safeSummary = escapeJsAttr(summaryText);
 
             return renderTemplate(templateCardTemplate, {
                 id: tpl.id,
                 title: tpl.title,
                 safe_title: safeTitle,
                 slug: tpl.slug,
-                summary: tpl.summary || i18n.themes.no_description,
-                safe_summary: safeSummary,
-                preview_html: previewHtml,
-                safe_template_srcdoc: buildTemplateIframeSrcdoc(previewHtml)
+                summary: summaryText || i18n.themes.no_description,
+                safe_summary: safeSummary
             }, i18n);
         },
-        'grid-cols-1 xl:grid-cols-2'
+        'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
     );
 
     const renderFieldTableRows = (fields: any[]) => {
@@ -194,13 +219,12 @@ export const ThemesListPage = async (props: {
     };
 
     const componentsContentHtml = gridWrap(
-        props.components,
+        localizedComponents,
         renderEmptyBlock('widgets', i18n.themes.empty_components, i18n.themes.empty_components_desc),
         comp => {
             const cMeta = parseJson<Record<string, any>>(comp.metadata, {});
             const tplHtml = cMeta.template_html || cMeta.templateHtml || comp.template_html || '';
             const defaultProps = cMeta.default_props || cMeta.defaultProps || {};
-            const previewHtml = tplHtml ? renderTemplate(tplHtml, defaultProps) : `<div class="text-xs text-stone-400 text-center py-4">${i18n.themes?.no_template_content || 'No template content'}</div>`;
 
             const rawSlots = cMeta.slots || cMeta.allowed_slots || ['main'];
             const slotsArr = Array.isArray(rawSlots) ? rawSlots : (typeof rawSlots === 'string' ? rawSlots.split(',').map((s: string) => s.trim()).filter(Boolean) : ['main']);
@@ -209,11 +233,13 @@ export const ThemesListPage = async (props: {
                 ? slotsArr.map((s: string) => `<span class="list-pill list-pill-locale">${escapeHtmlAttr(s)}</span>`).join(' ')
                 : `<span class="list-pill list-pill-locale">main</span>`;
 
+            const summaryText = comp.summary || comp.description || '';
             const safeTitle = escapeJsAttr(comp.title || comp.slug || '');
-            const safeSummary = escapeJsAttr(comp.summary || i18n.themes.no_description || '');
+            const safeSummary = escapeJsAttr(summaryText || i18n.themes.no_description || '');
             const safeTemplateHtml = encodeURIComponent(tplHtml);
             const safeDefaultPropsJson = encodeURIComponent(JSON.stringify(defaultProps, null, 2));
-            const safePropsSchemaJson = encodeURIComponent(JSON.stringify(cMeta.schema || cMeta.props_schema || {}, null, 2));
+            const schemaPayload = cMeta.ui_schema || cMeta.props_schema || cMeta.schema || {};
+            const safePropsSchemaJson = encodeURIComponent(JSON.stringify(schemaPayload, null, 2));
 
             return renderTemplate(componentCardTemplate, {
                 id: comp.id,
@@ -223,34 +249,28 @@ export const ThemesListPage = async (props: {
                 slug: comp.slug,
                 version: String(cMeta.version || 1),
                 icon: cMeta.icon || 'widgets',
-                summary: comp.summary || i18n.themes.no_description,
+                summary: summaryText || i18n.themes.no_description,
                 safe_summary: safeSummary,
                 slots_attr: safeSlotsAttr,
                 slots_badges_html: slotsBadgesHtml,
                 safe_template_html: safeTemplateHtml,
                 safe_default_props_json: safeDefaultPropsJson,
-                safe_props_schema_json: safePropsSchemaJson,
-                preview_html: previewHtml,
-                safe_component_srcdoc: buildComponentIframeSrcdoc(previewHtml)
+                safe_props_schema_json: safePropsSchemaJson
             }, i18n);
         },
         'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
     );
 
-    const mdSampleText = t(locale, 'themes.md_sample_text');
     const mdComponentsContentHtml = gridWrap(
-        mdKeys,
+        localizedMdComponents,
         renderEmptyBlock('code_blocks', i18n.themes.empty_md_components, i18n.themes.empty_md_components_desc),
-        key => {
-            const rawSample = processThemeMarkdownComponents(`[[${key}: ${mdSampleText}]]`, themeMeta);
-            return renderTemplate(mdComponentCardTemplate, {
-                key,
-                theme_id: activeTheme?.id || '',
-                syntax_prefix: t(locale, 'themes.syntax_prefix'),
-                live_preview: t(locale, 'themes.live_preview'),
-                safe_md_srcdoc: buildComponentIframeSrcdoc(rawSample)
-            }, i18n);
-        },
+        item => renderTemplate(mdComponentCardTemplate, {
+            key: item.key,
+            title: item.name && item.name !== item.key ? item.name : '',
+            description: item.description || '',
+            theme_id: activeTheme?.id || '',
+            syntax_prefix: t(locale, 'themes.syntax_prefix')
+        }, i18n),
         'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
     );
 

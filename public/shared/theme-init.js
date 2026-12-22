@@ -101,4 +101,29 @@
             return cur;
         };
     }
+
+    if (!window.switchAdminLocale) {
+        window.switchAdminLocale = async function(locale, fixedRedirect) {
+            const targetRedirect = fixedRedirect || (window.location.pathname + window.location.search);
+            const metaCsrf = document.querySelector('meta[name="walnut-csrf-token"]');
+            const headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+            if (metaCsrf && metaCsrf.content) {
+                headers['X-Admin-CSRF-Token'] = metaCsrf.content;
+            }
+            try {
+                const res = await fetch('/admin/switch-locale', {
+                    method: 'POST',
+                    headers: headers,
+                    credentials: 'same-origin',
+                    body: JSON.stringify({ locale: locale, redirect: targetRedirect })
+                });
+                if (res.ok) {
+                    const data = await res.json().catch(function() { return null; });
+                    window.location.href = (data && data.redirect) ? data.redirect : targetRedirect;
+                    return;
+                }
+            } catch (e) {}
+            window.location.href = targetRedirect;
+        };
+    }
 })();

@@ -127,15 +127,12 @@ export interface SiteSettings {
         google_site_verification?: string;
         ga_id?: string;
         robots?: string;
-        custom_header_html?: string;
-        footer_scripts?: string;
         description?: string;
         sitemap_domain?: string;
         changefreq?: SitemapChangeFreq;
     };
     appearance?: {
         theme_mode?: 'system' | 'dark' | 'light';
-        brand_color?: string;
         primary_color?: string;
         primary_color_dark?: string;
         footer_links?: string;
@@ -160,7 +157,6 @@ export interface SiteSettings {
 
 export interface SiteThemeConfigEntry {
     theme_mode?: 'system' | 'dark' | 'light';
-    brand_color?: string;
     primary_color?: string;
     primary_color_dark?: string;
     variants?: Record<string, any>;
@@ -309,16 +305,13 @@ export type TaskType =
     | 'scheduled_unpublish'
     | 'purge_deleted'
     | 'archive_analytics'
-    | 'vacuum_db'
     | 'calibrate_storage_usage'
     | 'recompile_dirty_routes'
     | 'update_sitemap'
     | 'cache_warmup'
     | 'traffic_metrics_sync'
-    | 'd1_backup'
     | 'r2_scheduled_backup'
     | 'webhook_retry_sweep'
-    | 'topology_health_audit'
     | 'external_worker_call';
 
 export type TaskScheduleType = 'once' | 'recurring';
@@ -463,6 +456,9 @@ export interface ThemeManifest {
     version: string;
     description?: string;
     author?: string;
+    preview_image?: string;
+    repo_url?: string;
+    demo_url?: string;
     default_locale?: string;
     locales?: string[];
     color_schemes?: Array<'light' | 'dark'>;
@@ -488,12 +484,28 @@ export const ThemeManifestZod = {
         const rawSchemes = Array.isArray(obj.color_schemes)
             ? obj.color_schemes.filter((s: unknown): s is 'light' | 'dark' => s === 'light' || s === 'dark')
             : [];
+        const safeHttpUrl = (val: unknown): string => {
+            if (typeof val !== 'string') return '';
+            const trimmed = val.trim();
+            if (!trimmed) return '';
+            try {
+                const parsed = new URL(trimmed);
+                return (parsed.protocol === 'https:' || parsed.protocol === 'http:') ? parsed.toString() : '';
+            } catch {
+                return '';
+            }
+        };
+        const resolvedDemoUrl = safeHttpUrl(obj.demo_url ?? obj.demo);
+        const resolvedRepoUrl = safeHttpUrl(obj.repo_url ?? obj.repository);
+        const { demo_url: _du, repo_url: _ru, demo: _d, repository: _r, ...restObj } = obj;
         return {
             success: true,
             data: {
-                ...obj,
+                ...restObj,
                 description: typeof obj.description === 'string' ? obj.description : '',
                 author: typeof obj.author === 'string' ? obj.author : '',
+                ...(resolvedRepoUrl ? { repo_url: resolvedRepoUrl } : {}),
+                ...(resolvedDemoUrl ? { demo_url: resolvedDemoUrl } : {}),
                 default_locale: typeof obj.default_locale === 'string' ? obj.default_locale : 'zh-CN',
                 locales: (obj.locales && typeof obj.locales === 'object' && !Array.isArray(obj.locales))
                     ? obj.locales
@@ -523,15 +535,12 @@ export type ActionType =
     | 'CONTENT_BATCH_IMPORT'
     | 'API_TOKEN_GENERATE'
     | 'API_TOKEN_VERIFY'
-    | 'API_EXTERNAL_DISPATCH'
     | 'API_TOKEN_REVOKE'
     | 'ECOSYSTEM_ENTITY_SYNC'
     | 'ECOSYSTEM_ISSUE_CODE'
     | 'ECOSYSTEM_EXCHANGE_TOKEN'
     | 'ECOSYSTEM_LOOSE_SYNC'
     | 'ECOSYSTEM_REVOKE_TOKEN'
-    | 'ARTICLE_DELETE'
-    | 'ARTICLE_RESTORE'
     | 'ARTICLE_PURGE'
     | 'PAGE_SAVE'
     | 'PAGE_CREATE_FROM_JSON'
@@ -541,7 +550,6 @@ export type ActionType =
     | 'PAGE_SET_DEFAULT_TEMPLATE'
     | 'MICRO_SAVE'
     | 'MICRO_DELETE'
-    | 'MICRO_RESTORE'
     | 'MICRO_PURGE'
     | 'DATASET_SAVE'
     | 'DATASET_DELETE'

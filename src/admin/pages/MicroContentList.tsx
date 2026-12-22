@@ -1,7 +1,7 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, parseJson, getSiteSupportedLocales, ENGINE_CORE_VERSION } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, parseJson, getSiteSupportedLocales, ENGINE_CORE_VERSION, buildLocalizedMdComponentContractItems } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
 import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderCategoryChips, renderTrashBadgeHtml, renderContentTransferModalHtml, escapeHtmlAttr, renderAdminPaginationHtml } from '../routes/common';
 
@@ -32,7 +32,9 @@ export const MicroListPage = async (props: {
     trashCount?: number;
     pagination?: { page: number; limit: number; total: number };
     mdComponents?: Record<string, string>;
-    siteNodes?: Array<{ id: string; title: string; slug: string; type: string }>;
+    themeLocales?: Record<string, any>;
+    siteNodes?: Array<{ id: string; title: string; slug: string; locale?: string; type: string }>;
+    existingProgress?: string[];
 }) => {
     const locale = props.locale || 'zh-CN';
     const trashCount = props.trashCount || 0;
@@ -132,11 +134,15 @@ export const MicroListPage = async (props: {
             supportedLocales: getSiteSupportedLocales(activeSite),
             categories: distinctCategories,
             tags: distinctTags,
-            mdComponents: Object.keys(props.mdComponents || {}),
+            existingProgress: Array.from(new Set([
+                ...(Array.isArray(props.existingProgress) ? props.existingProgress : []),
+                ...props.micros.map(n => (n.progress || '').trim()).filter(p => p && p !== 'none')
+            ])).sort((a, b) => a.localeCompare(b)),
+            mdComponents: buildLocalizedMdComponentContractItems(props.mdComponents, props.themeLocales, locale),
             existingRoutes: (props.siteNodes || []).filter(n => n.type === 'article' || n.type === 'page').slice(0, 25).map(n => ({
                 slug: n.slug,
-                path: `/${String(n.slug || '').replace(/^\/+/, '')}`,
                 title: n.title,
+                locale: n.locale || siteDefaultLocale,
                 type: n.type
             }))
         }),

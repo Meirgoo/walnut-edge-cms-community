@@ -1,7 +1,7 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
 import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION } from '../../engine';
+import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION, buildLocalizedMdComponentContractItems } from '../../engine';
 import { safeJsonStringify } from '../../engine/render/markdown-parser';
 import { escapeHtmlAttr, formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderCategoryChips, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
 
@@ -33,6 +33,8 @@ export const ArtifactListPage = async (props: {
     pagination?: { page: number; limit: number; total: number; totalRows?: number };
     templatePages?: Array<{ id: string; title: string; slug: string; locale?: string; status?: string }>;
     mdComponents?: string[];
+    mdComponentsMap?: Record<string, string>;
+    themeLocales?: Record<string, any>;
     siteTaxonomy?: { categories: string[]; tags: string[] };
     recentMedia?: Array<{ url: string; filename: string; alt: string }>;
     existingRoutes?: Array<{ slug: string; path: string; title: string; locale: string; type?: string }>;
@@ -175,7 +177,9 @@ export const ArtifactListPage = async (props: {
         supportedLocales: getSiteSupportedLocales(activeSite),
         existingRoutes: props.existingRoutes || [],
         siteTaxonomy: props.siteTaxonomy || { categories: [], tags: [] },
-        mdComponents: props.mdComponents || [],
+        mdComponents: props.mdComponentsMap
+            ? buildLocalizedMdComponentContractItems(props.mdComponentsMap, props.themeLocales, locale)
+            : (props.mdComponents || []),
         recentMedia: props.recentMedia || []
     };
 

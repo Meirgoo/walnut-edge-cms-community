@@ -1,5 +1,5 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
-import { hashPassword, verifyPassword, needsPasswordRehash } from '../core/auth';
+import { hashPassword, verifyPassword, needsPasswordRehash, parsePasswordHashMeta } from '../core/auth';
 import { nanoId } from '../kernel';
 import {
     type IPluginEngine,
@@ -298,7 +298,7 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
     engine.tapBefore<{ userId: string; newPasswordHash: string }>('USER_PASSWORD_CHANGE', (ctx) => {
         assertSelfOrSuperAdmin(ctx);
         const h = typeof ctx.data?.newPasswordHash === 'string' ? ctx.data.newPasswordHash.trim() : '';
-        if (!h || h.length < 8 || /\s/.test(h)) {
+        if (!h || !parsePasswordHashMeta(h) || /\s/.test(h)) {
             throw new Error('INVALID_PASSWORD_HASH_FORMAT');
         }
     });

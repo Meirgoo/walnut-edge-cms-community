@@ -6,7 +6,6 @@ import { t, formatSafeLocaleDate, buildLocalizedRoutePath, parseUtcDate } from '
 import { parseJson, countReadableWords, extractPlainSummary, estimateReadingMinutes, isForbiddenProtoKey, resolveMostRestrictiveRobots } from '../core/utils';
 import { escapeHtmlText } from './md-core';
 import { sanitizeSafeUrlRaw, safeJsonStringify } from './markdown-parser';
-import { resolveLegacyCoverImageUrl } from '../../shared/legacy-adapters';
 
 export { renderTemplate, sweepTemplateVariables };
 
@@ -216,11 +215,19 @@ export function resolveBuiltinSiteFields(
 
     const assetsBase = settings.assets_base || `/theme/${themeSlug}`;
     const hidePoweredBy = brandInfo.hidePoweredBy;
-    const defaultPoweredBrand = brandInfo.poweredByBrand || t('zh-CN', 'common.powered_by_brand');
+    const hasCustomBrandText = Boolean(
+        brandInfo.poweredByBrand && !/^walnut(?:\s+edge)?(?:\s+cms)?$/i.test(brandInfo.poweredByBrand.trim())
+    );
+    const isThirdPartyWhitelabel = Boolean(brandInfo.isCustomWhitelabel || hasCustomBrandText);
+    const safeCustomFallbackBrand = rawName && !/walnut/i.test(rawName)
+        ? rawName
+        : 'Content Management System';
+    const defaultPoweredBrand = hasCustomBrandText
+        ? brandInfo.poweredByBrand
+        : (isThirdPartyWhitelabel ? safeCustomFallbackBrand : t('zh-CN', 'common.powered_by_brand'));
     const rawPoweredLabel = brandInfo.customPoweredBy
         ? String(brandInfo.customPoweredBy).replace(/<[^>]*>/g, '').trim()
         : `Powered by ${defaultPoweredBrand}`;
-    const isThirdPartyWhitelabel = Boolean(brandInfo.poweredByBrand && !/walnut/i.test(brandInfo.poweredByBrand));
     // Keep canonical project repository URL for community/Walnut branding while avoiding brand leakage under third-party white-label.
     const rawPoweredUrl = brandInfo.supportUrl || (isThirdPartyWhitelabel ? '#powered-by' : 'https://github.com/Meirgoo/walnut-edge-cms-community');
     const powered_by: PoweredByInfo = hidePoweredBy
@@ -320,7 +327,7 @@ export function resolveBuiltinPageFields(
     const minutes = estimateReadingMinutes(content_raw);
     const reading_time = String(minutes);
 
-    const rawCover = resolveLegacyCoverImageUrl(node?.cover_image_url, meta.cover_image_url);
+    const rawCover = String(node?.cover_image_url || '').trim();
     const cover_image = rawCover ? sanitizeSafeUrlRaw(rawCover) : '';
     const tags = Array.isArray(meta.tags)
         ? meta.tags.map((x: any) => String(x ?? '').trim()).filter(Boolean)
@@ -521,7 +528,7 @@ export function shapeHeadlessContentItem(item: any, opts: ShapedEntityOutputOpti
     const summaryText = String(item.summary || meta.seo_description || extractPlainSummary(rawText) || '');
     const wordCount = countReadableWords(rawText);
     const readingTime = estimateReadingMinutes(rawText);
-    const coverImageUrl = resolveLegacyCoverImageUrl(item.cover_image_url, meta.cover_image_url);
+    const coverImageUrl = String(item.cover_image_url || '').trim();
     const thumbnailUrl = coverImageUrl ? buildContentVariantUrl(coverImageUrl, 'sm') : '';
 
     const sanitizedItem: Record<string, any> = { ...item };

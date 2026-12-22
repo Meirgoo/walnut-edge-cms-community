@@ -67,7 +67,8 @@ export async function mutateAndFlushRoutes(
     siteId: string,
     customStatements: D1PreparedStatement[] = [],
     flushHomeAndSitemap = true,
-    env?: Record<string, any>
+    env?: Record<string, any>,
+    skipCachePurge = false
 ): Promise<void> {
     try {
         const nowIso = new Date().toISOString();
@@ -82,7 +83,9 @@ export async function mutateAndFlushRoutes(
     }
 
     invalidateSiteMemoryCache(siteId);
-    deleteSpecialRouteCaches(getEdgeCache(env), siteId, ['404', '500', '503']);
+    if (!skipCachePurge) {
+        deleteSpecialRouteCaches(getEdgeCache(env), siteId, ['404', '500', '503']);
+    }
 }
 
 export function isAggregateSystemRoutePath(routePath: string): boolean {
@@ -385,7 +388,7 @@ export async function markSiteRoutesDirty(
             `).bind(nowIso, siteId)
         );
     }
-    await mutateAndFlushRoutes(db, siteId, stmts, false);
+    await mutateAndFlushRoutes(db, siteId, stmts, false, undefined, Boolean(opts.skipPurge));
     invalidateQueryCache(siteId);
     if (!opts.skipPurge) {
         await purgeEdgeAndZoneCache(db, siteId, purgePaths, {
@@ -451,6 +454,7 @@ export interface SiteCacheInvalidationIntent {
     includeSystemFeeds?: boolean;
     markAllNonRedirectDirty?: boolean;
     purgeEverything?: boolean;
+    skipPurge?: boolean;
 }
 
 /**
@@ -495,21 +499,24 @@ export async function invalidateSiteCache(
         ...sysPaths
     ]);
     const finalPurgePaths = purgeSet.size > 0 ? Array.from(purgeSet) : ['/'];
-    await purgeEdgeAndZoneCache(db, siteId, finalPurgePaths, {
-        purgeEverything: Boolean(intent.purgeEverything),
-        skipRouteScan: Boolean(intent.purgeEverything && !intent.markAllNonRedirectDirty && finalPurgePaths.length > 1),
-        requestOrigin: intent.requestOrigin,
-        requestHost: intent.host,
-        siteOverride: site,
-        env: intent.env
-    });
+    if (!intent.skipPurge) {
+        await purgeEdgeAndZoneCache(db, siteId, finalPurgePaths, {
+            purgeEverything: Boolean(intent.purgeEverything),
+            skipRouteScan: Boolean(intent.purgeEverything && !intent.markAllNonRedirectDirty && finalPurgePaths.length > 1),
+            requestOrigin: intent.requestOrigin,
+            requestHost: intent.host,
+            siteOverride: site,
+            env: intent.env
+        });
+    }
     return finalPurgePaths;
 }
 
 export async function markDescendantRoutesDirty(
     db: D1Database,
     siteId: string,
-    localizedParentPath: string
+    localizedParentPath: string,
+    opts?: { skipPurge?: boolean }
 ): Promise<string[]> {
     const clean = normalizeRoutePath(localizedParentPath);
     if (!clean || clean === '/') return [];
@@ -524,7 +531,9 @@ export async function markDescendantRoutesDirty(
             `UPDATE site_routes SET is_dirty = 1, rendered_html = NULL, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE site_id = ? AND path LIKE ? ESCAPE '\\'`
         ).bind(siteId, likePattern).run();
         invalidateQueryCache(siteId);
-        await purgeEdgeAndZoneCache(db, siteId, paths);
+        if (!opts?.skipPurge) {
+            await purgeEdgeAndZoneCache(db, siteId, paths);
+        }
     }
     return paths;
 }
@@ -536,7 +545,8 @@ export async function markTranslationGroupPeersDirty(
     siteId: string,
     entityId: string,
     explicitTgId?: string | string[] | null,
-    entityType?: 'article' | 'page'
+    entityType?: 'article' | 'page',
+    opts?: { skipPurge?: boolean }
 ): Promise<string[]> {
     const tgIds = new Set<string>();
     if (Array.isArray(explicitTgId)) {
@@ -578,7 +588,7 @@ export async function markTranslationGroupPeersDirty(
 
     const peerPaths = Array.from(peerPathsSet);
     if (peerPaths.length > 0) {
-        await markSiteRoutesDirty(db, siteId, peerPaths);
+        await markSiteRoutesDirty(db, siteId, peerPaths, { skipPurge: opts?.skipPurge });
     }
     return peerPaths;
 }

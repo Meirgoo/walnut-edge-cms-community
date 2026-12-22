@@ -63,7 +63,9 @@ const serveStaticAsset = async (c: any) => {
                 ? 'public, max-age=86400'
                 : (assetPath === '/shared/material-symbols-subset.woff2'
                     ? 'public, max-age=604800, stale-while-revalidate=86400'
-                    : 'public, max-age=31536000, immutable');
+                    : (assetPath === '/admin/theme-contract.md'
+                        ? 'public, max-age=3600, stale-while-revalidate=86400'
+                        : 'public, max-age=31536000, immutable'));
             newHeaders.set('Cache-Control', cachePolicy);
             return new Response(res.body, {
                 status: res.status,
@@ -79,6 +81,7 @@ app.get('/favicon.ico', serveStaticAsset);
 app.get('/shared/*', serveStaticAsset);
 app.get('/admin/js/*', serveStaticAsset);
 app.get('/admin/palettes.css', serveStaticAsset);
+app.get('/admin/theme-contract.md', serveStaticAsset);
 
 const serveR2MediaAsset = async (c: any, r2Key: string) => {
     if (r2Key.includes('\0') || r2Key.includes('%00')) {
@@ -224,133 +227,6 @@ const serveR2MediaAsset = async (c: any, r2Key: string) => {
 app.get('/content/*', (c) => serveR2MediaAsset(c, c.req.path.replace(/^\//, '')));
 app.get('/theme/*', (c) => serveR2MediaAsset(c, c.req.path.replace(/^\//, '')));
 
-// On-the-fly R2 -> Cloudflare Images binding endpoint with canonical cache keys, stream cleanup, and raw quota fallback.
-app.get('/_image', async (c) => {
-    const rawKeyParam = String(c.req.query('key') || c.req.query('src') || '').trim();
-    if (!rawKeyParam || rawKeyParam.includes('\0') || rawKeyParam.includes('%00')) {
-        return c.text('Bad Request: Missing or invalid media key', 400);
-    }
-    let decodedKey = rawKeyParam;
-    try {
-        decodedKey = decodeURIComponent(rawKeyParam);
-    } catch {
-        return c.text('Bad Request: Malformed URI encoding', 400);
-    }
-    const segs = decodedKey.replace(/^\/+/, '').split(/[/\\]+/).filter(Boolean);
-    if (segs.some(s => s === '..' || s === '.')) {
-        return c.text('Forbidden: Directory traversal attempt detected', 403);
-    }
-    const cleanKey = segs.join('/');
-    if (!cleanKey.startsWith('content/')) {
-        return c.text('Forbidden: Only /content/* assets can be transformed', 403);
-    }
-
-    const rawW = Number(c.req.query('w') || c.req.query('width') || 0);
-    const width = Number.isFinite(rawW) && rawW > 0 ? Math.min(2400, Math.max(32, Math.round(rawW))) : 0;
-    const rawQ = Number(c.req.query('q') || c.req.query('quality') || 85);
-    const quality = Number.isFinite(rawQ) && rawQ > 0 ? Math.min(100, Math.max(20, Math.round(rawQ))) : 85;
-    const fitRaw = String(c.req.query('fit') || 'scale-down').trim().toLowerCase();
-    const fit = (fitRaw === 'contain' || fitRaw === 'cover' || fitRaw === 'crop' || fitRaw === 'pad') ? fitRaw : 'scale-down';
-    const fmtRaw = String(c.req.query('f') || c.req.query('format') || 'webp').trim().toLowerCase();
-    const targetFormat = fmtRaw === 'avif' ? 'image/avif' : (fmtRaw === 'jpeg' || fmtRaw === 'jpg' ? 'image/jpeg' : (fmtRaw === 'png' ? 'image/png' : 'image/webp'));
-
-    const reqMethod = (c.req.method || 'GET').toUpperCase();
-    const edgeCache = (reqMethod === 'GET' || reqMethod === 'HEAD') ? getEdgeCache(c.env) : null;
-    let cacheKeyReq: Request | null = null;
-    if (edgeCache) {
-        const canon = new URL(`${new URL(c.req.url).origin}/_image`);
-        canon.searchParams.set('key', cleanKey);
-        if (width) canon.searchParams.set('w', String(width));
-        if (targetFormat !== 'image/png') canon.searchParams.set('q', String(quality));
-        canon.searchParams.set('fit', fit);
-        canon.searchParams.set('f', targetFormat.split('/')[1]);
-        cacheKeyReq = new Request(canon.toString(), { method: 'GET' });
-    }
-    const ifNoneMatch = c.req.header('if-none-match');
-    if (edgeCache && cacheKeyReq) {
-        try {
-            const cached = await edgeCache.match(cacheKeyReq);
-            if (cached) {
-                const hitEtag = cached.headers.get('etag');
-                if (ifNoneMatch && hitEtag && ifNoneMatch === hitEtag) {
-                    const h304 = new Headers(cached.headers);
-                    h304.set('X-Edge-Cache', 'HIT-304');
-                    return new Response(null, { status: 304, headers: h304 });
-                }
-                const hitH = new Headers(cached.headers);
-                hitH.set('X-Edge-Cache', 'HIT');
-                return new Response(reqMethod === 'HEAD' ? null : cached.body, { status: cached.status, headers: hitH });
-            }
-        } catch {}
-    }
-
-    const bucket = c.env?.BUCKET;
-    if (!bucket) return c.text('R2 Storage Not Configured', 500);
-    const object = await bucket.get(cleanKey);
-    if (!object) return c.notFound();
-
-    const baseHeaders = new Headers();
-    object.writeHttpMetadata(baseHeaders);
-    const fingerprint = `${width}:${fit}:${targetFormat}:${targetFormat === 'image/png' ? 'lossless' : quality}`;
-    const transformEtag = object.httpEtag ? `"${object.httpEtag.replace(/"/g, '')}-${fingerprint}"` : '';
-
-    if (ifNoneMatch && transformEtag && ifNoneMatch === transformEtag) {
-        await (object.body as any)?.cancel?.().catch?.(() => {});
-        baseHeaders.set('etag', transformEtag);
-        return new Response(null, { status: 304, headers: baseHeaders });
-    }
-
-    const canTransform = Boolean(c.env?.IMAGES) && !/\.svg$/i.test(cleanKey) && (width > 0 || fmtRaw !== '');
-    if (canTransform && reqMethod === 'GET') {
-        try {
-            let pipeline = (c.env as any).IMAGES.input(object.body);
-            if (width > 0) {
-                pipeline = pipeline.transform({ width, fit });
-            }
-            // Omit quality for PNG so Cloudflare Images binding preserves lossless RGB/RGBA instead of PNG8 quantization.
-            const outputOpts: Record<string, any> = { format: targetFormat };
-            if (targetFormat !== 'image/png') {
-                outputOpts.quality = quality;
-            }
-            const transformedRes = await pipeline.output(outputOpts).response();
-            const outHeaders = new Headers(transformedRes.headers);
-            outHeaders.set('Content-Type', targetFormat);
-            outHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
-            outHeaders.set('X-Content-Type-Options', 'nosniff');
-            if (transformEtag) outHeaders.set('etag', transformEtag);
-            const finalRes = new Response(transformedRes.body, { status: 200, headers: outHeaders });
-            let execCtx: any;
-            try { execCtx = c.executionCtx; } catch { execCtx = undefined; }
-            if (edgeCache && cacheKeyReq && execCtx?.waitUntil) {
-                execCtx.waitUntil(edgeCache.put(cacheKeyReq, finalRes.clone()).catch(() => {}));
-            }
-            return finalRes;
-        } catch {
-            // Re-fetch original body after failed stream read and serve unpinned fallback so quota outages don't stick in caches.
-            const fallbackObj = await bucket.get(cleanKey);
-            if (!fallbackObj) return c.notFound();
-            const fbHeaders = new Headers();
-            fallbackObj.writeHttpMetadata(fbHeaders);
-            fbHeaders.delete('last-modified');
-            if (fallbackObj.httpEtag) fbHeaders.set('etag', `"${fallbackObj.httpEtag.replace(/"/g, '')}-raw"`);
-            fbHeaders.set('Cache-Control', 'public, max-age=60, no-transform');
-            fbHeaders.set('X-Content-Type-Options', 'nosniff');
-            fbHeaders.set('X-Image-Fallback', 'original');
-            return new Response(fallbackObj.body, { status: 200, headers: fbHeaders });
-        }
-    }
-
-    if (reqMethod === 'HEAD') {
-        await (object.body as any)?.cancel?.().catch?.(() => {});
-        return new Response(null, { status: 200, headers: baseHeaders });
-    }
-    baseHeaders.set('Cache-Control', 'public, max-age=300, no-transform');
-    baseHeaders.set('X-Content-Type-Options', 'nosniff');
-    baseHeaders.delete('last-modified');
-    if (object.httpEtag) baseHeaders.set('etag', `"${object.httpEtag.replace(/"/g, '')}-raw"`);
-    return new Response(object.body, { status: 200, headers: baseHeaders });
-});
-
 let taskPluginInstance: TaskPlugin | null = null;
 
 app.use('*', async (c, next) => {
@@ -444,6 +320,7 @@ app.use('*', async (c, next) => {
 
     const isAdminRoute = rawPathname === '/admin' || rawPathname.startsWith('/admin/');
     const isQuickActionsState = rawPathname === '/api/quick-actions/state';
+    const isQuickActionsRoute = isQuickActionsState || rawPathname.startsWith('/api/quick-actions/');
     const isApiPathRoute = rawPathname === '/api' || rawPathname.startsWith('/api/');
     const isApiRoute = isApiPathRoute && !isQuickActionsState;
     const isExtRoute = rawPathname === '/ext' || rawPathname.startsWith('/ext/');
@@ -473,15 +350,17 @@ app.use('*', async (c, next) => {
         timing.add('site', performance.now() - tSiteStart);
     };
 
-    if ((isAdminPath || isApiAdminPath) && (hasSessionOrAccess || hasBearer)) {
+    if ((isAdminPath || isApiAdminPath || isQuickActionsRoute) && (hasSessionOrAccess || hasBearer)) {
         await resolveAndBindSite();
     }
 
     const clientIp = extractClientIp(c);
     const isWriteEndpoint = c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.method !== 'OPTIONS';
     let isAdminSession = false;
-    if ((isAdminPath || isApiAdminPath) && (hasSessionOrAccess || hasBearer) && db) {
-        getRequestDb(c, 'first-primary');
+    if ((isAdminPath || isApiAdminPath || isQuickActionsRoute) && (hasSessionOrAccess || hasBearer) && db) {
+        if (isAdminPath || isApiAdminPath || isWriteEndpoint) {
+            getRequestDb(c, 'first-primary');
+        }
         const fwUser = await resolveCurrentUser(c).catch(() => null);
         if (fwUser) {
             c.set('user', fwUser);

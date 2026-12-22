@@ -4,7 +4,7 @@ import type { AppHonoEnv } from '../../engine';
 import type { WebhookConfigItem, WebhookLogItem } from '../pages/AuditList';
 import { findWebhookDispatchLogs, findWebhooksBySite, findSiteSettings, findFormSubmissionsBySite, formatSiteDateTime, getUserTimezone, getAdminLocale, t, getRequestDb, vaultDecrypt } from '../../engine';
 import { AdminLayout } from '../layout';
-import { getAdminRouteContext, runAdminPipeline, escapeHtml, parseJson } from './common';
+import { getAdminRouteContext, runAdminPipeline, resolveAdminErrorStatus, escapeHtml, parseJson } from './common';
 
 const webhooksRouter = new Hono<AppHonoEnv>();
 
@@ -33,7 +33,8 @@ export function extractWebhookConfigsFromSettings(_settingsJson?: string | null,
             form_id: r.form_id || 'default',
             name: r.name,
             form_webhook_url: maskEncryptedOrQuerySecretUrl(r.url),
-            form_webhook_secret: r.secret ? '••••••••' : null,
+            form_webhook_secret: null,
+            has_secret: Boolean(r.secret),
             is_active: r.is_active !== 0 ? 1 : 0
         }));
     }
@@ -65,7 +66,8 @@ export async function resolveWebhookConfigsForAdmin(
             form_id: r.form_id || 'default',
             name: r.name,
             form_webhook_url: decryptedUrl === '••••••••' ? '••••••••' : maskEncryptedOrQuerySecretUrl(decryptedUrl),
-            form_webhook_secret: r.secret ? '••••••••' : null,
+            form_webhook_secret: null,
+            has_secret: Boolean(r.secret),
             is_active: r.is_active !== 0 ? 1 : 0
         };
     }));
@@ -202,6 +204,30 @@ webhooksRouter.delete('/api/inbox/:id', async (c) => {
 });
 
 webhooksRouter.get('/', (c) => c.redirect('/admin/audit?tab=webhooks', 302));
+
+webhooksRouter.post('/api/save', async (c) => {
+    const locale = getAdminLocale(c);
+    try {
+        const body = await c.req.json();
+        const siteId = c.get('siteId') || body.site_id || '';
+        const result = await runAdminPipeline(c, 'WEBHOOK_CONFIG_SAVE', { ...body, site_id: siteId }, siteId);
+        return c.json({ success: true, data: result });
+    } catch (e: any) {
+        return c.json({ success: false, error: e?.message || t(locale, 'webhooks.save_failed') }, resolveAdminErrorStatus(e));
+    }
+});
+
+webhooksRouter.delete('/api/:id', async (c) => {
+    const locale = getAdminLocale(c);
+    try {
+        const id = c.req.param('id');
+        const siteId = c.get('siteId') || '';
+        await runAdminPipeline(c, 'WEBHOOK_CONFIG_DELETE', { id, siteId }, siteId);
+        return c.json({ success: true });
+    } catch (e: any) {
+        return c.json({ success: false, error: e?.message || t(locale, 'webhooks.delete_failed') }, resolveAdminErrorStatus(e));
+    }
+});
 
 webhooksRouter.post('/api/test/:id', async (c) => {
     const locale = getAdminLocale(c);

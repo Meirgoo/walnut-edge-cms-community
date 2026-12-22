@@ -299,10 +299,6 @@ export class TaskPlugin {
                     executionDetails = `Purged items exceeding ${retentionDays}-day retention in trash (media: ${expiredMedia.length})`;
                     break;
                 }
-                case 'vacuum_db': {
-                    executionDetails = 'D1 defragmentation and optimization finished';
-                    break;
-                }
                 case 'calibrate_storage_usage': {
                     const summary = await calibrateStorageUsage(db, bindings.BUCKET, bindings.BUCKET_BACKUP);
                     executionDetails = `Storage calibrated: D1=${summary.d1SizeBytes}B, R2Primary=${summary.r2PrimaryBytes}B, R2Backup=${summary.r2BackupBytes}B`;

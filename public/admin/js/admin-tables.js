@@ -456,26 +456,6 @@
         });
     }
 
-    window.updateArticleBatchState = function() {
-        const checked = Array.from(document.querySelectorAll('.article-checkbox:checked, .row-select-box:checked'));
-        const toolbar = document.getElementById('articles-batch-toolbar');
-        const badge = document.getElementById('articles-selected-badge');
-        if (checked.length > 0) {
-            if (toolbar) toolbar.classList.remove('hidden');
-            if (badge) badge.innerText = t('common.selected_count', { count: checked.length });
-        } else {
-            if (toolbar) toolbar.classList.add('hidden');
-        }
-    };
-
-    window.toggleAllArticles = function(checked) {
-        document.querySelectorAll('.article-checkbox, .row-select-box').forEach(function(cb) { cb.checked = checked; });
-        window.updateArticleBatchState();
-    };
-
-    window.selectAllArticles = function() { window.toggleAllArticles(true); };
-    window.deselectAllArticles = function() { window.toggleAllArticles(false); };
-
     window.runChunkedBatchRequest = async function(opts) {
         const items = Array.isArray(opts && opts.items) ? opts.items : [];
         if (items.length === 0) return { ok: true, succeeded: 0, results: [] };
@@ -544,7 +524,7 @@
                     chunkSize: 45,
                     fallbackError: t('common.delete_failed'),
                     sendChunk: async function(chunk) {
-                        const r = await window.walnutFetchJson('/admin/articles/api/batch-soft-delete', {
+                        const r = await window.walnutFetchJson('/admin/articles/api/batch-delete', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ ids: chunk })
@@ -564,15 +544,12 @@
         const tb = document.getElementById(tableId);
         if (!tb) return;
         const cls = checkboxClass || 'row-select-box';
-        const checked = Array.from(tb.querySelectorAll('.' + cls + ':checked'));
-        const toolbar = document.getElementById(toolbarId || (tableId.replace('-table', '') + '-batch-toolbar'));
-        const badge = document.getElementById(badgeId || (tableId.replace('-table', '') + '-selected-badge'));
-        if (checked.length > 0) {
-            if (toolbar) toolbar.classList.remove('hidden');
-            if (badge) badge.innerText = t('common.selected_count', { count: checked.length });
-        } else {
-            if (toolbar) toolbar.classList.add('hidden');
-        }
+        const checked = tb.querySelectorAll('.' + cls + ':checked');
+        window.__WALNUT_UTILS__.updateBatchSelectionUi(
+            toolbarId || (tableId.replace('-table', '') + '-batch-toolbar'),
+            badgeId || (tableId.replace('-table', '') + '-selected-badge'),
+            checked.length
+        );
     };
 
     window.toggleAllTableRows = function(tableId, checked, checkboxClass) {
@@ -602,7 +579,7 @@
                 const ids = checked.map(function(cb) {
                     return cb.getAttribute('data-id');
                 }).filter(Boolean);
-                const targetUrl = deleteUrl || '/admin/articles/api/batch-soft-delete';
+                const targetUrl = deleteUrl || '/admin/articles/api/batch-delete';
                 const runRes = await window.runChunkedBatchRequest({
                     items: ids,
                     chunkSize: 45,
@@ -1090,16 +1067,16 @@
         window.location.href = '/admin/articles/api/export-selected?ids=' + ids.join(',');
     };
 
-    window.handleArticleFileImport = function(fileInput) {
+    window.handleArticleFileImport = async function(fileInput) {
         const file = fileInput.files && fileInput.files[0];
         if (!file) return;
 
-        const reader = new FileReader();
         const fileName = file.name || 'article.md';
         const isMarkdown = fileName.endsWith('.md') || fileName.endsWith('.markdown');
 
-        reader.onload = async function(e) {
-            const content = e.target.result;
+        try {
+            const fileRes = await window.__WALNUT_UTILS__.readTextFile(file);
+            const content = fileRes.text;
             let items = [];
 
             if (isMarkdown) {
@@ -1126,33 +1103,30 @@
                 }
             }
 
-            try {
-                if (typeof window.runChunkedBatchRequest === 'function') {
-                    await window.runChunkedBatchRequest({
-                        items: items,
-                        chunkSize: 15,
-                        fallbackError: t('common.error'),
-                        sendChunk: async function(chunk) {
-                            const res = await fetch('/admin/articles/api/batch-import', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ items: chunk })
-                            });
-                            const rawText = await res.clone().text();
-                            let data = {};
-                            try { data = JSON.parse(rawText || '{}'); } catch {}
-                            if (!res.ok || !data.success) {
-                                return { ok: false, status: res.status, rawText: rawText, error: data.error || t('common.error') };
-                            }
-                            return { ok: true, count: chunk.length };
+            if (typeof window.runChunkedBatchRequest === 'function') {
+                await window.runChunkedBatchRequest({
+                    items: items,
+                    chunkSize: 15,
+                    fallbackError: t('common.error'),
+                    sendChunk: async function(chunk) {
+                        const res = await fetch('/admin/articles/api/batch-import', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ items: chunk })
+                        });
+                        const rawText = await res.clone().text();
+                        let data = {};
+                        try { data = JSON.parse(rawText || '{}'); } catch {}
+                        if (!res.ok || !data.success) {
+                            return { ok: false, status: res.status, rawText: rawText, error: data.error || t('common.error') };
                         }
-                    });
-                }
-            } catch {
-                if (window.showToast) window.showToast(t('common.network_error'), 'error');
+                        return { ok: true, count: chunk.length };
+                    }
+                });
             }
-        };
-        reader.readAsText(file);
+        } catch {
+            if (window.showToast) window.showToast(t('common.network_error'), 'error');
+        }
     };
 
     window.refreshAdminListView = async function() {

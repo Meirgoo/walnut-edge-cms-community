@@ -399,7 +399,7 @@ themesRouter.post('/api/clone-template-page', async (c) => {
             title,
             summary: summary || sourceTemplate?.summary || sourceTemplate?.description || '',
             contentRaw: JSON.stringify(blocks),
-            status: 'published',
+            status: 'draft',
             metadata: {
                 page_type: 'single',
                 layout,
@@ -409,7 +409,8 @@ themesRouter.post('/api/clone-template-page', async (c) => {
         });
 
         if (result && (result.success !== false && (result.id || result.success))) {
-            c.header('HX-Redirect', '/admin/pages');
+            const newPageId = String(result.id || result.pageId || '').trim();
+            c.header('HX-Redirect', newPageId ? `/admin/pages/edit/${encodeURIComponent(newPageId)}` : '/admin/pages');
             return c.text('OK');
         } else {
             const err = result?.error || 'PAGE_CLONE_FAILED';

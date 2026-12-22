@@ -67,26 +67,6 @@
             card.setAttribute('data-gallery-category', cat);
             card.setAttribute('data-gallery-slots', cSlots.join(','));
 
-            const previewWrap = document.createElement('div');
-            previewWrap.className = 'shrink-0 bg-[var(--admin-chrome)] p-2.5 border-b border-[var(--admin-border)]';
-            const viewport = document.createElement('div');
-            viewport.className = 'w-full h-32 rounded-lg overflow-hidden relative bg-[var(--admin-surface)] ring-1 ring-[var(--admin-border)]';
-            if (comp.preview_srcdoc) {
-                const iframe = document.createElement('iframe');
-                iframe.className = 'pointer-events-none select-none border-0 origin-top-left absolute top-0 left-0';
-                iframe.style.width = '960px';
-                iframe.style.height = '480px';
-                iframe.style.transformOrigin = '0 0';
-                iframe.setAttribute('sandbox', 'allow-scripts');
-                iframe.setAttribute('data-srcdoc', comp.preview_srcdoc);
-                iframe.setAttribute('tabindex', '-1');
-                viewport.appendChild(iframe);
-            } else {
-                viewport.innerHTML = `<div class="w-full h-full flex items-center justify-center text-[var(--admin-text-muted)]"><span class="material-symbols-outlined text-[32px]">${escapeHtmlText(comp.icon || 'widgets')}</span></div>`;
-            }
-            previewWrap.appendChild(viewport);
-            card.appendChild(previewWrap);
-
             const info = document.createElement('div');
             info.className = 'p-4 flex-1 flex flex-col justify-between space-y-2.5';
             const slotsBadges = cSlots.map(function(s) {
@@ -96,12 +76,14 @@
                 <div>
                     <div class="flex items-center justify-between gap-2">
                         <div class="flex items-center space-x-2 min-w-0">
-                            <span class="material-symbols-outlined text-[16px] text-[var(--admin-accent-text)] shrink-0">${escapeHtmlText(comp.icon || 'widgets')}</span>
+                            <span class="w-7 h-7 rounded-lg bg-[var(--admin-chrome)] border border-[var(--admin-border)] flex items-center justify-center shrink-0">
+                                <span class="material-symbols-outlined text-[16px] text-[var(--admin-accent-text)]">${escapeHtmlText(comp.icon || 'widgets')}</span>
+                            </span>
                             <span class="font-black text-xs text-[var(--admin-text)] truncate">${escapeHtmlText(comp.title)}</span>
                         </div>
                         <span class="text-[10px] font-mono text-[var(--admin-text-muted)] shrink-0">${escapeHtmlText(comp.slug)}</span>
                     </div>
-                    <p class="text-[11px] text-[var(--admin-text-muted)] mt-1 line-clamp-2">${escapeHtmlText(comp.summary || comp.slug)}</p>
+                    <p class="text-[11px] text-[var(--admin-text-muted)] mt-2 line-clamp-2 leading-relaxed">${escapeHtmlText(comp.summary || comp.slug)}</p>
                 </div>
                 <div class="flex items-center justify-between pt-2 border-t border-[var(--admin-border)]">
                     <div class="flex items-center flex-wrap gap-1">${slotsBadges}</div>
@@ -117,23 +99,6 @@
         emptyEl.className = 'col-span-full py-12 text-center text-[var(--admin-text-muted)] text-xs italic hidden';
         emptyEl.textContent = t('pages.no_theme_comps');
         gridEl.appendChild(emptyEl);
-    }
-
-    function scaleVisibleGalleryIframes(gridEl) {
-        requestAnimationFrame(function() {
-            gridEl.querySelectorAll('[data-gallery-card]:not(.hidden) iframe').forEach(function(ifr) {
-                const w = ifr.parentElement ? ifr.parentElement.clientWidth : 400;
-                if (w > 0) {
-                    const scale = Math.min(1, Math.max(0.25, w / 960));
-                    ifr.style.transform = 'scale(' + scale.toFixed(4) + ')';
-                }
-                const pendingSrcdoc = ifr.getAttribute('data-srcdoc');
-                if (pendingSrcdoc !== null) {
-                    ifr.srcdoc = pendingSrcdoc;
-                    ifr.removeAttribute('data-srcdoc');
-                }
-            });
-        });
     }
 
     window.renderComponentGallery = function(category) {
@@ -225,8 +190,6 @@
 
         const emptyEl = document.getElementById('comp-gallery-empty');
         if (emptyEl) emptyEl.classList.toggle('hidden', visibleCount > 0 || showSlotCard);
-
-        scaleVisibleGalleryIframes(gridEl);
     };
 
     window.openAddComponentGallery = function() {

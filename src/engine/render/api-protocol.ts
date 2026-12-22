@@ -14,7 +14,6 @@ import {
     type InlineApiMatch
 } from '../../shared/content-rules';
 import { processThemeMarkdownComponents, escapeHtmlAttr, sanitizeUrlAttr } from './markdown-parser';
-import { resolveLegacyCoverImageUrl } from '../../shared/legacy-adapters';
 
 export {
     parseStaticApiProtocolQuery,
@@ -44,6 +43,7 @@ export interface FeedItem {
     tags?: any;
     visibility?: string;
     cover_image_url?: string;
+    thumbnail_url?: string;
     author?: string;
     published_at?: string;
     updated_at?: string;
@@ -143,6 +143,54 @@ export async function queryAggregatedFeedWithCount(
         : null;
     const tasks: Array<Promise<{ items: FeedItem[]; total: number }>> = [];
 
+    const mapContentRowToFeedItem = (r: any, kind: 'article' | 'micro'): FeedItem => {
+        const meta = (r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
+        const sortTime = String(r.published_at || r.created_at || r.updated_at || '');
+        const createdAt = String(r.created_at || sortTime);
+        const contentRawStr = String(r.content_raw || '');
+        const plainSummary = String(r.summary || (kind === 'article' ? meta.seo_description : '') || extractPlainSummary(contentRawStr) || '');
+        const base: FeedItem = {
+            kind,
+            type_label: kind === 'article' ? 'Article' : 'Micro',
+            date: sortTime.slice(0, 10),
+            title: String(r.title || ''),
+            summary: plainSummary,
+            content_raw: contentRawStr,
+            content_html: kind === 'micro' ? (r.content_html || '') : '',
+            url: '',
+            badge: String(kind === 'micro' ? (r.progress || meta.category || '') : (meta.category || '')),
+            created_at: createdAt,
+            id: r.id,
+            category: String(meta.category || ''),
+            locale: r.locale || '',
+            tags: meta.tags || [],
+            visibility: r.visibility || 'public',
+            author: meta.author || '',
+            published_at: r.published_at || sortTime,
+            updated_at: r.updated_at || sortTime
+        };
+        if (kind === 'article') {
+            const cleanSlug = String(r.slug || '').replace(/^\/+/, '');
+            const coverUrl = String(r.cover_image_url || '').trim();
+            base.url = r.visibility === 'api_only'
+                ? ''
+                : buildLocalizedRoutePath(cleanSlug ? `/${cleanSlug}` : '/', r.locale || pageLocale || siteDefaultLocale, siteDefaultLocale);
+            base.cover_image_url = coverUrl;
+            base.thumbnail_url = coverUrl ? buildContentVariantUrl(coverUrl, 'sm') : '';
+            base.seo = {
+                title: meta.seo_title || r.title || '',
+                description: meta.seo_description || plainSummary,
+                og_image: meta.og_image || coverUrl,
+                keywords: meta.keywords || meta.tags || [],
+                ...(meta.robots || meta.meta_robots ? { robots: String(meta.robots || meta.meta_robots) } : {})
+            };
+        } else {
+            base.progress = r.progress || '';
+            if (meta.grain) base.metadata = { grain: meta.grain };
+        }
+        return base;
+    };
+
     if (includeArticles) {
         tasks.push(
             queryContentEntities(db, {
@@ -161,45 +209,7 @@ export async function queryAggregatedFeedWithCount(
                 const rows = res.items || [];
                 return {
                     total: Number(res.total ?? rows.length),
-                    items: rows.map((r: any) => {
-                        const meta = (r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
-                        const sortTime = String(r.published_at || r.created_at || r.updated_at || '');
-                        const createdAt = String(r.created_at || sortTime);
-                        const cleanSlug = String(r.slug || '').replace(/^\/+/, '');
-                        const isApiOnly = r.visibility === 'api_only';
-                        const contentRawStr = String(r.content_raw || '');
-                        const coverUrl = resolveLegacyCoverImageUrl(r.cover_image_url, meta.cover_image_url);
-                        const summaryText = String(r.summary || meta.seo_description || extractPlainSummary(contentRawStr) || '');
-                        return {
-                            kind: 'article' as const,
-                            type_label: 'Article',
-                            date: sortTime.slice(0, 10),
-                            title: String(r.title || ''),
-                            summary: summaryText,
-                            content_raw: contentRawStr,
-                            content_html: '',
-                            url: isApiOnly ? '' : buildLocalizedRoutePath(cleanSlug ? `/${cleanSlug}` : '/', r.locale || pageLocale || siteDefaultLocale, siteDefaultLocale),
-                            badge: String(meta.category || ''),
-                            created_at: createdAt,
-                            id: r.id,
-                            category: String(meta.category || ''),
-                            locale: r.locale || '',
-                            tags: meta.tags || [],
-                            visibility: r.visibility || 'public',
-                            cover_image_url: coverUrl,
-                            thumbnail_url: coverUrl ? buildContentVariantUrl(coverUrl, 'sm') : '',
-                            author: meta.author || '',
-                            published_at: r.published_at || sortTime,
-                            updated_at: r.updated_at || sortTime,
-                            seo: {
-                                title: meta.seo_title || r.title || '',
-                                description: meta.seo_description || summaryText,
-                                og_image: meta.og_image || coverUrl,
-                                keywords: meta.keywords || meta.tags || [],
-                                ...(meta.robots || meta.meta_robots ? { robots: String(meta.robots || meta.meta_robots) } : {})
-                            }
-                        };
-                    })
+                    items: rows.map((r: any) => mapContentRowToFeedItem(r, 'article'))
                 };
             })
         );
@@ -223,34 +233,7 @@ export async function queryAggregatedFeedWithCount(
                 const rows = res.items || [];
                 return {
                     total: Number(res.total ?? rows.length),
-                    items: rows.map((r: any) => {
-                        const meta = (r.metadata && typeof r.metadata === 'object') ? r.metadata : {};
-                        const sortTime = String(r.published_at || r.created_at || r.updated_at || '');
-                        const createdAt = String(r.created_at || sortTime);
-                        const contentRawStr = String(r.content_raw || '');
-                        return {
-                            kind: 'micro' as const,
-                            type_label: 'Micro',
-                            date: sortTime.slice(0, 10),
-                            title: String(r.title || ''),
-                            summary: String(r.summary || extractPlainSummary(contentRawStr) || ''),
-                            content_raw: contentRawStr,
-                            content_html: r.content_html || '',
-                            url: '',
-                            badge: String(r.progress || meta.category || ''),
-                            created_at: createdAt,
-                            id: r.id,
-                            category: String(meta.category || ''),
-                            progress: r.progress || '',
-                            locale: r.locale || '',
-                            tags: meta.tags || [],
-                            visibility: r.visibility || 'public',
-                            author: meta.author || '',
-                            published_at: r.published_at || sortTime,
-                            updated_at: r.updated_at || sortTime,
-                            ...(meta.grain ? { metadata: { grain: meta.grain } } : {})
-                        };
-                    })
+                    items: rows.map((r: any) => mapContentRowToFeedItem(r, 'micro'))
                 };
             })
         );
@@ -684,7 +667,11 @@ export async function resolveApiProtocolResult(
             return wrapResult([], 0);
         }
         const rawSort = (params.get('sort') || 'order').trim().toLowerCase();
-        const sortMode = rawSort === 'latest' ? 'latest' : (rawSort === 'created' ? 'created' : 'order');
+        const sortMode = rawSort === 'latest'
+            ? 'latest'
+            : (rawSort === 'created'
+                ? 'created'
+                : (rawSort === 'last_read' ? 'last_read' : 'order'));
         const filters: Record<string, string> = {};
         params.forEach((v, k) => {
             if (!['collection', 'collection_slug', 'schema', 'schema_slug', 'limit', 'offset', 'page', 'site_id', 'sort', 'pick'].includes(k) && /^[a-zA-Z0-9_]{1,64}$/.test(k)) {

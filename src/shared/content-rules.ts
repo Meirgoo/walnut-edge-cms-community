@@ -33,16 +33,20 @@ export const FORBIDDEN_ROUTE_PREFIXES: ReadonlySet<string> = new Set([
     'assets',
     'content',
     'theme',
-    'commercial',
     'cdn-cgi',
     '.well-known'
 ]);
+
+export function isForbiddenRoutePrefixSegment(segment: string): boolean {
+    const clean = String(segment || '').trim().toLowerCase();
+    if (!clean) return false;
+    return FORBIDDEN_ROUTE_PREFIXES.has(clean) || clean.startsWith('_');
+}
 
 export const RESERVED_SYSTEM_EXACT_I18N: Readonly<Record<string, string>> = {
     '/sitemap.xml': 'common.route_forbidden_sitemap',
     '/robots.txt': 'common.route_forbidden_robots',
     '/favicon.ico': 'common.route_forbidden_favicon',
-    '/app.css': 'common.route_forbidden_appcss',
     '/search-index.json': 'common.route_forbidden_searchindex',
     '/feed.xml': 'common.route_forbidden_system',
     '/feed.json': 'common.route_forbidden_system',
@@ -66,9 +70,9 @@ export function isReservedSystemPath(
     if (options?.includeErrorPages && EDITABLE_ERROR_ROUTE_PATHS.has(lower)) return true;
     if (RESERVED_SYSTEM_EXACT_PATHS.has(lower)) return true;
     const firstSegment = lower.replace(/^\/+/, '').split('/')[0] || '';
-    if (FORBIDDEN_ROUTE_PREFIXES.has(firstSegment)) return true;
+    if (isForbiddenRoutePrefixSegment(firstSegment)) return true;
     const localeMap = buildReservedLocaleRouteMap(options?.extraLocaleCodes);
-    return Boolean(localeMap[lower]);
+    return Boolean(firstSegment && localeMap[`/${firstSegment}`]);
 }
 
 export type CanonicalApiKind = 'dataset' | 'micro' | 'article' | 'media' | 'feed' | 'backlinks' | 'related' | 'prev' | 'next' | 'prev_next';
@@ -266,6 +270,177 @@ export function findInlineApiMatches(text: string): InlineApiMatch[] {
     return matches;
 }
 
+export function scanInlineCodeSpans(
+    src: string,
+    skipPrefix: string,
+    onMatch: (rawSlice: string, innerSlice: string) => string
+): string {
+    let out = '';
+    const n = src.length;
+    let i = 0;
+    while (i < n) {
+        if (src[i] === '\x00' && src.startsWith(skipPrefix, i)) {
+            const endTok = src.indexOf('\x00', i + 1);
+            if (endTok !== -1) {
+                out += src.slice(i, endTok + 1);
+                i = endTok + 1;
+                continue;
+            }
+        }
+        // Preserve backslash pairs (\\`) and skip escaped backticks (\`) before matching code spans.
+        if (src[i] === '\\' && i + 1 < n) {
+            out += src[i] + src[i + 1];
+            i += 2;
+            continue;
+        }
+        if (src[i] === '`') {
+            let openEnd = i;
+            while (openEnd < n && src[openEnd] === '`') openEnd++;
+            const openLen = openEnd - i;
+            let matchStart = -1;
+            let matchEnd = -1;
+            let j = openEnd;
+            while (j < n && src[j] !== '\n') {
+                if (src[j] === '`') {
+                    let closeEnd = j;
+                    while (closeEnd < n && src[closeEnd] === '`') closeEnd++;
+                    if (closeEnd - j === openLen) {
+                        matchStart = j;
+                        matchEnd = closeEnd;
+                        break;
+                    }
+                    j = closeEnd;
+                    continue;
+                }
+                j++;
+            }
+            if (matchStart !== -1 && matchStart > openEnd) {
+                out += onMatch(src.slice(i, matchEnd), src.slice(openEnd, matchStart));
+                i = matchEnd;
+                continue;
+            }
+            out += src.slice(i, openEnd);
+            i = openEnd;
+            continue;
+        }
+        out += src[i];
+        i++;
+    }
+    return out;
+}
+
+export function shieldCodeBeforeSyntaxScan(rawInput: string): {
+    masked: string;
+    restore: (s: string) => string;
+} {
+    const fencedPreserved: string[] = [];
+    const inlinePreserved: string[] = [];
+    const withFences = String(rawInput || '').replace(/\r\n?/g, '\n')
+        .replace(/(^|\n)[ ]{0,3}(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)?[ ]{0,3}\2[ \t]*(?=\n|$)/g, (m) => {
+            const idx = fencedPreserved.length;
+            fencedPreserved.push(m);
+            return `\x00WALNUTFENCE${idx}END\x00`;
+        });
+    const masked = scanInlineCodeSpans(withFences, '\x00WALNUTFENCE', (raw) => {
+        const idx = inlinePreserved.length;
+        inlinePreserved.push(raw);
+        return `\x00WALNUTINLFENCE${idx}END\x00`;
+    });
+    const restore = (s: string): string => s
+        .replace(/\x00WALNUTINLFENCE(\d+)END\x00/g, (_, idx) => inlinePreserved[Number(idx)] || '')
+        .replace(/\x00WALNUTFENCE(\d+)END\x00/g, (_, idx) => fencedPreserved[Number(idx)] || '');
+    return { masked, restore };
+}
+
+export function inspectBlockInlineApiSyntax(
+    blocks: unknown[],
+    componentSchemas: any[] = []
+): { ok: boolean; errorCode?: 'INLINE_API_PICK_REQUIRED' | 'INLINE_API_INVALID_SYNTAX'; detail?: string } {
+    if (!Array.isArray(blocks) || blocks.length === 0) return { ok: true };
+    const markdownKeysBySlug = new Map<string, Set<string>>();
+    // Guard common markdown text blocks even if component schemas are absent from minimal save calls.
+    markdownKeysBySlug.set('univers-text-block', new Set(['content']));
+    for (const comp of componentSchemas) {
+        if (!comp || typeof comp !== 'object') continue;
+        const meta = (comp.metadata && typeof comp.metadata === 'object') ? comp.metadata : {};
+        const slug = String(comp.slug || comp.type || comp.componentType || meta.slug || meta.type || '').trim().toLowerCase();
+        if (!slug) continue;
+        const mdKeys = markdownKeysBySlug.get(slug) || new Set<string>();
+        const lists = [comp.ui_schema, comp.fields, comp.schema?.fields, meta.ui_schema, meta.fields, meta.schema?.fields];
+        for (const list of lists) {
+            if (!Array.isArray(list)) continue;
+            for (const f of list) {
+                const fk = String(f?.key || f?.name || f?.id || '').trim();
+                if (fk && (f?.type === 'markdown' || f?.widget === 'markdown')) {
+                    mdKeys.add(fk);
+                }
+            }
+        }
+        if (mdKeys.size > 0) markdownKeysBySlug.set(slug, mdKeys);
+    }
+
+    const inspectString = (rawStr: string, isMarkdownField: boolean): { ok: boolean; errorCode?: 'INLINE_API_PICK_REQUIRED' | 'INLINE_API_INVALID_SYNTAX'; detail?: string } => {
+        if (!rawStr || !rawStr.toLowerCase().includes('{@api:') || rawStr.trim().startsWith('@api:')) {
+            return { ok: true };
+        }
+        const scanTarget = isMarkdownField ? shieldCodeBeforeSyntaxScan(rawStr).masked : rawStr;
+        if (!scanTarget.toLowerCase().includes('{@api:')) return { ok: true };
+        const matches = findInlineApiMatches(scanTarget);
+        let remainder = scanTarget;
+        for (let i = matches.length - 1; i >= 0; i--) {
+            const m = matches[i];
+            if (!m.parsed) {
+                return { ok: false, errorCode: 'INLINE_API_INVALID_SYNTAX', detail: m.fullMatch };
+            }
+            if (!isValidApiPickField(m.parsed.pick)) {
+                return { ok: false, errorCode: 'INLINE_API_PICK_REQUIRED', detail: m.fullMatch };
+            }
+            remainder = remainder.slice(0, m.start) + remainder.slice(m.end);
+        }
+        if (remainder.toLowerCase().includes('{@api:')) {
+            return { ok: false, errorCode: 'INLINE_API_INVALID_SYNTAX', detail: 'unclosed {@api:...}' };
+        }
+        return { ok: true };
+    };
+
+    const walk = (val: any, isTopLevel: boolean, topKey: string, mdKeys: Set<string> | undefined): { ok: boolean; errorCode?: 'INLINE_API_PICK_REQUIRED' | 'INLINE_API_INVALID_SYNTAX'; detail?: string } => {
+        if (typeof val === 'string') {
+            return inspectString(val, isTopLevel && Boolean(mdKeys && mdKeys.has(topKey)));
+        }
+        if (Array.isArray(val)) {
+            for (const item of val) {
+                const res = walk(item, false, topKey, mdKeys);
+                if (!res.ok) return res;
+            }
+            return { ok: true };
+        }
+        if (val && typeof val === 'object') {
+            for (const [k, v] of Object.entries(val)) {
+                if (isTopLevel && k === 'custom_js') continue;
+                const res = walk(v, false, isTopLevel ? k : topKey, mdKeys);
+                if (!res.ok) return res;
+            }
+        }
+        return { ok: true };
+    };
+
+    for (const blk of blocks) {
+        if (!blk || typeof blk !== 'object') continue;
+        const slug = String((blk as any).component || (blk as any).componentType || (blk as any).type || '').trim().toLowerCase();
+        const mdKeys = markdownKeysBySlug.get(slug);
+        const propsObj = ((blk as any).props && typeof (blk as any).props === 'object')
+            ? (blk as any).props
+            : (((blk as any).data && typeof (blk as any).data === 'object') ? (blk as any).data : null);
+        if (!propsObj) continue;
+        for (const [k, v] of Object.entries(propsObj)) {
+            if (k === 'custom_js') continue;
+            const res = walk(v, true, k, mdKeys);
+            if (!res.ok) return res;
+        }
+    }
+    return { ok: true };
+}
+
 export function collectApiDepsFromQuery(rawVal: string, outSet?: Set<string>): string[] {
     const trimmed = String(rawVal || '').trim();
     if (!trimmed) return [];
@@ -311,8 +486,12 @@ export function extractApiProtocolReferences(text: string): StaticParsedApiQuery
 }
 
 export function normalizeSlugSegment(raw: string): string {
-    return String(raw || '')
-        .trim()
+    const trimmed = String(raw || '').trim();
+    // Preserve exact ".well-known" segment before punctuation stripping so downstream route guards always intercept it.
+    if (trimmed.toLowerCase() === '.well-known') {
+        return '.well-known';
+    }
+    return trimmed
         .toLowerCase()
         .replace(/[^\p{L}\p{N}_-]+/gu, '-')
         .replace(/-+/g, '-')
@@ -536,13 +715,13 @@ export function inspectSpecialRouteRule(
     const firstSegment = lowerPath.replace(/^\/+/, '').split('/')[0] || '';
 
     const localeMap = buildReservedLocaleRouteMap(extraLocaleCodes);
-    if (localeMap[lowerPath]) {
+    if (firstSegment && localeMap[`/${firstSegment}`]) {
         return {
             normPath,
             level: 'forbidden',
             code: 'RESERVED_SYSTEM',
             i18nKey: 'common.route_forbidden_locale',
-            i18nParams: { path: localeMap[lowerPath] }
+            i18nParams: { path: localeMap[`/${firstSegment}`] }
         };
     }
 
@@ -554,6 +733,16 @@ export function inspectSpecialRouteRule(
             code: 'RESERVED_SYSTEM',
             i18nKey: exactI18nKey,
             i18nParams: exactI18nKey === 'common.route_forbidden_system' ? { path: lowerPath } : undefined
+        };
+    }
+
+    if (firstSegment.startsWith('_')) {
+        return {
+            normPath,
+            level: 'forbidden',
+            code: 'RESERVED_SYSTEM',
+            i18nKey: 'common.route_forbidden_system',
+            i18nParams: { path: `/${firstSegment}` }
         };
     }
 
@@ -597,6 +786,12 @@ export function inspectSpecialRouteRule(
 
 export const COLLECTION_SCOPE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+export const WORKER_BRIDGE_TIMEOUT_LIMITS = {
+    min: 100,
+    default: 1500,
+    max: 5000
+} as const;
+
 // Restrict WorkerBridge frontend embed script paths to relative subpaths under /ext/:slug/.
 export function sanitizeExtScriptPath(rawPath: unknown): string | null {
     if (rawPath === undefined || rawPath === null) return 'embed.js';
@@ -622,11 +817,16 @@ export function sanitizeExtScriptPath(rawPath: unknown): string | null {
     return trimmed;
 }
 
-// Strip {{#each ...}} loops before scanning so feed/timeline item loops are not flagged as article body slots.
+// Strip up to 2-level nested {{#each ...}} loops before scanning so feed/timeline item loops are not flagged as article body slots.
 export function hasTopLevelArticleContentSlot(tplHtml: unknown): boolean {
     const raw = String(tplHtml || '');
     if (!raw) return false;
-    const topLevel = raw.replace(/\{\{#each\b[\s\S]*?\{\{\/each\}\}/gi, '');
+    let topLevel = raw;
+    for (let pass = 0; pass < 3; pass++) {
+        const stripped = topLevel.replace(/\{\{#each\b(?:(?!\{\{#each\b)[\s\S])*?\{\{\/each\}\}/gi, '');
+        if (stripped === topLevel) break;
+        topLevel = stripped;
+    }
     return /\{\{\{?\s*(?:content_html|page\.content)\s*\}?\}\}/.test(topLevel);
 }
 

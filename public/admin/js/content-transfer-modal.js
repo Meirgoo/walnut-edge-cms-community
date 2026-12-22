@@ -94,16 +94,7 @@
     }
 
     function readFileAsText(file) {
-        return new Promise(function(resolve, reject) {
-            const reader = new FileReader();
-            reader.onload = function(ev) {
-                resolve({ name: file.name || '', text: String(ev.target && ev.target.result || '') });
-            };
-            reader.onerror = function() {
-                reject(new Error('FILE_READ_FAILED'));
-            };
-            reader.readAsText(file);
-        });
+        return window.__WALNUT_UTILS__.readTextFile(file);
     }
 
     function mergeParsedFilesForModule(entries, mod, ctx) {
@@ -188,6 +179,16 @@
         const textArea = document.getElementById('transfer-import-textarea');
         const summaryEl = document.getElementById('transfer-import-files-summary');
         const feedback = document.getElementById('transfer-import-feedback');
+        if (textArea && !textArea._transferInputBound) {
+            textArea._transferInputBound = true;
+            textArea.addEventListener('input', function() {
+                const { mod, ctx } = resolveModuleAndContext();
+                const adapter = window.__WALNUT_TRANSFER_ADAPTERS__[mod];
+                if (adapter && typeof adapter.onInput === 'function') {
+                    adapter.onInput(textArea.value, ctx);
+                }
+            });
+        }
         if (!fileInput || fileInput._transferBound) return;
         fileInput._transferBound = true;
         fileInput.addEventListener('change', async function() {
@@ -354,6 +355,11 @@
         if (grantsBar) {
             const showGrants = (mod === 'article' || mod === 'page') && (normalized === 'import' || normalized === 'ai');
             grantsBar.classList.toggle('hidden', !showGrants);
+            if (grantsBar.querySelectorAll) {
+                grantsBar.querySelectorAll('.transfer-grant-lock-notice').forEach(function(el) {
+                    el.classList.toggle('hidden', normalized !== 'ai');
+                });
+            }
         }
 
         if (normalized === 'export') refreshExportTab();
@@ -369,7 +375,6 @@
         modal.setAttribute('data-module', activeModule);
         modal.setAttribute('data-context', activeContext);
 
-        const listHint = document.getElementById('transfer-list-import-hint');
         const listStatusBox = document.getElementById('transfer-list-status-mode-box');
         const writeModeBox = document.getElementById('transfer-editor-write-mode-box');
         const datasetTargetWrap = document.getElementById('transfer-dataset-target-wrap');
@@ -384,7 +389,6 @@
         const overwriteRadio = document.getElementById('transfer-write-mode-overwrite');
         const draftStatusRadio = document.getElementById('transfer-import-status-draft');
 
-        if (listHint) listHint.classList.toggle('hidden', activeContext !== 'list');
         if (listStatusBox) listStatusBox.classList.toggle('hidden', activeContext !== 'list');
         if (writeModeBox) writeModeBox.classList.toggle('hidden', activeContext !== 'editor');
         if (datasetTargetWrap) datasetTargetWrap.classList.toggle('hidden', !(activeModule === 'dataset' && activeContext === 'list'));
@@ -536,22 +540,15 @@
             const supportedLocales = Array.isArray(contractData.supportedLocales) && contractData.supportedLocales.length > 0
                 ? contractData.supportedLocales
                 : ['zh-CN', 'en-US'];
-            const rawMdComps = Array.isArray(contractData.mdComponents)
-                ? contractData.mdComponents
-                : (contractData.mdComponents && typeof contractData.mdComponents === 'object' ? Object.keys(contractData.mdComponents) : []);
-            const themeMdComponents = rawMdComps.map(function(c) {
-                if (typeof c === 'string') return c;
-                if (!c || typeof c !== 'object') return null;
-                const slug = String(c.slug || c.name || '').trim();
-                if (!slug) return null;
-                return c.label && c.label !== slug ? { slug: slug, label: String(c.label).slice(0, 40) } : slug;
-            }).filter(Boolean);
+            const themeMdComponents = (window.__WALNUT_UTILS__ && window.__WALNUT_UTILS__.normalizeContractMdComponents)
+                ? window.__WALNUT_UTILS__.normalizeContractMdComponents(contractData.mdComponents)
+                : [];
             const rawRoutes = Array.isArray(contractData.existingRoutes) ? contractData.existingRoutes : [];
             const compactRoutes = rawRoutes.slice(0, 25).map(function(r) {
-                const slug = String(r?.slug || '').trim();
-                const pathStr = String(r?.path || ('/' + slug.replace(/^\/+/, '')));
-                return [slug || pathStr.replace(/^\/+/, ''), pathStr, String(r?.title || '')];
+                const slug = String(r?.slug || String(r?.path || '').replace(/^\/+/, '')).trim();
+                return [slug, String(r?.title || ''), String(r?.locale || '')];
             });
+            const existingProgress = Array.isArray(contractData.existingProgress) ? contractData.existingProgress.slice(0, 30) : [];
             const payload = {
                 module: 'micro',
                 context_mode: isEditor ? 'editor' : 'list',
@@ -559,19 +556,20 @@
                 theme_md_components: themeMdComponents,
                 existing_categories: Array.isArray(contractData.categories) ? contractData.categories.slice(0, 30) : [],
                 existing_tags: Array.isArray(contractData.tags) ? contractData.tags.slice(0, 30) : [],
-                existing_routes_columns: ['slug', 'path', 'title'],
+                existing_progress: existingProgress,
+                existing_routes_columns: ['slug', 'title', 'locale'],
                 existing_routes: compactRoutes
             };
             if (includePayload) {
                 payload.current_micro = readCurrentMicroEditorState();
             }
             const rules = [
-                'Output JSON `{ "title", "locale", "category", "progress", "tags": [], "status": "draft|published", "content_markdown" }` (or array `[{...}]` in list mode; clean Markdown also allowed in editor mode).',
-                'Micro boundaries: Consumed via `@api:micro:` / `@api:feed:` with NO standalone public route or `seo` (`slug` auto-generated if omitted); pick `locale` from `supported_locales` and reuse `existing_categories` / `existing_tags` / `progress`.',
+                'Output raw JSON without markdown fences: `' + (isEditor ? '{ "title", "locale", "category", "progress", "tags": [], "status": "draft", "content_markdown" }' : '[{ "title", "locale", "category", "progress", "tags": [], "status": "draft", "content_markdown" }]') + '` (in `list` mode, MUST output a JSON array `[{...}]`; default `status` is `"draft"`; clean Markdown allowed in `editor` mode).',
+                'Micro boundaries & progress: Consumed via `@api:micro:` / `@api:feed:` with NO standalone public route or `seo` (`slug` auto-generated if omitted; micros CANNOT be used as `[[wikilink]]` targets). `progress` is an optional freeform short status badge (NOT a fixed enum—reuse `existing_progress`, write a concise label, or omit). Pick `locale` from `supported_locales`; reuse `existing_categories` / `existing_tags`; `existing_routes` (`existing_routes_columns`) lists article/page `[[slug]]` targets ONLY.',
                 isEditor
                     ? 'Editor mode (`overwrite`/`append`) updates editor buffer (`content_markdown`, `title`, `locale`, `category`, `progress`, `tags`) until Save.'
                     : 'List mode creates new micro entries (`POST /admin/micros/api/batch-import`).',
-                'Markdown formatting in `content_markdown`: `#`–`######`, single newline -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__`), `~~strike~~`, nested/task lists, GFM tables, fenced code blocks, `\\` escapes, `[[slug]]` / `[[slug|label]]` from `existing_routes`, and `:::<name> [title] ... :::` ONLY from `theme_md_components`. Avoid: Setext `===`, 4-space code blocks, reference links, footnotes (`[^1]`), `==highlight==`, `> [!NOTE]`, and `@api:` / `{@api:...}` placeholders (never expanded in micro bodies).'
+                'Markdown formatting in `content_markdown`: Do not hard-wrap lines inside paragraphs (a single newline renders as <br />). Supported: `#`–`######`, single newline -> `<br />`, `*italic*` / `**bold**` (do NOT use `_` / `__`), `~~strike~~`, `==highlight==`, nested/task lists, `<details>`/`<kbd>`/`<sub>`/`<sup>`, GFM tables, fenced code blocks (`title="file"` supported), `\\` escapes, bare/`<url>` autolinks, `[text][ref]` reference links, `![alt](url "caption")` figure captions, `[^1]` footnotes, `> [!NOTE]` callouts, `[[slug]]` / `[[slug|label]]` from `existing_routes` (no leading `/`), and containers `:::<name> [title] ... :::` ONLY from `theme_md_components` (e.g. `:::tip Title\\nBody\\n:::`). Avoid: Setext `===`, 4-space code blocks, and `@api:` / `{@api:...}` placeholders (never expanded in micro bodies).'
             ];
             return {
                 filename: (isEditor ? 'micro-editor' : 'micro-list') + '-ai-context.md',

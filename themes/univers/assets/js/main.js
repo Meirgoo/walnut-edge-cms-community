@@ -6,6 +6,291 @@
     return (document.documentElement.lang || '').toLowerCase().startsWith('zh');
   }
 
+  let searchIndexPromise = null;
+  let searchItemsCache = null;
+
+  function loadSearchIndex() {
+    if (Array.isArray(searchItemsCache)) return Promise.resolve(searchItemsCache);
+    if (searchIndexPromise) return searchIndexPromise;
+    searchIndexPromise = fetch('/search-index.json', { credentials: 'same-origin' })
+      .then((res) => {
+        if (!res.ok) throw new Error('HTTP_' + res.status);
+        return res.json();
+      })
+      .then((payload) => {
+        const list = Array.isArray(payload) ? payload : (Array.isArray(payload?.items) ? payload.items : []);
+        searchItemsCache = list;
+        return list;
+      })
+      .catch(() => {
+        searchIndexPromise = null;
+        return [];
+      });
+    return searchIndexPromise;
+  }
+
+  function buildSearchModal(navEl) {
+    const existing = document.getElementById('univers-search-backdrop');
+    if (existing) existing.remove();
+    const zh = isZhLocale();
+    const phText = navEl.getAttribute('data-search-placeholder') || (zh ? '搜索文章、页面或关键词...' : 'Search articles, pages, or keywords...');
+    const emptyText = navEl.getAttribute('data-search-empty') || (zh ? '未找到相关内容' : 'No matching content found');
+    const escText = 'ESC';
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'univers-search-backdrop';
+    backdrop.className = 'univers-search-backdrop hidden';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+
+    const dialog = document.createElement('div');
+    dialog.className = 'univers-search-dialog';
+    const head = document.createElement('div');
+    head.className = 'univers-search-head';
+
+    const icon = document.createElement('span');
+    icon.className = 'univers-text-muted text-sm font-mono';
+    icon.textContent = '/';
+    const input = document.createElement('input');
+    input.type = 'search';
+    input.className = 'univers-search-input';
+    input.placeholder = phText;
+    input.setAttribute('aria-label', phText);
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'px-1.5 py-0.5 rounded border univers-border-base text-[10px] font-mono univers-text-muted cursor-pointer';
+    closeBtn.textContent = escText;
+    head.append(icon, input, closeBtn);
+
+    const resultsEl = document.createElement('div');
+    resultsEl.className = 'univers-search-results';
+    dialog.append(head, resultsEl);
+    backdrop.appendChild(dialog);
+
+    let activeIndex = -1;
+    let currentLinks = [];
+
+    const setActive = (nextIdx) => {
+      if (currentLinks.length === 0) { activeIndex = -1; return; }
+      activeIndex = ((nextIdx % currentLinks.length) + currentLinks.length) % currentLinks.length;
+      currentLinks.forEach((a, i) => a.classList.toggle('is-active', i === activeIndex));
+      currentLinks[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
+    };
+
+    const renderMatches = (items, rawQuery) => {
+      const q = String(rawQuery || '').trim().toLowerCase();
+      const docLang = (document.documentElement.lang || '').toLowerCase().split('-')[0];
+      const scored = [];
+      for (const item of items) {
+        if (!item || !item.url) continue;
+        const title = String(item.title || '');
+        const summary = String(item.summary || '');
+        const cat = String(item.category || '');
+        const tags = Array.isArray(item.tags) ? item.tags.join(' ') : String(item.tags || '');
+        if (q) {
+          const hay = (title + '\n' + summary + '\n' + cat + '\n' + tags + '\n' + item.url).toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        const itemLang = String(item.locale || '').toLowerCase().split('-')[0];
+        const langScore = (docLang && itemLang === docLang) ? 4 : 0;
+        const titleScore = (q && title.toLowerCase().includes(q)) ? 2 : 0;
+        scored.push({ item, score: langScore + titleScore });
+      }
+      scored.sort((a, b) => b.score - a.score);
+      const top = scored.slice(0, 12).map((entry) => entry.item);
+
+      resultsEl.replaceChildren();
+      currentLinks = [];
+      activeIndex = -1;
+      if (top.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'univers-search-empty';
+        empty.textContent = emptyText;
+        resultsEl.appendChild(empty);
+        return;
+      }
+      top.forEach((item, idx) => {
+        const a = document.createElement('a');
+        a.href = item.url;
+        a.className = 'univers-search-item';
+        const titleEl = document.createElement('div');
+        titleEl.className = 'univers-search-item-title';
+        titleEl.textContent = item.title || item.url;
+        const metaEl = document.createElement('div');
+        metaEl.className = 'univers-search-item-meta';
+        const badge = document.createElement('span');
+        badge.className = 'univers-search-badge';
+        badge.textContent = item.type === 'page' ? (zh ? '页面' : 'Page') : (zh ? '文章' : 'Article');
+        metaEl.appendChild(badge);
+        if (item.category) {
+          const catSpan = document.createElement('span');
+          catSpan.textContent = item.category;
+          metaEl.appendChild(catSpan);
+        }
+        if (item.summary) {
+          const sumSpan = document.createElement('span');
+          sumSpan.className = 'truncate';
+          sumSpan.textContent = item.summary;
+          metaEl.appendChild(sumSpan);
+        }
+        a.append(titleEl, metaEl);
+        a.addEventListener('click', () => backdrop.classList.add('hidden'));
+        resultsEl.appendChild(a);
+        currentLinks.push(a);
+        if (idx === 0) setActive(0);
+      });
+    };
+
+    const refresh = () => {
+      loadSearchIndex().then((items) => renderMatches(items, input.value));
+    };
+
+    input.addEventListener('input', refresh);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActive(activeIndex + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActive(activeIndex - 1);
+      } else if (e.key === 'Enter' && activeIndex >= 0 && currentLinks[activeIndex]) {
+        e.preventDefault();
+        currentLinks[activeIndex].click();
+      }
+    });
+    closeBtn.addEventListener('click', () => backdrop.classList.add('hidden'));
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) backdrop.classList.add('hidden');
+    });
+
+    return {
+      backdrop,
+      open() {
+        if (document.body && backdrop.parentElement !== document.body) {
+          document.body.appendChild(backdrop);
+        }
+        backdrop.classList.remove('hidden');
+        input.value = '';
+        refresh();
+        setTimeout(() => input.focus(), 10);
+      },
+      close() {
+        backdrop.classList.add('hidden');
+      },
+      isOpen() {
+        return !backdrop.classList.contains('hidden');
+      }
+    };
+  }
+
+  function buildOrderedGroupBuckets(links) {
+    const tokens = [];
+    const groups = new Map();
+    links.forEach((a) => {
+      const grp = (a.getAttribute('data-group') || '').trim();
+      if (!grp) {
+        tokens.push({ type: 'link', el: a });
+        return;
+      }
+      if (!groups.has(grp)) {
+        const list = [];
+        groups.set(grp, list);
+        tokens.push({ type: 'group', name: grp, items: list });
+      }
+      groups.get(grp).push(a);
+    });
+    return tokens;
+  }
+
+  function hydrateNavbarGroups(navRoot) {
+    const closeDropdowns = (exceptEl) => {
+      navRoot.querySelectorAll('.univers-nav-dropdown[data-open="true"]').forEach((dd) => {
+        if (dd === exceptEl) return;
+        dd.removeAttribute('data-open');
+        dd.querySelector('.univers-nav-dropdown-btn')?.setAttribute('aria-expanded', 'false');
+      });
+    };
+
+    const desktopNav = navRoot.querySelector('.univers-desktop-nav');
+    if (desktopNav && desktopNav.dataset.grouped !== '1') {
+      const desktopLinks = Array.from(desktopNav.querySelectorAll(':scope > a'));
+      if (desktopLinks.some((a) => (a.getAttribute('data-group') || '').trim())) {
+        desktopNav.dataset.grouped = '1';
+        const tokens = buildOrderedGroupBuckets(desktopLinks);
+        desktopNav.replaceChildren();
+        tokens.forEach((tk) => {
+          if (tk.type === 'link') {
+            desktopNav.appendChild(tk.el);
+            return;
+          }
+          const wrap = document.createElement('div');
+          wrap.className = 'univers-nav-dropdown';
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'univers-nav-dropdown-btn';
+          btn.setAttribute('aria-expanded', 'false');
+          const lbl = document.createElement('span');
+          lbl.textContent = tk.name;
+          const caret = document.createElement('span');
+          caret.className = 'univers-nav-caret';
+          caret.textContent = '▾';
+          caret.setAttribute('aria-hidden', 'true');
+          btn.append(lbl, caret);
+
+          const menu = document.createElement('div');
+          menu.className = 'univers-nav-dropdown-menu';
+          menu.setAttribute('role', 'menu');
+          tk.items.forEach((itemLink) => {
+            itemLink.className = 'univers-nav-dropdown-item';
+            itemLink.setAttribute('role', 'menuitem');
+            itemLink.addEventListener('click', () => closeDropdowns());
+            menu.appendChild(itemLink);
+          });
+
+          btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const nextOpen = wrap.getAttribute('data-open') !== 'true';
+            closeDropdowns(wrap);
+            if (nextOpen) wrap.setAttribute('data-open', 'true');
+            else wrap.removeAttribute('data-open');
+            btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+          });
+          wrap.append(btn, menu);
+          desktopNav.appendChild(wrap);
+        });
+      }
+    }
+
+    const drawerNav = navRoot.querySelector('.univers-drawer-content nav');
+    if (drawerNav && drawerNav.dataset.grouped !== '1') {
+      const drawerLinks = Array.from(drawerNav.querySelectorAll(':scope > a'));
+      if (drawerLinks.some((a) => (a.getAttribute('data-group') || '').trim())) {
+        drawerNav.dataset.grouped = '1';
+        const tokens = buildOrderedGroupBuckets(drawerLinks);
+        drawerNav.replaceChildren();
+        tokens.forEach((tk) => {
+          if (tk.type === 'link') {
+            drawerNav.appendChild(tk.el);
+            return;
+          }
+          const grpEl = document.createElement('div');
+          grpEl.className = 'univers-drawer-group';
+          const titleEl = document.createElement('div');
+          titleEl.className = 'univers-drawer-group-title';
+          titleEl.textContent = tk.name;
+          const listEl = document.createElement('div');
+          listEl.className = 'univers-drawer-group-links';
+          tk.items.forEach((itemLink) => listEl.appendChild(itemLink));
+          grpEl.append(titleEl, listEl);
+          drawerNav.appendChild(grpEl);
+        });
+      }
+    }
+
+    return closeDropdowns;
+  }
+
   class UniversNavbar extends HTMLElement {
     connectedCallback() {
       if (this._bound) return;
@@ -16,7 +301,11 @@
       const backdrop = this.querySelector('.univers-drawer-backdrop');
       const content = this.querySelector('.univers-drawer-content');
       const darkToggles = this.querySelectorAll('.univers-dark-toggle');
+      const searchTriggers = this.querySelectorAll('.univers-search-trigger');
+      const searchEnabled = this.getAttribute('data-search') === '1' || this.getAttribute('data-search-enabled') === 'true';
       this._drawerBackdrop = backdrop;
+      const closeDropdowns = hydrateNavbarGroups(this);
+      syncNavbarActiveLinks();
 
       const openDrawer = () => {
         if (!backdrop) return;
@@ -35,10 +324,68 @@
         content?.classList.remove('active');
       };
 
+      if (searchEnabled) {
+        this._searchModal = buildSearchModal(this);
+        const zh = isZhLocale();
+        const searchLabel = this.getAttribute('data-search-label') || (zh ? '搜索' : 'Search');
+        searchTriggers.forEach((btn) => {
+          if (!btn.children.length && !btn.textContent?.trim()) {
+            const svgNs = 'http://www.w3.org/2000/svg';
+            const svg = document.createElementNS(svgNs, 'svg');
+            svg.setAttribute('class', 'w-3.5 h-3.5 shrink-0');
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.setAttribute('fill', 'none');
+            svg.setAttribute('stroke', 'currentColor');
+            svg.setAttribute('stroke-width', '2');
+            svg.setAttribute('aria-hidden', 'true');
+            const c = document.createElementNS(svgNs, 'circle');
+            c.setAttribute('cx', '11'); c.setAttribute('cy', '11'); c.setAttribute('r', '8');
+            const p = document.createElementNS(svgNs, 'path');
+            p.setAttribute('d', 'm21 21-4.3-4.3');
+            svg.append(c, p);
+            const lbl = document.createElement('span');
+            lbl.className = btn.classList.contains('univers-drawer-search') ? 'font-medium' : 'hidden lg:inline font-medium';
+            lbl.textContent = searchLabel;
+            btn.setAttribute('aria-label', searchLabel);
+            btn.append(svg, lbl);
+            if (!btn.classList.contains('univers-drawer-search')) {
+              const kbd = document.createElement('kbd');
+              kbd.className = 'univers-search-kbd';
+              kbd.textContent = '\u2318K';
+              btn.appendChild(kbd);
+            }
+          }
+          btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            closeDrawer();
+            this._searchModal?.open();
+          });
+        });
+      }
+
       this._onKeyDown = (e) => {
-        if (e.key === 'Escape') closeDrawer();
+        if (e.key === 'Escape') {
+          closeDrawer();
+          closeDropdowns();
+          this._searchModal?.close();
+          return;
+        }
+        if (searchEnabled && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+          if (!document.body?.contains(this)) return;
+          e.preventDefault();
+          closeDrawer();
+          closeDropdowns();
+          if (this._searchModal?.isOpen()) this._searchModal.close();
+          else this._searchModal?.open();
+        }
+      };
+      this._onDocClick = (e) => {
+        if (!e.target || !e.target.closest || !e.target.closest('.univers-nav-dropdown')) {
+          closeDropdowns();
+        }
       };
       document.addEventListener('keydown', this._onKeyDown);
+      document.addEventListener('click', this._onDocClick);
 
       toggleBtn?.addEventListener('click', (e) => {
         e.preventDefault();
@@ -69,6 +416,7 @@
           html.classList.toggle('dark', nextMode === 'dark');
           localStorage.setItem('edge_theme_mode', nextMode);
           html.setAttribute('data-theme-mode', nextMode);
+          window.dispatchEvent(new CustomEvent('edge:theme-change', { detail: { mode: nextMode, dark: nextMode === 'dark' } }));
         });
       });
     }
@@ -79,9 +427,17 @@
         document.removeEventListener('keydown', this._onKeyDown);
         this._onKeyDown = null;
       }
+      if (this._onDocClick) {
+        document.removeEventListener('click', this._onDocClick);
+        this._onDocClick = null;
+      }
       if (this._drawerBackdrop && this._drawerBackdrop.parentElement === document.body) {
         this._drawerBackdrop.remove();
       }
+      if (this._searchModal?.backdrop && this._searchModal.backdrop.parentElement === document.body) {
+        this._searchModal.backdrop.remove();
+      }
+      this._searchModal = null;
     }
   }
   if (!customElements.get('univers-navbar')) {
@@ -311,6 +667,38 @@
     customElements.define('univers-convert-block', UniversConvertBlock);
   }
 
+  function renderCategoryPills(filterBar, categories, onSelect) {
+    filterBar.replaceChildren();
+    filterBar.style.display = '';
+    const inactiveCls = 'univers-filter-btn px-3 py-1.5 rounded-lg transition font-bold text-xs cursor-pointer text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white';
+    const activeCls = 'univers-filter-btn px-3 py-1.5 rounded-lg transition font-bold text-xs cursor-pointer univers-pill-active shadow-xs';
+    const createBtn = (label, filterVal, isActive) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-filter', filterVal);
+      btn.className = isActive ? activeCls : inactiveCls;
+      btn.textContent = label;
+      return btn;
+    };
+    const allBtn = createBtn(isZhLocale() ? '全部' : 'All', 'all', true);
+    const filterBtns = [allBtn];
+    filterBar.appendChild(allBtn);
+    categories.forEach((cat) => {
+      const btn = createBtn(cat, cat, false);
+      filterBar.appendChild(btn);
+      filterBtns.push(btn);
+    });
+    filterBtns.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const activeFilter = btn.getAttribute('data-filter') || 'all';
+        filterBtns.forEach((b) => { b.className = inactiveCls; });
+        btn.className = activeCls;
+        onSelect(activeFilter);
+      });
+    });
+  }
+
   class UniversStreamBlock extends HTMLElement {
     connectedCallback() {
       const container = this.querySelector('.univers-stream-container') || this.querySelector('.grid');
@@ -337,52 +725,16 @@
         return;
       }
 
-      filterBar.replaceChildren();
-      filterBar.style.display = '';
-
-      const createBtn = (label, filterVal, isActive) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.setAttribute('data-filter', filterVal);
-        btn.className = `univers-filter-btn px-3 py-1.5 rounded-lg transition font-bold text-xs cursor-pointer ${
-            isActive
-                ? 'univers-pill-active shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-        }`;
-        btn.textContent = label;
-        return btn;
-      };
-
-      const allBtn = createBtn(isZhLocale() ? '全部' : 'All', 'all', true);
-      filterBar.appendChild(allBtn);
-
-      const filterBtns = [allBtn];
-      categories.forEach(cat => {
-        const btn = createBtn(cat, cat, false);
-        filterBar.appendChild(btn);
-        filterBtns.push(btn);
-      });
-
-      filterBtns.forEach(btn => {
-        btn.addEventListener('click', (e) => {
-          e.preventDefault();
-          const activeFilter = btn.getAttribute('data-filter') || 'all';
-
-          filterBtns.forEach(b => {
-            b.className = 'univers-filter-btn px-3 py-1.5 rounded-lg transition font-bold text-xs cursor-pointer text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white';
-          });
-          btn.className = 'univers-filter-btn px-3 py-1.5 rounded-lg transition font-bold text-xs cursor-pointer univers-pill-active shadow-xs';
-
-          cards.forEach(card => {
-            if (activeFilter === 'all') {
-              card.style.display = '';
-              return;
-            }
-            const cardCat = (card.getAttribute('data-category') || card.getAttribute('data-progress') || '').trim();
-            const cardProg = (card.getAttribute('data-progress') || '').trim();
-            const isMatch = cardCat === activeFilter || cardProg === activeFilter;
-            card.style.display = isMatch ? '' : 'none';
-          });
+      renderCategoryPills(filterBar, categories, (activeFilter) => {
+        cards.forEach(card => {
+          if (activeFilter === 'all') {
+            card.style.display = '';
+            return;
+          }
+          const cardCat = (card.getAttribute('data-category') || card.getAttribute('data-progress') || '').trim();
+          const cardProg = (card.getAttribute('data-progress') || '').trim();
+          const isMatch = cardCat === activeFilter || cardProg === activeFilter;
+          card.style.display = isMatch ? '' : 'none';
         });
       });
     }
@@ -399,9 +751,58 @@
       const itemPath = normalizePathname(item.getAttribute('href') || '');
       const isMatch = Boolean(itemPath && itemPath === currentPath);
       item.classList.toggle('is-current', isMatch);
-      if (isMatch) item.setAttribute('aria-current', 'page');
-      else item.removeAttribute('aria-current');
+      if (isMatch) {
+        item.setAttribute('aria-current', 'page');
+        item.closest?.('details.univers-sidebar-group')?.setAttribute('open', '');
+      } else {
+        item.removeAttribute('aria-current');
+      }
     });
+  }
+
+  function groupSidebarArchiveItems(archiveEl, listEl, items) {
+    if (!listEl || listEl.dataset.sidebarGrouped === '1') return false;
+    const catNames = [];
+    const seenCats = new Set();
+    items.forEach((el) => {
+      const cat = (el.getAttribute('data-category') || '').trim();
+      if (cat && !seenCats.has(cat)) {
+        seenCats.add(cat);
+        catNames.push(cat);
+      }
+    });
+    if (catNames.length < 2) return false;
+
+    listEl.dataset.sidebarGrouped = '1';
+    const uncategorized = [];
+    const buckets = new Map(catNames.map((name) => [name, []]));
+    items.forEach((el) => {
+      const cat = (el.getAttribute('data-category') || '').trim();
+      if (cat && buckets.has(cat)) buckets.get(cat).push(el);
+      else uncategorized.push(el);
+    });
+
+    listEl.replaceChildren();
+    uncategorized.forEach((el) => listEl.appendChild(el));
+    let firstGroupDone = false;
+    buckets.forEach((groupItems, catName) => {
+      const details = document.createElement('details');
+      details.className = 'univers-sidebar-group';
+      const hasCurrent = groupItems.some((el) => el.classList.contains('is-current'));
+      if (!firstGroupDone || hasCurrent) {
+        details.open = true;
+      }
+      firstGroupDone = true;
+      const summary = document.createElement('summary');
+      summary.className = 'univers-sidebar-group-summary';
+      summary.textContent = catName;
+      const inner = document.createElement('div');
+      inner.className = 'univers-sidebar-group-items';
+      groupItems.forEach((el) => inner.appendChild(el));
+      details.append(summary, inner);
+      listEl.appendChild(details);
+    });
+    return true;
   }
 
   class UniversArticleArchive extends HTMLElement {
@@ -410,10 +811,19 @@
       if (this._initDone) return;
       this._initDone = true;
       const items = Array.from(this.querySelectorAll('.univers-archive-item'));
+      const listEl = this.querySelector('.univers-archive-list');
       const filterBar = this.querySelector('.univers-archive-filters');
       const pager = this.querySelector('.univers-archive-pager');
+      const inSidebar = Boolean(this.closest('[data-slot="sidebar_left"], [data-slot="sidebar"]'));
       const hasServerPager = Boolean(this.querySelector('.univers-server-pager'));
       const pageSize = Math.max(1, parseInt(this.getAttribute('data-page-size') || '12', 10) || 12);
+
+      if (inSidebar) {
+        groupSidebarArchiveItems(this, listEl, items);
+        if (filterBar) filterBar.style.display = 'none';
+        if (pager) pager.style.display = 'none';
+        return;
+      }
 
       if (hasServerPager) {
         if (filterBar) filterBar.style.display = 'none';
@@ -498,7 +908,7 @@
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.textContent = label;
-            btn.className = `px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+            btn.className = `px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
                 isActive
                     ? 'univers-pill-active'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -508,7 +918,7 @@
               currentPage = 1;
               btns.forEach(b => {
                 const active = b.dataset.val === activeCategory;
-                b.className = `px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                b.className = `px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
                     active
                         ? 'univers-pill-active'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -577,10 +987,10 @@
         const id = h.id || `heading-${i}`;
         h.id = id;
         const level = parseInt(h.tagName.substring(1), 10);
-        const indentClass = level <= 2 ? 'font-semibold' : 'pl-3.5 text-slate-500';
+        const indentClass = level <= 2 ? 'font-semibold' : 'pl-3.5 opacity-85';
         const anchor = document.createElement('a');
         anchor.setAttribute('href', `#${id}`);
-        anchor.className = `univers-link-accent block py-1 text-xs text-slate-600 dark:text-slate-400 transition ${indentClass}`;
+        anchor.className = `univers-link-accent block py-1 text-xs transition ${indentClass}`;
         anchor.textContent = (h.textContent || '').trim();
         anchor.addEventListener('click', (e) => {
           e.preventDefault();
@@ -630,6 +1040,11 @@
       } else {
         a.removeAttribute('aria-current');
       }
+    });
+    document.querySelectorAll('univers-navbar .univers-nav-dropdown').forEach((dd) => {
+      const active = Boolean(dd.querySelector('a[aria-current="page"]'));
+      if (active) dd.setAttribute('data-active', 'true');
+      else dd.removeAttribute('data-active');
     });
   }
 
@@ -789,6 +1204,185 @@
     });
   }
 
+  function syncNoticeOverflowAll() {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('univers-notice-bar').forEach((bar) => {
+      const slot = bar.closest('[data-slot]')?.getAttribute('data-slot') || '';
+      if (slot === 'sidebar' || slot === 'sidebar_left') {
+        bar.removeAttribute('data-overflow');
+        return;
+      }
+      const marquee = bar.querySelector('.univers-notice-marquee');
+      const textEl = bar.querySelector('.univers-notice-text');
+      if (!marquee || !textEl) return;
+      bar.removeAttribute('data-overflow');
+      const overflow = textEl.scrollWidth - marquee.clientWidth;
+      if (overflow > 4) {
+        bar.setAttribute('data-overflow', '1');
+        bar.style.setProperty('--univers-notice-shift', `-${Math.ceil(overflow + 10)}px`);
+        bar.style.setProperty('--univers-notice-duration', `${Math.max(6, Math.min(22, Math.round(overflow / 26)))}s`);
+      } else {
+        bar.style.removeProperty('--univers-notice-shift');
+        bar.style.removeProperty('--univers-notice-duration');
+      }
+    });
+  }
+
+  let lightboxDialog = null;
+  let lightboxImg = null;
+  let lightboxCap = null;
+  let lightboxPrev = null;
+  let lightboxNext = null;
+  let lightboxGroup = [];
+  let lightboxIndex = 0;
+
+  function ensureLightboxDialog() {
+    if (lightboxDialog && document.body?.contains(lightboxDialog)) return lightboxDialog;
+    if (typeof document === 'undefined' || !document.body) return null;
+
+    const existing = document.querySelector('dialog.univers-lightbox');
+    if (existing) existing.remove();
+
+    const dialog = document.createElement('dialog');
+    dialog.className = 'univers-lightbox';
+    const zh = isZhLocale();
+    dialog.setAttribute('aria-label', zh ? '图片预览' : 'Image preview');
+
+    const shell = document.createElement('div');
+    shell.className = 'univers-lightbox-shell';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'univers-lightbox-btn univers-lightbox-close';
+    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', zh ? '关闭预览' : 'Close preview');
+
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'univers-lightbox-btn univers-lightbox-prev';
+    prevBtn.textContent = '‹';
+    prevBtn.setAttribute('aria-label', zh ? '上一张' : 'Previous image');
+
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'univers-lightbox-btn univers-lightbox-next';
+    nextBtn.textContent = '›';
+    nextBtn.setAttribute('aria-label', zh ? '下一张' : 'Next image');
+
+    const fig = document.createElement('figure');
+    fig.className = 'univers-lightbox-figure';
+    const img = document.createElement('img');
+    img.className = 'univers-lightbox-img';
+    img.alt = '';
+    const cap = document.createElement('figcaption');
+    cap.className = 'univers-lightbox-caption';
+    fig.append(img, cap);
+
+    shell.append(closeBtn, prevBtn, nextBtn, fig);
+    dialog.appendChild(shell);
+    document.body.appendChild(dialog);
+
+    const closeDialog = () => {
+      if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+      else dialog.removeAttribute('open');
+    };
+    const showAt = (idx) => {
+      if (lightboxGroup.length === 0) return;
+      lightboxIndex = ((idx % lightboxGroup.length) + lightboxGroup.length) % lightboxGroup.length;
+      const target = lightboxGroup[lightboxIndex];
+      img.src = target.src;
+      img.alt = target.caption;
+      cap.textContent = target.caption;
+      cap.classList.toggle('hidden', !target.caption);
+      const multi = lightboxGroup.length > 1;
+      prevBtn.style.display = multi ? '' : 'none';
+      nextBtn.style.display = multi ? '' : 'none';
+    };
+
+    closeBtn.addEventListener('click', closeDialog);
+    prevBtn.addEventListener('click', () => showAt(lightboxIndex - 1));
+    nextBtn.addEventListener('click', () => showAt(lightboxIndex + 1));
+    dialog.addEventListener('click', (e) => {
+      if (e.target === dialog) closeDialog();
+    });
+    dialog.addEventListener('keydown', (e) => {
+      if (lightboxGroup.length > 1 && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        showAt(lightboxIndex - 1);
+      } else if (lightboxGroup.length > 1 && e.key === 'ArrowRight') {
+        e.preventDefault();
+        showAt(lightboxIndex + 1);
+      }
+    });
+    dialog._showAt = showAt;
+
+    lightboxDialog = dialog;
+    lightboxImg = img;
+    lightboxCap = cap;
+    lightboxPrev = prevBtn;
+    lightboxNext = nextBtn;
+    return dialog;
+  }
+
+  function resolveLightboxCaption(img) {
+    const fig = img.closest('figure');
+    if (fig) {
+      const figCap = fig.querySelector('figcaption');
+      if (figCap) {
+        const titleNode = figCap.querySelector('.truncate');
+        const txt = (titleNode ? titleNode.textContent : figCap.textContent || '').trim();
+        if (txt) return txt;
+      }
+    }
+    return (img.getAttribute('alt') || '').trim();
+  }
+
+  function enhanceMediaLightbox() {
+    if (typeof document === 'undefined' || !document.body) return;
+    const candidates = Array.from(document.querySelectorAll('univers-media-gallery figure img, .walnut-article-content img'))
+      .filter((img) => img && img.getAttribute('src') && !img.closest('a[href]'));
+    if (candidates.length === 0) return;
+
+    const groups = new Map();
+    candidates.forEach((img) => {
+      const container = img.closest('univers-media-gallery, .walnut-article-content') || document.body;
+      if (!groups.has(container)) groups.set(container, []);
+      const groupList = groups.get(container);
+      const entryIdx = groupList.length;
+      groupList.push({
+        src: img.currentSrc || img.getAttribute('src') || '',
+        caption: resolveLightboxCaption(img)
+      });
+
+      if (img.dataset.lightboxBound === '1') return;
+      img.dataset.lightboxBound = '1';
+      img.classList.add('univers-zoomable');
+      if (!img.hasAttribute('tabindex')) img.setAttribute('tabindex', '0');
+      const openFn = () => {
+        const dialog = ensureLightboxDialog();
+        if (!dialog) return;
+        lightboxGroup = groups.get(container) || [];
+        if (typeof dialog._showAt === 'function') dialog._showAt(entryIdx);
+        if (typeof dialog.showModal === 'function') {
+          if (!dialog.open) dialog.showModal();
+        } else {
+          dialog.setAttribute('open', '');
+        }
+      };
+      img.addEventListener('click', (e) => {
+        if (img.closest('a[href]')) return;
+        e.preventDefault();
+        openFn();
+      });
+      img.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openFn();
+        }
+      });
+    });
+  }
+
   let enhancerRaf = null;
   const runPageEnhancers = () => {
     syncDocLangFromEdge();
@@ -797,6 +1391,8 @@
       syncAllUniversTocs();
       syncArchiveActiveItems();
       syncLeftSidebarDrawer();
+      syncNoticeOverflowAll();
+      enhanceMediaLightbox();
       enhanceExternalLinks();
       enhanceCodeCopyButtons();
       formatUniversDates();
@@ -810,6 +1406,8 @@
       syncAllUniversTocs();
       syncArchiveActiveItems();
       syncLeftSidebarDrawer();
+      syncNoticeOverflowAll();
+      enhanceMediaLightbox();
       enhanceExternalLinks();
       enhanceCodeCopyButtons();
       formatUniversDates();
@@ -827,15 +1425,72 @@
       document.addEventListener('htmx:afterSettle', runPageEnhancers);
       document.addEventListener('htmx:afterSwap', runPageEnhancers);
       document.addEventListener('htmx:load', runPageEnhancers);
-      if (typeof window !== 'undefined') window.addEventListener('pageshow', runPageEnhancers);
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pageshow', runPageEnhancers);
+        if (!window.__universNoticeResizeBound) {
+          window.__universNoticeResizeBound = true;
+          let noticeResizeTimer = null;
+          window.addEventListener('resize', () => {
+            if (noticeResizeTimer) clearTimeout(noticeResizeTimer);
+            noticeResizeTimer = setTimeout(() => {
+              noticeResizeTimer = null;
+              syncNoticeOverflowAll();
+            }, 120);
+          });
+        }
+      }
     }
   }
 
   // Register passive layout containers so :not(:defined) cloak styles lift immediately.
   class UniversHero extends HTMLElement {}
   class UniversGrid extends HTMLElement {}
+  function hydrateFooterColumns(footerEl) {
+    const nav = footerEl.querySelector('.univers-footer-top nav');
+    if (!nav || nav.dataset.grouped === '1') return;
+    const links = Array.from(nav.querySelectorAll(':scope > a'));
+    if (!links.some((a) => (a.getAttribute('data-group') || '').trim())) return;
+    nav.dataset.grouped = '1';
+
+    const colMap = new Map();
+    const ungrouped = [];
+    links.forEach((a) => {
+      const grp = (a.getAttribute('data-group') || '').trim();
+      if (!grp) {
+        ungrouped.push(a);
+        return;
+      }
+      if (!colMap.has(grp)) colMap.set(grp, []);
+      colMap.get(grp).push(a);
+    });
+
+    nav.className = 'univers-footer-columns';
+    footerEl.querySelector('.univers-footer-top')?.classList.add('univers-footer-has-columns');
+    nav.replaceChildren();
+
+    const appendColumn = (heading, colLinks) => {
+      const colEl = document.createElement('div');
+      colEl.className = 'univers-footer-col';
+      if (heading) {
+        const titleEl = document.createElement('div');
+        titleEl.className = 'univers-footer-col-title';
+        titleEl.textContent = heading;
+        colEl.appendChild(titleEl);
+      }
+      const listEl = document.createElement('div');
+      listEl.className = 'univers-footer-col-list';
+      colLinks.forEach((a) => listEl.appendChild(a));
+      colEl.appendChild(listEl);
+      nav.appendChild(colEl);
+    };
+
+    colMap.forEach((colLinks, grpName) => appendColumn(grpName, colLinks));
+    if (ungrouped.length > 0) appendColumn('', ungrouped);
+  }
+
   class UniversFooter extends HTMLElement {
     connectedCallback() {
+      hydrateFooterColumns(this);
       const pills = Array.from(this.querySelectorAll('.univers-theme-pill button[data-mode]'));
       if (pills.length === 0) return;
       const syncPressed = () => {
@@ -843,6 +1498,14 @@
         pills.forEach(btn => btn.setAttribute('aria-pressed', btn.getAttribute('data-mode') === stored ? 'true' : 'false'));
       };
       syncPressed();
+      if (typeof window !== 'undefined' && !this._onThemeChange) {
+        this._onThemeChange = syncPressed;
+        window.addEventListener('edge:theme-change', this._onThemeChange);
+      }
+      if (typeof MutationObserver === 'function' && !this._themeObs && document.documentElement) {
+        this._themeObs = new MutationObserver(syncPressed);
+        this._themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme-mode'] });
+      }
       if (this._boundThemePill) return;
       this._boundThemePill = true;
       pills.forEach(btn => {
@@ -854,51 +1517,112 @@
           document.documentElement.classList.toggle('dark', applyDark);
           document.documentElement.setAttribute('data-theme-mode', mode);
           syncPressed();
+          window.dispatchEvent(new CustomEvent('edge:theme-change', { detail: { mode, dark: applyDark } }));
         });
       });
     }
-  }
-  class UniversArticleView extends HTMLElement {}
-  class UniversDatasetViewer extends HTMLElement {}
-  class UniversMediaGallery extends HTMLElement {}
-  class UniversNoticeBar extends HTMLElement {}
-  class UniversProfileCard extends HTMLElement {}
-  class UniversTimeline extends HTMLElement {}
-  class UniversTextBlock extends HTMLElement {}
 
-  class UniversSocialSidebar extends HTMLElement {
-    connectedCallback() {
-      if (this._boundCopy) return;
-      this._boundCopy = true;
-      const copyBtn = this.querySelector('.univers-share-copy, [data-action="copy"]');
-      if (copyBtn) {
-        copyBtn.addEventListener('click', (e) => {
-          e.preventDefault();
-          const okMsg = isZhLocale() ? '链接已复制到剪贴板' : 'Link copied to clipboard';
-          const errMsg = isZhLocale() ? '复制失败，请手动复制链接' : 'Copy failed';
-          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            navigator.clipboard.writeText(window.location.href).then(() => {
-              if (window.showToast) window.showToast(okMsg, 'success');
-            }).catch(() => {
-              if (window.showToast) window.showToast(errMsg, 'warning');
-            });
-          }
-        });
+    disconnectedCallback() {
+      if (this._onThemeChange && typeof window !== 'undefined') {
+        window.removeEventListener('edge:theme-change', this._onThemeChange);
+        this._onThemeChange = null;
+      }
+      if (this._themeObs) {
+        this._themeObs.disconnect();
+        this._themeObs = null;
       }
     }
   }
+  class UniversArticleView extends HTMLElement {}
+  class UniversDatasetViewer extends HTMLElement {
+    connectedCallback() {
+      const toolbar = this.querySelector('.univers-dataset-toolbar');
+      const cards = Array.from(this.querySelectorAll('.univers-dataset-card'));
+      const showFilters = this.getAttribute('data-filters') === '1' || this.getAttribute('data-show-filters') === 'true';
+      const showSearch = this.getAttribute('data-search') === '1' || this.getAttribute('data-show-search') === 'true';
+      if (!toolbar || (!showFilters && !showSearch) || cards.length === 0) {
+        if (toolbar) toolbar.replaceChildren();
+        return;
+      }
+
+      const categories = Array.from(new Set(
+        cards.map((c) => (c.getAttribute('data-category') || '').trim()).filter((c) => c && c !== 'all' && c !== '全部')
+      ));
+      const hasPills = showFilters && categories.length >= 2;
+      if (!hasPills && !showSearch) {
+        toolbar.replaceChildren();
+        return;
+      }
+
+      toolbar.replaceChildren();
+      let activeCat = 'all';
+      let queryText = '';
+
+      let emptyEl = this.querySelector('.univers-dataset-empty');
+      if (!emptyEl) {
+        emptyEl = document.createElement('div');
+        emptyEl.className = 'univers-dataset-empty hidden';
+        emptyEl.textContent = this.getAttribute('data-filter-empty') || (isZhLocale() ? '没有符合条件的条目' : 'No matching items');
+        this.appendChild(emptyEl);
+      }
+
+      const applyFilter = () => {
+        let visibleCount = 0;
+        cards.forEach((card) => {
+          const cat = (card.getAttribute('data-category') || '').trim();
+          const catOk = activeCat === 'all' || cat === activeCat;
+          const hay = ((card.textContent || '') + ' ' + cat).toLowerCase();
+          const textOk = !queryText || hay.includes(queryText);
+          const show = catOk && textOk;
+          card.style.display = show ? '' : 'none';
+          if (show) visibleCount++;
+        });
+        emptyEl?.classList.toggle('hidden', visibleCount > 0);
+      };
+
+      if (showSearch) {
+        const searchInput = document.createElement('input');
+        searchInput.type = 'search';
+        searchInput.className = 'univers-dataset-search';
+        const ph = this.getAttribute('data-filter-placeholder') || (isZhLocale() ? '筛选条目关键词...' : 'Filter items...');
+        searchInput.placeholder = ph;
+        searchInput.setAttribute('aria-label', ph);
+        searchInput.addEventListener('input', () => {
+          queryText = searchInput.value.trim().toLowerCase();
+          applyFilter();
+        });
+        toolbar.appendChild(searchInput);
+      }
+
+      if (hasPills) {
+        const pillsWrap = document.createElement('div');
+        pillsWrap.className = 'univers-dataset-filters univers-surface-chip';
+        renderCategoryPills(pillsWrap, categories, (nextCat) => {
+          activeCat = nextCat;
+          applyFilter();
+        });
+        toolbar.appendChild(pillsWrap);
+      }
+    }
+  }
+  class UniversMediaGallery extends HTMLElement {}
+  class UniversNoticeBar extends HTMLElement {
+    connectedCallback() {
+      syncNoticeOverflowAll();
+    }
+  }
+  class UniversProfileCard extends HTMLElement {}
+  class UniversTextBlock extends HTMLElement {}
 
   const universLayoutComponents = {
     'univers-hero': UniversHero,
     'univers-grid': UniversGrid,
     'univers-footer': UniversFooter,
     'univers-article-view': UniversArticleView,
-    'univers-social-sidebar': UniversSocialSidebar,
     'univers-dataset-viewer': UniversDatasetViewer,
     'univers-media-gallery': UniversMediaGallery,
     'univers-notice-bar': UniversNoticeBar,
     'univers-profile-card': UniversProfileCard,
-    'univers-timeline': UniversTimeline,
     'univers-text-block': UniversTextBlock
   };
 

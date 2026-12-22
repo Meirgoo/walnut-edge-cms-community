@@ -121,10 +121,15 @@
             if (Array.isArray(f.options) && f.options.length > 0) out.options = f.options;
             return out;
         });
+        const existingSlugs = Array.from(new Set(
+            (Array.isArray(rows) ? rows : []).map(r => String(r?.slug || '').trim()).filter(Boolean)
+        )).slice(0, 50);
         const payload = {
             schema_slug: schemaSlug,
             fields: fieldsDesc,
-            collection_slug: colSlug
+            collection_slug: colSlug,
+            target_collection_slug: colSlug,
+            existing_slugs: existingSlugs
         };
         const validSamples = (Array.isArray(rows) ? rows : []).filter(r =>
             r && (r.id || r.title || Object.values(r.fields || {}).some(v => v !== '' && v !== undefined && v !== null))
@@ -148,7 +153,8 @@
             payload.example_output = [exampleItem];
         }
         const rules = [
-            'Output ONLY a valid JSON array matching the schema (`title` required; `slug`/`summary` optional built-in; custom properties map to `fields[].key`; do not duplicate `title` in custom fields).'
+            'Output ONLY a flat raw JSON array matching the schema (no markdown fences): `[{"title":"...","slug":"...","<field_key>":"..."}]` (`title` required; `slug`/`summary`/`sort_order` optional built-in, larger `sort_order` first; put custom keys matching `fields[].key` directly at item top level and NEVER nest them under `fields` or `data`; do not duplicate `title` in custom fields).',
+            'Collection & slug policy: Writes items into this existing collection (`target_collection_slug`) ONLY and never auto-creates collections (create new collections in Admin first or via Page Assembly joint `{ datasets, blocks }` import). Omit `slug` to auto-generate, or avoid colliding with `existing_slugs` unless intentionally updating under `on_conflict` skip/overwrite. Use ISO8601 dates (`2026-12-22` or `2026-12-22T00:00:00Z`) for date/time text fields (e.g. `startedAt`, `lastReadAt`).'
         ];
         if (payload.reference_items) {
             rules.push('Match format, conventions, and language of `reference_items`.');

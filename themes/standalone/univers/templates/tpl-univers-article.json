@@ -1,0 +1,37 @@
+{
+  "id": "tpl-univers-article",
+  "slug": "tpl-univers-article",
+  "name": "文章阅读",
+  "description": "文章详情默认母版：包含顶部导航、带阅读进度条的正文阅读器、右侧粘性大纲与反向双链以及简洁页脚。",
+  "layout": "default",
+  "blocks": [
+    {
+      "id": "blk-art-nav",
+      "component": "univers-navbar",
+      "target_slot": "header",
+      "props": {}
+    },
+    {
+      "id": "blk-art-view",
+      "component": "univers-article-view",
+      "target_slot": "main",
+      "props": {}
+    },
+    {
+      "id": "blk-art-toc",
+      "component": "univers-toc-sidebar",
+      "target_slot": "sidebar",
+      "props": {
+        "backlinks": "@api:backlinks"
+      }
+    },
+    {
+      "id": "blk-art-footer",
+      "component": "univers-footer",
+      "target_slot": "footer",
+      "props": {
+        "layout": "simple"
+      }
+    }
+  ]
+}

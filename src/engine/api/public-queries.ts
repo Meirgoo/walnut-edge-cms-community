@@ -173,7 +173,7 @@ function buildHeadlessSiteMeta(site: any) {
         site_mode: siteMode,
         internal_status: siteMode === 'internal' ? Number(settings.internal?.status_code || 503) : 200,
         seo_robots: String(settings?.seo?.robots || '').trim(),
-        site_description: String(settings?.site_description || '')
+        site_description: String(settings?.seo?.description ?? '')
     };
 }
 
@@ -249,6 +249,7 @@ publicQueriesRouter.get('/status', async (c) => {
         default_locale: siteMeta.default_locale,
         site_mode: siteMeta.site_mode,
         internal_status: siteMeta.internal_status,
+        ...(isInternal && !canAdminTarget ? {} : { site_description: siteMeta.site_description }),
         timestamp: new Date().toISOString()
     });
 });
@@ -291,7 +292,7 @@ function formatHeadlessOutput(c: Context<AppHonoEnv>, data: any, format: string,
             const body = String(item.content_html || item.content_raw || desc);
             return `  <item>\n    <title>${escapeXml(item.title || '')}</title>\n    <link>${escapeXml(link)}</link>\n    <guid isPermaLink="false">${escapeXml(item.id || link)}</guid>\n    <pubDate>${escapeXml(pubDate)}</pubDate>\n    <description><![CDATA[${desc.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]></description>\n    <content:encoded><![CDATA[${body.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]></content:encoded>\n  </item>`;
         }).join('\n');
-        const rssXml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">\n<channel>\n  <title>${escapeXml(resolveSitePublicName(site) || 'CMS')}</title>\n  <link>${escapeXml(baseUrl)}</link>\n  <description>${escapeXml(site?.site_description ?? rssSiteSettings?.site_description ?? '')}</description>\n  <lastBuildDate>${escapeXml(new Date().toUTCString())}</lastBuildDate>\n${itemsXml}\n</channel>\n</rss>`;
+        const rssXml = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">\n<channel>\n  <title>${escapeXml(resolveSitePublicName(site) || 'CMS')}</title>\n  <link>${escapeXml(baseUrl)}</link>\n  <description>${escapeXml(String((site as any)?.seo_description ?? rssSiteSettings?.seo?.description ?? site?.site_description ?? ''))}</description>\n  <lastBuildDate>${escapeXml(new Date().toUTCString())}</lastBuildDate>\n${itemsXml}\n</channel>\n</rss>`;
         return c.text(rssXml, 200, { 'Content-Type': 'application/rss+xml; charset=utf-8' });
     }
 
@@ -316,8 +317,6 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
     const rawStatus = c.req.query('status') as any;
     const status = isAuthorizedUser ? (rawStatus || 'published') : 'published';
     const tag = c.req.query('tag');
-    const target = c.req.query('target');
-    const fields = c.req.query('fields');
     const format = c.req.query('format') || 'json';
     const host = c.get('host') || DEFAULT_DEV_HOST;
     const normPage = normalizePagination({
@@ -327,7 +326,7 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
 
     const normFmt = format.toLowerCase();
     const isRssFmt = normFmt === 'rss' || normFmt === 'xml';
-    const cacheKey = `content:${siteId}:${normalizeHostKey(host)}:${normFmt}:${isAuthorizedUser}:${allowApiOnly}:${id || ''}:${slug || ''}:${progress || ''}:${category || ''}:${locale || ''}:${type}:${status}:${tag}:${target}:${fields}:${normPage.page}:${normPage.limit}`;
+    const cacheKey = `content:${siteId}:${normalizeHostKey(host)}:${normFmt}:${isAuthorizedUser}:${allowApiOnly}:${id || ''}:${slug || ''}:${progress || ''}:${category || ''}:${locale || ''}:${type}:${status}:${tag}:${normPage.page}:${normPage.limit}`;
     return respondHeadlessFormatCached(c, cacheKey, format, host, allowApiOnly, async () => {
         const site = accessRes.site || await findSiteById(db, siteId);
         const rawRes = await queryContentEntities(db, {
@@ -340,8 +339,6 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
             type,
             status,
             tag,
-            target,
-            fields,
             excludeApiOnly: !allowApiOnly,
             excludeNoindex: isRssFmt,
             page: normPage.page,
@@ -411,7 +408,10 @@ async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
     const accessRes = await resolveApiReadAccess(c, db, siteId, isAuthorizedUser, requiredDatasetScope);
     if ('err' in accessRes) return accessRes.err;
     const { allowApiOnly } = accessRes;
-    const format = c.req.query('format') || 'json';
+    const format = (c.req.query('format') || 'json').toLowerCase();
+    if (format === 'rss' || format === 'xml') {
+        return c.json({ error: 'Unsupported format for datasets: use json or ndjson', code: 'UNSUPPORTED_FORMAT' }, 400);
+    }
     const host = c.get('host') || DEFAULT_DEV_HOST;
     const limit = Math.max(1, Math.min(100, Number(c.req.query('limit')) || 50));
     const page = Math.max(1, Math.min(1000, Number(c.req.query('page')) || 1));

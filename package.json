@@ -1,18 +1,19 @@
 {
   "name": "walnut",
-  "version": "0.9.0-beta.4",
+  "version": "1.0.0",
   "description": "Walnut Edge CMS — Edge-native headless & slot-assembly CMS built on Cloudflare Workers, D1, and R2.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "dev": "npm run build:icons && npm run build:md && npm run build:css && wrangler d1 migrations apply DB --local && node scripts/sync-theme-assets.mjs --local && wrangler dev --var ENVIRONMENT:development --var ALLOW_INSECURE_DEV_CF_ACCESS:true --var DEV_CF_ACCESS_EMAIL:admin@localhost",
-    "deploy": "npm run build:icons && npm run build:md && npm run build:css && node scripts/deploy.mjs",
-    "package": "npm run build:icons && npm run build:md && npm run build:css && node scripts/package.js",
+    "dev": "npm run build:icons && npm run build:md && npm run build:css && npm run build:assets && wrangler d1 migrations apply DB --local && node scripts/sync-theme-assets.mjs --local && wrangler dev --var ENVIRONMENT:development --var ALLOW_INSECURE_DEV_CF_ACCESS:true --var DEV_CF_ACCESS_EMAIL:admin@localhost",
+    "deploy": "npm run build:icons && npm run build:md && npm run build:css && npm run build:assets && node scripts/deploy.mjs",
+    "package": "npm run build:icons && npm run build:md && npm run build:css && npm run build:assets && node scripts/package.js",
     "build:icons": "node scripts/sync-material-symbols-subset.mjs",
     "build:md": "node scripts/build-md-core.mjs",
-    "build:css": "tailwindcss -i public/styles/input.css -o public/shared/app.css --minify"
+    "build:css": "tailwindcss -i public/styles/input.css -o public/shared/app.css --minify",
+    "build:assets": "node scripts/sync-asset-versions.mjs"
   },
   "dependencies": {
     "hono": "4.13.18"

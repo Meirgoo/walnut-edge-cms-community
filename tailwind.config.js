@@ -4,7 +4,7 @@ export default {
   content: [
     "./src/**/*.{ts,tsx,html,js}",
     "./public/**/*.{html,js}",
-    "./themes/**/*.{html,js,json}",
+    "./themes/univers/**/*.{html,js,json}",
     "./scripts/gen-seed-univers.mjs",
     "!./public/shared/app.css",
     "!./public/styles/**"

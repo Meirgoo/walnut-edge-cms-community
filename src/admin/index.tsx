@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { raw } from 'hono/html';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import type { AppHonoEnv } from '../engine';
@@ -27,6 +27,8 @@ import { handleSaveEntity, initAdminPluginEngine, checkSystemInstalledCached, ge
 import {
     createHookContext,
     clearSessionCookie,
+    deriveAdminCsrfToken,
+    verifyAdminCsrfToken,
     setAdminLocaleCookie,
     getAdminLocale,
     normalizeHostKey,
@@ -41,7 +43,6 @@ import {
     resolveMasterSiteId,
     fetchAsset,
     renderTemplate,
-    resolveLegacyCoverImageUrl,
     getAdminI18nSlice,
     t,
     ensureRelativePath,
@@ -122,14 +123,35 @@ adminApp.use('*', async (c, next) => {
     await next();
 });
 
-adminApp.get('/switch-locale', async (c) => {
-    const targetLocale = c.req.query('locale') || 'zh-CN';
+adminApp.post('/switch-locale', async (c) => {
+    const host = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
+    const originCheck = verifySameOriginRequest(c, host);
+    if (!originCheck.valid) {
+        return c.json({ success: false, error: originCheck.error || 'Forbidden', code: 'CSRF_BLOCKED' }, 403);
+    }
+    const contentType = (c.req.header('content-type') || '').toLowerCase();
+    let rawLocale = c.req.query('locale') || '';
+    let rawRedirect = c.req.query('redirect') || '';
+    if (contentType.includes('application/json')) {
+        const body = await c.req.json().catch(() => ({})) as Record<string, any>;
+        if (!rawLocale && body.locale) rawLocale = String(body.locale);
+        if (!rawRedirect && body.redirect) rawRedirect = String(body.redirect);
+    } else if (contentType.includes('application/x-www-form-urlencoded') || contentType.includes('multipart/form-data')) {
+        const body = await c.req.parseBody().catch(() => ({})) as Record<string, any>;
+        if (!rawLocale && body.locale) rawLocale = String(body.locale);
+        if (!rawRedirect && body.redirect) rawRedirect = String(body.redirect);
+    }
+    const targetLocale = rawLocale || 'zh-CN';
     setAdminLocaleCookie(c, targetLocale);
-    let redirectUrl = c.req.query('redirect') || c.req.header('referer') || '/admin';
+    let redirectUrl = rawRedirect || c.req.header('referer') || '/admin';
     if (redirectUrl.includes('/switch-locale')) {
         redirectUrl = '/admin';
     }
-    return c.redirect(ensureRelativePath(redirectUrl, '/admin'));
+    const safeRedirect = ensureRelativePath(redirectUrl, '/admin');
+    if (contentType.includes('application/json') || (c.req.header('accept') || '').includes('application/json')) {
+        return c.json({ success: true, locale: targetLocale, redirect: safeRedirect });
+    }
+    return c.redirect(safeRedirect);
 });
 
 adminApp.route('/setup', setupRouter);
@@ -284,7 +306,15 @@ adminApp.use('*', async (c, next) => {
 
     // Exempt media upload routes from the 512KB JSON/form body cap; media handlers enforce their own 25MB limit.
     const method = c.req.method.toUpperCase();
-    if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(method)) {
+    const isMutatingMethod = ['POST', 'PUT', 'DELETE', 'PATCH'].includes(method);
+    const isProtectedAdminMutation = isMutatingMethod
+        && path !== '/admin/api/login'
+        && path !== '/admin/login'
+        && !path.startsWith('/admin/setup')
+        && !path.startsWith('/admin/switch-locale');
+    const providedCsrfToken = (c.req.header('X-Admin-CSRF-Token') || c.req.header('x-admin-csrf-token') || '').trim();
+
+    if (isMutatingMethod) {
         const isMediaUploadPath = path === '/admin/api/upload' || path === '/admin/media/api/upload';
         const contentLen = Number(c.req.header('content-length') || 0);
         if (!isMediaUploadPath && contentLen > 512 * 1024) {
@@ -292,21 +322,10 @@ adminApp.use('*', async (c, next) => {
         }
         const host = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
 
-        if (path !== '/admin/api/login' && path !== '/admin/login' && !path.startsWith('/admin/setup') && !path.startsWith('/admin/switch-locale')) {
+        if (isProtectedAdminMutation) {
             const originCheck = verifySameOriginRequest(c, host);
             if (!originCheck.valid) {
                 return c.json({ error: originCheck.error, code: 'CSRF_BLOCKED' }, 403);
-            }
-
-            const csrfHeader = c.req.header('X-Admin-CSRF-Token') || c.req.header('x-admin-csrf-token') || c.req.header('HX-Request');
-            const isSameOrigin = c.req.header('sec-fetch-site') === 'same-origin';
-
-            // Allow /admin/switch-site because native HTML form posts without JS/HTMX cannot set custom CSRF headers.
-            if (!csrfHeader && !isSameOrigin && path !== '/admin/switch-site') {
-                return c.json({
-                    error: 'Forbidden: Missing required X-Admin-CSRF-Token or HX-Request header',
-                    code: 'CSRF_BLOCKED'
-                }, 403);
             }
 
             const lockedSiteId = (c.req.header('X-Walnut-Site-Id') || c.req.header('x-walnut-site-id') || '').trim();
@@ -333,8 +352,26 @@ adminApp.use('*', async (c, next) => {
             c.header('HX-Redirect', '/admin/login');
             return c.body(null, 401);
         }
-        return c.redirect('/admin/login');
+        return c.redirect('/admin/login', 302);
     }
+
+    if (isProtectedAdminMutation && path !== '/admin/switch-site') {
+        if (!providedCsrfToken) {
+            return c.json({
+                error: 'Forbidden: Missing required X-Admin-CSRF-Token header',
+                code: 'CSRF_BLOCKED'
+            }, 403);
+        }
+        const csrfOk = await verifyAdminCsrfToken(c, providedCsrfToken, user);
+        if (!csrfOk) {
+            return c.json({
+                error: 'Forbidden: Invalid or expired X-Admin-CSRF-Token',
+                code: 'CSRF_BLOCKED'
+            }, 403);
+        }
+    }
+
+    c.set('adminCsrfToken' as any, await deriveAdminCsrfToken(c, user));
 
     if (path !== '/admin/logout' && user && user.global_role !== 'superadmin') {
         if (!user.site_role || user.site_role !== 'admin') {
@@ -379,7 +416,10 @@ adminApp.use('*', async (c, next) => {
 
     if (resolvedSite && !didAutoFallbackSite && !resolvedViaSwitchCookie) {
         const host = c.get('host') || c.req.header('host') || '';
-        await autoClaimSiteDomainIfEligible(db, resolvedSite, host);
+        const claimed = await autoClaimSiteDomainIfEligible(db, resolvedSite, host);
+        if (claimed && resolvedSite.primary_domain) {
+            c.set('autoClaimedDomain' as any, resolvedSite.primary_domain);
+        }
     }
 
     await next();
@@ -516,23 +556,31 @@ adminApp.get('/commercial-assets/:file', async (c) => {
 
 adminApp.post('/api/save', handleSaveEntity);
 
-adminApp.post('/api/preview-token', async (c) => {
+async function parseScopedAdminJsonRequest(c: Context<AppHonoEnv>): Promise<
+    | { ok: true; ctx: Awaited<ReturnType<typeof getAdminRouteContext>>; body: Record<string, any>; reqSiteId: string }
+    | { ok: false; response: Response }
+> {
     const ctx = await getAdminRouteContext(c);
     if (!ctx.isSuperAdmin && ctx.user?.site_role !== 'admin') {
-        return c.json({ success: false, error: 'Forbidden' }, 403);
+        return { ok: false, response: c.json({ success: false, error: 'Forbidden' }, 403) };
     }
-
     let body: Record<string, any> = {};
     try {
         body = (await c.req.json()) || {};
     } catch {
-        return c.json({ success: false, error: 'Invalid JSON body' }, 400);
+        return { ok: false, response: c.json({ success: false, error: 'Invalid JSON body' }, 400) };
     }
-
     const reqSiteId = String(body.site_id || '').trim();
     if (reqSiteId && ctx.activeSiteId && reqSiteId !== ctx.activeSiteId && !ctx.isSuperAdmin) {
-        return c.json({ success: false, error: 'Forbidden cross-site access' }, 403);
+        return { ok: false, response: c.json({ success: false, error: 'Forbidden cross-site access' }, 403) };
     }
+    return { ok: true, ctx, body, reqSiteId };
+}
+
+adminApp.post('/api/preview-token', async (c) => {
+    const parsed = await parseScopedAdminJsonRequest(c);
+    if (!parsed.ok) return parsed.response;
+    const { ctx, body, reqSiteId } = parsed;
     const targetSiteId = reqSiteId || ctx.activeSiteId || ctx.siteId || '';
     const entityId = String(body.entity_id || '').trim();
     const rawType = String(body.entity_type || '').trim().toLowerCase();
@@ -558,22 +606,9 @@ adminApp.post('/api/preview-token', async (c) => {
 
 // Stateless in-memory SSR preview endpoint: never mutates D1 or VCS history.
 adminApp.post('/preview/render', async (c) => {
-    const ctx = await getAdminRouteContext(c);
-    if (!ctx.isSuperAdmin && ctx.user?.site_role !== 'admin') {
-        return c.json({ success: false, error: 'Forbidden' }, 403);
-    }
-
-    let body: Record<string, any> = {};
-    try {
-        body = (await c.req.json()) || {};
-    } catch {
-        return c.json({ success: false, error: 'Invalid JSON body' }, 400);
-    }
-
-    const reqSiteId = String(body.site_id || '').trim();
-    if (reqSiteId && ctx.activeSiteId && reqSiteId !== ctx.activeSiteId && !ctx.isSuperAdmin) {
-        return c.json({ success: false, error: 'Forbidden cross-site access' }, 403);
-    }
+    const parsed = await parseScopedAdminJsonRequest(c);
+    if (!parsed.ok) return parsed.response;
+    const { ctx, body, reqSiteId } = parsed;
     const targetSite = (reqSiteId ? ctx.sites.find((s: any) => s.id === reqSiteId) : null)
         || (reqSiteId ? await findSiteById(ctx.db, reqSiteId) : null)
         || ctx.activeSite;
@@ -615,7 +650,7 @@ adminApp.post('/preview/render', async (c) => {
         visibility,
         title: previewTitle,
         summary: String(body.summary || ''),
-        cover_image_url: resolveLegacyCoverImageUrl(body.cover_image_url, rawMeta.cover_image_url),
+        cover_image_url: String(body.cover_image_url ?? '').trim(),
         progress: String(body.progress || 'none'),
         translation_group_id: String(body.translation_group_id || '').trim() || null,
         metadata: JSON.stringify(rawMeta),

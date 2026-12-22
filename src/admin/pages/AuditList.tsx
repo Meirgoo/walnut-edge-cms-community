@@ -97,9 +97,6 @@ export const AuditListPage = async (props: AuditListPageProps) => {
         if (!trafficEnabled) {
             filteredCommercialTaskTypes = filteredCommercialTaskTypes.replace(/<div\b[^>]*data-task-type="traffic_metrics_sync"[^>]*>[\s\S]*?<\/div>/gi, '');
         }
-        if (!topologyEnabled) {
-            filteredCommercialTaskTypes = filteredCommercialTaskTypes.replace(/<div\b[^>]*data-task-type="topology_health_audit"[^>]*>[\s\S]*?<\/div>/gi, '');
-        }
     }
 
     const tasksList = props.tasks || [];
@@ -210,49 +207,21 @@ export const AuditListPage = async (props: AuditListPageProps) => {
             const trafficData = props.traffic?.latest || null;
             const totalReqs = trafficData?.totalRequests ?? 0;
             const pvs = trafficData?.pageViews ?? 0;
-            const uvs = trafficData?.uniques ?? 0;
             const threats = trafficData?.threatsBlocked ?? 0;
             const cacheHitRate = trafficData?.cacheHitRate ?? 0;
-            const statusMap = trafficData?.statusMap || {};
-
-            const trafficRow = (left: string, right: string) =>
-                `<div class="flex justify-between items-center py-1 border-b border-stone-100 dark:border-stone-700/50">${left}<span class="font-mono text-stone-500">${right}</span></div>`;
-
-            const countryEntries = Object.entries(trafficData?.countryMap || {});
-            const countryRows = countryEntries.length === 0
-                ? `<div class="py-2 text-xs text-stone-400 italic">${escapeHtmlAttr(i18n.common?.empty || '-')}</div>`
-                : countryEntries
-                    .map(([c, count]) => trafficRow(`<span class="font-mono font-bold text-stone-700 dark:text-stone-300">${escapeHtmlAttr(c)}</span>`, `${escapeHtmlAttr(String(count))}%`)).join('');
-
-            const topUrlsList = Array.isArray(trafficData?.topUrls) ? trafficData.topUrls : [];
-            const topUrlsRows = topUrlsList.length === 0
-                ? `<div class="py-2 text-xs text-stone-400 italic">${escapeHtmlAttr(i18n.common?.empty || '-')}</div>`
-                : topUrlsList.map((u: any) => trafficRow(
-                    `<span class="font-mono text-amber-600 dark:text-amber-400 truncate max-w-[200px]">${escapeHtmlAttr(u.path)}</span>`,
-                    `${escapeHtmlAttr(String(u.count))} ${i18n.audit.traffic_hits_unit}`
-                )).join('');
 
             slotAuditTrafficContent = renderTemplate(trafficTabTpl, {
                 traffic_title: i18n.audit.traffic_title,
                 traffic_subtitle: i18n.audit.traffic_subtitle,
                 total_requests_text: totalReqs.toLocaleString(),
                 page_views_text: pvs.toLocaleString(),
-                uniques_text: uvs.toLocaleString(),
                 cached_requests_text: (trafficData?.cachedRequests ?? 0).toLocaleString(),
                 cache_hit_rate_text: String(cacheHitRate),
                 threats_blocked_text: threats.toLocaleString(),
-                status_200: String(statusMap['200'] ?? 0),
-                status_301: String(statusMap['301'] ?? 0),
-                status_403: String(statusMap['403'] ?? 0),
-                status_404: String(statusMap['404'] ?? 0),
-                status_500: String(statusMap['500'] ?? 0),
                 zone_plan_text: String(trafficData?.zonePlan || '-'),
-                workers_tier_text: String(trafficData?.workersTier || '-'),
                 worker_cpu_text: String(trafficData?.workerCpuTimeMsEstimate ?? 0),
                 d1_rows_text: `${trafficData?.storageQuota?.d1RowsCount ?? 0} ${i18n.audit.traffic_rows_unit}`,
-                bandwidth_text: `${((trafficData?.bytesServed ?? 0) / 1048576).toFixed(2)} MB`,
-                country_rows_html: countryRows,
-                top_urls_html: topUrlsRows
+                bandwidth_text: `${((trafficData?.bytesServed ?? 0) / 1048576).toFixed(2)} MB`
             }, i18n);
         }
     }

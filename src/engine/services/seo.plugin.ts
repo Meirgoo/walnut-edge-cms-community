@@ -166,8 +166,7 @@ export class SeoPlugin {
     public assembleSeoMetadata(
         site: Site,
         contentNode?: Partial<SeoTargetEntity> | null,
-        optionsOrPage?: { currentUrl: string; rawContent?: string; pageNode?: Partial<SeoTargetEntity>; authorName?: string; breadcrumbs?: Array<{ title: string; url: string; exists: boolean; isCurrent?: boolean }> } | Partial<SeoTargetEntity>,
-        legacyOptions?: { currentUrl: string; rawContent?: string }
+        optionsOrPage?: { currentUrl: string; rawContent?: string; pageNode?: Partial<SeoTargetEntity>; authorName?: string; breadcrumbs?: Array<{ title: string; url: string; exists: boolean; isCurrent?: boolean }> } | Partial<SeoTargetEntity>
     ): SeoMetadataPayload {
         let pageNode: Partial<SeoTargetEntity> | undefined = undefined;
         let options: { currentUrl: string; rawContent?: string; authorName?: string; breadcrumbs?: Array<{ title: string; url: string; exists: boolean; isCurrent?: boolean }> } | undefined = undefined;
@@ -177,7 +176,6 @@ export class SeoPlugin {
             pageNode = (optionsOrPage as any).pageNode;
         } else if (optionsOrPage) {
             pageNode = optionsOrPage as Partial<SeoTargetEntity>;
-            options = legacyOptions;
         }
 
         const siteName = resolveSitePublicName(site);

@@ -19,7 +19,6 @@ const CONTENT_CHANGE_ACTIONS = new Set([
     'ARTICLE_SAVE',
     'PAGE_SAVE',
     'MICRO_SAVE',
-    'ARTICLE_DELETE',
     'PAGE_DELETE',
     'MICRO_DELETE',
     'CONTENT_DELETE',
@@ -395,7 +394,7 @@ export const webhookCorePlugin: WalnutPlugin = {
             }
 
             let storedUrl = '';
-            if (rawUrl === '******' || rawUrl === '••••••••') {
+            if (!rawUrl || rawUrl === '******' || rawUrl === '••••••••') {
                 const existing = (await findWebhooksBySite(ctx.dal.db, siteId)).find(r => r.id === id);
                 if (!existing?.url) throw new Error('VALIDATION_FAILED');
                 storedUrl = existing.url;
@@ -403,13 +402,16 @@ export const webhookCorePlugin: WalnutPlugin = {
                 if (!isSafeCoreWebhookUrl(rawUrl, selfHosts)) throw new Error('FORM_INVALID_WEBHOOK_URL: Target URL blocked by SSRF policy');
                 storedUrl = await vaultEncrypt(rawUrl, siteId, `webhook_url_${formId}`, ctx.env, ctx.dal.db);
             }
+            const clearSecret = data.clear_secret === true || data.clear_secret === '1' || data.clear_secret === 'true' || data.clearSecret === true;
             const rawSecretInput = data.form_webhook_secret ?? data.secret;
             const trimmedSecret = rawSecretInput !== undefined && rawSecretInput !== null ? String(rawSecretInput).trim() : '';
             let secret: string | null = null;
-            if (trimmedSecret === '******' || trimmedSecret === '••••••••') {
+            if (clearSecret) {
+                secret = null;
+            } else if (!trimmedSecret || trimmedSecret === '******' || trimmedSecret === '••••••••') {
                 const existing = (await findWebhooksBySite(ctx.dal.db, siteId)).find(r => r.id === id);
                 secret = existing?.secret || null;
-            } else if (trimmedSecret) {
+            } else {
                 secret = await vaultEncrypt(trimmedSecret, siteId, `webhook_secret_${formId}`, ctx.env, ctx.dal.db);
             }
             const eventsJson = JSON.stringify(Array.isArray(data.events) ? data.events : [formId]);
@@ -418,8 +420,8 @@ export const webhookCorePlugin: WalnutPlugin = {
                 id,
                 form_id: formId,
                 name,
-                form_webhook_url: storedUrl.startsWith('enc:v1:') ? '••••••••' : rawUrl,
-                form_webhook_secret: secret ? '••••••••' : null,
+                has_url: Boolean(storedUrl),
+                has_secret: Boolean(secret),
                 is_active: isActive,
                 updated_at: new Date().toISOString()
             };
@@ -541,11 +543,19 @@ export const webhookCorePlugin: WalnutPlugin = {
             const rawPayload = (ctx.result || ctx.data || {}) as Record<string, any>;
             const sensitiveKeys = new Set(['password', 'passwordPlain', 'access_password', 'secret', 'token', 'licenseKey', 'cfApiToken', 'cf_api_token', 'formWebhookUrl', 'form_webhook_url', 'form_webhook_secret', 'encrypted_token', 'token_iv', 'tokenHash']);
             const scrubPayload = (val: any, depth = 0): any => {
-                if (depth > 4 || val === null || val === undefined || typeof val !== 'object') return val;
+                if (depth > 5 || val === null || val === undefined) return val;
                 if (Array.isArray(val)) return val.map(v => scrubPayload(v, depth + 1));
+                if (typeof val !== 'object') return val;
                 const out: Record<string, any> = {};
                 for (const [k, v] of Object.entries(val)) {
-                    if (!sensitiveKeys.has(k)) out[k] = scrubPayload(v, depth + 1);
+                    if (sensitiveKeys.has(k)) continue;
+                    if (typeof v === 'string' && (k === 'metadata' || k === 'metadata_snapshot' || k === 'data') && (v.trim().startsWith('{') || v.trim().startsWith('['))) {
+                        try {
+                            out[k] = JSON.stringify(scrubPayload(JSON.parse(v), depth + 1));
+                            continue;
+                        } catch {}
+                    }
+                    out[k] = scrubPayload(v, depth + 1);
                 }
                 return out;
             };

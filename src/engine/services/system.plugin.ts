@@ -15,7 +15,6 @@ import {
     getSiteRouteCompileStats,
     rebuildFullSiteCacheIndex,
     recompileDirtySiteRoutes,
-    purgeAuditLogsBySite,
     reencryptSiteVaultSecrets,
     type VaultReencryptSummary,
     rebuildSiteSitemapRoute,
@@ -95,13 +94,11 @@ export interface UpdateSiteSettingsParams {
     robotsControl?: string;
     robotsTxt?: string;
     themeMode?: 'system' | 'dark' | 'light';
-    brandColor?: string;
     primaryColor?: string;
     primaryColorDark?: string;
     footerLinks?: string;
     googleAnalyticsId?: string;
     googleSiteVerification?: string;
-    footerScripts?: string;
     maintenanceMode?: number;
     themeName?: string;
     licenseKey?: string;
@@ -113,6 +110,7 @@ export interface UpdateSiteSettingsParams {
     formWebhookUrl?: string;
     cfZoneId?: string;
     cfApiToken?: string;
+    clearCfApiToken?: boolean;
 }
 
 export interface UpdateSiteSettingsResult {
@@ -164,7 +162,6 @@ export const SystemServicePlugin: WalnutPlugin = {
                 };
                 const themeConfig = {
                     theme_univers: {
-                        brand_color: '#10b981',
                         theme_mode: 'system'
                     }
                 };
@@ -319,7 +316,10 @@ export const SystemServicePlugin: WalnutPlugin = {
                 if (ctx.data.licenseKey !== undefined || ctx.data.clearLicense === true) {
                     throw new Error('FORBIDDEN_GLOBAL_CREDENTIAL');
                 }
-                if (ctx.data.cfApiToken !== undefined && ctx.data.cfApiToken !== '' && ctx.data.cfApiToken !== '******' && ctx.data.cfApiToken !== '••••••••') {
+                if (
+                    ctx.data.clearCfApiToken === true
+                    || (ctx.data.cfApiToken !== undefined && ctx.data.cfApiToken !== '' && ctx.data.cfApiToken !== '******' && ctx.data.cfApiToken !== '••••••••')
+                ) {
                     throw new Error('FORBIDDEN_GLOBAL_CREDENTIAL');
                 }
                 if (ctx.data.primaryDomain !== undefined && String(ctx.data.primaryDomain).trim() === '*') {
@@ -386,12 +386,12 @@ export const SystemServicePlugin: WalnutPlugin = {
                     ? ctx.meta._instanceWhitelabelSave
                     : undefined;
 
-                // Preserve existing encrypted secrets when masked placeholders are submitted; encrypt new plaintext via vaultEncrypt.
+                // Preserve existing encrypted secrets unless an explicit clear flag or new non-empty value is supplied.
                 let finalCfApiToken = existingSettings.cf_api_token || '';
-                if (params.cfApiToken !== undefined && params.cfApiToken !== '******' && params.cfApiToken !== '••••••••') {
-                    finalCfApiToken = params.cfApiToken
-                        ? await vaultEncrypt(params.cfApiToken, siteId, 'cf_api_token', ctx.env, ctx.dal.db)
-                        : '';
+                if (params.clearCfApiToken === true) {
+                    finalCfApiToken = '';
+                } else if (params.cfApiToken !== undefined && params.cfApiToken !== '' && params.cfApiToken !== '******' && params.cfApiToken !== '••••••••') {
+                    finalCfApiToken = await vaultEncrypt(params.cfApiToken, siteId, 'cf_api_token', ctx.env, ctx.dal.db);
                 }
 
                 let finalWebhookUrl = existingSettings.form_webhook_url || '';
@@ -427,12 +427,11 @@ export const SystemServicePlugin: WalnutPlugin = {
                 const validPrimaryColorDark = params.primaryColorDark !== undefined
                     ? sanitizeHexColor(params.primaryColorDark)
                     : sanitizeHexColor(prevThemeCfg.primary_color_dark);
-                const nextBrandColor = validPrimaryColor || sanitizeHexColor(params.brandColor) || prevThemeCfg.brand_color || '#10b981';
                 const nextThemeMode = params.themeMode || prevThemeCfg.theme_mode || 'system';
+                const { brand_color: _legacyBrandColor, ...cleanPrevThemeEntry } = (existingThemeConfigMap[activeThemeKey] || {}) as Record<string, any>;
                 existingThemeConfigMap[activeThemeKey] = {
-                    ...(existingThemeConfigMap[activeThemeKey] || {}),
+                    ...cleanPrevThemeEntry,
                     theme_mode: nextThemeMode,
-                    brand_color: nextBrandColor,
                     primary_color: validPrimaryColor,
                     primary_color_dark: validPrimaryColorDark
                 };
@@ -497,10 +496,11 @@ export const SystemServicePlugin: WalnutPlugin = {
                     google_site_verification: params.googleSiteVerification ?? existingSettings.seo?.google_site_verification ?? '',
                     ga_id: params.googleAnalyticsId ?? existingSettings.seo?.ga_id ?? '',
                     robots: params.robotsControl || existingSettings.seo?.robots || 'index, follow',
-                    footer_scripts: params.footerScripts ?? existingSettings.seo?.footer_scripts ?? '',
                     sitemap_domain: params.sitemapDomain ?? existingSettings.seo?.sitemap_domain ?? '',
                     changefreq: nextSeoChangefreq
                 };
+                delete nextSeoConfig.footer_scripts;
+                delete nextSeoConfig.custom_header_html;
                 if (params.seoKeywords !== undefined) {
                     const parsedKeywords = Array.isArray(params.seoKeywords)
                         ? params.seoKeywords.map(v => String(v || '').trim()).filter(Boolean)
@@ -518,7 +518,7 @@ export const SystemServicePlugin: WalnutPlugin = {
                     ...(nextBrandName ? { brand_name: nextBrandName } : {}),
                     subtitle: params.subtitle ?? existingSettings.subtitle ?? '',
                     copyright: params.copyright ?? existingSettings.copyright ?? '',
-                    timezone: params.timezone || existingSettings.timezone || '+08:00',
+                    timezone: params.timezone || existingSettings.timezone || 'UTC',
                     logo_url: params.logoUrl ?? existingSettings.logo_url ?? '',
                     favicon_url: params.faviconUrl ?? existingSettings.favicon_url ?? '',
                     ...(nextTitleTemplate ? { title_template: nextTitleTemplate } : {}),
@@ -587,36 +587,33 @@ export const SystemServicePlugin: WalnutPlugin = {
                     const prevRoutePaths = await findSiteRoutePathsBySite(ctx.dal.db, siteId);
                     const rebuiltIndex = await rebuildFullSiteCacheIndex(ctx.dal.db, undefined, siteId);
                     const updatedSite = await ctx.dal.findSiteById(siteId);
-                    if (updatedSite) {
-                        await rebuildSiteSitemapRoute(ctx.dal.db, updatedSite, ctx.host);
-                    }
-                    const purgePaths = Array.from(new Set([
-                        ...prevRoutePaths,
-                        ...Object.keys(rebuiltIndex),
-                        '/robots.txt'
-                    ]));
                     const reqHostClean = ctx.host && ctx.host !== '*' ? ctx.host : '';
                     const requestOrigin = reqHostClean ? `${isLocalHost(reqHostClean) ? 'http' : 'https'}://${reqHostClean}` : undefined;
-                    await invalidateSiteCache(ctx.dal.db, {
+                    const finalPurgePaths = await invalidateSiteCache(ctx.dal.db, {
                         siteId,
                         invalidateSiteMemory: false,
                         invalidateQuery: true,
                         markAllNonRedirectDirty: true,
-                        purgePaths,
+                        purgePaths: Array.from(new Set([...prevRoutePaths, ...Object.keys(rebuiltIndex), '/robots.txt'])),
                         includeSystemFeeds: true,
                         purgeEverything: true,
                         siteOverride: updatedSite,
                         requestOrigin,
-                        env: ctx.env
+                        env: ctx.env,
+                        skipPurge: true
                     });
+                    ctx.meta._siteUpdatePurge = {
+                        siteId,
+                        purgePaths: finalPurgePaths,
+                        updatedSite,
+                        rebuildSitemap: Boolean(updatedSite),
+                        requestOrigin
+                    };
                 } else {
                     const reqHostClean = ctx.host && ctx.host !== '*' ? ctx.host : '';
                     const requestOrigin = reqHostClean ? `${isLocalHost(reqHostClean) ? 'http' : 'https'}://${reqHostClean}` : undefined;
                     const updatedSite = isSeoChangefreqChanged ? await ctx.dal.findSiteById(siteId) : undefined;
-                    if (updatedSite) {
-                        await rebuildSiteSitemapRoute(ctx.dal.db, updatedSite, ctx.host);
-                    }
-                    await invalidateSiteCache(ctx.dal.db, {
+                    const finalPurgePaths = await invalidateSiteCache(ctx.dal.db, {
                         siteId,
                         invalidateSiteMemory: false,
                         invalidateQuery: true,
@@ -626,8 +623,16 @@ export const SystemServicePlugin: WalnutPlugin = {
                         purgeEverything: true,
                         siteOverride: updatedSite,
                         requestOrigin,
-                        env: ctx.env
+                        env: ctx.env,
+                        skipPurge: true
                     });
+                    ctx.meta._siteUpdatePurge = {
+                        siteId,
+                        purgePaths: finalPurgePaths,
+                        updatedSite,
+                        rebuildSitemap: Boolean(updatedSite && isSeoChangefreqChanged),
+                        requestOrigin
+                    };
                 }
                 invalidateSiteMemoryCache(hasGlobalInstanceMutation ? undefined : siteId);
 
@@ -639,6 +644,26 @@ export const SystemServicePlugin: WalnutPlugin = {
                 };
             }
         );
+
+        engine.tapAfter('SITE_UPDATE', async (ctx) => {
+            const p = ctx.meta?._siteUpdatePurge as {
+                siteId: string;
+                purgePaths: string[];
+                updatedSite?: any;
+                rebuildSitemap: boolean;
+                requestOrigin?: string;
+            } | undefined;
+            if (!p?.siteId) return;
+            await purgeEdgeAndZoneCache(ctx.dal.db, p.siteId, p.purgePaths, {
+                purgeEverything: true,
+                siteOverride: p.updatedSite,
+                requestOrigin: p.requestOrigin,
+                env: ctx.env
+            });
+            if (p.rebuildSitemap && p.updatedSite) {
+                await rebuildSiteSitemapRoute(ctx.dal.db, p.updatedSite, ctx.host);
+            }
+        });
 
         engine.registerService<{ siteId?: string; paths?: string[] | string }, { success: boolean; siteId: string; scope: 'all' | 'selected'; paths: string[]; total: number; dirty: number }>(
             'SITE_ROUTES_MARK_DIRTY',
@@ -684,20 +709,6 @@ export const SystemServicePlugin: WalnutPlugin = {
                     compiledCount: res.compiledCount || 0,
                     syncedCount: res.syncedCount || 0
                 };
-            }
-        );
-
-        engine.registerService<{ siteId?: string; retentionDays?: number }, { success: boolean; deleted: number; cutoffIso: string }>(
-            'AUDIT_LOG_PURGE',
-            async (ctx) => {
-                if (!ctx.user || ctx.user.global_role !== 'superadmin') {
-                    throw new Error('FORBIDDEN_SUPERADMIN_REQUIRED');
-                }
-                const targetSiteId = await requireScopedSiteAdmin(ctx, ctx.data?.siteId);
-                const retentionDays = Math.max(1, Math.min(3650, Number(ctx.data?.retentionDays ?? 90)));
-                const cutoffIso = new Date(Date.now() - retentionDays * 86400_000).toISOString().replace('T', ' ').slice(0, 19);
-                const deleted = await purgeAuditLogsBySite(ctx.dal.db, targetSiteId, cutoffIso);
-                return { success: true, deleted, cutoffIso };
             }
         );
 

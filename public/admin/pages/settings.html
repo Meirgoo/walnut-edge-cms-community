@@ -296,7 +296,6 @@
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div>
                                 <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_primary_color}}</label>
-                                <input type="hidden" name="brand_color" value="{{current_brand_color}}" />
                                 <edge-color-picker class="block space-y-2" data-input-id="primary-color-input" data-swatch-id="primary-color-swatch">
                                     <div class="flex items-center space-x-2">
                                         <button
@@ -520,15 +519,19 @@
                             <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_og_image}}</label>
                             <input type="text" name="og_image" value="{{og_image}}" placeholder="https://.../og-cover.png" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
                             <label class="flex items-center space-x-2 mt-2 cursor-pointer select-none">
+                                <input type="hidden" name="og_use_first_image_present" value="1" />
                                 <input type="checkbox" name="og_use_first_image" value="1" {{og_use_first_image_checked}} class="rounded border-[var(--admin-border)] accent-[var(--admin-accent)]" />
                                 <span class="text-xs font-medium text-[var(--admin-text-muted)]">{{field_og_use_first_image}}</span>
                             </label>
                         </div>
 
                         <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_robots_txt}}</label>
-                            <textarea name="robots_txt" placeholder="User-agent: *&#10;Allow: /" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] h-28 resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed">{{robots_txt}}</textarea>
-                            <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_robots_txt}}</span>
+                            <div class="flex items-center justify-between mb-1.5">
+                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)]">{{field_robots_txt}}</label>
+                                <button type="button" onclick="window.restoreDefaultRobotsTxt && window.restoreDefaultRobotsTxt()" class="text-[11px] font-semibold text-[var(--admin-accent-text)] hover:underline cursor-pointer">{{btn_restore_robots_default}}</button>
+                            </div>
+                            <textarea id="settings-robots-txt-input" name="robots_txt" placeholder="{{robots_txt_placeholder}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] h-28 resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed">{{robots_txt}}</textarea>
+                            <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_robots_txt}} · {{robots_default_hint}}</span>
                         </div>
                     </div>
                 </section>
@@ -553,15 +556,6 @@
                             <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_google_site_verification}}</label>
                             <input type="text" name="google_site_verification" value="{{google_site_verification}}" placeholder="verification-token" class="w-full max-w-md h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
                             <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_google_site_verification}}</span>
-                        </div>
-
-                        <div class="space-y-1.5 {{footer_scripts_class}}">
-                            <div class="flex items-center justify-between">
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)]">{{field_footer_scripts}}</label>
-                                {{{slot_footer_scripts_badge}}}
-                            </div>
-                            <textarea name="footer_scripts" placeholder="&lt;script&gt;/* Custom Scripts */&lt;/script&gt;" class="w-full border border-[var(--admin-border)] rounded-lg p-3 text-xs font-mono h-28 resize-none focus:border-[var(--admin-accent)] outline-none bg-[var(--admin-surface)] text-[var(--admin-text)] leading-relaxed">{{footer_scripts}}</textarea>
-                            <span class="text-[11px] text-[var(--admin-text-muted)] block">{{tip_footer_scripts}}</span>
                         </div>
 
                         <div class="space-y-1.5">

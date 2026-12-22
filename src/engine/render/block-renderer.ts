@@ -14,7 +14,7 @@ import {
     type ApiProtocolResolveResult,
     type ApiPaginationMeta
 } from './api-protocol';
-import { FORBIDDEN_ROUTE_PREFIXES, RESERVED_SYSTEM_EXACT_PATHS } from '../../shared/content-rules';
+import { isForbiddenRoutePrefixSegment, RESERVED_SYSTEM_EXACT_PATHS } from '../../shared/content-rules';
 import { processThemeMarkdownComponents, escapeHtmlAttr, sanitizeSafeUrlRaw } from './markdown-parser';
 import { extractWikiSlugs, sanitizeHtmlFragment, shieldCodeBeforeSyntaxScan } from './md-core';
 import { scanThemeSecurityCode } from '../services/theme-repo';
@@ -165,7 +165,7 @@ export function localizeInternalNavHref(rawUrl: string, currentLocale: string, s
     const lowerPath = pathname.toLowerCase();
     const firstNonLocaleSeg = lowerPath.replace(/^\/+/, '').split('/')[0] || '';
     if (
-        FORBIDDEN_ROUTE_PREFIXES.has(firstNonLocaleSeg)
+        isForbiddenRoutePrefixSegment(firstNonLocaleSeg)
         || (RESERVED_SYSTEM_EXACT_PATHS.has(lowerPath) && !LOCALIZABLE_SYSTEM_EXACT_PATHS.has(lowerPath))
     ) {
         return rawUrl;
@@ -369,6 +369,8 @@ export async function renderBlockItem(
         return (safe.startsWith('/') && !safe.startsWith('//')) ? safe : sanitizeSafeUrlRaw(safe);
     };
 
+    const SSR_API_FAST_HAZARD_RE = /<\s*(?:script|iframe|object|embed|base|svg|foreignObject)\b|\bon[a-z]{2,}\s*=|javascript\s*:|data\s*:\s*(?:text\/html|image\/svg\+xml)/i;
+
     // Single shared sanitizer for both SSR @api bindings and static block props (plain text relies on template {{key}} default HTML escaping).
     const sanitizeBlockScopeValue = (
         val: any,
@@ -380,7 +382,10 @@ export async function renderBlockItem(
         if (typeof val === 'string') {
             if (SSR_API_RAW_HTML_KEYS.has(keyName)) {
                 if (!allowRawHtml) return escapeHtmlAttr(val);
-                return fromApi ? val : sanitizeHtmlFragment(val);
+                if (fromApi) {
+                    return SSR_API_FAST_HAZARD_RE.test(val) ? sanitizeHtmlFragment(val) : val;
+                }
+                return sanitizeHtmlFragment(val);
             }
             if (keyName === 'form_action' || keyName === 'action') return sanitizeFormAction(val);
             if (isBlockUrlKey(keyName) || Boolean(extraUrlKeys?.has(keyName))) {

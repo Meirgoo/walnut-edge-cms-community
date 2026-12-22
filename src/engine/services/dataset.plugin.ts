@@ -322,19 +322,25 @@ async function resolveCollectionTarget(
     db: any,
     siteId: string,
     collectionId?: string,
-    initialSchemaSlug = ''
+    initialSchemaSlug = '',
+    initialCollectionSlug = ''
 ): Promise<{ collectionId?: string; schemaSlug: string; collectionSlug: string }> {
     const schemaSlug = initialSchemaSlug;
+    const explicitColSlug = initialCollectionSlug.trim();
     if (collectionId) {
         const col = await findDatasetCollectionById(db, collectionId, siteId);
         if (!col) throw new Error('DATASET_COLLECTION_NOT_FOUND');
         return { collectionId, schemaSlug: col.schema_key, collectionSlug: col.slug };
     }
+    if (explicitColSlug) {
+        const col = await findDatasetCollectionBySlug(db, siteId, explicitColSlug);
+        if (col) return { collectionId: col.id, schemaSlug: col.schema_key || schemaSlug, collectionSlug: col.slug };
+    }
     if (schemaSlug) {
         const col = await findDatasetCollectionBySlug(db, siteId, schemaSlug);
         if (col) return { collectionId: col.id, schemaSlug: col.schema_key, collectionSlug: col.slug };
     }
-    return { collectionId, schemaSlug, collectionSlug: schemaSlug };
+    return { collectionId, schemaSlug, collectionSlug: explicitColSlug || schemaSlug };
 }
 
 export const datasetPlugin: WalnutPlugin = {
@@ -577,7 +583,7 @@ export const datasetPlugin: WalnutPlugin = {
         });
 
         engine.registerService<
-            { siteId: string; collectionId?: string; schemaSlug?: string; onConflict?: 'error' | 'skip'; clearExisting?: boolean; statusMode?: 'preserve' | 'draft'; items: any[] },
+            { siteId: string; collectionId?: string; collectionSlug?: string; schemaSlug?: string; onConflict?: 'error' | 'skip'; clearExisting?: boolean; statusMode?: 'preserve' | 'draft'; items: any[] },
             { count: number; skippedCount: number; collectionSlug?: string; success: boolean }
         >('DATASET_BATCH_IMPORT', async (ctx) => {
             const siteId = await resolveActiveSiteId(ctx.dal, ctx.data.siteId || ctx.siteId);
@@ -587,7 +593,8 @@ export const datasetPlugin: WalnutPlugin = {
                 ctx.dal.db,
                 siteId,
                 ctx.data.collectionId,
-                ctx.data.schemaSlug || ''
+                ctx.data.schemaSlug || '',
+                ctx.data.collectionSlug || ''
             );
 
             const items = Array.isArray(ctx.data.items) ? ctx.data.items : [];

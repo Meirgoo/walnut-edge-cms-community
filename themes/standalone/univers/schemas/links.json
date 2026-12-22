@@ -1,0 +1,25 @@
+{
+  "slug": "links",
+  "name": "常用导航与书签 (Links)",
+  "description": "精选常用工具、技术文档与灵感站点书签。",
+  "fields": [
+    {
+      "key": "description",
+      "label": "推荐说明",
+      "type": "textarea",
+      "required": true
+    },
+    {
+      "key": "url",
+      "label": "目标网址",
+      "type": "url",
+      "required": true
+    },
+    {
+      "key": "category",
+      "label": "所属分类",
+      "type": "text",
+      "required": false
+    }
+  ]
+}

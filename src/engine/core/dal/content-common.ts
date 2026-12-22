@@ -199,9 +199,7 @@ export function bindInsertVersion(db: D1Database, entityType: VersionEntityType,
 }
 
 export const insEntity = (db: D1Database, tbl: string, midCols: string, midVals: any[], p: any) => {
-    const coverImageUrl = p.coverImageUrl !== undefined
-        ? (String(p.coverImageUrl || '').trim() || null)
-        : (parseJson<Record<string, any>>(p.metadataStr, {}).cover_image_url || null);
+    const coverImageUrl = String(p.coverImageUrl || '').trim() || null;
     return insStmt(db, tbl, `id, site_id, slug, ${midCols}status, visibility, title, summary, cover_image_url, metadata, current_version_id, curator_id, published_at, created_at, updated_at`,
         [p.id, p.siteId, p.slug, ...midVals, p.status, p.visibility || 'public', p.title, p.summary, coverImageUrl, p.metadataStr, p.currentVersionId, p.curatorId, p.publishedAt, p.createdAt, p.updatedAt]);
 };
@@ -305,9 +303,7 @@ export function buildUpdateContentEntityStatement(
         return updStmt(db, 'micros', setFields, vals, params.microId, params.siteId);
     }
     const isArt = table === 'articles';
-    const coverImageUrl = params.coverImageUrl !== undefined
-        ? (String(params.coverImageUrl || '').trim() || null)
-        : (parseJson<Record<string, any>>(params.metadataStr, {}).cover_image_url || null);
+    const coverImageUrl = String(params.coverImageUrl || '').trim() || null;
     const baseCols = isArt
         ? `title = ?, slug = ?, locale = ?, translation_group_id = ?, progress = ?, status = ?, visibility = ?, summary = ?, cover_image_url = ?, metadata = ?`
         : `title = ?, slug = ?, locale = ?, translation_group_id = ?, status = ?, visibility = ?, summary = ?, cover_image_url = ?, metadata = ?`;

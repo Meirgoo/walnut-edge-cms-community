@@ -27,7 +27,7 @@ export * from './types';
 export { renderDynamicVisitorPage } from './render/dynamic-renderer';
 export { assertThemeManifestSafe, inspectThemeTemplateWarnings, type ThemeTemplateLintReport } from './services/theme-repo';
 export { renderMarkdownToHtml, safeJsonStringify, sanitizeUrlAttr } from './render/markdown-parser';
-export { extractWikiLinks, extractWikiSlugs, parseWikiReference, type ParsedWikiRef } from './render/md-core';
+export { extractWikiLinks, extractWikiSlugs, parseWikiReference, sanitizeHtmlFragment, type ParsedWikiRef } from './render/md-core';
 export {
     normalizeContentSlug,
     normalizeSlugSegment,
@@ -35,6 +35,7 @@ export {
     isReservedWikiPrefix,
     RESERVED_WIKI_PREFIXES,
     FORBIDDEN_ROUTE_PREFIXES,
+    isForbiddenRoutePrefixSegment,
     RESERVED_SYSTEM_EXACT_I18N,
     RESERVED_SYSTEM_EXACT_PATHS,
     EDITABLE_ERROR_ROUTE_PATHS,
@@ -45,6 +46,7 @@ export {
     buildReservedLocaleRouteMap,
     inspectSpecialRouteRule,
     COLLECTION_SCOPE_SLUG_RE,
+    WORKER_BRIDGE_TIMEOUT_LIMITS,
     sanitizeExtScriptPath,
     normalizeOptionalSortOrder,
     normalizeContentApiSortMode,
@@ -52,13 +54,11 @@ export {
     type SlugEntityKind
 } from '../shared/content-rules';
 export {
-    resolveLegacyCoverImageUrl,
-    extractLegacyCoverImageInput,
-    stripLegacyCoverImageField,
-    resolveLegacyMaturityToProgress,
-    adaptLegacyArticleSnapshotRow,
-    type LegacyCoverSource
-} from '../shared/legacy-adapters';
+    STATIC_ASSET_VERSIONS,
+    getStaticAssetVersion,
+    withStaticAssetVersion,
+    rewriteStaticAssetVersions
+} from '../shared/asset-versions';
 export { renderTemplate, sweepTemplateVariables, fetchAsset } from './render/template';
 export { clearAssetCache } from './core/assets';
 

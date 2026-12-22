@@ -348,7 +348,7 @@ export function getAdminI18nSlice(locale: string = 'zh-CN', sectionOrSections?: 
     const sanitizeDictObj = (obj: Record<string, any>): Record<string, any> => {
         const out: Record<string, any> = {};
         for (const [k, v] of Object.entries(obj)) {
-            if (typeof v === 'string' && k !== 'preview_prompt' && (v.includes('<') || v.includes('>') || v.includes('"'))) {
+            if (typeof v === 'string' && (v.includes('<') || v.includes('>') || v.includes('"'))) {
                 out[k] = v
                     .replace(/&(?!(?:amp|lt|gt|quot|#39);)/g, '&amp;')
                     .replace(/</g, '&lt;')
@@ -515,7 +515,7 @@ export const SUPPORTED_TIMEZONES: TimezoneOption[] = UTC_HOUR_OFFSETS.map((h) =>
 
 export function normalizeTimezoneOptionValue(rawTz?: string): string {
     const tz = (rawTz || '').trim();
-    if (!tz) return '+08:00';
+    if (!tz) return 'UTC';
     if (SUPPORTED_TIMEZONES.some(o => o.value === tz)) return tz;
     const offsetLabel = formatTimezoneOffsetLabel(tz);
     const m = offsetLabel.match(/^UTC([+-])(\d{1,2})(?::(\d{2}))?$/);
@@ -524,11 +524,11 @@ export function normalizeTimezoneOptionValue(rawTz?: string): string {
         if (hrs === 0) return 'UTC';
         return `${m[1]}${String(hrs).padStart(2, '0')}:00`;
     }
-    return '+08:00';
+    return 'UTC';
 }
 
 export function getSiteTimezone(site?: any | null): string {
-    if (!site) return '+08:00';
+    if (!site) return 'UTC';
     let settings = site.settings;
     if (typeof settings === 'string') {
         try {
@@ -537,7 +537,7 @@ export function getSiteTimezone(site?: any | null): string {
             settings = {};
         }
     }
-    return (settings && settings.timezone) || '+08:00';
+    return (settings && settings.timezone) || 'UTC';
 }
 
 export function getUserTimezone(user?: any | null, site?: any | null): string {
@@ -557,7 +557,7 @@ export function getUserTimezone(user?: any | null, site?: any | null): string {
     return getSiteTimezone(site);
 }
 
-export function formatTimezoneOffsetLabel(timeZone = '+08:00'): string {
+export function formatTimezoneOffsetLabel(timeZone = 'UTC'): string {
     const trimmed = (timeZone || '').trim();
     const fixedMatch = trimmed.match(/^([+-])(\d{2}):(\d{2})$/);
     if (fixedMatch) {
@@ -577,9 +577,9 @@ export function formatTimezoneOffsetLabel(timeZone = '+08:00'): string {
             const offset = tzPart.slice(3);
             return offset ? `UTC${offset}` : 'UTC+0';
         }
-        return tzPart || 'UTC+8';
+        return tzPart || 'UTC+0';
     } catch {
-        return 'UTC+8';
+        return 'UTC+0';
     }
 }
 
@@ -614,14 +614,14 @@ export function isFutureUtcTimestamp(
 export function formatSiteDateTime(
     dateStrOrNum?: string | number | Date | null,
     locale = 'zh-CN',
-    timeZone = '+08:00'
+    timeZone = 'UTC'
 ): string {
     if (!dateStrOrNum) return '';
     try {
         const d = parseUtcDate(dateStrOrNum);
         if (!d) return String(dateStrOrNum);
         return new Intl.DateTimeFormat(locale, {
-            timeZone: timeZone || '+08:00',
+            timeZone: timeZone || 'UTC',
             year: 'numeric',
             month: '2-digit',
             day: '2-digit',
@@ -639,7 +639,7 @@ export function formatSiteDateTime(
 export function formatRelativeOrShortTime(
     dateStrOrNum?: string | number | Date | null,
     locale = 'zh-CN',
-    timeZone = '+08:00'
+    timeZone = 'UTC'
 ): { short: string; full: string } {
     if (!dateStrOrNum) return { short: '-', full: '-' };
     const full = formatSiteDateTime(dateStrOrNum, locale, timeZone);
@@ -666,8 +666,8 @@ export function formatRelativeOrShortTime(
     }
 }
 
-function getZoneParts(d: Date, timeZone = '+08:00'): { year: string; month: string; day: string; hour: string; minute: string; second: string } {
-    const tz = (timeZone || '+08:00').trim() || '+08:00';
+function getZoneParts(d: Date, timeZone = 'UTC'): { year: string; month: string; day: string; hour: string; minute: string; second: string } {
+    const tz = (timeZone || 'UTC').trim() || 'UTC';
     try {
         const parts = new Intl.DateTimeFormat('en-CA', {
             timeZone: tz,
@@ -703,7 +703,7 @@ function getZoneParts(d: Date, timeZone = '+08:00'): { year: string; month: stri
 }
 
 /** Format a stored timestamp as YYYY-MM-DDTHH:mm in the user/site timezone for <input type="datetime-local">. */
-export function formatDateTimeLocalInZone(raw: unknown, timeZone = '+08:00'): string {
+export function formatDateTimeLocalInZone(raw: unknown, timeZone = 'UTC'): string {
     const s = String(raw || '').trim();
     if (!s) return '';
     if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)) return s;
@@ -714,7 +714,7 @@ export function formatDateTimeLocalInZone(raw: unknown, timeZone = '+08:00'): st
 }
 
 /** Format a stored timestamp into a YYYY-MM-DD HH hour bucket in the user/site timezone. */
-export function formatHourBucketInZone(raw: unknown, timeZone = '+08:00'): string {
+export function formatHourBucketInZone(raw: unknown, timeZone = 'UTC'): string {
     const s = String(raw || '').trim();
     if (!s) return '';
     const parsed = parseUtcDate(s);
@@ -733,7 +733,7 @@ function parseOffsetMinutes(timeZone: string): number | null {
 }
 
 /** Convert naive datetime-local wall clock strings (interpreted in timeZone) or ISO timestamps into UTC ISO strings. */
-export function parseDateTimeLocalInZoneToUtcIso(raw: unknown, timeZone = '+08:00'): string | undefined {
+export function parseDateTimeLocalInZoneToUtcIso(raw: unknown, timeZone = 'UTC'): string | undefined {
     const s = String(raw || '').trim();
     if (!s) return undefined;
     if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
@@ -754,7 +754,7 @@ export function parseDateTimeLocalInZoneToUtcIso(raw: unknown, timeZone = '+08:0
     const ms = Number((m[7] || '0').padEnd(3, '0'));
     const wallUtcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
 
-    const tz = (timeZone || '+08:00').trim() || '+08:00';
+    const tz = (timeZone || 'UTC').trim() || 'UTC';
     const fixedOffsetMin = parseOffsetMinutes(tz);
     if (fixedOffsetMin !== null) {
         return new Date(wallUtcMs - fixedOffsetMin * 60_000).toISOString();

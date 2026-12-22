@@ -155,23 +155,6 @@ rootRouter.get('/audit/export', async (c) => {
     });
 });
 
-rootRouter.post('/audit/purge', async (c) => {
-    const siteId = c.get('siteId') || '';
-    const body = await c.req.json().catch(() => ({})) as Record<string, any>;
-    const retentionDays = Math.max(1, Math.min(3650, Number(body.retention_days ?? body.retentionDays ?? 90)));
-    try {
-        const res = await runAdminPipeline<{ siteId: string; retentionDays: number }, { success: boolean; deleted: number; cutoffIso: string }>(
-            c,
-            'AUDIT_LOG_PURGE',
-            { siteId, retentionDays },
-            siteId
-        );
-        return c.json(res);
-    } catch (e: any) {
-        return errRootJson(c, e, 'Failed to purge audit logs');
-    }
-});
-
 rootRouter.get('/tokens', async (c) => {
     const siteId = c.get('siteId') || '';
     try {
@@ -190,28 +173,12 @@ rootRouter.post('/tokens/generate', async (c) => {
         const result = await runAdminPipeline(c, 'API_TOKEN_GENERATE', {
             siteId: targetSiteId,
             name: body.name,
-            scopes: Array.isArray(body.scopes) ? body.scopes : ['content:read', 'datasets:read'],
+            scopes: Array.isArray(body.scopes) ? body.scopes : [],
             expiresInDays: body.expiresInDays ?? null
         }, targetSiteId);
         return c.json({ success: true, ...(result || {}) });
     } catch (e: any) {
         return errRootJson(c, e, 'Failed to generate API token');
-    }
-});
-
-rootRouter.patch('/tokens/:id', async (c) => {
-    const siteId = c.get('siteId') || '';
-    const id = c.req.param('id');
-    try {
-        const body = await c.req.json().catch(() => ({})) as Record<string, any>;
-        const result = await runAdminPipeline(c, 'API_TOKEN_UPDATE_SCOPES', {
-            id,
-            siteId: body.siteId || siteId,
-            scopes: Array.isArray(body.scopes) ? body.scopes : []
-        }, siteId);
-        return c.json(result);
-    } catch (e: any) {
-        return errRootJson(c, e, 'Failed to update API token scopes');
     }
 });
 
