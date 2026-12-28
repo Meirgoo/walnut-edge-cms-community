@@ -383,7 +383,10 @@
                     if (window.showToast) window.showToast(t('themes.import_success'), 'success');
                     setTimeout(function() { window.location.reload(); }, 600);
                 } else {
-                    throw new Error(r.error || t('themes.import_failed'));
+                    const htmlText = (r.rawText && !r.data?.error)
+                        ? String(r.rawText).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+                        : '';
+                    throw new Error((r.data && r.data.error) || htmlText || r.error || t('themes.import_failed'));
                 }
             }
         } catch (err) {

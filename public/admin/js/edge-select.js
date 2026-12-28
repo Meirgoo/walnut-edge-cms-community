@@ -100,9 +100,29 @@
     });
 
     document.addEventListener('htmx:responseError', function(evt) {
-        const xhr = evt && evt.detail && evt.detail.xhr;
-        if (xhr && isCpuLimitResponse(xhr.status, xhr.responseText) && window.showToast) {
+        const detail = evt && evt.detail;
+        const xhr = detail && detail.xhr;
+        if (!xhr || !window.showToast) return;
+        if (isCpuLimitResponse(xhr.status, xhr.responseText)) {
             window.showToast(t('common.soft_cpu_limit_warning'), 'warning');
+            return;
+        }
+        const hxTrigger = (xhr.getResponseHeader && xhr.getResponseHeader('HX-Trigger')) || '';
+        if (hxTrigger.includes('showToast')) return;
+        const targetId = detail.target && detail.target.id ? detail.target.id : '';
+        if (/(feedback|error-msg|status-message|-msg)$/i.test(targetId)) return;
+        let msg = '';
+        const raw = String(xhr.responseText || '').trim();
+        if (raw) {
+            try {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed.error === 'string') msg = parsed.error.trim();
+            } catch {
+                msg = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            }
+        }
+        if (msg) {
+            window.showToast(msg.slice(0, 240), 'error');
         }
     });
 

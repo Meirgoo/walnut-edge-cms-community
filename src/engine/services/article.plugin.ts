@@ -2,42 +2,42 @@ import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import type { WalnutPlugin, HookContext, MicroProgress, ArticleStatus } from '../types';
 import { nanoId } from '../kernel';
 import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone, isFutureUtcTimestamp } from '../core/i18n';
+import { normalizeRoutePath } from '../../shared/route-path-utils';
+import { inspectSpecialRoute } from '../core/dal/special-route-check';
 import {
-    normalizeRoutePath,
-    inspectSpecialRoute,
     removeEntityFromSiteRoutes,
-    markTranslationGroupPeersDirty,
-    markDescendantRoutesDirty,
-    rebuildSiteSitemapRoute,
     assertSiteRouteUnique,
     assertAliasRoutesAvailable,
     buildEntitySiteRouteSyncStatementsInDb,
-    buildDeleteEntitySiteRoutesStatement,
+    buildDeleteEntitySiteRoutesStatement
+} from '../core/dal/cache-index.dal';
+import {
+    markTranslationGroupPeersDirty,
+    markDescendantRoutesDirty,
     buildMarkAllNonRedirectSiteRoutesDirtyStatement,
     markSiteRoutesDirty,
     markRoutesDirtyByDependency,
     purgeEdgeAndZoneCache,
     buildSiteFeedAndSystemPaths,
-    invalidateSiteMemoryCache,
-    findNodeSiteAndSlug,
-    findContentEntityById,
-    findEntityVersionById,
+    invalidateSiteCache
+} from '../core/dal/cache-purge.dal';
+import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
+import { invalidateSiteMemoryCache } from '../core/dal/sites.dal';
+import { findNodeSiteAndSlug, findContentEntityById } from '../core/dal/content.dal';
+import { findEntityVersionById, buildUpdateEntityVersionSnapshotStatement } from '../core/dal/versions.dal';
+import {
     findLatestArticleVersion,
-    findActiveTemplateDependents,
-    findInboundRelationSourcePaths,
-    normalizeContentVisibility,
-    findMaxEntityVersionNumber,
-    buildSoftDeleteNodeStatements,
-    buildPurgeTrashedBySlugStatements,
     findArticleForVcs,
-    invalidateSiteCache,
     buildUpdateArticleMetadataOnlyStatement,
-    buildUpdateEntityVersionSnapshotStatement,
     buildInsertArticleVersionStatement,
     buildUpdateArticleWithVersionStatement,
-    buildInsertArticleStatement,
-    invalidateQueryCache
-} from '../core/dal';
+    buildInsertArticleStatement
+} from '../core/dal/articles.dal';
+import { findActiveTemplateDependents } from '../core/dal/pages.dal';
+import { findInboundRelationSourcePaths } from '../core/dal/relations.dal';
+import { normalizeContentVisibility, findMaxEntityVersionNumber, buildPurgeTrashedBySlugStatements } from '../core/dal/content-common';
+import { buildSoftDeleteNodeStatements } from '../core/dal/trash.dal';
+import { invalidateQueryCache } from '../core/dal/runtime-cache.dal';
 import {
     requireScopedSiteAdmin,
     resolveActiveSiteId,
@@ -123,7 +123,12 @@ export async function persistArticleWithVcs(
 
     const articleMeta = rawMetaObj;
 
-    const buildArticleRouteStmts = (targetTgId: string | null, effectiveStatus: ArticleStatus, effectivePublishedAt?: string | null): D1PreparedStatement[] =>
+    const buildArticleRouteStmts = (
+        targetTgId: string | null,
+        effectiveStatus: ArticleStatus,
+        effectivePublishedAt?: string | null,
+        isNewEntity = false
+    ): D1PreparedStatement[] =>
         buildEntitySiteRouteSyncStatementsInDb(dal.db, {
             siteId,
             entityId: articleId,
@@ -143,6 +148,7 @@ export async function persistArticleWithVcs(
             priority: 0.8,
             dirtyMode: 'home_sitemap',
             touchSiteUpdatedAt: true,
+            isNewEntity,
             nowIso
         }).statements;
 
@@ -432,7 +438,7 @@ export async function persistArticleWithVcs(
             authorId,
             createdAt: nowIso
         }),
-        ...buildArticleRouteStmts(initialTgId, status, pubStateNew.routePublishedAt)
+        ...buildArticleRouteStmts(initialTgId, status, pubStateNew.routePublishedAt, true)
     ]);
     invalidateSiteMemoryCache(siteId);
 

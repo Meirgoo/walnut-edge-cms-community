@@ -5,44 +5,44 @@ import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone 
 import { isValidRedirectTarget, sanitizeRedirectTarget } from '../core/utils';
 import { validatePageSlugParams, isParameterizedPageSlug, inspectBlockInlineApiSyntax } from '../../shared/content-rules';
 import { inspectBlockApiRouteParams } from '../render/api-protocol';
+import { normalizeRoutePath } from '../../shared/route-path-utils';
+import { inspectSpecialRoute } from '../core/dal/special-route-check';
 import {
-    normalizeRoutePath,
-    inspectSpecialRoute,
     removeEntityFromSiteRoutes,
-    markTranslationGroupPeersDirty,
-    markDescendantRoutesDirty,
-    rebuildSiteSitemapRoute,
-    invalidateSiteCache,
-    buildSiteFeedAndSystemPaths,
-    findNodeSiteAndSlug,
-    buildSoftDeleteNodeStatements,
-    markRoutesDirtyByDependency,
-    getSiteSettingsString,
-    buildUpdateSiteSettingsOnlyStatement,
     assertSiteRouteUnique,
     assertAliasRoutesAvailable,
     buildEntitySiteRouteSyncStatementsInDb,
     buildDeleteEntitySiteRoutesStatement,
+    detectRedirectCycleForSite
+} from '../core/dal/cache-index.dal';
+import {
+    markTranslationGroupPeersDirty,
+    markDescendantRoutesDirty,
+    invalidateSiteCache,
+    buildSiteFeedAndSystemPaths,
+    markRoutesDirtyByDependency,
     buildMarkAllNonRedirectSiteRoutesDirtyStatement,
-    buildPurgeTrashedBySlugStatements,
+    markSiteRoutesDirty
+} from '../core/dal/cache-purge.dal';
+import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
+import { findNodeSiteAndSlug } from '../core/dal/content.dal';
+import { buildSoftDeleteNodeStatements } from '../core/dal/trash.dal';
+import { getSiteSettingsString, buildUpdateSiteSettingsOnlyStatement, invalidateSiteMemoryCache } from '../core/dal/sites.dal';
+import { buildPurgeTrashedBySlugStatements, findMaxEntityVersionNumber, normalizeContentVisibility } from '../core/dal/content-common';
+import {
     findPageLookupTargetBySlug,
     findPageForVcs,
-    findEntityVersionById,
     findLatestPageVersion,
-    findMaxEntityVersionNumber,
     findActiveTemplateDependents,
-    normalizeContentVisibility,
     buildUpdatePageMetadataOnlyStatement,
     buildUpdatePageVersionSnapshotStatement,
     buildInsertPageVersionStatement,
     buildUpdatePageWithVersionStatement,
-    buildInsertPageStatement,
-    findPublishedTheme,
-    invalidateSiteMemoryCache,
-    findInboundRelationSourcePaths,
-    markSiteRoutesDirty,
-    detectRedirectCycleForSite
-} from '../core/dal';
+    buildInsertPageStatement
+} from '../core/dal/pages.dal';
+import { findEntityVersionById } from '../core/dal/versions.dal';
+import { findPublishedTheme } from '../core/dal/themes.dal';
+import { findInboundRelationSourcePaths } from '../core/dal/relations.dal';
 import {
     resolveActiveSiteId,
     assertSiteAdmin,
@@ -297,7 +297,7 @@ export async function persistPageWithVcs(
     const pageMeta = metaObj;
     const normalizedVis = normalizeContentVisibility(visibility);
     const isPageRestricted = normalizedVis !== 'public';
-    const buildPageRouteStmts = (effectiveStatus: ArticleStatus, resolvedPublishedAt?: string | null): D1PreparedStatement[] => {
+    const buildPageRouteStmts = (effectiveStatus: ArticleStatus, resolvedPublishedAt?: string | null, isNewEntity = false): D1PreparedStatement[] => {
         const rawSchedAt = String(
             resolvedPublishedAt !== undefined
                 ? (resolvedPublishedAt || '')
@@ -323,6 +323,7 @@ export async function persistPageWithVcs(
             priority: routePath === '/' ? 1.0 : 0.6,
             dirtyMode: isTemplatePage ? 'template' : (!isParamPage && localizedPath !== '/' ? 'home_sitemap' : (!isParamPage ? 'sitemap' : 'none')),
             touchSiteUpdatedAt: true,
+            isNewEntity,
             nowIso
         }).statements;
     };
@@ -577,7 +578,7 @@ export async function persistPageWithVcs(
             authorId,
             createdAt: nowIso
         }),
-        ...buildPageRouteStmts(status, pubStateNew.routePublishedAt)
+        ...buildPageRouteStmts(status, pubStateNew.routePublishedAt, true)
     ]);
     invalidateSiteMemoryCache(siteId);
     await syncWikiRelationsBatch(dal, siteId, pageId, 'page', collectStringsFromBlocks(parseJson(effectiveContentRaw, [])), locale);

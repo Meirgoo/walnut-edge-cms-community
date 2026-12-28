@@ -7,14 +7,12 @@ import type {
 } from '../types';
 import { createHookContext, nanoId } from '../kernel';
 import { DAL } from '../dal';
-import { assertSiteAdmin, resolveActiveSiteId, assertPresent } from './common.helper';
-import { buildLocalizedRoutePath } from '../core/i18n';
+import { assertSiteAdmin, resolveActiveSiteId, assertPresent } from './auth-guard.helper';
+import { buildLocalizedRoutePath } from '../core/locale-utils';
 import { resolveMediaVariantR2Key } from '../core/url';
+import { loadInstanceCommercialMeta } from '../core/dal/site-fast.dal';
+import { resolveMasterSiteId, findActiveSites } from '../core/dal/sites.dal';
 import {
-    resolveMasterSiteId,
-    recompileDirtySiteRoutes,
-    rebuildSiteSitemapRoute,
-    calibrateStorageUsage,
     findDueTasks,
     findTaskById,
     buildUpdateTaskRunningStatement,
@@ -22,22 +20,84 @@ import {
     buildUpdateTaskCompletedStatement,
     buildMarkTaskFailedStatement,
     buildRescheduleTaskStatement,
+    buildInsertTaskStatement,
+    buildUpdateTaskStatement,
+    buildTriggerTaskNowStatement,
+    buildDeleteTaskStatement,
     buildPublishNodesByIdStatements,
     executePublishDueArticles,
     hasUnindexedDuePublishedNodes,
     buildUnpublishNodesByIdStatements,
     executeUnpublishDueContent,
     findExpiredDeletedMediaAssets,
-    buildSiteFeedAndSystemPaths,
-    buildCleanupSoftDeletedEntitiesStatements,
-    buildInsertTaskStatement,
-    buildUpdateTaskStatement,
-    buildTriggerTaskNowStatement,
-    buildDeleteTaskStatement,
-    findInboundRelationSourcePaths,
-    invalidateSiteCache,
-    findActiveSites
-} from '../core/dal';
+    buildCleanupSoftDeletedEntitiesStatements
+} from '../core/dal/tasks.dal';
+import { syncCronNextWakeAt } from '../core/dal/cron-probe.dal';
+import {
+    RECOMMENDED_TASK_SCHEDULES,
+    normalizeTaskType,
+    resolveDefaultIntervalForTaskType
+} from '../../shared/task-schedules';
+
+export { RECOMMENDED_TASK_SCHEDULES, normalizeTaskType, resolveDefaultIntervalForTaskType };
+
+const BACKOFF_ELIGIBLE_TASKS = new Set(['recompile_dirty_routes', 'cache_warmup', 'update_sitemap']);
+
+function computeTaskBackoffSchedule(
+    taskType: string,
+    baseMinutes: number,
+    payloadObj: Record<string, any>,
+    didWork: boolean,
+    isManualRun: boolean,
+    nowIso: string
+): { intervalMinutes: number; nextPayloadJson?: string; backoffResetOrAdjusted: boolean } {
+    const cleanBase = Math.max(1, baseMinutes || 60);
+    if (isManualRun || !BACKOFF_ELIGIBLE_TASKS.has(taskType)) {
+        if (payloadObj._backoff !== undefined) {
+            const cleaned = { ...payloadObj };
+            delete cleaned._backoff;
+            return { intervalMinutes: cleanBase, nextPayloadJson: JSON.stringify(cleaned), backoffResetOrAdjusted: true };
+        }
+        return { intervalMinutes: cleanBase, backoffResetOrAdjusted: false };
+    }
+
+    const existingBackoff = payloadObj._backoff && typeof payloadObj._backoff === 'object' ? payloadObj._backoff : null;
+    const effectiveBase = Math.max(1, Number(existingBackoff?.baseMinutes || cleanBase));
+
+    if (didWork) {
+        if (payloadObj._backoff !== undefined) {
+            const cleaned = { ...payloadObj };
+            delete cleaned._backoff;
+            return { intervalMinutes: effectiveBase, nextPayloadJson: JSON.stringify(cleaned), backoffResetOrAdjusted: true };
+        }
+        return { intervalMinutes: effectiveBase, backoffResetOrAdjusted: false };
+    }
+
+    const prevStreak = Math.max(0, Number(existingBackoff?.idleStreak || 0));
+    const nextStreak = prevStreak + 1;
+    const ladder = effectiveBase <= 60
+        ? [
+            Math.min(60, Math.max(effectiveBase * 2, 10)),
+            Math.min(60, Math.max(effectiveBase * 6, 30)),
+            60,
+            240
+        ]
+        : [
+            Math.min(1440, effectiveBase * 2),
+            Math.min(1440, effectiveBase * 4)
+        ];
+    const currentMinutes = ladder[Math.min(nextStreak - 1, ladder.length - 1)] || effectiveBase;
+    const nextPayload = {
+        ...payloadObj,
+        _backoff: {
+            baseMinutes: effectiveBase,
+            currentMinutes,
+            idleStreak: nextStreak,
+            lastIdleAt: nowIso
+        }
+    };
+    return { intervalMinutes: currentMinutes, nextPayloadJson: JSON.stringify(nextPayload), backoffResetOrAdjusted: true };
+}
 
 export interface TaskHandlerContext {
     db: D1Database;
@@ -57,7 +117,8 @@ export interface TaskHandlerContext {
     ) => any;
 }
 
-export type TaskHandlerFn = (ctx: TaskHandlerContext) => Promise<string>;
+export type TaskHandlerResult = string | { details: string; didWork?: boolean };
+export type TaskHandlerFn = (ctx: TaskHandlerContext) => Promise<TaskHandlerResult>;
 
 const taskHandlerRegistry = new Map<string, TaskHandlerFn>();
 
@@ -82,10 +143,12 @@ export class TaskPlugin {
         task: any,
         bindings: EngineStorageBindings & Record<string, any>,
         ctx?: ExecutionContext,
-        pluginEngine?: IPluginEngine
-    ): Promise<{ status: 'success' | 'failed'; details: string }> {
+        pluginEngine?: IPluginEngine,
+        opts?: { isManualRun?: boolean }
+    ): Promise<{ status: 'success' | 'failed'; details: string; didWork?: boolean }> {
         const db = bindings.DB || (bindings as any).db;
-        if (!db) return { status: 'failed', details: 'Database binding unavailable' };
+        if (!db) return { status: 'failed', details: 'Database binding unavailable', didWork: false };
+        const isManualRun = Boolean(opts?.isManualRun);
 
         const dal = new DAL({
             DB: db,
@@ -147,6 +210,7 @@ export class TaskPlugin {
         }
 
         let isMalformedPayload = false;
+        let didWork = true;
         try {
             if (task.payload) {
                 try {
@@ -166,6 +230,12 @@ export class TaskPlugin {
                 case 'publish_node': {
                     const targetEntityId = payloadObj.entity_id || payloadObj.id;
                     if (targetEntityId) {
+                        const [{ findInboundRelationSourcePaths }, { invalidateSiteCache }, { recompileDirtySiteRoutes }, { rebuildSiteSitemapRoute }] = await Promise.all([
+                            import('../core/dal/relations.dal'),
+                            import('../core/dal/cache-purge.dal'),
+                            import('../core/dal/cache-index.dal'),
+                            import('../core/dal/sitemap.dal')
+                        ]);
                         await db.batch(buildPublishNodesByIdStatements(db, targetEntityId, targetSiteId));
                         const inboundPaths = await findInboundRelationSourcePaths(
                             db,
@@ -191,7 +261,13 @@ export class TaskPlugin {
                     } else {
                         const nowStr = new Date().toISOString();
                         const changes = await executePublishDueArticles(db, targetSiteId, nowStr);
-                        if (changes > 0 || await hasUnindexedDuePublishedNodes(db, targetSiteId, nowStr)) {
+                        const hasUnindexed = changes > 0 || await hasUnindexedDuePublishedNodes(db, targetSiteId, nowStr);
+                        if (hasUnindexed) {
+                            const [{ invalidateSiteCache }, { recompileDirtySiteRoutes }, { rebuildSiteSitemapRoute }] = await Promise.all([
+                                import('../core/dal/cache-purge.dal'),
+                                import('../core/dal/cache-index.dal'),
+                                import('../core/dal/sitemap.dal')
+                            ]);
                             await invalidateSiteCache(db, {
                                 siteId: targetSiteId,
                                 invalidateQuery: true,
@@ -205,6 +281,7 @@ export class TaskPlugin {
                                 await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
                             }
                         }
+                        didWork = hasUnindexed;
                         executionDetails = `Scheduled publishing batch check completed (changes: ${changes})`;
                     }
                     break;
@@ -212,6 +289,11 @@ export class TaskPlugin {
                 case 'scheduled_unpublish': {
                     const targetEntityId = payloadObj.entity_id || payloadObj.id;
                     if (targetEntityId) {
+                        const [{ findInboundRelationSourcePaths }, { invalidateSiteCache }, { rebuildSiteSitemapRoute }] = await Promise.all([
+                            import('../core/dal/relations.dal'),
+                            import('../core/dal/cache-purge.dal'),
+                            import('../core/dal/sitemap.dal')
+                        ]);
                         await db.batch(buildUnpublishNodesByIdStatements(db, targetEntityId, targetSiteId));
                         const nodeSlug = payloadObj.slug ? String(payloadObj.slug) : '';
                         const localNodePath = nodeSlug
@@ -238,49 +320,35 @@ export class TaskPlugin {
                         }
                         executionDetails = `Scheduled unpublish succeeded for content [${payloadObj.title || targetEntityId}]`;
                     } else {
-                        const changes = await executeUnpublishDueContent(db, targetSiteId, new Date().toISOString());
-                        if (changes > 0) {
-                            await invalidateSiteCache(db, {
-                                siteId: targetSiteId,
-                                invalidateQuery: true,
-                                dependencies: ['article:*', 'page:*', 'micro:*'],
-                                includeSystemFeeds: true,
-                                siteOverride: siteRow,
-                                env: bindings
-                            });
-                            if (siteRow) {
-                                await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
-                            }
+                        const changes = await executeUnpublishDueContent(db, targetSiteId, new Date().toISOString(), bindings);
+                        if (changes > 0 && siteRow) {
+                            const { rebuildSiteSitemapRoute } = await import('../core/dal/sitemap.dal');
+                            await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
                         }
+                        didWork = changes > 0;
                         executionDetails = `Scheduled unpublish batch check completed (unpublished: ${changes})`;
                     }
                     break;
                 }
-                case 'cache_warmup': {
-                    const res = await recompileDirtySiteRoutes(db, targetSiteId, 50, bindings);
-                    executionDetails = `Edge cache warmup completed: synced ${res.syncedCount} routes, recompiled ${res.compiledCount} pages`;
-                    break;
-                }
+                case 'cache_warmup':
+                case 'update_sitemap':
                 case 'recompile_dirty_routes': {
-                    const res = await recompileDirtySiteRoutes(db, targetSiteId, 30, bindings);
-                    executionDetails = `Idle route synchronization and precompilation completed: synced ${res.syncedCount} routes, recompiled ${res.compiledCount} dirty pages, updated /sitemap.xml`;
-                    break;
-                }
-                case 'update_sitemap': {
-                    const res = await recompileDirtySiteRoutes(db, targetSiteId, 25, bindings);
-                    if (siteRow) {
-                        await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
-                    }
-                    executionDetails = `Route table and /sitemap.xml scan updated: indexed ${res.syncedCount} URLs, recompiled ${res.compiledCount} dirty pages`;
+                    const { recompileDirtySiteRoutes } = await import('../core/dal/cache-index.dal');
+                    const res = await recompileDirtySiteRoutes(db, targetSiteId, 30, bindings, { skipIfClean: true });
+                    didWork = !res.skippedClean;
+                    executionDetails = res.skippedClean
+                        ? 'Route, cache & sitemap refresh skipped: 0 dirty routes'
+                        : `Route, cache & sitemap refresh completed: synced ${res.syncedCount} routes, recompiled ${res.compiledCount} dirty pages, updated /sitemap.xml`;
                     break;
                 }
                 case 'purge_deleted': {
                     const rawRetention = Number(payloadObj.retention_days ?? 30);
                     const retentionDays = Math.max(1, Number.isFinite(rawRetention) ? Math.floor(rawRetention) : 30);
                     const cutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
-                    const scopedSite = task.site_id || undefined;
+                    const scopedSite = task.site_id || targetSiteId;
                     const expiredMedia = await findExpiredDeletedMediaAssets(db, cutoffIso, scopedSite);
-                    await db.batch(buildCleanupSoftDeletedEntitiesStatements(db, cutoffIso, scopedSite));
+                    const cleanupRes = await db.batch(buildCleanupSoftDeletedEntitiesStatements(db, cutoffIso, scopedSite));
+                    const deletedDbRows = cleanupRes.reduce((sum, r) => sum + Number(r?.meta?.changes || 0), 0);
                     if (expiredMedia.length > 0 && bindings.BUCKET) {
                         const keysToDelete = new Set<string>();
                         for (const asset of expiredMedia) {
@@ -296,18 +364,25 @@ export class TaskPlugin {
                             await Promise.allSettled(keyList.slice(i, i + 10).map(k => bindings.BUCKET!.delete(k)));
                         }
                     }
-                    executionDetails = `Purged items exceeding ${retentionDays}-day retention in trash (media: ${expiredMedia.length})`;
+                    didWork = expiredMedia.length > 0 || deletedDbRows > 0;
+                    executionDetails = didWork
+                        ? `Purged items exceeding ${retentionDays}-day retention in trash (media: ${expiredMedia.length}, rows: ${deletedDbRows})`
+                        : `Trash cleanup skipped: 0 expired items older than ${retentionDays} days`;
                     break;
                 }
                 case 'calibrate_storage_usage': {
+                    const { calibrateStorageUsage } = await import('../core/dal/storage.dal');
                     const summary = await calibrateStorageUsage(db, bindings.BUCKET, bindings.BUCKET_BACKUP);
                     executionDetails = `Storage calibrated: D1=${summary.d1SizeBytes}B, R2Primary=${summary.r2PrimaryBytes}B, R2Backup=${summary.r2BackupBytes}B`;
                     break;
                 }
                 default: {
+                    if (!taskHandlerRegistry.has(task.task_type) && pluginEngine?.ensurePluginsLoaded) {
+                        await pluginEngine.ensurePluginsLoaded();
+                    }
                     const registeredHandler = taskHandlerRegistry.get(task.task_type);
                     if (registeredHandler) {
-                        executionDetails = await registeredHandler({
+                        const handlerOut = await registeredHandler({
                             db,
                             dal,
                             task,
@@ -319,7 +394,16 @@ export class TaskPlugin {
                             pluginEngine,
                             buildSystemHookContext
                         });
+                        if (typeof handlerOut === 'string') {
+                            executionDetails = handlerOut;
+                        } else {
+                            executionDetails = handlerOut.details;
+                            if (handlerOut.didWork !== undefined) {
+                                didWork = handlerOut.didWork;
+                            }
+                        }
                     } else {
+                        didWork = false;
                         executionDetails = `Skipped unregistered task type: ${task.task_type}`;
                     }
                     break;
@@ -331,19 +415,42 @@ export class TaskPlugin {
             if (isOnce) {
                 await buildUpdateTaskCompletedStatement(db, task.id, executionDetails, finishIso).run();
             } else {
-                const intervalMins = resolveIntervalMinutes(task.interval_preset, task.cron_interval_minutes || 60);
-                const stepMs = Math.max(1, intervalMins) * 60 * 1000;
+                const hadFailStreak = payloadObj._failStreak !== undefined;
+                const cleanPayloadObj = hadFailStreak ? (() => {
+                    const copy = { ...payloadObj };
+                    delete copy._failStreak;
+                    return copy;
+                })() : payloadObj;
+                const baseIntervalMins = resolveIntervalMinutes(task.interval_preset, task.cron_interval_minutes || resolveDefaultIntervalForTaskType(task.task_type));
+                const backoffPlan = computeTaskBackoffSchedule(
+                    task.task_type,
+                    baseIntervalMins,
+                    cleanPayloadObj,
+                    didWork,
+                    isManualRun,
+                    finishIso
+                );
+                const nextPayloadJson = backoffPlan.nextPayloadJson ?? (hadFailStreak ? JSON.stringify(cleanPayloadObj) : undefined);
+                const stepMs = Math.max(1, backoffPlan.intervalMinutes) * 60 * 1000;
                 const nowMs = Date.now();
+                const nowMinuteFloorMs = Math.floor(nowMs / 60_000) * 60_000;
                 let nextMs = task.next_run_at ? new Date(task.next_run_at).getTime() : NaN;
-                if (Number.isFinite(nextMs)) {
-                    if (nextMs <= nowMs) {
-                        const steps = Math.floor((nowMs - nextMs) / stepMs) + 1;
-                        nextMs += steps * stepMs;
-                    }
-                } else {
-                    nextMs = nowMs + stepMs;
+                if (backoffPlan.backoffResetOrAdjusted || !Number.isFinite(nextMs)) {
+                    nextMs = nowMinuteFloorMs + stepMs;
+                } else if (nextMs <= nowMs) {
+                    const steps = Math.floor((nowMs - nextMs) / stepMs) + 1;
+                    nextMs += steps * stepMs;
                 }
-                await buildRescheduleTaskStatement(db, task.id, new Date(nextMs).toISOString(), executionDetails, finishIso).run();
+                // Snap next_run_at down to :00s so Cloudflare Cron (:05s trigger) never slips +1 minute per cycle.
+                nextMs = Math.floor(nextMs / 60_000) * 60_000;
+                await buildRescheduleTaskStatement(
+                    db,
+                    task.id,
+                    new Date(nextMs).toISOString(),
+                    executionDetails,
+                    finishIso,
+                    nextPayloadJson
+                ).run();
             }
         } catch (err: any) {
             taskStatus = 'failed';
@@ -355,49 +462,75 @@ export class TaskPlugin {
                 // Permanently mark malformed-payload and one-shot tasks as failed so they do not loop indefinitely.
                 await buildMarkTaskFailedStatement(db, task.id, executionDetails, failIso).run();
             } else {
-                const intervalMins = resolveIntervalMinutes(task.interval_preset, task.cron_interval_minutes || 15);
-                const retryMinutes = intervalMins > 0 ? intervalMins : 15;
-                const nextRetryDate = new Date(Date.now() + retryMinutes * 60 * 1000);
-                await buildRescheduleTaskStatement(db, task.id, nextRetryDate.toISOString(), executionDetails, failIso).run();
+                const intervalMins = resolveIntervalMinutes(task.interval_preset, task.cron_interval_minutes || resolveDefaultIntervalForTaskType(task.task_type));
+                const baseRetryMins = intervalMins > 0 ? intervalMins : 15;
+                const prevFailStreak = Math.max(0, Number(payloadObj._failStreak || 0));
+                const nextFailStreak = prevFailStreak + 1;
+                const backoffRetryMins = Math.min(1440, baseRetryMins * (2 ** Math.min(nextFailStreak - 1, 4)));
+                const nextRetryFloorMs = Math.floor(Date.now() / 60_000) * 60_000 + backoffRetryMins * 60_000;
+                const nextFailPayload = JSON.stringify({ ...payloadObj, _failStreak: nextFailStreak });
+                await buildRescheduleTaskStatement(
+                    db,
+                    task.id,
+                    new Date(nextRetryFloorMs).toISOString(),
+                    executionDetails,
+                    failIso,
+                    nextFailPayload
+                ).run();
             }
         }
 
-        if (pluginEngine) {
-            try {
-                const txCtx = buildSystemHookContext(
-                    'TASK_EXECUTED',
-                    targetSiteId,
-                    {
-                        taskId: task.id,
-                        taskType: task.task_type,
-                        durationMs: Date.now() - startTime,
-                        emit_activity: payloadObj.emit_activity ?? true,
-                        message: executionDetails,
-                        status: taskStatus
-                    }
-                );
-                txCtx.meta.auditAction = `CRON_${task.task_type.toUpperCase()}`;
-                await pluginEngine.runPipeline(txCtx);
-            } catch (logErr) {
-                console.error('[TaskPlugin] Failed to emit TASK_EXECUTED pipeline:', logErr);
+        if (pluginEngine && (isManualRun || taskStatus === 'failed' || didWork)) {
+            const engineAny = pluginEngine as any;
+            const hasAlreadyLoadedOrHooked = Boolean(engineAny.hasPluginsRegistered?.() || engineAny.hasHooksFor?.('TASK_EXECUTED'));
+            let shouldEmitTaskExecuted = isManualRun || hasAlreadyLoadedOrHooked;
+            if (!shouldEmitTaskExecuted) {
+                const isCommunity = typeof (globalThis as any).__BUILD_EDITION__ === 'string' && (globalThis as any).__BUILD_EDITION__ === 'community';
+                if (!isCommunity) {
+                    const instMeta = await loadInstanceCommercialMeta(db).catch(() => null);
+                    shouldEmitTaskExecuted = Boolean(instMeta?.licenseKey || bindings.WALNUT_LICENSE_KEY || bindings.LICENSE_KEY);
+                }
+            }
+            if (shouldEmitTaskExecuted) {
+                try {
+                    const txCtx = buildSystemHookContext(
+                        'TASK_EXECUTED',
+                        targetSiteId,
+                        {
+                            taskId: task.id,
+                            taskType: task.task_type,
+                            durationMs: Date.now() - startTime,
+                            emit_activity: payloadObj.emit_activity ?? true,
+                            message: executionDetails,
+                            status: taskStatus
+                        }
+                    );
+                    txCtx.meta.auditAction = `CRON_${task.task_type.toUpperCase()}`;
+                    await pluginEngine.runPipeline(txCtx);
+                } catch (logErr) {
+                    console.error('[TaskPlugin] Failed to emit TASK_EXECUTED pipeline:', logErr);
+                }
             }
         }
 
-        return { status: taskStatus, details: executionDetails };
+        return { status: taskStatus, details: executionDetails, didWork };
     }
 
     public async handleScheduled(
         _event: ScheduledEvent,
         bindings: EngineStorageBindings & Record<string, any>,
         ctx: ExecutionContext,
-        pluginEngine?: IPluginEngine
+        pluginEngine?: IPluginEngine,
+        probeHint?: { hasTaskDue?: boolean; hasContentScheduleDue?: boolean }
     ): Promise<void> {
         const db = bindings.DB || (bindings as any).db;
         if (!db) return;
 
         try {
             const nowIso = new Date().toISOString();
-            const dueTasks = await findDueTasks(db, nowIso, 10);
+            const shouldCheckTasks = !probeHint || probeHint.hasTaskDue !== false;
+            const shouldCheckContent = !probeHint || probeHint.hasContentScheduleDue !== false;
+            const dueTasks = shouldCheckTasks ? await findDueTasks(db, nowIso, 10) : [];
             const cronStart = Date.now();
 
             for (const task of dueTasks) {
@@ -406,14 +539,14 @@ export class TaskPlugin {
                     break;
                 }
                 try {
-                    await this.executeTaskItem(task, bindings, ctx, pluginEngine);
+                    await this.executeTaskItem(task, bindings, ctx, pluginEngine, { isManualRun: false });
                 } catch (taskErr) {
                     console.error(`[TaskPlugin] Isolated task [${task.id}] exception:`, taskErr);
                 }
             }
 
-            // Directly advance due scheduled publish/unpublish nodes even when no recurring scheduled_tasks row is registered.
-            if (Date.now() - cronStart <= 2000) {
+            // Directly advance due scheduled publish/unpublish nodes only when content schedules/unindexed rows exist.
+            if (shouldCheckContent && Date.now() - cronStart <= 2000) {
                 const activeSites = await findActiveSites(db);
                 for (const site of activeSites) {
                     if (Date.now() - cronStart > 2200) break;
@@ -423,6 +556,11 @@ export class TaskPlugin {
                             executeUnpublishDueContent(db, site.id, nowIso)
                         ]);
                         if (pubChanges > 0 || unpubChanges > 0 || await hasUnindexedDuePublishedNodes(db, site.id, nowIso)) {
+                            const [{ invalidateSiteCache }, { recompileDirtySiteRoutes }, { rebuildSiteSitemapRoute }] = await Promise.all([
+                                import('../core/dal/cache-purge.dal'),
+                                import('../core/dal/cache-index.dal'),
+                                import('../core/dal/sitemap.dal')
+                            ]);
                             await invalidateSiteCache(db, {
                                 siteId: site.id,
                                 invalidateQuery: true,
@@ -467,40 +605,42 @@ export const taskPlugin: WalnutPlugin = {
             'TASK_CREATE',
             async (ctx) => {
                     const params = ctx.data;
-                    const isEdit = !!params.id;
                     const taskId = params.id || nanoId('task');
-                    const isSuper = ctx.user?.global_role === 'superadmin';
-                    const existingForSite = isEdit ? await findTaskById(ctx.dal.db, taskId) : null;
-                    const siteId = params.siteId === null
-                        ? null
-                        : (params.siteId || (existingForSite ? existingForSite.site_id : ctx.siteId) || null);
-                    if (!siteId) {
-                        if (!isSuper) throw new Error('FORBIDDEN_GLOBAL_TASK_REQUIRES_SUPERADMIN');
-                    } else {
-                        await assertSiteAdmin(ctx.dal, siteId, ctx.user);
-                    }
-                    if (isEdit && !isSuper && siteId) {
-                        assertPresent(await findTaskById(ctx.dal.db, taskId, siteId));
+                    const existingForSite = params.id ? await findTaskById(ctx.dal.db, taskId) : null;
+                    const isEdit = !!existingForSite;
+                    const requestedSiteId = params.siteId === null
+                        ? ctx.siteId
+                        : (params.siteId || (existingForSite ? existingForSite.site_id : undefined) || ctx.siteId);
+                    const siteId = await resolveActiveSiteId(ctx.dal, requestedSiteId || undefined);
+                    await assertSiteAdmin(ctx.dal, siteId, ctx.user);
+                    if (existingForSite) {
+                        assertPresent(existingForSite.site_id === siteId ? existingForSite : null);
                     }
 
-                    const taskType = params.taskType || 'recompile_dirty_routes';
+                    const taskType = normalizeTaskType(params.taskType || 'recompile_dirty_routes') as TaskType;
+                    const rec = RECOMMENDED_TASK_SCHEDULES[taskType];
                     const scheduleType = params.scheduleType || 'recurring';
-                    const intervalPreset = params.intervalPreset || 'custom';
-                    const rawMins = params.cronIntervalMinutes ?? 60;
+                    const intervalPreset = params.intervalPreset || (scheduleType === 'once' ? 'custom' : (rec?.intervalPreset || 'custom'));
+                    const rawCandidate = Number(params.cronIntervalMinutes);
+                    const rawMins = (Number.isFinite(rawCandidate) && rawCandidate > 0)
+                        ? Math.trunc(rawCandidate)
+                        : resolveDefaultIntervalForTaskType(taskType);
                     const cronIntervalMinutes = scheduleType === 'once'
                         ? 0
                         : resolveIntervalMinutes(intervalPreset, rawMins);
-                    const nextRun = params.nextRunAt || new Date(Date.now() + Math.max(1, cronIntervalMinutes) * 60 * 1000).toISOString();
+                    const nextRun = params.nextRunAt || new Date(Math.floor(Date.now() / 60_000) * 60_000 + Math.max(1, cronIntervalMinutes) * 60 * 1000).toISOString();
 
-                    const payloadObj = {
+                    const payloadObj: Record<string, any> = {
                         ...(typeof params.payload === 'object' ? params.payload : {}),
                         emit_activity: params.emit_activity ?? params.emitActivity ?? true
                     };
+                    delete payloadObj._backoff;
+                    delete payloadObj._failStreak;
                     const payloadStr = typeof params.payload === 'string' ? params.payload : JSON.stringify(payloadObj);
 
                     const taskPayload = {
                         id: taskId,
-                        siteId: siteId || undefined,
+                        siteId,
                         taskType,
                         scheduleType,
                         intervalPreset,
@@ -509,30 +649,28 @@ export const taskPlugin: WalnutPlugin = {
                         nextRunAt: nextRun
                     };
                     const stmt = isEdit
-                        ? buildUpdateTaskStatement(ctx.dal.db, taskPayload, isSuper ? undefined : (siteId || undefined))
+                        ? buildUpdateTaskStatement(ctx.dal.db, taskPayload, siteId)
                         : buildInsertTaskStatement(ctx.dal.db, taskPayload);
                     await ctx.dal.batch([stmt]);
+                    await syncCronNextWakeAt(ctx.dal.db, isEdit ? { recompute: true } : { minCandidateIso: nextRun });
 
                     return { taskId, success: true };
                 }
         );
 
         engine.registerService<{ id: string; siteId?: string }, { success: boolean }>('TASK_EXECUTE', async (ctx) => {
-            const isSuper = ctx.user?.global_role === 'superadmin';
             const scopeSiteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
-            if (!isSuper) {
-                assertPresent(await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId));
-            }
-            await ctx.dal.batch([buildTriggerTaskNowStatement(ctx.dal.db, ctx.data.id, isSuper ? undefined : scopeSiteId)]);
+            assertPresent(await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId));
+            await ctx.dal.batch([buildTriggerTaskNowStatement(ctx.dal.db, ctx.data.id, scopeSiteId)]);
+            await syncCronNextWakeAt(ctx.dal.db, { minCandidateIso: new Date().toISOString() });
             return { success: true };
         });
 
         engine.registerService<{ id: string; siteId?: string }, { success: boolean; details: string }>('TASK_RUN_NOW', async (ctx) => {
-            const isSuper = ctx.user?.global_role === 'superadmin';
             const scopeSiteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
-            const task = await findTaskById(ctx.dal.db, ctx.data.id, isSuper ? undefined : scopeSiteId);
+            const task = await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId);
             if (!task) {
                 throw new Error(`Task not found or forbidden: ${ctx.data.id}`);
             }
@@ -542,19 +680,19 @@ export const taskPlugin: WalnutPlugin = {
                 task,
                 ctx.env as unknown as EngineStorageBindings & Record<string, any>,
                 ctx.executionCtx,
-                engine
+                engine,
+                { isManualRun: true }
             );
+            await syncCronNextWakeAt(ctx.dal.db, { recompute: true });
             return { success: res.status === 'success', details: res.details };
         });
 
         engine.registerService<{ id: string; siteId?: string }, { success: boolean }>('TASK_DELETE', async (ctx) => {
-            const isSuper = ctx.user?.global_role === 'superadmin';
             const scopeSiteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
             await assertSiteAdmin(ctx.dal, scopeSiteId, ctx.user);
-            if (!isSuper) {
-                assertPresent(await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId));
-            }
-            await ctx.dal.batch([buildDeleteTaskStatement(ctx.dal.db, ctx.data.id, isSuper ? undefined : scopeSiteId)]);
+            assertPresent(await findTaskById(ctx.dal.db, ctx.data.id, scopeSiteId));
+            await ctx.dal.batch([buildDeleteTaskStatement(ctx.dal.db, ctx.data.id, scopeSiteId)]);
+            await syncCronNextWakeAt(ctx.dal.db, { recompute: true });
             return { success: true };
         });
 

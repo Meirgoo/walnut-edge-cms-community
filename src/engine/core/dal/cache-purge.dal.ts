@@ -1,25 +1,39 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import { invalidateSiteMemoryCache, findSiteById } from './sites.dal';
-import { invalidateQueryCache } from './index';
+import { invalidateQueryCache } from './runtime-cache.dal';
 import { isLocalHost } from '../url';
 import { SITE_LOCALE_CATALOG, getSiteSupportedLocales, getLocaleShortPrefix, normalizeLocaleCode } from '../i18n';
 import { parseJson } from '../utils';
 import { getEdgeCache } from '../platform';
 import { clearAssetCache } from '../assets';
-import { vaultDecrypt } from '../crypto/vault';
 import {
     normalizeRoutePath,
     buildSpecialRouteCacheRequest
 } from './route-fallback.dal';
 import { RESERVED_SYSTEM_EXACT_PATHS, EDITABLE_ERROR_ROUTE_PATHS } from '../../../shared/content-rules';
+import {
+    CORE_SYSTEM_FEED_PATHS,
+    CORE_AGGREGATE_PATHS,
+    CORE_SYSTEM_SPECIAL_PATHS,
+    RESERVED_SYSTEM_EXACT_SET,
+    isAggregateSystemRoutePath,
+    getRecordedEdgeOrigins,
+    recordEdgeCacheOrigin,
+    persistEdgeOriginIfNeeded
+} from './site-routes-fast.dal';
+
+export {
+    CORE_SYSTEM_FEED_PATHS,
+    CORE_AGGREGATE_PATHS,
+    CORE_SYSTEM_SPECIAL_PATHS,
+    RESERVED_SYSTEM_EXACT_SET,
+    isAggregateSystemRoutePath,
+    recordEdgeCacheOrigin,
+    persistEdgeOriginIfNeeded
+};
 
 const markRoutesDirty = (db: D1Database, siteId: string, whereClause: string, nowIso = new Date().toISOString()) =>
     db.prepare(`UPDATE site_routes SET is_dirty = 1, rendered_html = NULL, version = version + 1, updated_at = ? WHERE site_id = ? AND ${whereClause}`).bind(nowIso, siteId);
-
-export const CORE_SYSTEM_FEED_PATHS: readonly string[] = ['/', '/sitemap.xml', '/search-index.json', '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt'];
-export const CORE_AGGREGATE_PATHS: readonly string[] = CORE_SYSTEM_FEED_PATHS.slice(1);
-export const CORE_SYSTEM_SPECIAL_PATHS: readonly string[] = [...Array.from(EDITABLE_ERROR_ROUTE_PATHS), '/robots.txt', '/_unlock'];
-export const RESERVED_SYSTEM_EXACT_SET = new Set<string>(['/', ...Array.from(EDITABLE_ERROR_ROUTE_PATHS), ...Array.from(RESERVED_SYSTEM_EXACT_PATHS)]);
 
 const FEED_WILDCARD_OR_SQL = "path LIKE '/%/feed.xml' OR path LIKE '/%/feed.json' OR path LIKE '/%/rss.xml'";
 const AGGREGATE_IN_SQL = CORE_AGGREGATE_PATHS.map(p => `'${p}'`).join(', ');
@@ -88,58 +102,6 @@ export async function mutateAndFlushRoutes(
     }
 }
 
-export function isAggregateSystemRoutePath(routePath: string): boolean {
-    const norm = normalizeRoutePath(routePath);
-    if (CORE_AGGREGATE_PATHS.includes(norm) || norm === '/robots.txt') {
-        return true;
-    }
-    return /^\/[a-zA-Z0-9_-]+\/(?:feed\.xml|feed\.json|rss\.xml)$/.test(norm);
-}
-
-const MAX_EDGE_ORIGIN_SITES = 200;
-const recentEdgeOriginsBySite = new Map<string, Set<string>>();
-
-export function recordEdgeCacheOrigin(siteId: string, origin: string): boolean {
-    const cleanOrigin = String(origin || '').trim().replace(/\/+$/, '');
-    if (!siteId || !cleanOrigin || !/^https?:\/\//i.test(cleanOrigin)) return false;
-    let set = recentEdgeOriginsBySite.get(siteId);
-    if (!set) {
-        if (recentEdgeOriginsBySite.size >= MAX_EDGE_ORIGIN_SITES) {
-            const oldestKey = recentEdgeOriginsBySite.keys().next().value;
-            if (oldestKey !== undefined) recentEdgeOriginsBySite.delete(oldestKey);
-        }
-        set = new Set<string>();
-        recentEdgeOriginsBySite.set(siteId, set);
-    }
-    if (set.has(cleanOrigin)) return false;
-    if (set.size >= 16) {
-        const firstOrigin = set.values().next().value;
-        if (firstOrigin !== undefined) set.delete(firstOrigin);
-    }
-    set.add(cleanOrigin);
-    return true;
-}
-
-export async function persistEdgeOriginIfNeeded(db: D1Database, siteId: string, origin: string): Promise<void> {
-    const cleanOrigin = String(origin || '').trim().replace(/\/+$/, '');
-    if (!db || !siteId || !cleanOrigin || !/^https?:\/\//i.test(cleanOrigin)) return;
-    const metaKey = `edge_origins:${siteId}`;
-    const row = await db.prepare(`SELECT value FROM system_meta WHERE key = ? LIMIT 1`).bind(metaKey).first<{ value?: string | null }>().catch(() => null);
-    let list: string[] = [];
-    if (row?.value) {
-        try {
-            const parsed = JSON.parse(row.value);
-            if (Array.isArray(parsed)) list = parsed.filter((x) => typeof x === 'string');
-        } catch {}
-    }
-    if (list.includes(cleanOrigin)) return;
-    const next = [...list, cleanOrigin].slice(-6);
-    await db.prepare(
-        `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`
-    ).bind(metaKey, JSON.stringify(next)).run();
-}
-
 export function buildAllCatalogFeedPaths(): string[] {
     const paths = new Set<string>(['/feed.xml', '/feed.json', '/rss.xml']);
     for (const meta of SITE_LOCALE_CATALOG) {
@@ -196,11 +158,16 @@ export async function purgeEdgeAndZoneCache(
             (RESERVED_SYSTEM_EXACT_SET.has(p) && p !== '/' && !['/feed.xml', '/feed.json', '/rss.xml'].includes(p)) ||
             (isAggregateSystemRoutePath(p) && !['/feed.xml', '/feed.json', '/rss.xml'].includes(p))
         ) continue;
-        // Skip paths that already start with an active locale prefix to avoid double-prefixing (/zh/en/...).
+        // Expand locale-prefixed paths back to bare + peer locale variants so editing a non-default article also purges its fallback POP cache.
         const firstSeg = p === '/' ? '' : `/${p.slice(1).split('/')[0].toLowerCase()}`;
-        if (firstSeg && lowerLocalePrefixes.has(firstSeg)) continue;
+        const barePath = (firstSeg && lowerLocalePrefixes.has(firstSeg))
+            ? (p.slice(firstSeg.length) || '/')
+            : p;
+        if (barePath !== p) {
+            expandedPaths.add(barePath);
+        }
         for (const pref of activeLocalePrefixes) {
-            expandedPaths.add(p === '/' ? pref : `${pref}${p}`);
+            expandedPaths.add(barePath === '/' ? pref : `${pref}${barePath}`);
         }
     }
     const targetPaths = Array.from(expandedPaths);
@@ -219,7 +186,7 @@ export async function purgeEdgeAndZoneCache(
         }
     }
     const edgeOrigins = [...zoneOrigins];
-    const seenOrigins = recentEdgeOriginsBySite.get(siteId);
+    const seenOrigins = getRecordedEdgeOrigins(siteId);
     if (seenOrigins) {
         for (const origin of seenOrigins) edgeOrigins.push(origin);
     }
@@ -256,10 +223,10 @@ export async function purgeEdgeAndZoneCache(
 
     const deletePromises: Promise<boolean>[] = [];
     if (edgeCache) {
-        let edgePaths = targetPaths;
+        let edgePaths = opts.purgeEverything ? Array.from(new Set([...targetPaths, '/robots.txt'])) : targetPaths;
         if (opts.purgeEverything && !opts.skipRouteScan) {
             try {
-                const allSet = new Set<string>(targetPaths);
+                const allSet = new Set<string>(edgePaths);
                 const pageSize = 200;
                 for (let offset = 0; offset < 20000; offset += pageSize) {
                     const { results } = await db.prepare(
@@ -305,7 +272,7 @@ export async function purgeEdgeAndZoneCache(
     const zoneId = cfEnv?.CF_ZONE_ID || siteSettings.cf_zone_id;
     const rawApiToken = String(cfEnv?.CF_API_TOKEN || siteSettings.cf_api_token || '').trim();
     const apiToken = rawApiToken.startsWith('enc:v1:')
-        ? await vaultDecrypt(rawApiToken, siteId, 'cf_api_token', cfEnv, db).catch(() => '')
+        ? await import('../crypto/vault').then(m => m.vaultDecrypt(rawApiToken, siteId, 'cf_api_token', cfEnv, db)).catch(() => '')
         : rawApiToken;
 
     if (zoneId && apiToken && rawDomain && rawDomain !== '*' && !isLocalHost(rawDomain)) {
@@ -461,6 +428,40 @@ export interface SiteCacheInvalidationIntent {
  * Single intent-driven cache invalidation entrypoint coordinating Isolate memory,
  * D1 site_routes dependency dirtying, multi-locale feeds, POP caches.default, and Zone Purge.
  */
+export async function resetIdlePollingTaskBackoff(
+    db: D1Database,
+    siteId: string,
+    nowIso: string = new Date().toISOString()
+): Promise<boolean> {
+    try {
+        const res = await db.prepare(`
+            UPDATE scheduled_tasks
+            SET next_run_at = CASE WHEN next_run_at IS NULL OR REPLACE(next_run_at, ' ', 'T') > ? THEN ? ELSE next_run_at END,
+                payload = CASE WHEN payload IS NOT NULL AND json_valid(payload) THEN json_remove(payload, '$._backoff') ELSE payload END
+            WHERE site_id = ?
+              AND task_type IN ('recompile_dirty_routes', 'cache_warmup', 'update_sitemap')
+              AND status IN ('pending', 'active', 'scheduled')
+              AND payload LIKE '%"_backoff"%'
+        `).bind(nowIso, nowIso, siteId).run();
+        if (Number(res?.meta?.changes || 0) > 0) {
+            await db.prepare(
+                `INSERT INTO system_runtime (key, value, updated_at) VALUES ('cron_next_wake_at', ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET
+                     value = CASE
+                         WHEN system_runtime.value IS NULL OR system_runtime.value = '' OR excluded.value < system_runtime.value
+                         THEN excluded.value
+                         ELSE system_runtime.value
+                     END,
+                     updated_at = excluded.updated_at`
+            ).bind(nowIso, nowIso).run().catch(() => {});
+            return true;
+        }
+        return false;
+    } catch {
+        return false;
+    }
+}
+
 export async function invalidateSiteCache(
     db: D1Database,
     intent: SiteCacheInvalidationIntent
@@ -499,7 +500,16 @@ export async function invalidateSiteCache(
         ...sysPaths
     ]);
     const finalPurgePaths = purgeSet.size > 0 ? Array.from(purgeSet) : ['/'];
+    const didMarkRoutesDirty = Boolean(
+        intent.markAllNonRedirectDirty
+        || depDirtyPaths.length > 0
+        || (intent.dirtyPaths && intent.dirtyPaths.length > 0)
+        || sysPaths.length > 0
+    );
     if (!intent.skipPurge) {
+        if (didMarkRoutesDirty) {
+            await resetIdlePollingTaskBackoff(db, siteId);
+        }
         await purgeEdgeAndZoneCache(db, siteId, finalPurgePaths, {
             purgeEverything: Boolean(intent.purgeEverything),
             skipRouteScan: Boolean(intent.purgeEverything && !intent.markAllNonRedirectDirty && finalPurgePaths.length > 1),

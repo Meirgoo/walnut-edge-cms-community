@@ -1,16 +1,16 @@
 <tr id="task-row-{{id}}" class="transition">
     <td class="px-6 py-3.5 text-left" data-col="type" data-sort-val="{{task_type}}">
-        <div class="font-bold text-[var(--admin-text)]">{{task_type}}</div>
-        <div class="text-[10px] text-[var(--admin-text-muted)] font-mono">ID: {{id}}</div>
+        <div class="font-bold text-[var(--admin-text)]">{{task_type_label}}</div>
+        <div class="text-[10px] text-[var(--admin-text-muted)] font-mono">{{task_type}} · {{id}}</div>
         <div class="walnut-row-meta items-center gap-1.5 text-[10px] font-mono text-[var(--admin-text-muted)] mt-1 tabular-nums">
-            <span>{{cron_interval_minutes}} {{minutes}}</span>
+            <span>{{interval_label}}</span>
             <span>·</span>
             <span>{{next_run_at_formatted}}</span>
         </div>
         {{{last_result_html}}}
     </td>
     <td class="px-6 py-3.5 text-center font-mono text-xs tabular-nums" data-col="interval" data-priority="secondary" data-sort-val="{{cron_interval_minutes}}">
-        <span class="bg-[var(--admin-chrome)] border border-[var(--admin-border)] text-[var(--admin-text)] px-2 py-0.5 rounded font-bold">{{cron_interval_minutes}} {{minutes}}</span>
+        <span class="bg-[var(--admin-chrome)] border border-[var(--admin-border)] text-[var(--admin-text)] px-2 py-0.5 rounded font-bold">{{interval_label}}</span>
     </td>
     <td class="px-6 py-3.5 text-center text-xs font-mono text-[var(--admin-text-muted)] tabular-nums" data-col="next_run" data-priority="secondary" data-sort-val="{{next_run_at}}">
         {{next_run_at_formatted}}

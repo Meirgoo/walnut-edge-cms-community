@@ -1,8 +1,13 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, DEFAULT_DEV_HOST, ENGINE_CORE_VERSION, t, getCommercialSnippet, isFeatureEnabled, escapeJsAttr } from '../../engine';
-import { safeJsonStringify } from '../../engine/render/markdown-parser';
+import type { Site, AuthenticatedUser } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, normalizeLocaleCode, getSiteSupportedLocales, t } from '../../engine/core/i18n';
+import { DEFAULT_DEV_HOST } from '../../engine/core/url';
+import { ENGINE_CORE_VERSION, isFeatureEnabled } from '../../engine/kernel';
+import { getCommercialSnippet } from '../../engine/core/crypto/vault';
+import { escapeJsAttr, safeJsonStringify } from '../../engine/core/utils';
 import { escapeHtmlAttr, formatStatusBadgeInfo, renderEmptyTableRow, renderTrashBadgeHtml, serializePageContractContext, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
 
 export interface PageRow {

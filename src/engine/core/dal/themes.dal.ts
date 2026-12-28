@@ -2,6 +2,28 @@ import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import { type Theme, normalizeThemeComponentDataSlots } from '../../types';
 import { parseJson } from '../utils';
 import { buildInsertEntityVersionStatement, findEntityVersions, findEntityVersionByIdOrNumber } from './versions.dal';
+import { getRawD1Database } from './d1-session';
+import { getQueryCacheEpoch } from './runtime-cache.dal';
+
+const MAX_THEME_BUNDLE_CACHE = 100;
+const THEME_BUNDLE_TTL_MS = 30_000;
+let themeDbSeq = 0;
+const themeDbIdMap = new WeakMap<object, number>();
+const themeBundleMemoryCache = new Map<string, {
+    epoch: number;
+    expiresAt: number;
+    value: { themeNode: any | null; templates: any[]; components: any[] };
+}>();
+
+function getThemeDbPrefix(db: D1Database): string {
+    const raw = (getRawD1Database(db) || db) as object;
+    let id = themeDbIdMap.get(raw);
+    if (!id) {
+        id = ++themeDbSeq;
+        themeDbIdMap.set(raw, id);
+    }
+    return String(id);
+}
 
 function unwrapComponentItem(c: any): any {
     if (!c || typeof c !== 'object') return c;
@@ -531,26 +553,48 @@ export async function findPublishedThemeBundle(db: D1Database, siteId: string): 
     templates: any[];
     components: any[];
 }> {
+    const now = Date.now();
+    const epoch = getQueryCacheEpoch();
+    const cacheKey = `${getThemeDbPrefix(db)}:${siteId}`;
+    const cached = themeBundleMemoryCache.get(cacheKey);
+    if (cached && cached.epoch === epoch && cached.expiresAt > now) {
+        return cached.value;
+    }
+
     const theme = await findPublishedTheme(db, siteId);
-    if (!theme) return { themeNode: null, templates: [], components: [] };
-    return {
-        themeNode: {
-            id: theme.id,
-            site_id: theme.site_id,
-            slug: theme.slug,
-            version: theme.version,
-            updated_at: (theme as any).updated_at,
-            current_version_id: theme.current_version_id,
-            type: 'theme',
-            title: theme.name,
-            name: theme.name,
-            summary: theme.description,
-            metadata: theme.metadata,
-            status: theme.status
-        },
-        templates: extractThemeTemplatesFromTheme(theme, siteId),
-        components: extractThemeComponentsFromTheme(theme, siteId)
-    };
+    const bundle = !theme
+        ? { themeNode: null, templates: [], components: [] }
+        : {
+            themeNode: {
+                id: theme.id,
+                site_id: theme.site_id,
+                slug: theme.slug,
+                version: theme.version,
+                updated_at: (theme as any).updated_at,
+                current_version_id: theme.current_version_id,
+                type: 'theme',
+                title: theme.name,
+                name: theme.name,
+                summary: theme.description,
+                metadata: theme.metadata,
+                status: theme.status
+            },
+            templates: extractThemeTemplatesFromTheme(theme, siteId),
+            components: extractThemeComponentsFromTheme(theme, siteId)
+        };
+
+    if (themeBundleMemoryCache.size >= MAX_THEME_BUNDLE_CACHE) {
+        for (const [k, v] of themeBundleMemoryCache.entries()) {
+            if (v.expiresAt <= now || v.epoch !== epoch) themeBundleMemoryCache.delete(k);
+        }
+        while (themeBundleMemoryCache.size >= MAX_THEME_BUNDLE_CACHE) {
+            const firstKey = themeBundleMemoryCache.keys().next().value;
+            if (!firstKey) break;
+            themeBundleMemoryCache.delete(firstKey);
+        }
+    }
+    themeBundleMemoryCache.set(cacheKey, { epoch, expiresAt: now + THEME_BUNDLE_TTL_MS, value: bundle });
+    return bundle;
 }
 
 export async function findPublishedComponents(db: D1Database, siteId: string): Promise<any[]> {

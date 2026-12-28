@@ -1,50 +1,68 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import type { DAL } from '../dal';
-import { nanoId } from '../kernel';
+import { nanoId, normalizeEntitySlug } from '../kernel';
 import type { HookContext, MicroProgress, ArticleStatus, AuthenticatedUser } from '../types';
+import { normalizeRoutePath } from '../core/dal/route-fallback.dal';
 import {
-    normalizeRoutePath,
     normalizeAliasesList,
     compileAndSaveSiteRoute,
-    rebuildSiteSitemapRoute,
+    removeEntityFromSiteRoutes,
+    buildEntitySiteRouteSyncStatementsInDb,
+    assertSiteRouteUnique,
+    assertAliasRoutesAvailable
+} from '../core/dal/cache-index.dal';
+import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
+import {
     buildAllCatalogFeedPaths,
     buildSiteFeedAndSystemPaths,
-    CORE_SYSTEM_FEED_PATHS,
-    RESERVED_SYSTEM_EXACT_SET,
     markSiteRoutesDirty,
     markRoutesDirtyByDependency,
     markDescendantRoutesDirty,
     markTranslationGroupPeersDirty,
-    removeEntityFromSiteRoutes,
     purgeEdgeAndZoneCache,
-    invalidateSiteCache,
+    invalidateSiteCache
+} from '../core/dal/cache-purge.dal';
+import { CORE_SYSTEM_FEED_PATHS, RESERVED_SYSTEM_EXACT_SET } from '../core/dal/site-routes-fast.dal';
+import {
     buildClearWikiRelationsStatement,
     findWikiTargetsBatch,
     buildInsertContentRelationStatement,
-    buildEntitySiteRouteSyncStatementsInDb,
-    findSiteMemberRole,
-    invalidateSiteMemoryCache,
-    normalizeContentVisibility,
-    resolveMasterSiteId,
     normalizeTranslationGroupKey,
     assertTranslationGroupConstraints,
     shouldDetachIntoFreshTranslationGroup,
     resolveAndValidateEntityTranslationGroupInDb,
-    findPageForVcs,
-    findPageLookupTargetBySlug,
-    findPublishedParameterizedPages,
-    findActiveNodeIdBySlugInTable,
-    assertDatasetCollectionSlugFreeForRestore,
-    assertSiteRouteUnique,
-    assertAliasRoutesAvailable
-} from '../core/dal';
+    resolveWikiLinkTargetsMap
+} from '../core/dal/relations.dal';
+import { invalidateSiteMemoryCache } from '../core/dal/sites.dal';
+import { normalizeContentVisibility, resolveNormalizedPublishState } from '../core/dal/content-common';
+import { findPageForVcs, findPageLookupTargetBySlug } from '../core/dal/pages.dal';
+import { findPublishedParameterizedPages } from '../core/dal/pages-route.dal';
+import { findActiveNodeIdBySlugInTable } from '../core/dal/content.dal';
+import { assertDatasetCollectionSlugFreeForRestore } from '../core/dal/datasets.dal';
+import { findPublishedTheme } from '../core/dal/themes.dal';
+import { syncCronNextWakeAt } from '../core/dal/cron-probe.dal';
 import { parseJson, isSiteAdminUser } from '../core/utils';
-import { resolveNormalizedPublishState } from '../core/dal';
-import { assertLocaleSupportedForSite, buildLocalizedRoutePath, formatDateTimeLocalInZone, getUserTimezone, parseDateTimeLocalInZoneToUtcIso, isFutureUtcTimestamp } from '../core/i18n';
+import { assertLocaleSupportedForSite, buildLocalizedRoutePath, formatDateTimeLocalInZone, getUserTimezone, parseDateTimeLocalInZoneToUtcIso, isFutureUtcTimestamp, parseUtcDate } from '../core/i18n';
 import { normalizeContentSlug, normalizeTaxonomySlug, isParameterizedPageSlug, normalizeOptionalSortOrder, type SlugEntityKind } from '../../shared/content-rules';
 import { extractWikiSlugs } from '../render/md-core';
 import { processThemeMarkdownComponents } from '../render/markdown-parser';
-import { findPublishedTheme, resolveWikiLinkTargetsMap } from '../core/dal';
+import {
+    resolveActiveSiteId,
+    assertAdminUser,
+    assertSiteAdmin,
+    requireScopedSiteAdmin,
+    denyCrossSite,
+    assertPresent
+} from './auth-guard.helper';
+export {
+    resolveActiveSiteId,
+    assertAdminUser,
+    assertSiteAdmin,
+    requireScopedSiteAdmin,
+    denyCrossSite,
+    assertPresent,
+    normalizeEntitySlug
+};
 
 export interface SaveEntityPayload {
     id?: string;
@@ -271,46 +289,6 @@ export interface SaveEntityResult {
     notices?: string[];
 }
 
-export async function resolveActiveSiteId(dal: DAL, candidateSiteId?: string): Promise<string> {
-    if (candidateSiteId && candidateSiteId.trim()) {
-        return candidateSiteId.trim();
-    }
-    const masterId = await resolveMasterSiteId(dal.db);
-    if (masterId) return masterId;
-    const defaultSite = await dal.findFirstActiveSite();
-    return defaultSite?.id || 'site_default';
-}
-
-export function assertAdminUser(ctx: HookContext<any>): void {
-    if (!isSiteAdminUser(ctx.user)) {
-        throw new Error('UNAUTHORIZED_ACCESS_REQUIRED');
-    }
-}
-
-export async function assertSiteAdmin(dal: DAL, siteId: string, user?: AuthenticatedUser | null): Promise<void> {
-    if (!user) {
-        throw new Error('SECURITY_UNAUTHORIZED: Authentication required.');
-    }
-    if (user.auth_provider === 'api_token') {
-        if (user.token_site_id !== siteId) {
-            throw new Error(`SECURITY_UNAUTHORIZED: API token is not scoped to site "${siteId}".`);
-        }
-        return;
-    }
-    if (user.global_role !== 'superadmin') {
-        const memberRole = await findSiteMemberRole(dal.db, siteId, user.id);
-        if (memberRole !== 'admin') {
-            throw new Error(`SECURITY_UNAUTHORIZED: User "${user.id}" is not an authorized administrator of site "${siteId}".`);
-        }
-    }
-}
-
-export async function requireScopedSiteAdmin(ctx: HookContext<any>, explicitSiteId?: string): Promise<string> {
-    const siteId = await resolveActiveSiteId(ctx.dal, explicitSiteId ?? ctx.data?.siteId ?? ctx.siteId);
-    await assertSiteAdmin(ctx.dal, siteId, ctx.user);
-    return siteId;
-}
-
 const OPTIONAL_EMPTY_META_KEYS = [
     'source_url', 'og_image', 'canonical_url',
     'robots', 'template_page_id',
@@ -342,14 +320,6 @@ export function pruneEmptyOptionalMetaFields(meta: Record<string, any>): void {
             delete meta[optKey];
         }
     }
-}
-
-export function normalizeEntitySlug(rawSlugInput: string | undefined, defaultPrefix: string): string {
-    const kind: SlugEntityKind = defaultPrefix === 'page'
-        ? 'page'
-        : (defaultPrefix === 'micro' ? 'micro' : (defaultPrefix === 'dataset' ? 'dataset' : (defaultPrefix === 'theme' ? 'theme' : 'article')));
-    const clean = normalizeContentSlug(rawSlugInput, kind);
-    return clean || nanoId(defaultPrefix, 8);
 }
 
 /** Compile micro markdown consistently with active theme components and resolved wiki targets. */
@@ -476,6 +446,20 @@ export async function syncSavedEntityCacheAfterHook(
     if (!res || res.unchanged) return;
 
     const db = ctx.dal.db;
+    const rawUnpublishAt = String(res.metadata?.unpublish_at || ctx.data?.metadata?.unpublish_at || '').trim();
+    const rawScheduledPub = res.status === 'scheduled'
+        ? String(res.publishedAt ?? ctx.data?.publishedAt ?? ctx.data?.published_at ?? '').trim()
+        : '';
+    const wakeCandidates: string[] = [];
+    for (const candidate of [rawScheduledPub, rawUnpublishAt]) {
+        if (!candidate) continue;
+        const parsed = parseUtcDate(candidate);
+        if (parsed) wakeCandidates.push(parsed.toISOString());
+    }
+    if (wakeCandidates.length > 0) {
+        wakeCandidates.sort();
+        await syncCronNextWakeAt(db, { minCandidateIso: wakeCandidates[0] });
+    }
     const isMicro = res.type === 'micro';
     const explicitTgId = ctx.data?.translationGroupId ?? null;
     const tgUnion = Array.from(new Set([
@@ -491,6 +475,14 @@ export async function syncSavedEntityCacheAfterHook(
 
     const scopedEntityType: 'article' | 'page' | undefined = res.type === 'page' ? 'page' : (res.type === 'article' ? 'article' : undefined);
     const isParamPage = res.type === 'page' && isParameterizedPageSlug(res.slug);
+    const normalizedVis = normalizeContentVisibility(ctx.data?.visibility ?? res.visibility);
+    const isRestricted = normalizedVis !== 'public';
+    const isSensitive = normalizedVis === 'password' || normalizedVis === 'private' || normalizedVis === 'api_only';
+    // A newly created non-public/private entity has no prior live footprint, so it must not dirty public routes or feeds.
+    if (!res.isEdit && !isTemplate && !isParamPage && extraDirty.length === 0 && extraPurge.length === 0 && (res.status !== 'published' || normalizedVis === 'private')) {
+        return;
+    }
+
     if (ctx.meta?.skipSyncCompile) {
         if (isMicro) {
             await invalidateSiteCache(db, {
@@ -540,9 +532,6 @@ export async function syncSavedEntityCacheAfterHook(
         return;
     }
 
-    const normalizedVis = normalizeContentVisibility(ctx.data?.visibility ?? res.visibility);
-    const isRestricted = normalizedVis !== 'public';
-    const isSensitive = normalizedVis === 'password' || normalizedVis === 'private' || normalizedVis === 'api_only';
     const peerPaths = tgUnion.length > 0
         ? await markTranslationGroupPeersDirty(db, res.siteId, res.id, tgUnion, scopedEntityType)
         : ((!isTemplate && !isRestricted) ? await markTranslationGroupPeersDirty(db, res.siteId, res.id, undefined, scopedEntityType) : []);
@@ -729,15 +718,6 @@ export async function assertActiveSlugFreeForRestore(
             await assertAliasRoutesAvailable(db, node.site_id, aliases, node.id);
         }
     }
-}
-
-export function denyCrossSite(): never {
-    throw new Error('FORBIDDEN_CROSS_SITE_ACCESS');
-}
-
-export function assertPresent<T>(val: T | null | undefined): T {
-    if (!val) denyCrossSite();
-    return val;
 }
 
 export function sortJsonValue(val: unknown): unknown {

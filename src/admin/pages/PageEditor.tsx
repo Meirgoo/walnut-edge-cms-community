@@ -1,8 +1,16 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser, Page, EntityVersion } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, ENGINE_CORE_VERSION, t, parseJson, getCommercialSnippet, buildExistingPageRoutesSummary, escapeHtml, escapeHtmlAttr, escapeJsAttr, normalizeContentVisibility, localizeThemeComponentsForAdmin } from '../../engine';
-import { safeJsonStringify } from '../../engine/render/markdown-parser';
+import type { Site, AuthenticatedUser, Page, EntityVersion } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, getUserTimezone, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, t } from '../../engine/core/i18n';
+import { DEFAULT_DEV_HOST } from '../../engine/core/url';
+import { ENGINE_CORE_VERSION } from '../../engine/kernel';
+import { parseJson, escapeHtml, escapeHtmlAttr, escapeJsAttr, safeJsonStringify } from '../../engine/core/utils';
+import { getCommercialSnippet } from '../../engine/core/crypto/vault';
+import { buildExistingPageRoutesSummary } from '../../engine/core/dal/pages.dal';
+import { normalizeContentVisibility } from '../../engine/core/dal/content-common';
+import { localizeThemeComponentsForAdmin } from '../../engine/core/dal/themes.dal';
 import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, serializePageContractContext, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, formatDatetimeLocalInput } from '../routes/common';
 
 export const PageEditorPage = async (props: {

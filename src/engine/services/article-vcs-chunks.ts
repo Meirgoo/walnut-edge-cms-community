@@ -2,38 +2,33 @@ import type { IPluginEngine, HookContext } from '../types';
 import { nanoId } from '../kernel';
 import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone } from '../core/i18n';
 import { renderMarkdownToHtml } from '../render/markdown-parser';
+import { normalizeRoutePath } from '../core/dal/route-fallback.dal';
 import {
-    normalizeRoutePath,
     markTranslationGroupPeersDirty,
-    rebuildSiteSitemapRoute,
     markDescendantRoutesDirty,
     buildMarkHomeAndSitemapRoutesDirtyStatement,
     buildTouchSiteUpdatedAtStatement,
-    findNodeSiteAndSlug,
-    findContentEntityById,
+    invalidateSiteCache
+} from '../core/dal/cache-purge.dal';
+import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
+import { findNodeSiteAndSlug, findContentEntityById } from '../core/dal/content.dal';
+import {
     findNodeTranslationInfo,
     findPeerTranslationNodes,
     findInboundRelationSourcePaths,
-    findEntityVersionById,
-    findEntityVersions,
-    findThemeById,
-    buildSoftDeleteVersionStatements,
-    buildRestoreVersionStatements,
-    buildHardDeleteVersionStatements,
     buildDeleteTranslationGroupStatements,
     buildJoinTranslationGroupStatements,
     buildLeaveTranslationGroupStatements,
-    saveArticleChunkInPlace,
-    findLatestArticleVersion,
-    getSiteSettingsString,
-    buildUpdateSiteSettingsOnlyStatement,
-    invalidateSiteMemoryCache,
-    invalidateQueryCache,
-    invalidateSiteCache,
     normalizeTranslationGroupKey,
     findTranslationGroups,
     assertTranslationGroupConstraints
-} from '../core/dal';
+} from '../core/dal/relations.dal';
+import { findEntityVersionById, findEntityVersions } from '../core/dal/versions.dal';
+import { findThemeById } from '../core/dal/themes.dal';
+import { buildSoftDeleteVersionStatements, buildRestoreVersionStatements, buildHardDeleteVersionStatements } from '../core/dal/trash.dal';
+import { saveArticleChunkInPlace, findLatestArticleVersion } from '../core/dal/articles.dal';
+import { getSiteSettingsString, buildUpdateSiteSettingsOnlyStatement, invalidateSiteMemoryCache } from '../core/dal/sites.dal';
+import { invalidateQueryCache } from '../core/dal/runtime-cache.dal';
 import { requireScopedSiteAdmin, syncWikiRelationsBatch, resolveActiveSiteId, buildEntitySiteRouteSyncStatements, assertActiveSlugFreeForRestore, assertPresent, denyCrossSite, compileMicroMarkdownHtml, syncSavedEntityCacheAfterHook } from './common.helper';
 import { parseJson } from '../core/utils';
 

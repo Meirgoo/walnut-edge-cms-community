@@ -30,8 +30,6 @@
                     <div data-task-type="publish_node" data-label="{{type_publish_node}}" onclick="window.selectTaskType && window.selectTaskType('publish_node','{{type_publish_node}}');" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer text-stone-800 dark:text-stone-200">{{type_publish_node}}</div>
                     <div data-task-type="scheduled_unpublish" data-label="{{type_scheduled_unpublish}}" onclick="window.selectTaskType && window.selectTaskType('scheduled_unpublish','{{type_scheduled_unpublish}}');" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer text-stone-800 dark:text-stone-200">{{type_scheduled_unpublish}}</div>
                     <div data-task-type="recompile_dirty_routes" data-label="{{type_recompile_dirty_routes}}" onclick="window.selectTaskType && window.selectTaskType('recompile_dirty_routes','{{type_recompile_dirty_routes}}');" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer text-stone-800 dark:text-stone-200">{{type_recompile_dirty_routes}}</div>
-                    <div data-task-type="update_sitemap" data-label="{{type_update_sitemap}}" onclick="window.selectTaskType && window.selectTaskType('update_sitemap','{{type_update_sitemap}}');" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer text-stone-800 dark:text-stone-200">{{type_update_sitemap}}</div>
-                    <div data-task-type="cache_warmup" data-label="{{type_cache_warmup}}" onclick="window.selectTaskType && window.selectTaskType('cache_warmup','{{type_cache_warmup}}');" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer text-stone-800 dark:text-stone-200">{{type_cache_warmup}}</div>
                     <div data-task-type="purge_deleted" data-label="{{type_purge_deleted}}" onclick="window.selectTaskType && window.selectTaskType('purge_deleted','{{type_purge_deleted}}');" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer text-stone-800 dark:text-stone-200">{{type_purge_deleted}}</div>
                     <div data-task-type="calibrate_storage_usage" data-label="{{type_calibrate_storage_usage}}" onclick="window.selectTaskType && window.selectTaskType('calibrate_storage_usage','{{type_calibrate_storage_usage}}');" class="px-3 py-2 hover:bg-stone-50 dark:hover:bg-stone-700 cursor-pointer text-stone-800 dark:text-stone-200">{{type_calibrate_storage_usage}}</div>{{{slot_commercial_task_types}}}
                 </div>
@@ -69,8 +67,9 @@
                 </div>
                 <div id="task-field-custom-minutes">
                     <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">{{field_interval}} *</label>
-                    <input type="number" id="task-form-interval" name="cron_interval_minutes" value="5" min="1" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-800 dark:text-stone-100 outline-none focus:border-stone-900 dark:focus:border-amber-500" />
+                    <input type="number" id="task-form-interval" name="cron_interval_minutes" value="15" min="1" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-800 dark:text-stone-100 outline-none focus:border-stone-900 dark:focus:border-amber-500" />
                 </div>
+                <p id="task-interval-recommended-hint" class="text-[11px] leading-relaxed text-[var(--admin-text-muted)]">{{interval_recommended_hint}}</p>
             </div>
 
             <div id="task-field-target-node">

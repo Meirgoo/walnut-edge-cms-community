@@ -1,78 +1,43 @@
 import { Hono, type Context } from 'hono';
 import { raw } from 'hono/html';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import type { AppHonoEnv } from '../engine';
-import { AdminLayout } from './layout';
-import { setupRouter } from './setup';
-import { authRouter } from './routes/auth';
-import { rootRouter } from './routes/root';
-import { dashboardRouter } from './routes/dashboard';
-import { articlesRouter } from './routes/articles';
-import { pagesRouter } from './routes/pages';
-import { themesRouter } from './routes/themes';
-import { trashRouter } from './routes/trash';
-import { graphRouter } from './routes/graph';
-import { microsRouter } from './routes/micros';
-import { schemasRouter } from './routes/schemas';
-import { tasksRouter } from './routes/tasks';
-import { usersRouter } from './routes/users';
-import { auditRouter } from './routes/audit';
-import { profileRouter } from './routes/profile';
-import { webhooksRouter } from './routes/webhooks';
-import { mediaRouter } from './routes/media';
-import { datasetRouter } from './routes/datasets';
-import { settingsRouter, sitesRouter } from './routes/settings';
-import { uploadRouter } from './routes/upload';
-import { handleSaveEntity, initAdminPluginEngine, checkSystemInstalledCached, getAdminRouteContext, runAdminPipeline, resolveAdminErrorStatus } from './routes/common';
-import {
-    createHookContext,
-    clearSessionCookie,
-    deriveAdminCsrfToken,
-    verifyAdminCsrfToken,
-    setAdminLocaleCookie,
-    getAdminLocale,
-    normalizeHostKey,
-    isLocalHost,
-    loadAdminLocales,
-    extractCFAccessIdentity,
-    resolveCurrentUser,
-    findActiveSites,
-    findSiteById,
-    findSiteMemberRole,
-    findUserAdminSites,
-    resolveMasterSiteId,
-    fetchAsset,
-    renderTemplate,
-    getAdminI18nSlice,
-    t,
-    ensureRelativePath,
-    DEFAULT_DEV_HOST,
-    sanitizeHostHeader,
-    resolveSiteWithMemoryCache,
-    resolveEffectiveSiteLicenseKey,
-    autoClaimSiteDomainIfEligible,
-    isPreviewRequest,
-    verifySameOriginRequest,
-    getCommercialJs,
-    forwardWorkerBridgeProxy,
-    initRequestD1Session,
-    getRequestDb,
-    escapeHtml,
-    escapeHtmlAttr,
-    isSecureContext,
-    listSiteEcosystemTokens,
-    MAX_ECOSYSTEM_TOKENS_PER_SITE,
-    parseJson,
-    checkQueryRateLimit,
-    extractClientIp,
-    renderDynamicVisitorPage,
-    normalizeContentSlug,
-    normalizeRoutePath,
-    buildLocalizedRoutePath,
-    normalizeContentVisibility
-} from '../engine';
+import type { AppHonoEnv } from '../engine/types';
+import { createHookContext } from '../engine/kernel';
+import { clearSessionCookie, deriveAdminCsrfToken, verifyAdminCsrfToken, resolveCurrentUser } from '../engine/core/auth/session';
+import { setAdminLocaleCookie, getAdminLocale, loadAdminLocales, getAdminI18nSlice, t, buildLocalizedRoutePath } from '../engine/core/i18n';
+import { ensureRelativePath, DEFAULT_DEV_HOST, sanitizeHostHeader, isSecureContext } from '../engine/core/url';
+import { extractCFAccessIdentity } from '../engine/core/auth/cf-access';
+import { findActiveSites, findSiteById, resolveMasterSiteId, resolveSiteWithMemoryCache, resolveEffectiveSiteLicenseKey, autoClaimSiteDomainIfEligible } from '../engine/core/dal/sites.dal';
+import { findSiteMemberRole, findUserAdminSites } from '../engine/core/dal/auth.dal';
+import { fetchAsset } from '../engine/core/assets';
+import { renderTemplate } from '../engine/render/template';
+import { isPreviewRequest, verifySameOriginRequest, parseJson, extractClientIp } from '../engine/core/utils';
+import { initRequestD1Session, getRequestDb } from '../engine/core/dal/d1-session';
+import { checkQueryRateLimit } from '../engine/core/dal/runtime-cache.dal';
+import { normalizeContentSlug, normalizeRoutePath } from '../shared/content-rules';
+import { normalizeContentVisibility } from '../engine/core/dal/content-common';
+import { createSubAppDispatcher } from '../shared/hono-subapp';
+import { checkSystemInstalledCached, initAdminPluginEngine } from './install-guard';
 
 const adminApp = new Hono<AppHonoEnv>();
+
+function applyAdminSecurityHeaders(headers: Headers): void {
+    headers.set('X-Frame-Options', 'DENY');
+    headers.set('Content-Security-Policy', "frame-ancestors 'none'");
+    headers.set('X-Robots-Tag', 'noindex, nofollow');
+    if (!headers.has('Cache-Control')) {
+        headers.set('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    }
+    if (!headers.has('Pragma')) {
+        headers.set('Pragma', 'no-cache');
+    }
+}
+
+function mountLazyAdminPrefix(prefix: string, loader: () => Promise<Hono<AppHonoEnv>>): void {
+    const dispatch = createSubAppDispatcher([`/admin${prefix}`, prefix], loader);
+    adminApp.all(prefix, dispatch);
+    adminApp.all(`${prefix}/*`, dispatch);
+}
 
 adminApp.use('*', async (c, next) => {
     if (isPreviewRequest(c)) {
@@ -105,11 +70,12 @@ adminApp.use('*', async (c, next) => {
         }
     }
 
-    await loadAdminLocales(c.env);
+    await loadAdminLocales(c.env, getAdminLocale(c));
     c.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     c.header('Pragma', 'no-cache');
 
     const cfIdentity = await extractCFAccessIdentity(c);
+    c.set('_cfaChecked' as any, true);
     if (cfIdentity?.email) {
         c.set('cfAccessEmail', cfIdentity.email);
     }
@@ -121,6 +87,20 @@ adminApp.use('*', async (c, next) => {
     }
 
     await next();
+
+    if (c.res) {
+        try {
+            applyAdminSecurityHeaders(c.res.headers);
+        } catch {
+            const headers = new Headers(c.res.headers);
+            applyAdminSecurityHeaders(headers);
+            c.res = new Response(c.res.body, {
+                status: c.res.status,
+                statusText: c.res.statusText,
+                headers
+            });
+        }
+    }
 });
 
 adminApp.post('/switch-locale', async (c) => {
@@ -154,7 +134,7 @@ adminApp.post('/switch-locale', async (c) => {
     return c.redirect(safeRedirect);
 });
 
-adminApp.route('/setup', setupRouter);
+mountLazyAdminPrefix('/setup', async () => (await import('./setup')).setupRouter);
 
 adminApp.use('*', async (c, next) => {
     const path = c.get('actualPath') || new URL(c.req.url).pathname;
@@ -221,8 +201,9 @@ adminApp.use('*', async (c, next) => {
         c.set('licenseKey' as any, resolveEffectiveSiteLicenseKey(resolvedSite));
     }
 
-    if (!c.get('cfAccessEmail') || !c.get('cfAccessSub')) {
+    if (!c.get('_cfaChecked' as any) && (!c.get('cfAccessEmail') || !c.get('cfAccessSub'))) {
         const cfIdentity = await extractCFAccessIdentity(c);
+        c.set('_cfaChecked' as any, true);
         if (cfIdentity?.email) {
             c.set('cfAccessEmail', cfIdentity.email);
         }
@@ -290,8 +271,14 @@ adminApp.use('*', async (c, next) => {
         } catch {}
     }
 
+    const isPublicAuthRoute =
+        path.startsWith('/admin/setup')
+        || path.startsWith('/admin/switch-locale')
+        || path === '/admin/login'
+        || path === '/admin/api/login'
+        || path === '/admin/auth/cf-access';
     const pluginEngine = initAdminPluginEngine(c);
-    if (pluginEngine.hasCommercialPlugins() && !path.startsWith('/admin/setup') && !path.startsWith('/admin/switch-locale')) {
+    if (pluginEngine.hasCommercialPlugins() && !isPublicAuthRoute) {
         try {
             const licCtx = createHookContext({ action: 'LICENSE_READ', data: {}, c, siteId: currentSiteId, dbConstraint: 'first-unconstrained' });
             const licenseResult = await pluginEngine.runPipeline(licCtx);
@@ -423,6 +410,23 @@ adminApp.use('*', async (c, next) => {
     }
 
     await next();
+
+    if (didAutoFallbackSite && currentSiteId && c.res) {
+        const cookieVal = `edge_active_site=${encodeURIComponent(currentSiteId)}; Path=/; HttpOnly; SameSite=Lax${isSecureContext(c) ? '; Secure' : ''}`;
+        if (!(c.res.headers.get('Set-Cookie') || '').includes(`edge_active_site=${encodeURIComponent(currentSiteId)}`)) {
+            try {
+                c.res.headers.append('Set-Cookie', cookieVal);
+            } catch {
+                const headers = new Headers(c.res.headers);
+                headers.append('Set-Cookie', cookieVal);
+                c.res = new Response(c.res.body, {
+                    status: c.res.status,
+                    statusText: c.res.statusText,
+                    headers
+                });
+            }
+        }
+    }
 });
 
 adminApp.post('/switch-site', async (c) => {
@@ -465,35 +469,48 @@ adminApp.post('/switch-site', async (c) => {
     return c.redirect('/admin');
 });
 
-adminApp.route('/', authRouter);
-adminApp.route('/root', rootRouter);
-adminApp.route('/', dashboardRouter);
+const dispatchAuthRouter = createSubAppDispatcher(['/admin', '/'], async () => (await import('./routes/auth')).authRouter);
+adminApp.get('/login', dispatchAuthRouter);
+adminApp.get('/auth/cf-access', dispatchAuthRouter);
+adminApp.get('/logout', dispatchAuthRouter);
+adminApp.post('/api/login', dispatchAuthRouter);
+adminApp.get('/api/session', dispatchAuthRouter);
 
-adminApp.route('/articles', articlesRouter);
-adminApp.route('/pages', pagesRouter);
-adminApp.route('/themes', themesRouter);
-adminApp.route('/trash', trashRouter);
-adminApp.route('/micros', microsRouter);
-adminApp.route('/graph', graphRouter);
-adminApp.route('/schemas', schemasRouter);
+const dispatchDashboardRouter = createSubAppDispatcher(['/admin', '/'], async () => (await import('./routes/dashboard')).dashboardRouter);
+adminApp.get('/', dispatchDashboardRouter);
+adminApp.post('/api/rebuild-dirty-routes', dispatchDashboardRouter);
+adminApp.get('/api/storage-usage', dispatchDashboardRouter);
 
-adminApp.route('/audit', auditRouter);
-adminApp.route('/tasks', tasksRouter);
-adminApp.route('/users', usersRouter);
-adminApp.route('/profile', profileRouter);
-adminApp.route('/media', mediaRouter);
-adminApp.route('/datasets', datasetRouter);
-adminApp.route('/settings', settingsRouter);
-adminApp.route('/sites', sitesRouter);
+mountLazyAdminPrefix('/root', async () => (await import('./routes/root')).rootRouter);
+mountLazyAdminPrefix('/articles', async () => (await import('./routes/articles')).articlesRouter);
+mountLazyAdminPrefix('/pages', async () => (await import('./routes/pages')).pagesRouter);
+mountLazyAdminPrefix('/themes', async () => (await import('./routes/themes')).themesRouter);
+mountLazyAdminPrefix('/trash', async () => (await import('./routes/trash')).trashRouter);
+mountLazyAdminPrefix('/micros', async () => (await import('./routes/micros')).microsRouter);
+mountLazyAdminPrefix('/graph', async () => (await import('./routes/graph')).graphRouter);
+mountLazyAdminPrefix('/schemas', async () => (await import('./routes/schemas')).schemasRouter);
+mountLazyAdminPrefix('/audit', async () => (await import('./routes/audit')).auditRouter);
+mountLazyAdminPrefix('/tasks', async () => (await import('./routes/tasks')).tasksRouter);
+mountLazyAdminPrefix('/users', async () => (await import('./routes/users')).usersRouter);
+mountLazyAdminPrefix('/profile', async () => (await import('./routes/profile')).profileRouter);
+mountLazyAdminPrefix('/media', async () => (await import('./routes/media')).mediaRouter);
+mountLazyAdminPrefix('/datasets', async () => (await import('./routes/datasets')).datasetRouter);
+mountLazyAdminPrefix('/settings', async () => (await import('./routes/settings')).settingsRouter);
+mountLazyAdminPrefix('/sites', async () => (await import('./routes/settings')).sitesRouter);
 adminApp.get('/logs', (c) => c.redirect('/admin/audit?tab=logs', 302));
-adminApp.route('/webhooks', webhooksRouter);
-adminApp.route('/api/upload', uploadRouter);
+mountLazyAdminPrefix('/webhooks', async () => (await import('./routes/webhooks')).webhooksRouter);
+mountLazyAdminPrefix('/api/upload', async () => (await import('./routes/upload')).uploadRouter);
 
 adminApp.get('/connect/:app', async (c) => {
     const appParam = (c.req.param('app') || 'grain').trim();
     if (appParam !== 'grain') {
         return c.notFound();
     }
+    const [{ getAdminRouteContext }, { AdminLayout }, { listSiteEcosystemTokens, MAX_ECOSYSTEM_TOKENS_PER_SITE }] = await Promise.all([
+        import('./routes/common'),
+        import('./layout'),
+        import('../engine/core/dal/tokens.dal')
+    ]);
     const ctx = await getAdminRouteContext(c);
     const i18n = getAdminI18nSlice(ctx.locale, 'connect');
     const tpl = await fetchAsset('/admin/pages/connect-epub.html');
@@ -538,12 +555,14 @@ adminApp.get('/connect/:app', async (c) => {
 });
 
 adminApp.get('/commercial-assets/:file', async (c) => {
+    const { getAdminRouteContext } = await import('./routes/common');
     const ctx = await getAdminRouteContext(c);
     const isCommercial = ctx.canUseFeature ? ctx.canUseFeature('cms:*') : false;
     if (!isCommercial) {
         return c.notFound();
     }
     const file = c.req.param('file') || '';
+    const { getCommercialJs } = await import('../engine/core/crypto/vault');
     const js = getCommercialJs(file, ctx.commercialVfs ?? null);
     if (!js) {
         return c.notFound();
@@ -554,27 +573,28 @@ adminApp.get('/commercial-assets/:file', async (c) => {
     });
 });
 
-adminApp.post('/api/save', handleSaveEntity);
+adminApp.post('/api/save', async (c) => {
+    const { handleSaveEntity } = await import('./routes/common');
+    return handleSaveEntity(c);
+});
 
-async function parseScopedAdminJsonRequest(c: Context<AppHonoEnv>): Promise<
-    | { ok: true; ctx: Awaited<ReturnType<typeof getAdminRouteContext>>; body: Record<string, any>; reqSiteId: string }
-    | { ok: false; response: Response }
-> {
+async function parseScopedAdminJsonRequest(c: Context<AppHonoEnv>) {
+    const { getAdminRouteContext } = await import('./routes/common');
     const ctx = await getAdminRouteContext(c);
     if (!ctx.isSuperAdmin && ctx.user?.site_role !== 'admin') {
-        return { ok: false, response: c.json({ success: false, error: 'Forbidden' }, 403) };
+        return { ok: false as const, response: c.json({ success: false, error: 'Forbidden' }, 403) };
     }
     let body: Record<string, any> = {};
     try {
         body = (await c.req.json()) || {};
     } catch {
-        return { ok: false, response: c.json({ success: false, error: 'Invalid JSON body' }, 400) };
+        return { ok: false as const, response: c.json({ success: false, error: 'Invalid JSON body' }, 400) };
     }
     const reqSiteId = String(body.site_id || '').trim();
     if (reqSiteId && ctx.activeSiteId && reqSiteId !== ctx.activeSiteId && !ctx.isSuperAdmin) {
-        return { ok: false, response: c.json({ success: false, error: 'Forbidden cross-site access' }, 403) };
+        return { ok: false as const, response: c.json({ success: false, error: 'Forbidden cross-site access' }, 403) };
     }
-    return { ok: true, ctx, body, reqSiteId };
+    return { ok: true as const, ctx, body, reqSiteId };
 }
 
 adminApp.post('/api/preview-token', async (c) => {
@@ -590,6 +610,7 @@ adminApp.post('/api/preview-token', async (c) => {
     }
 
     const ttlSeconds = body.ttl_seconds !== undefined ? Number(body.ttl_seconds) : undefined;
+    const { runAdminPipeline, resolveAdminErrorStatus } = await import('./routes/common');
     try {
         const result = await runAdminPipeline(
             c,
@@ -660,6 +681,7 @@ adminApp.post('/preview/render', async (c) => {
         updated_at: nowIso
     };
 
+    const { renderDynamicVisitorPage } = await import('../engine/render/dynamic-renderer');
     const rendered = await renderDynamicVisitorPage(
         ctx.db,
         targetSite,
@@ -690,7 +712,8 @@ const handleAdminExtProxy = async (c: any) => {
     if (!pluginEngine?.hasService('WORKER_BRIDGE_PROXY')) {
         return c.notFound();
     }
-    return await forwardWorkerBridgeProxy(c, pluginEngine, 'admin', '/admin/ext', c.get('siteId') || '');
+    const { forwardExtProxy } = await import('../engine/ext-proxy');
+    return await forwardExtProxy(c, pluginEngine, 'admin', '/admin/ext', c.get('siteId') || '');
 };
 
 adminApp.all('/ext/:slug', handleAdminExtProxy);

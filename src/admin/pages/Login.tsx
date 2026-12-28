@@ -1,5 +1,8 @@
 import { html, raw } from 'hono/html';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getInlineI18nScript, SUPPORTED_LOCALES, renderLocaleOptions, escapeHtmlAttr, sanitizeUrlAttr } from '../../engine';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, getInlineI18nScript, SUPPORTED_LOCALES, renderLocaleOptions } from '../../engine/core/i18n';
+import { escapeHtmlAttr, sanitizeUrlAttr } from '../../engine/core/utils';
 
 export const LoginPage = async (props: { error?: string; cfEmail?: string; cfEnabled?: boolean; locale?: string; systemTitle?: string; providerName?: string; logoUrl?: string; faviconUrl?: string; isCustomWhitelabel?: boolean }) => {
     const locale = props.locale || 'zh-CN';

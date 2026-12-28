@@ -1,7 +1,14 @@
 import { html, raw } from 'hono/html';
-import type { AuthenticatedUser, CommercialVfsBundle, Site } from '../engine';
-import { fetchAsset, renderTemplate, getAdminI18nSlice, getClientJsI18nSlice, resolveSiteBrandInfo, SUPPORTED_LOCALES, t, getInlineI18nScript, getUserTimezone, formatTimezoneOffsetLabel, parseJson, getCommercialSnippet, buildAbsoluteUrl, normalizeHostKey, escapeHtml, escapeHtmlAttr, sanitizeUrlAttr, isLocalHost } from '../engine';
-import { ENGINE_CORE_VERSION, STATIC_ASSET_VERSIONS, isFeatureEnabled } from '../engine';
+import type { AuthenticatedUser, Site } from '../engine/types';
+import { type CommercialVfsBundle, getCommercialSnippet } from '../engine/core/crypto/vault';
+import { fetchAsset } from '../engine/core/assets';
+import { renderTemplate } from '../engine/render/template';
+import { getAdminI18nSlice, getClientJsI18nSlice, SUPPORTED_LOCALES, t, getInlineI18nScript, getUserTimezone, formatTimezoneOffsetLabel } from '../engine/core/i18n';
+import { resolveSiteBrandInfo } from '../engine/core/dal/sites.dal';
+import { parseJson, escapeHtml, escapeHtmlAttr, sanitizeUrlAttr } from '../engine/core/utils';
+import { buildAbsoluteUrl, normalizeHostKey, isLocalHost } from '../engine/core/url';
+import { ENGINE_CORE_VERSION, isFeatureEnabled } from '../engine/kernel';
+import { STATIC_ASSET_VERSIONS } from '../shared/asset-versions';
 
 const CACHED_STATIC_ASSET_VERSIONS_JSON = JSON.stringify(STATIC_ASSET_VERSIONS);
 
@@ -30,10 +37,17 @@ export const AdminLayout = async (props: AdminLayoutProps) => {
     const isCommercial = props.canUseFeature ? props.canUseFeature('cms:*') : false;
     const i18n = getAdminI18nSlice(locale, 'nav');
 
-    const adminLayoutTemplate = await fetchAsset('/admin/layouts/admin-layout.html');
-    const adminSidebarTemplate = await fetchAsset('/admin/navigation/admin-sidebar.html');
-    const siteSwitcherTemplate = await fetchAsset('/admin/navigation/site-switcher.html');
-    const siteOptionTemplate = await fetchAsset('/admin/snippets/site-option-item.html');
+    const [
+        adminLayoutTemplate,
+        adminSidebarTemplate,
+        siteSwitcherTemplate,
+        siteOptionTemplate
+    ] = await Promise.all([
+        fetchAsset('/admin/layouts/admin-layout.html'),
+        fetchAsset('/admin/navigation/admin-sidebar.html'),
+        fetchAsset('/admin/navigation/site-switcher.html'),
+        fetchAsset('/admin/snippets/site-option-item.html')
+    ]);
 
     const siteOptionsHtml = sites.map(s => {
         const isActive = s.id === currentSite?.id;

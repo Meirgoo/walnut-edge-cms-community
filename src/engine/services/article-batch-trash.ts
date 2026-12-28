@@ -1,29 +1,39 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import type { IPluginEngine } from '../types';
 import { buildLocalizedRoutePath, isFutureUtcTimestamp } from '../core/i18n';
+import { normalizeRoutePath } from '../core/dal/route-fallback.dal';
 import {
-    normalizeRoutePath,
     removeEntityFromSiteRoutes,
-    markTranslationGroupPeersDirty,
-    rebuildSiteSitemapRoute,
     assertSiteRouteUnique,
     assertAliasRoutesAvailable,
     buildDeleteEntitySiteRoutesStatement,
-    buildBatchDeleteEntitySiteRoutesStatement,
+    buildBatchDeleteEntitySiteRoutesStatement
+} from '../core/dal/cache-index.dal';
+import {
+    markTranslationGroupPeersDirty,
     buildTouchSiteUpdatedAtStatement,
     markDescendantRoutesDirty,
-    invalidateSiteMemoryCache,
-    CORE_SYSTEM_FEED_PATHS,
+    invalidateSiteCache,
+    purgeEdgeAndZoneCache
+} from '../core/dal/cache-purge.dal';
+import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
+import { invalidateSiteMemoryCache } from '../core/dal/sites.dal';
+import { CORE_SYSTEM_FEED_PATHS } from '../core/dal/site-routes-fast.dal';
+import {
     findNodeSiteAndSlug,
     findContentEntityById,
     findNodeMetadataById,
     findNodesForPrefixReplace,
-    findActiveTemplateDependents,
-    findInboundRelationSourcePaths,
-    normalizeContentVisibility,
     findLatestVersionIdsForNode,
-    findLatestEntityVersionByType,
     findRestoredNodeById,
+    buildUpdateNodeMetadataStatements,
+    buildUpdateNodeSlugAndMetaStatement
+} from '../core/dal/content.dal';
+import { findActiveTemplateDependents } from '../core/dal/pages.dal';
+import { findInboundRelationSourcePaths } from '../core/dal/relations.dal';
+import { normalizeContentVisibility, buildPurgeTrashedBySlugStatements } from '../core/dal/content-common';
+import { findLatestEntityVersionByType } from '../core/dal/versions.dal';
+import {
     findDeletedItemIdsForEmptyTrash,
     normalizeTrashCategory,
     buildSoftDeleteNodeStatements,
@@ -32,13 +42,8 @@ import {
     buildHardDeleteNodeStatements,
     buildBatchHardDeleteNodesByTypeStatements,
     buildHardDeleteDeletedVersionsForEntityStatements,
-    buildCleanupOrphanedDeletedDatasetCollectionsStatement,
-    buildPurgeTrashedBySlugStatements,
-    buildUpdateNodeMetadataStatements,
-    buildUpdateNodeSlugAndMetaStatement,
-    invalidateSiteCache,
-    purgeEdgeAndZoneCache
-} from '../core/dal';
+    buildCleanupOrphanedDeletedDatasetCollectionsStatement
+} from '../core/dal/trash.dal';
 import {
     requireScopedSiteAdmin,
     resolveNodeLocalizedRoutePath,

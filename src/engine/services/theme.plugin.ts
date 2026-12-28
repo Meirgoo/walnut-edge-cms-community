@@ -18,32 +18,26 @@ import {
     countActiveThemesBySite,
     isThemeActiveOnAnySite,
     findSiteIdsUsingTheme,
-    invalidateSiteCache,
-    purgeEdgeAndZoneCache,
     buildSoftDeleteThemeStatement,
     buildRestoreThemeStatement,
     buildPurgeThemeStatements,
     buildRollbackThemeStatement,
     findThemeVersionByIdOrNumber,
     findThemeRawById,
-    checkThemeSlugExists,
-    markSiteRoutesDirty,
-    invalidateSiteMemoryCache,
-    invalidateQueryCache,
-    findSiteById
-} from '../core/dal';
-import {
-    encryptRepoToken,
-    decryptRepoToken,
-    getRootSecret
-} from '../core/crypto';
+    checkThemeSlugExists
+} from '../core/dal/themes.dal';
+import { invalidateSiteCache, purgeEdgeAndZoneCache, markSiteRoutesDirty } from '../core/dal/cache-purge.dal';
+import { invalidateSiteMemoryCache, findSiteById } from '../core/dal/sites.dal';
+import { invalidateQueryCache } from '../core/dal/runtime-cache.dal';
+import { encryptRepoToken, decryptRepoToken } from '../core/crypto/token-cipher';
+import { getRootSecret } from '../core/crypto/vault';
 import {
     fetchRepoThemeData,
     assertThemeSafe,
     assertThemeManifestSafe
 } from './theme-repo';
 
-import { assertAdminUser, resolveActiveSiteId } from './common.helper';
+import { assertAdminUser, resolveActiveSiteId } from './auth-guard.helper';
 
 import {
     computeCodeHash,

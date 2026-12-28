@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv } from '../../engine';
-import { getAdminLocale, t } from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { getAdminLocale, t } from '../../engine/core/i18n';
 import { runAdminPipeline } from './common';
 
 export const schemasRouter = new Hono<AppHonoEnv>();

@@ -12,14 +12,10 @@ import type { Site } from './types';
 import {
     findSiteById,
     findSiteByPrimaryDomain,
-    findFirstActiveSite,
-    captureD1MetaSizeAfter,
-    recordR2BackupSize,
-    createD1Session,
-    isD1SessionDatabase
-} from './core/dal';
-
-export * from './core/dal';
+    findFirstActiveSite
+} from './core/dal/sites.dal';
+import { captureD1MetaSizeAfter, recordR2BackupSize } from './core/dal/storage.dal';
+import { createD1Session, isD1SessionDatabase } from './core/dal/d1-session';
 
 export type R2PutValue = Parameters<R2Bucket['put']>[1];
 

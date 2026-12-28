@@ -1,8 +1,11 @@
 import { Hono, type Context } from 'hono';
-import type { AppHonoEnv, ScheduledTask, TaskType } from '../../engine';
-import { findTasksBySite, getSchedulerHealth, getAdminLocale, getAdminI18nSlice, getUserTimezone, parseDateTimeLocalInZoneToUtcIso } from '../../engine';
+import type { AppHonoEnv, ScheduledTask, TaskType } from '../../engine/types';
+import { findTasksBySite } from '../../engine/core/dal/tasks.dal';
+import { getSchedulerHealth } from '../../engine/core/dal/cron-probe.dal';
+import { getAdminLocale, getAdminI18nSlice, getUserTimezone, parseDateTimeLocalInZoneToUtcIso } from '../../engine/core/i18n';
 import { getAdminRouteContext, runAdminPipeline, renderStatusMessage, resolveAdminErrorStatus, asciiSafeJson } from './common';
 import { TasksListPage } from '../pages/TasksList';
+import { resolveRecommendedTaskSchedule } from '../../shared/task-schedules';
 
 const tasksRouter = new Hono<AppHonoEnv>();
 
@@ -50,9 +53,14 @@ tasksRouter.post('/api/save', async (c) => {
     }
     const siteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (submittedSiteId || undefined);
     const taskType = (formData.task_type as TaskType) || 'publish_node';
+    const recSchedule = resolveRecommendedTaskSchedule(taskType);
     const scheduleType = ((formData.schedule_type as string) === 'once' ? 'once' : 'recurring') as 'once' | 'recurring';
-    const intervalPreset = (formData.interval_preset as string) || 'custom';
-    const cronIntervalMinutes = parseInt((formData.cron_interval_minutes as string) || '5', 10);
+    const rawPreset = String(formData.interval_preset || '').trim();
+    const intervalPreset = rawPreset || (scheduleType === 'once' ? 'custom' : recSchedule.intervalPreset);
+    const parsedMinutes = parseInt(String(formData.cron_interval_minutes ?? '').trim(), 10);
+    const cronIntervalMinutes = (Number.isFinite(parsedMinutes) && parsedMinutes >= 1)
+        ? parsedMinutes
+        : recSchedule.cronIntervalMinutes;
     const rawRunAt = ((formData.next_run_at as string) || '').trim();
     const userTz = getUserTimezone(c.get('user'), c.get('site'));
     const nextRunAt = rawRunAt ? (parseDateTimeLocalInZoneToUtcIso(rawRunAt, userTz) || new Date(rawRunAt).toISOString()) : undefined;

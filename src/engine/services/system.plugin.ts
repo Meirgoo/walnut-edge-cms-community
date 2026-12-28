@@ -1,8 +1,9 @@
 import { normalizeLocaleCode, isCatalogLocaleCode, normalizeSupportedLocalesInput, buildLocalizedRoutePath } from '../core/i18n';
-import { vaultEncrypt, issueSignedPreviewToken, type PreviewEntityType } from '../core/crypto';
+import { vaultEncrypt } from '../core/crypto/vault';
+import { issueSignedPreviewToken, type PreviewEntityType } from '../core/crypto/preview-token';
 import { normalizeRoutePath } from '../../shared/content-rules';
 import { sanitizeHexColor, isValidRedirectTarget, sanitizeRedirectTarget, normalizeSitemapChangefreq } from '../core/utils';
-import { isCFAccessBuildEnabled } from '../core/auth';
+import { isCFAccessBuildEnabled } from '../core/auth/cf-access';
 import { isLocalHost } from '../core/url';
 import { nanoId } from '../kernel';
 import {
@@ -10,20 +11,17 @@ import {
     type WalnutPlugin,
     type SiteSettings
 } from '../types';
+import { findSiteRoutePathsBySite, getSiteRouteCompileStats, rebuildFullSiteCacheIndex, recompileDirtySiteRoutes } from '../core/dal/cache-index.dal';
+import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
+import { purgeEdgeAndZoneCache, invalidateSiteCache } from '../core/dal/cache-purge.dal';
+import { invalidateQueryCache } from '../core/dal/runtime-cache.dal';
+import { buildAddSiteMemberStatement } from '../core/dal/auth.dal';
+import { findContentEntityById } from '../core/dal/content.dal';
 import {
-    findSiteRoutePathsBySite,
-    getSiteRouteCompileStats,
-    rebuildFullSiteCacheIndex,
-    recompileDirtySiteRoutes,
     reencryptSiteVaultSecrets,
     type VaultReencryptSummary,
-    rebuildSiteSitemapRoute,
-    purgeEdgeAndZoneCache,
-    invalidateSiteCache,
     invalidateSiteMemoryCache,
-    invalidateQueryCache,
     buildCreateSiteStatement,
-    buildAddSiteMemberStatement,
     buildUpdateSiteSettingsStatement,
     countAllSites,
     buildCascadeDeleteSiteStatements,
@@ -35,11 +33,10 @@ import {
     findSiteDomainConflict,
     resolveMasterSiteId,
     resolveSiteThemeConfig,
-    findContentEntityById,
     findSiteById
-} from '../core/dal';
+} from '../core/dal/sites.dal';
 import { registerMediaServices, type UploadMediaActionParams, type BatchRenameItem } from './media.plugin';
-import { requireScopedSiteAdmin, assertSiteAdmin } from './common.helper';
+import { requireScopedSiteAdmin, assertSiteAdmin } from './auth-guard.helper';
 import {
     registerUsersAuthServices,
     type CreateUserActionParams,

@@ -8,41 +8,30 @@ import {
     findExcessEcosystemTokenIds,
     findEcosystemContentBySourceId,
     findEcosystemDatasetBySourceId,
-    findSchemaBySlug,
-    findDatasetCollectionBySlug,
-    findSiteById,
-    resolveSitePublicName,
-    listSiteEcosystemTokens,
-    setSystemRuntimeValue,
-    deleteSystemRuntimeValue,
-    consumeSystemRuntimeValue
-} from '../core/dal';
+    listSiteEcosystemTokens
+} from '../core/dal/tokens.dal';
+import { findSchemaBySlug, findDatasetCollectionBySlug } from '../core/dal/datasets.dal';
+import { findSiteById, resolveSitePublicName } from '../core/dal/sites.dal';
+import { setSystemRuntimeValue, deleteSystemRuntimeValue, consumeSystemRuntimeValue } from '../core/dal/storage.dal';
 import { parseJson } from '../core/utils';
-import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
+import { assertSiteAdmin, resolveActiveSiteId } from './auth-guard.helper';
+import {
+    ALLOWED_ECOSYSTEM_APPS,
+    ECOSYSTEM_APP_HEADERS,
+    ECOSYSTEM_PROTOCOL_VERSION,
+    SUPPORTED_ECOSYSTEM_PROTOCOL_VERSIONS,
+    ECOSYSTEM_PROTOCOL_VERSION_HEADERS,
+    resolveEcosystemProtocolVersion
+} from '../../shared/ecosystem-protocol';
 
-export const ALLOWED_ECOSYSTEM_APPS = new Set(['grain']);
-export const ECOSYSTEM_APP_HEADERS = ['X-Edge-Ecosystem-App', 'X-Ecosystem-App'] as const;
-export const ECOSYSTEM_PROTOCOL_VERSION = 1;
-export const SUPPORTED_ECOSYSTEM_PROTOCOL_VERSIONS = new Set<number>([1]);
-export const ECOSYSTEM_PROTOCOL_VERSION_HEADERS = ['X-Edge-Ecosystem-Version', 'X-Ecosystem-Protocol-Version'] as const;
-
-export function resolveEcosystemProtocolVersion(
-    headerValue?: string | null,
-    bodyValue?: unknown
-): { ok: true; version: number } | { ok: false; raw: string } {
-    const rawCandidate = (headerValue !== undefined && headerValue !== null && String(headerValue).trim() !== '')
-        ? headerValue
-        : bodyValue;
-    if (rawCandidate === undefined || rawCandidate === null || String(rawCandidate).trim() === '') {
-        return { ok: true, version: ECOSYSTEM_PROTOCOL_VERSION };
-    }
-    const cleaned = String(rawCandidate).trim().toLowerCase().replace(/^v/, '');
-    const parsed = Number(cleaned);
-    if (!Number.isInteger(parsed) || !SUPPORTED_ECOSYSTEM_PROTOCOL_VERSIONS.has(parsed)) {
-        return { ok: false, raw: String(rawCandidate).trim() };
-    }
-    return { ok: true, version: parsed };
-}
+export {
+    ALLOWED_ECOSYSTEM_APPS,
+    ECOSYSTEM_APP_HEADERS,
+    ECOSYSTEM_PROTOCOL_VERSION,
+    SUPPORTED_ECOSYSTEM_PROTOCOL_VERSIONS,
+    ECOSYSTEM_PROTOCOL_VERSION_HEADERS,
+    resolveEcosystemProtocolVersion
+};
 
 interface OneTimeCodeEntry {
     siteId: string;

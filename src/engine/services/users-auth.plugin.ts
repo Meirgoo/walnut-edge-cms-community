@@ -1,5 +1,5 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
-import { hashPassword, verifyPassword, needsPasswordRehash, parsePasswordHashMeta } from '../core/auth';
+import { hashPassword, verifyPassword, needsPasswordRehash, parsePasswordHashMeta } from '../core/auth/crypto';
 import { nanoId } from '../kernel';
 import {
     type IPluginEngine,
@@ -22,12 +22,12 @@ import {
     buildIncrementUserTokenVersionStatement,
     buildDeleteUserMetadataStatement,
     hasOtherSiteMemberships,
-    buildRevokeApiTokensByCreatorStatement,
     findUserForAuth,
     findUsersByEmailOrUsername,
     findSiteMemberRole
-} from '../core/dal';
-import { assertSiteAdmin, resolveActiveSiteId, assertPresent } from './common.helper';
+} from '../core/dal/auth.dal';
+import { buildRevokeApiTokensByCreatorStatement } from '../core/dal/tokens.dal';
+import { assertSiteAdmin, resolveActiveSiteId, assertPresent } from './auth-guard.helper';
 
 export interface CreateUserActionParams {
     siteId: string;

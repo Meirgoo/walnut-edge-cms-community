@@ -1,16 +1,11 @@
 import type { WalnutPlugin, IPluginEngine, HookContext } from '../types';
-import {
-    findContentEntitiesByIdsForExport,
-    findActiveNodeIdBySlugInTable,
-    rebuildSiteSitemapRoute,
-    purgeEdgeAndZoneCache,
-    buildSiteFeedAndSystemPaths,
-    markRoutesDirtyByDependency,
-    normalizeContentVisibility
-} from '../core/dal';
+import { findContentEntitiesByIdsForExport, findActiveNodeIdBySlugInTable } from '../core/dal/content.dal';
+import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
+import { purgeEdgeAndZoneCache, buildSiteFeedAndSystemPaths, markRoutesDirtyByDependency } from '../core/dal/cache-purge.dal';
+import { normalizeContentVisibility } from '../core/dal/content-common';
 import { normalizeContentSlug, normalizeOptionalSortOrder } from '../../shared/content-rules';
 import { parseUtcDate } from '../core/i18n';
-import { resolveActiveSiteId, assertAdminUser, assertSiteAdmin } from './common.helper';
+import { resolveActiveSiteId, assertAdminUser, assertSiteAdmin } from './auth-guard.helper';
 
 export interface ContentBatchExportInput {
     siteId?: string;

@@ -1,8 +1,15 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser, Article, EntityVersion } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getUserTimezone, DEFAULT_DEV_HOST, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, buildLocalizedRoutePath, t, parseJson, isFeatureEnabled, getCommercialSnippet, escapeHtmlAttr, escapeJsAttr, ENGINE_CORE_VERSION, normalizeContentVisibility, localizeThemeMdComponentsForAdmin, buildLocalizedMdComponentContractItems } from '../../engine';
-import { safeJsonStringify } from '../../engine/render/markdown-parser';
+import type { Site, AuthenticatedUser, Article, EntityVersion } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, getUserTimezone, getSiteSupportedLocales, getLocaleDisplayLabel, normalizeLocaleCode, buildLocalizedRoutePath, t } from '../../engine/core/i18n';
+import { DEFAULT_DEV_HOST } from '../../engine/core/url';
+import { parseJson, escapeHtmlAttr, escapeJsAttr, safeJsonStringify } from '../../engine/core/utils';
+import { isFeatureEnabled, ENGINE_CORE_VERSION } from '../../engine/kernel';
+import { getCommercialSnippet } from '../../engine/core/crypto/vault';
+import { normalizeContentVisibility } from '../../engine/core/dal/content-common';
+import { localizeThemeMdComponentsForAdmin, buildLocalizedMdComponentContractItems } from '../../engine/core/dal/themes.dal';
 import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, renderNewSchemaModalHtml, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, renderSchemaFieldsHtml, formatDatetimeLocalInput } from '../routes/common';
 
 export interface WikiRelationNode {
@@ -49,6 +56,9 @@ export const ContentEditorPage = async (props: {
     const nodeType = props.node?.type === 'micro' ? 'micro' : 'articles';
     const i18n = getAdminI18nSlice(locale, ['editor', 'common', 'nav', nodeType]);
 
+    const node = props.node || {};
+    const initialType = node.type || props.type || 'article';
+    const isMicro = initialType === 'micro';
     const [
         contentEditorTemplate,
         editorImageModalTemplate,
@@ -56,24 +66,24 @@ export const ContentEditorPage = async (props: {
         versionItemTemplate,
         schemaBuiltinTemplate,
         siteNodeItemTemplate,
-        schemaCustomGroupTemplate
+        schemaCustomGroupTemplate,
+        sidebarTemplate
     ] = await Promise.all([
         fetchAsset('/admin/pages/content-editor.html'),
         fetchAsset('/admin/modals/editor-image-modal.html'),
         fetchAsset('/admin/modals/editor-md-comp-modal.html'),
         fetchAsset('/admin/snippets/editor-version-item.html'),
-        fetchAsset('/admin/snippets/editor-schema-builtin.html'),
-        fetchAsset('/admin/snippets/editor-site-node-item.html'),
-        fetchAsset('/admin/snippets/editor-schema-custom-group.html')
+        isMicro ? Promise.resolve('') : fetchAsset('/admin/snippets/editor-schema-builtin.html'),
+        isMicro ? Promise.resolve('') : fetchAsset('/admin/snippets/editor-site-node-item.html'),
+        isMicro ? Promise.resolve('') : fetchAsset('/admin/snippets/editor-schema-custom-group.html'),
+        fetchAsset(isMicro ? '/admin/snippets/editor-sidebar-micro.html' : '/admin/snippets/editor-sidebar-article.html')
     ]);
-    const node = props.node || {};
     const latestVersion = props.latestVersion || {};
     const siteNodes = props.siteNodes || [];
     const templatePages = props.templatePages || [];
     const backlinks = props.backlinks || [];
     const currentVersionId = node.current_version_id || latestVersion.id;
     const currentVersionNumber = latestVersion.version_number;
-    const initialType = node.type || props.type || 'article';
 
     const pastVersions = (props.versions || []).filter(v => 
         v.id !== currentVersionId && 
@@ -197,7 +207,6 @@ export const ContentEditorPage = async (props: {
 
     const pastVersionsHtml = renderPastVersionsHtml(pastVersions, versionItemTemplate, locale, timezone, i18n.editor, i18n.common.delete);
 
-    const isMicro = initialType === 'micro';
     const backHref = isMicro ? '/admin/micros' : '/admin/articles';
     const rawNodeCat = metaObj.category !== undefined ? String(metaObj.category).trim() : '';
     const nodeCategory = (rawNodeCat && rawNodeCat !== '/') ? rawNodeCat : '';
@@ -214,9 +223,6 @@ export const ContentEditorPage = async (props: {
         .join('');
     const clearCategoryBtnClass = nodeCategory ? '' : 'hidden';
 
-    const sidebarMicroTemplate = await fetchAsset('/admin/snippets/editor-sidebar-micro.html');
-    const sidebarArticleTemplate = await fetchAsset('/admin/snippets/editor-sidebar-article.html');
-
     const cleanArticleSummary = String(node.summary || '').trim();
     const metaRobots = String(metaObj.robots || metaObj.meta_robots || 'index, follow').trim() || 'index, follow';
     const publishedAtInput = formatDatetimeLocalInput((node as any).published_at, timezone);
@@ -231,21 +237,31 @@ export const ContentEditorPage = async (props: {
     const slotMicroApiOnly = canUseCommercialApi
         ? (() => { const tpl = getCommercialSnippet('editor-micro-api-only.html', props.commercialVfs); return tpl ? renderTemplate(tpl, visTemplateData, i18n) : ''; })()
         : '';
-    const accessControlHtml = isMicro
-        ? ''
-        : await renderEditorAccessControlHtml({
-            status: node.status || 'draft',
-            visibility: nodeVisibility,
-            accessPassword: String(metaObj.access_password || ''),
-            scheduledAt: scheduledAtInput,
-            timezone,
-            canUseApiOnly: canUseCommercialApi,
-            commercialVfs: props.commercialVfs,
+    const [accessControlHtml, modalNewSchemaHtml, contentTransferModalHtml] = await Promise.all([
+        isMicro
+            ? Promise.resolve('')
+            : renderEditorAccessControlHtml({
+                status: node.status || 'draft',
+                visibility: nodeVisibility,
+                accessPassword: String(metaObj.access_password || ''),
+                scheduledAt: scheduledAtInput,
+                timezone,
+                canUseApiOnly: canUseCommercialApi,
+                commercialVfs: props.commercialVfs,
+                locale
+            }),
+        isMicro
+            ? Promise.resolve('')
+            : renderNewSchemaModalHtml(locale, props.canUseFeature, i18n.common?.cancel || '', props.commercialVfs),
+        renderContentTransferModalHtml({
+            module: isMicro ? 'micro' : 'article',
+            context: 'editor',
             locale
-        });
+        })
+    ]);
 
     const inspectorSidebarHtml = isMicro
-        ? renderTemplate(sidebarMicroTemplate, {
+        ? renderTemplate(sidebarTemplate, {
             id: node.id || '',
             convert_article_class: props.isEdit && node.id ? '' : 'hidden',
             node_status: node.status || 'draft',
@@ -275,7 +291,7 @@ export const ContentEditorPage = async (props: {
             soft_delete_btn_class: (props.isEdit && node.id) ? '' : 'hidden',
             btn_trash_item: i18n.common?.btn_move_to_trash || i18n.editor.btn_trash_article
         }, i18n)
-        : renderTemplate(sidebarArticleTemplate, {
+        : renderTemplate(sidebarTemplate, {
             access_control_html: accessControlHtml,
             source_url: sourceUrl,
             current_template_label: currentTemplateLabel,
@@ -322,16 +338,6 @@ export const ContentEditorPage = async (props: {
             current_locale: currentLocale,
             current_progress: currentProgress
         }, i18n);
-
-    const modalNewSchemaHtml = isMicro
-        ? ''
-        : await renderNewSchemaModalHtml(locale, props.canUseFeature, i18n.common?.cancel || '', props.commercialVfs);
-
-    const contentTransferModalHtml = await renderContentTransferModalHtml({
-        module: isMicro ? 'micro' : 'article',
-        context: 'editor',
-        locale
-    });
 
     const editorImageModalHtml = renderTemplate(editorImageModalTemplate, {}, i18n);
     const editorMdCompModalHtml = renderTemplate(editorMdCompModalTemplate, {}, i18n);
@@ -448,7 +454,9 @@ export const ContentEditorPage = async (props: {
             title={props.isEdit ? `${isMicro ? (i18n.editor.title_edit_micro || '') : i18n.editor.title_edit}: ${node.title || ''}` : `${isMicro ? (i18n.editor.title_new_micro || '') : i18n.editor.title_new}`}
             {...props}
             hideMobileTopbar={true}
-            clientI18nSections={['editor', 'articles', 'micro', 'schemas', 'media', 'themes', 'content_transfer']}
+            clientI18nSections={isMicro
+                ? ['editor', 'micro', 'themes', 'content_transfer']
+                : ['editor', 'articles', 'schemas', 'media', 'themes', 'content_transfer']}
             locale={locale}
         >
             {raw(pageHtml)}

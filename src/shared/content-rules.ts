@@ -1,21 +1,36 @@
-export interface SiteLocaleRule {
-    code: string;
-    prefix: string;
-}
+import {
+    SITE_LOCALE_RULES,
+    RESERVED_SYSTEM_EXACT_I18N,
+    RESERVED_SYSTEM_EXACT_PATHS,
+    EDITABLE_ERROR_ROUTE_PATHS,
+    normalizeSlugSegment,
+    normalizeTaxonomySlug,
+    matchParameterizedPagePattern,
+    normalizeRoutePath,
+    resolveLocaleFromPathSegment,
+    normalizeContentVisibility,
+    isRestrictedAccess,
+    type SiteLocaleRule,
+    type ParameterizedPageMatch,
+    type ContentVisibility
+} from './route-path-utils';
 
-export const SITE_LOCALE_RULES: readonly SiteLocaleRule[] = [
-    { code: 'zh-CN', prefix: 'zh' },
-    { code: 'en-US', prefix: 'en' },
-    { code: 'zh-TW', prefix: 'zh-tw' },
-    { code: 'ja-JP', prefix: 'ja' },
-    { code: 'ko-KR', prefix: 'ko' },
-    { code: 'de-DE', prefix: 'de' },
-    { code: 'fr-FR', prefix: 'fr' },
-    { code: 'es-ES', prefix: 'es' },
-    { code: 'pt-BR', prefix: 'pt' },
-    { code: 'ru-RU', prefix: 'ru' },
-    { code: 'ar-SA', prefix: 'ar' }
-];
+export {
+    SITE_LOCALE_RULES,
+    RESERVED_SYSTEM_EXACT_I18N,
+    RESERVED_SYSTEM_EXACT_PATHS,
+    EDITABLE_ERROR_ROUTE_PATHS,
+    normalizeSlugSegment,
+    normalizeTaxonomySlug,
+    matchParameterizedPagePattern,
+    normalizeRoutePath,
+    resolveLocaleFromPathSegment,
+    normalizeContentVisibility,
+    isRestrictedAccess,
+    type SiteLocaleRule,
+    type ParameterizedPageMatch,
+    type ContentVisibility
+};
 
 export type SlugEntityKind = 'article' | 'page' | 'micro' | 'theme' | 'dataset';
 
@@ -42,23 +57,6 @@ export function isForbiddenRoutePrefixSegment(segment: string): boolean {
     if (!clean) return false;
     return FORBIDDEN_ROUTE_PREFIXES.has(clean) || clean.startsWith('_');
 }
-
-export const RESERVED_SYSTEM_EXACT_I18N: Readonly<Record<string, string>> = {
-    '/sitemap.xml': 'common.route_forbidden_sitemap',
-    '/robots.txt': 'common.route_forbidden_robots',
-    '/favicon.ico': 'common.route_forbidden_favicon',
-    '/search-index.json': 'common.route_forbidden_searchindex',
-    '/feed.xml': 'common.route_forbidden_system',
-    '/feed.json': 'common.route_forbidden_system',
-    '/rss.xml': 'common.route_forbidden_system',
-    '/llm.txt': 'common.route_forbidden_system',
-    '/llms.txt': 'common.route_forbidden_system',
-    '/_unlock': 'common.route_forbidden_system',
-    '/connect/grain': 'common.route_forbidden_system'
-};
-
-export const RESERVED_SYSTEM_EXACT_PATHS: ReadonlySet<string> = new Set(Object.keys(RESERVED_SYSTEM_EXACT_I18N));
-export const EDITABLE_ERROR_ROUTE_PATHS: ReadonlySet<string> = new Set(['/404', '/500', '/503', '/maintenance']);
 
 export function isReservedSystemPath(
     rawPath: string | undefined | null,
@@ -485,24 +483,6 @@ export function extractApiProtocolReferences(text: string): StaticParsedApiQuery
     return results;
 }
 
-export function normalizeSlugSegment(raw: string): string {
-    const trimmed = String(raw || '').trim();
-    // Preserve exact ".well-known" segment before punctuation stripping so downstream route guards always intercept it.
-    if (trimmed.toLowerCase() === '.well-known') {
-        return '.well-known';
-    }
-    return trimmed
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}_-]+/gu, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-+|-+$/g, '');
-}
-
-/** Normalizes tag and category terms into lowercase hyphenated archive slugs (e.g. "Cloudflare Workers" -> "cloudflare-workers"). */
-export function normalizeTaxonomySlug(raw: string | undefined | null): string {
-    return normalizeSlugSegment(String(raw || ''));
-}
-
 export const ALLOWED_PAGE_PARAM_NAMES: ReadonlySet<string> = new Set(['tag', 'category']);
 
 function normalizePageSlugSegment(raw: string): string {
@@ -569,58 +549,6 @@ export function validatePageSlugParams(slugOrPath?: string | null, pageType = 's
     return { ok: true, params: paramNames, paramKey: paramNames[0] as 'tag' | 'category' };
 }
 
-export interface ParameterizedPageMatch {
-    matched: boolean;
-    paramName?: 'tag' | 'category';
-    rawValue?: string;
-    normalizedValue?: string;
-    canonicalPath?: string;
-}
-
-export function matchParameterizedPagePattern(patternSlug: string, requestPath: string): ParameterizedPageMatch {
-    const cleanPattern = String(patternSlug || '').trim().replace(/^\/+|\/+$/g, '');
-    const cleanReq = String(requestPath || '').trim().split('?')[0].split('#')[0].replace(/^\/+|\/+$/g, '');
-    if (!cleanPattern || !cleanReq) return { matched: false };
-    const patSegs = cleanPattern.split('/').filter(Boolean);
-    const reqSegs = cleanReq.split('/').filter(Boolean);
-    if (patSegs.length !== reqSegs.length) return { matched: false };
-
-    let matchedParamName: 'tag' | 'category' | undefined;
-    let rawValue = '';
-    let normalizedValue = '';
-    const canonicalSegs: string[] = [];
-
-    for (let i = 0; i < patSegs.length; i++) {
-        const pSeg = patSegs[i];
-        const rSeg = reqSegs[i];
-        if (pSeg === ':tag' || pSeg === ':category') {
-            matchedParamName = pSeg.slice(1) as 'tag' | 'category';
-            let decoded = rSeg;
-            try {
-                decoded = decodeURIComponent(rSeg);
-            } catch {
-                decoded = rSeg;
-            }
-            rawValue = rSeg;
-            normalizedValue = normalizeTaxonomySlug(decoded);
-            if (!normalizedValue) return { matched: false };
-            canonicalSegs.push(normalizedValue);
-        } else {
-            if (pSeg.toLowerCase() !== rSeg.toLowerCase()) return { matched: false };
-            canonicalSegs.push(pSeg.toLowerCase());
-        }
-    }
-
-    if (!matchedParamName) return { matched: false };
-    return {
-        matched: true,
-        paramName: matchedParamName,
-        rawValue,
-        normalizedValue,
-        canonicalPath: `/${canonicalSegs.join('/')}`
-    };
-}
-
 export function normalizeContentSlug(
     rawInput: string | undefined | null,
     kind: SlugEntityKind = 'article',
@@ -654,26 +582,6 @@ export function normalizeContentSlug(
 
     const single = normalizeSlugSegment(trimmed);
     return single || fallbackSlug;
-}
-
-export function normalizeRoutePath(rawSlugOrPath?: string | null, parentSlugOrPath?: string | null): string {
-    const rawWithoutQuery = String(rawSlugOrPath || '').trim().split('?')[0].split('#')[0];
-    const cleaned = rawWithoutQuery.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
-
-    if (parentSlugOrPath) {
-        const cleanParent = String(parentSlugOrPath).trim().split('?')[0].split('#')[0].replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
-        if (cleanParent && cleanParent !== 'index') {
-            if (!cleaned || cleaned === 'index') {
-                return `/${cleanParent}`;
-            }
-            return `/${cleanParent}/${cleaned}`;
-        }
-    }
-
-    if (!cleaned || cleaned === 'index') {
-        return '/';
-    }
-    return `/${cleaned}`;
 }
 
 export function buildReservedLocaleRouteMap(extraLocaleCodes?: readonly string[]): Record<string, string> {
@@ -844,4 +752,34 @@ export function normalizeContentApiSortMode(raw: unknown): ContentApiSortMode {
     const v = String(raw ?? '').trim().toLowerCase();
     if (v === 'oldest' || v === 'title' || v === 'order') return v;
     return 'latest';
+}
+
+export interface ParsedWikiRef {
+    rawTarget: string;
+    targetType?: 'article' | 'page' | 'micro';
+    targetKey: string;
+    label?: string;
+}
+
+export function parseWikiReference(rawTarget: string, rawLabel?: string): ParsedWikiRef | null {
+    const raw = String(rawTarget || '').trim();
+    if (!raw) return null;
+    const prefixMatch = raw.match(/^(article|page|micro)\s*[:：]\s*(.+)$/i);
+    if (prefixMatch) {
+        const targetType = prefixMatch[1].toLowerCase() as 'article' | 'page' | 'micro';
+        const targetKey = prefixMatch[2].trim();
+        if (!targetKey) return null;
+        return {
+            rawTarget: `${targetType}:${targetKey}`,
+            targetType,
+            targetKey,
+            ...(rawLabel !== undefined ? { label: String(rawLabel).trim() } : {})
+        };
+    }
+    if (raw.includes(':') || raw.includes('：')) return null;
+    return {
+        rawTarget: raw,
+        targetKey: raw,
+        ...(rawLabel !== undefined ? { label: String(rawLabel).trim() } : {})
+    };
 }

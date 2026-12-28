@@ -1,32 +1,18 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv } from '../../engine';
-import {
-    isSystemInstalled,
-    setSessionCookie,
-    fetchAsset,
-    renderTemplate,
-    getAdminI18nSlice,
-    getAdminLocale,
-    loadAdminLocales,
-    DEFAULT_DEV_HOST,
-    getInlineI18nScript,
-    SUPPORTED_LOCALES,
-    renderLocaleOptions,
-    extractCFAccessIdentity,
-    isCFAccessBuildEnabled,
-    resolveSetupMasterSecret,
-    verifyNoCfaSetupPassword,
-    invalidateSiteMemoryCache,
-    getRequestDb,
-    escapeHtml,
-    escapeHtmlAttr,
-    checkQueryRateLimit,
-    extractClientIp,
-    verifySameOriginRequest,
-    t
-} from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { isSystemInstalled, checkQueryRateLimit } from '../../engine/core/dal/runtime-cache.dal';
+import { setSessionCookie, resolveSetupMasterSecret, verifyNoCfaSetupPassword } from '../../engine/core/auth/session';
+import { fetchAsset } from '../../engine/core/assets';
+import { renderTemplate } from '../../engine/render/template';
+import { getAdminI18nSlice, getAdminLocale, loadAdminLocales, getInlineI18nScript, SUPPORTED_LOCALES, renderLocaleOptions, t } from '../../engine/core/i18n';
+import { DEFAULT_DEV_HOST } from '../../engine/core/url';
+import { extractCFAccessIdentity } from '../../engine/core/auth/cf-access';
+import { isCFAccessBuildEnabled } from '../../engine/core/auth/cf-access-flag';
+import { invalidateSiteMemoryCache } from '../../engine/core/dal/sites.dal';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
+import { escapeHtml, escapeHtmlAttr, extractClientIp, verifySameOriginRequest } from '../../engine/core/utils';
 import { installSystem, ensureSchema } from './installer';
-import { renderStatusMessage } from '../routes/common';
+import { renderStatusMessage } from '../routes/common-ui';
 
 export const setupRouter = new Hono<AppHonoEnv>();
 

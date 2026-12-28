@@ -1,12 +1,15 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import type { ArticleStatus, EntityVersion } from '../../types';
-import { parseUtcDate } from '../i18n';
+import { parseUtcDate } from '../locale-utils';
+import { normalizeContentVisibility, isRestrictedAccess, type ContentVisibility } from '../../../shared/route-path-utils';
 import {
     VersionEntityType,
     findLatestEntityVersionByType,
     findMaxEntityVersionNumberByType,
     buildInsertEntityVersionStatement
 } from './versions.dal';
+
+export { normalizeContentVisibility, isRestrictedAccess, type ContentVisibility };
 
 export interface ContentEntity {
     id: string;
@@ -84,28 +87,6 @@ export async function queryChunkedRowsByIds<T = any>(
         if (rows && rows.length > 0) out.push(...rows);
     }
     return out;
-}
-
-export type ContentVisibility = 'public' | 'unlisted' | 'password' | 'private' | 'api_only';
-
-export function normalizeContentVisibility(visibility?: unknown, accessPermission?: unknown): ContentVisibility {
-    const parseToken = (raw: string): ContentVisibility | null => {
-        if (raw === 'unlisted') return 'unlisted';
-        if (raw === 'password' || raw === 'password_protected') return 'password';
-        if (raw === 'private' || raw === 'admin_only' || raw === 'members_only') return 'private';
-        if (raw === 'api_only') return 'api_only';
-        if (raw === 'public') return 'public';
-        return null;
-    };
-    const visNorm = parseToken(String(visibility || '').trim().toLowerCase());
-    const permNorm = parseToken(String(accessPermission || '').trim().toLowerCase());
-    if (visNorm && visNorm !== 'public') return visNorm;
-    if (permNorm) return permNorm;
-    return visNorm || 'public';
-}
-
-export function isRestrictedAccess(visibility?: string | null): boolean {
-    return normalizeContentVisibility(visibility) !== 'public';
 }
 
 export function mapContentEntityRow(row: any, defaultType = 'article'): ContentEntity {

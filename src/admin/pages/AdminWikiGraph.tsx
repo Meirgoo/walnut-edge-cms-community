@@ -1,8 +1,12 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, getCommercialSnippet, getCommercialManifest, ENGINE_CORE_VERSION } from '../../engine';
+import { safeJsonStringify } from '../../engine/core/utils';
+import type { Site, AuthenticatedUser } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice } from '../../engine/core/i18n';
+import { getCommercialSnippet, getCommercialManifest } from '../../engine/core/crypto/vault';
+import { ENGINE_CORE_VERSION } from '../../engine/kernel';
 
 export interface WikiRelationItem {
     source_id?: string;

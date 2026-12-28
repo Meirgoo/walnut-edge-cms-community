@@ -2,8 +2,7 @@ import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import { buildLocalizedRoutePath, normalizeLocaleCode } from '../i18n';
 import type { MicroProgress } from '../../types';
 import { isRestrictedAccess, parseJson, buildPublicAccessSqlPredicate, buildRobotsIndexableSqlPredicate } from './content-common';
-import { parseWikiReference } from '../../render/md-core';
-import { normalizeContentSlug, normalizeTaxonomySlug, extractApiProtocolReferences } from '../../../shared/content-rules';
+import { normalizeContentSlug, normalizeTaxonomySlug, extractApiProtocolReferences, parseWikiReference } from '../../../shared/content-rules';
 
 const TRANSLATION_GROUP_KEY_RE = /^[a-z0-9_-]+$/;
 export const MAX_TRANSLATION_GROUP_LENGTH = 64;
@@ -415,18 +414,31 @@ export async function getPeerTranslationLinks(
     _primaryDomain?: string,
     siteDefaultLocale: string = 'zh-CN',
     currentRequestLocale?: string,
-    entityType?: 'article' | 'page'
+    entityType?: 'article' | 'page',
+    knownGroupId?: string | null
 ): Promise<Array<{ slug: string; locale: string; url: string; isCurrent: boolean }>> {
-    const node = await findNodeTranslationInfo(db, targetNodeIdOrSlug, siteId, entityType);
-    if (!node || !node.translation_group_id) return [];
+    let resolvedGroupId = knownGroupId || null;
+    let resolvedType: 'article' | 'page' | undefined = entityType;
+    let nodeId = targetNodeIdOrSlug;
+    let nodeSlug = targetNodeIdOrSlug;
+    let nodeLocale = '';
+    if (!resolvedGroupId || !resolvedType) {
+        const node = await findNodeTranslationInfo(db, targetNodeIdOrSlug, siteId, entityType);
+        if (!node || !node.translation_group_id) return [];
+        resolvedGroupId = node.translation_group_id;
+        resolvedType = entityType || node.type;
+        nodeId = node.id;
+        nodeSlug = node.slug;
+        nodeLocale = node.locale;
+    }
 
-    const peers = await findPeerTranslationNodes(db, siteId, node.translation_group_id, entityType || node.type);
+    const peers = await findPeerTranslationNodes(db, siteId, resolvedGroupId, resolvedType);
     const reqLocNorm = currentRequestLocale ? normalizeLocaleCode(currentRequestLocale).toLowerCase() : '';
     return peers.map((p) => {
         const url = buildLocalizedRoutePath(p.slug, p.locale, siteDefaultLocale);
         const isCurrent = currentRequestLocale
             ? (reqLocNorm !== '__fallback__' && normalizeLocaleCode(p.locale).toLowerCase() === reqLocNorm)
-            : (p.id === node.id || (p.slug === node.slug && p.locale === node.locale));
+            : (p.id === nodeId || (p.slug === nodeSlug && p.locale === nodeLocale));
         return {
             slug: p.slug,
             locale: p.locale,

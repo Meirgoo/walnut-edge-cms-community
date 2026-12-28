@@ -1,11 +1,10 @@
 import type { Site } from '../types';
 import { renderTemplate, sweepTemplateVariables } from './template';
 import { DEFAULT_DEV_HOST, buildAbsoluteUrl, buildCanonicalUrl, buildContentVariantUrl, resolveEffectiveDomain } from '../core/url';
-import { resolveSiteBrandInfo, resolveSitePublicName } from '../core/dal/sites.dal';
+import { resolveSiteBrandInfo, resolveSitePublicName } from '../core/dal/site-fast.dal';
 import { t, formatSafeLocaleDate, buildLocalizedRoutePath, parseUtcDate } from '../core/i18n';
 import { parseJson, countReadableWords, extractPlainSummary, estimateReadingMinutes, isForbiddenProtoKey, resolveMostRestrictiveRobots } from '../core/utils';
-import { escapeHtmlText } from './md-core';
-import { sanitizeSafeUrlRaw, safeJsonStringify } from './markdown-parser';
+import { escapeHtmlText, sanitizeSafeUrlRaw, safeJsonStringify } from '../../shared/safe-html';
 
 export { renderTemplate, sweepTemplateVariables };
 

@@ -1,21 +1,11 @@
 import type { Context } from 'hono';
-import {
-    fetchAsset,
-    renderTemplate,
-    getAdminI18nSlice,
-    getCommercialSnippet,
-    formatSiteDateTime,
-    formatDateTimeLocalInZone,
-    t,
-    normalizeContentVisibility,
-    normalizePagination,
-    escapeHtml,
-    escapeHtmlAttr,
-    escapeJsAttr,
-    parseJson,
-    type AuthenticatedUser,
-    type AppHonoEnv
-} from '../../engine';
+import { fetchAsset } from '../../engine/core/assets';
+import { renderTemplate } from '../../engine/render/template';
+import { getAdminI18nSlice, formatSiteDateTime, formatDateTimeLocalInZone, t } from '../../engine/core/i18n';
+import { getCommercialSnippet } from '../../engine/core/crypto/vault';
+import { normalizeContentVisibility, normalizePagination } from '../../engine/core/dal/content-common';
+import { escapeHtml, escapeHtmlAttr, escapeJsAttr, parseJson } from '../../engine/core/utils';
+import type { AuthenticatedUser, AppHonoEnv } from '../../engine/types';
 import { hasTopLevelArticleContentSlot } from '../../shared/content-rules';
 
 export interface AdminListPaginationMeta {

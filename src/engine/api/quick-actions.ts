@@ -1,10 +1,14 @@
 import { Hono } from 'hono';
 import type { AppHonoEnv, Site } from '../types';
-import { resolveCurrentUser, getSessionCookiePayload, isLocalDevCFAccessBypassEnabled, isCFAccessBuildEnabled } from '../core/auth';
+import { resolveCurrentUser, getSessionCookiePayload } from '../core/auth/session';
+import { isLocalDevCFAccessBypassEnabled, isCFAccessBuildEnabled } from '../core/auth/cf-access-flag';
 import { createHookContext, FEATURE_FLAGS, isFeatureEnabled, isLicenseFeatureGranted } from '../kernel';
-import { resolveSiteWithMemoryCache, findSiteById, resolveSiteBrandInfo, resolveEffectiveSiteLicenseKey, resolveMasterSiteId, getRequestDb, getRequestEnv } from '../core/dal';
-import { findSiteMemberRole } from '../core/dal';
-import { searchQuickActionNodes, markSiteRoutesDirty, recompileDirtySiteRoutes, countFailedTasks, findQuickActionStateBatch } from '../core/dal';
+import { resolveSiteWithMemoryCache, findSiteById, resolveSiteBrandInfo, resolveEffectiveSiteLicenseKey } from '../core/dal/site-fast.dal';
+import { resolveMasterSiteId } from '../core/dal/sites.dal';
+import { getRequestDb, getRequestEnv } from '../core/dal/d1-session';
+import { findSiteMemberRole } from '../core/dal/auth.dal';
+import { searchQuickActionNodes } from '../core/dal/content-read.dal';
+import { countFailedTasks, findQuickActionStateBatch } from '../core/dal/cron-probe.dal';
 import { t as translateLocale, loadAdminLocales, getAdminI18nSlice } from '../core/i18n';
 import { DEFAULT_DEV_HOST } from '../core/url';
 import { isPreviewRequest, verifySameOriginRequest, getCookieValue, isSiteAdminUser, isStrictLocalDevEnv, parseJson, replaceBrandInValue } from '../core/utils';
@@ -23,7 +27,8 @@ quickActionsRouter.use('*', async (c, next) => {
 });
 
 async function assertAuthorizedAdmin(c: any) {
-    const user = await resolveCurrentUser(c);
+    const existing = c.get('user');
+    const user = existing || await resolveCurrentUser(c);
     return isSiteAdminUser(user) ? user : null;
 }
 
@@ -112,11 +117,11 @@ quickActionsRouter.get('/state', async (c) => {
     }
 
     const targetSiteId = site?.id || (db ? await resolveMasterSiteId(db) : 'site_default');
-    let user: any = null;
+    let user: any = isSiteAdminUser(c.get('user')) ? c.get('user') : null;
     let failedTasksCount = 0;
     let batchFailedFetched = false;
 
-    if (hasSession && !hasCfAccess && db) {
+    if (!user && hasSession && !hasCfAccess && db) {
         const sessionPayload = await getSessionCookiePayload(c);
         if (sessionPayload?.userId) {
             const batch = await findQuickActionStateBatch(db, sessionPayload.userId, targetSiteId);
@@ -201,7 +206,10 @@ quickActionsRouter.get('/state', async (c) => {
     });
 
     await loadAdminLocales(c.env);
-    const reqLocale = (c.get('locale') as string) || 'zh-CN';
+    const adminCookieLocale = getCookieValue(cookieHeader, 'edge_admin_locale');
+    const reqLocale = (adminCookieLocale === 'zh-CN' || adminCookieLocale === 'en-US')
+        ? adminCookieLocale
+        : ((c.get('locale') as string) || 'zh-CN');
     const qaSlice = getAdminI18nSlice(reqLocale, 'quick_actions');
     const navSlice = getAdminI18nSlice(reqLocale, 'nav');
     const siteBrand = site ? resolveSiteBrandInfo(site) : null;
@@ -271,6 +279,10 @@ quickActionsRouter.post('/purge-cache', async (c) => {
     let compiledCount = 0;
     if (db) {
         try {
+            const [{ markSiteRoutesDirty }, { recompileDirtySiteRoutes }] = await Promise.all([
+                import('../core/dal/cache-purge.dal'),
+                import('../core/dal/cache-index.dal')
+            ]);
             const dirtyPaths = body.path && body.path !== 'all' ? [body.path] : undefined;
             await markSiteRoutesDirty(db, siteId, dirtyPaths);
             const res = await recompileDirtySiteRoutes(db, siteId, 30, getRequestEnv(c));

@@ -1,20 +1,15 @@
 import { Hono } from 'hono';
 import { raw } from 'hono/html';
-import type { AppHonoEnv } from '../../engine';
-import {
-    ThemeManifestZod,
-    getThemesManagementData,
-    findBrokenPageBlocksBySite,
-    getAdminLocale,
-    findThemeById,
-    findThemeVersions,
-    fetchAsset,
-    renderTemplate,
-    scanThemeSecurityCode,
-    normalizeContentSlug,
-    t,
-    getRequestDb
-} from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { ThemeManifestZod } from '../../engine/types';
+import { getThemesManagementData, findBrokenPageBlocksBySite } from '../../engine/core/dal/dashboard.dal';
+import { getAdminLocale, t } from '../../engine/core/i18n';
+import { findThemeById, findThemeVersions } from '../../engine/core/dal/themes.dal';
+import { fetchAsset } from '../../engine/core/assets';
+import { renderTemplate } from '../../engine/render/template';
+import { normalizeContentSlug } from '../../shared/content-rules';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
+import { scanThemeSecurityCode } from '../../shared/theme-security';
 import { ThemesListPage } from '../pages/ThemesList';
 import { AdminLayout } from '../layout';
 import {

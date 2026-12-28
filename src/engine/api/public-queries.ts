@@ -1,34 +1,18 @@
 import { Hono, type Context } from 'hono';
 import type { AppHonoEnv } from '../types';
-import {
-    checkQueryRateLimit,
-    getCachedQueryResult,
-    setCachedQueryResult,
-    normalizePagination,
-    queryContentEntities,
-    queryDatasetsWithJson1Filter,
-    queryPublicMediaAssets,
-    countPublicMediaAssets,
-    findSiteById,
-    findSiteMemberRole,
-    findSchemasBySite,
-    findPublishedTheme,
-    resolveWikiLinkTargetsMap,
-    resolveSiteWithMemoryCache,
-    resolveMasterSiteId,
-    resolveSitePublicName,
-    searchPublicPublishedContent,
-    getRequestDb
-} from '../core/dal';
+import { checkQueryRateLimit, getCachedQueryResult, setCachedQueryResult } from '../core/dal/runtime-cache.dal';
+import { normalizePagination } from '../core/dal/content-common';
+import { queryContentEntities } from '../core/dal/content-read.dal';
+import { findSiteById, resolveSiteWithMemoryCache, resolveSitePublicName } from '../core/dal/site-fast.dal';
+import { resolveMasterSiteId } from '../core/dal/sites.dal';
+import { findSiteMemberRole } from '../core/dal/auth.dal';
+import { getRequestDb } from '../core/dal/d1-session';
 import { createHookContext } from '../kernel';
-import { resolveCurrentUser } from '../core/auth';
-import { buildLocalizedRoutePath, parseUtcDate } from '../core/i18n';
+import { resolveCurrentUser } from '../core/auth/session';
+import { buildLocalizedRoutePath, parseUtcDate } from '../core/locale-utils';
 import { DEFAULT_DEV_HOST, buildAbsoluteUrl, resolveEffectiveDomain, normalizeHostKey } from '../core/url';
 import { extractClientIp, isSiteAdminUser, parseJson, escapeXml, getCookieValue, resolveMostRestrictiveRobots } from '../core/utils';
-import { extractWikiSlugs } from '../render/md-core';
-import { processThemeMarkdownComponents } from '../render/markdown-parser';
 import { shapeHeadlessContentItem } from '../render/field-mapping';
-import { queryAggregatedFeed } from '../render/api-protocol';
 import { COLLECTION_SCOPE_SLUG_RE } from '../../shared/content-rules';
 
 export const publicQueriesRouter = new Hono<AppHonoEnv>();
@@ -347,7 +331,14 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
 
         let rawItems = rawRes.items || [];
         if (isRssFmt && rawItems.length > 0) {
-            const theme = await findPublishedTheme(db, siteId).catch(() => null);
+            const [{ findPublishedThemeBundle }, { resolveWikiLinkTargetsMap }, { extractWikiSlugs }, { processThemeMarkdownComponents }] = await Promise.all([
+                import('../core/dal/themes.dal'),
+                import('../core/dal/relations.dal'),
+                import('../render/md-core'),
+                import('../render/markdown-parser')
+            ]);
+            const themeBundle = await findPublishedThemeBundle(db, siteId).catch(() => ({ themeNode: null }));
+            const themeMeta = themeBundle.themeNode?.metadata;
             const siteDefaultLocale = site?.default_locale || 'zh-CN';
             const allWikiSlugs = Array.from(new Set(rawItems.flatMap((it: any) => extractWikiSlugs(String(it.content_raw || '')))));
             const wikiTargetMapByLocale = new Map<string, Record<string, string>>();
@@ -363,7 +354,7 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
                 return {
                     ...it,
                     content_html: it.content_html || (it.content_raw
-                        ? processThemeMarkdownComponents(String(it.content_raw), theme?.metadata, {
+                        ? processThemeMarkdownComponents(String(it.content_raw), themeMeta, {
                             currentLocale: itemLoc,
                             defaultLocale: siteDefaultLocale,
                             targetPathMap: wikiTargetMapByLocale.get(itemLoc) || {}
@@ -446,6 +437,7 @@ async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
     const cacheKey = `datasets:${siteId}:${normalizeHostKey(host)}:${format.toLowerCase()}:${isAuthorizedUser}:${allowApiOnly}:${schemaSlug || ''}:${limit}:${offset}:${filterKeyPart}`;
 
     return respondHeadlessFormatCached(c, cacheKey, format, host, allowApiOnly, async () => {
+        const { findSchemasBySite, queryDatasetsWithJson1Filter } = await import('../core/dal/datasets.dal');
         const [site, siteSchemas, rawRes] = await Promise.all([
             accessRes.site ? Promise.resolve(accessRes.site) : findSiteById(db, siteId),
             findSchemasBySite(db, siteId).catch(() => []),
@@ -530,6 +522,7 @@ async function handleQueryMediaList(c: Context<AppHonoEnv>) {
     });
     const cacheKey = `media:${siteId}:${id || ''}:${mime || ''}:${folder || ''}:${normPage.page}:${normPage.limit}:${c.env?.PUBLIC_ASSETS_DOMAIN || ''}`;
     return respondCachedQuery(c, cacheKey, async () => {
+        const { queryPublicMediaAssets, countPublicMediaAssets } = await import('../core/dal/media.dal');
         const [site, items, total] = await Promise.all([
             accessRes.site ? Promise.resolve(accessRes.site) : findSiteById(db, siteId),
             queryPublicMediaAssets(db, siteId, {
@@ -584,6 +577,7 @@ async function handleQueryFeed(c: Context<AppHonoEnv>) {
         if (normFmt === 'rss' || normFmt === 'xml') {
             feedParams.set('exclude_noindex', '1');
         }
+        const { queryAggregatedFeed } = await import('../render/api-protocol');
         const items = await queryAggregatedFeed(db, siteId, feedParams, c.get('locale'), !allowApiOnly, site?.default_locale);
         return {
             site,
@@ -632,6 +626,7 @@ publicQueriesRouter.get('/search', async (c) => {
                 pagination: buildHeadlessPagination(normPage.page, normPage.limit, 0)
             };
         }
+        const { searchPublicPublishedContent } = await import('../core/dal/site-feeds.dal');
         const res = await searchPublicPublishedContent(db, site, q, {
             type,
             locale: locale || undefined,

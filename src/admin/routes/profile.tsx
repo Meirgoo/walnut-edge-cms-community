@@ -1,20 +1,14 @@
 import { Hono, type Context } from 'hono';
 import { setCookie } from 'hono/cookie';
-import type { AppHonoEnv } from '../../engine';
-import {
-    getUserPasswordHash,
-    findUserMetadataById,
-    findRecentUserAuditLogs,
-    getAdminLocale,
-    getAdminI18nSlice,
-    t,
-    hashPassword,
-    verifyPassword,
-    getRequestDb,
-    setSessionCookie,
-    isCFAccessBuildEnabled,
-    isSecureContext
-} from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { getUserPasswordHash, findUserMetadataById } from '../../engine/core/dal/auth.dal';
+import { findRecentUserAuditLogs } from '../../engine/core/dal/audit.dal';
+import { getAdminLocale, getAdminI18nSlice, t } from '../../engine/core/i18n';
+import { hashPassword, verifyPassword } from '../../engine/core/auth/crypto';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
+import { setSessionCookie } from '../../engine/core/auth/session';
+import { isCFAccessBuildEnabled } from '../../engine/core/auth/cf-access-flag';
+import { isSecureContext } from '../../engine/core/url';
 import { UserProfilePage } from '../pages/UserProfile';
 import { getAdminRouteContext, runAdminPipeline, renderStatusMessage } from './common';
 import { verifyRootAccess } from './root';

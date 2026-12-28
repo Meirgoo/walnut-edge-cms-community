@@ -625,6 +625,8 @@
                 const locIn = document.getElementById('form-locale-input');
                 if (locVal && writeMode === 'overwrite' && locIn) {
                     locIn.value = locVal;
+                    const microSel = document.getElementById('micro-locale-select');
+                    if (microSel) microSel.value = locVal;
                 }
                 const tagList = Array.isArray(firstMeta.tags)
                     ? firstMeta.tags

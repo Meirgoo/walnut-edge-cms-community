@@ -1,14 +1,14 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Site } from '../types';
-import { ENGINE_CORE_VERSION, getSharedPluginEngine, createHookContext } from '../kernel';
+import { ENGINE_CORE_VERSION } from '../version';
 import { withStaticAssetVersion } from '../../shared/asset-versions';
 import { renderTemplate } from './template';
-import { resolveSiteBrandInfo, resolveSitePublicName, resolveSiteThemeConfig } from '../core/dal';
+import { resolveSiteBrandInfo, resolveSitePublicName, resolveSiteThemeConfig } from '../core/dal/site-fast.dal';
 import { sanitizeHexColor } from '../core/utils';
-import { getInlineI18nScript, resolveThemeLocaleDict } from '../core/i18n';
+import { getInlineI18nScript } from '../core/i18n';
 import { EXT_ISLAND_SLUG_RE, resolveThemeAssetUrl } from './block-renderer';
 import { sanitizeExtScriptPath } from '../../shared/content-rules';
-import { escapeHtmlAttr, safeJsonStringify } from './markdown-parser';
+import { escapeHtmlAttr, safeJsonStringify } from '../../shared/safe-html';
 import { buildTemplateScope, type BuiltinRenderContext } from './field-mapping';
 
 export async function resolveActivePublicExtensionsMap(
@@ -18,14 +18,19 @@ export async function resolveActivePublicExtensionsMap(
     env?: any
 ): Promise<Map<string, any>> {
     const activeExtMap = new Map<string, any>();
-    const pluginEngine = getSharedPluginEngine();
     if (siteSettingsObj?.ext_degrade_mode === true) {
         return activeExtMap;
     }
-    if ((typeof __BUILD_EDITION__ === 'undefined' || __BUILD_EDITION__ !== 'community')
-        && pluginEngine.hasService('WORKER_BRIDGE_RESOLVE_PUBLIC')
-        && Array.isArray(siteSettingsObj.external_workers)
-        && siteSettingsObj.external_workers.length > 0) {
+    if (typeof __BUILD_EDITION__ !== 'undefined' && __BUILD_EDITION__ === 'community') {
+        return activeExtMap;
+    }
+    if (!Array.isArray(siteSettingsObj?.external_workers) || siteSettingsObj.external_workers.length === 0) {
+        return activeExtMap;
+    }
+    const { getSharedPluginEngine, createHookContext } = await import('../kernel');
+    const pluginEngine = getSharedPluginEngine();
+    await pluginEngine.ensureGuardPluginsLoaded();
+    if (pluginEngine.hasService('WORKER_BRIDGE_RESOLVE_PUBLIC')) {
         try {
             const extRes = await pluginEngine.runPipeline<{ siteId?: string }, { workers?: any[] }>(createHookContext({
                 action: 'WORKER_BRIDGE_RESOLVE_PUBLIC',
@@ -160,6 +165,7 @@ export function finalizeDocumentHtml(opts: {
         },
         route: {
             path: routePath,
+            locale: locale || site.default_locale || 'zh-CN',
             type: isParameterizedPage ? 'param' : (matchedNode?.type || 'page'),
             params: routeParams,
             targetId: matchedNode?.id || null,
@@ -192,13 +198,14 @@ export function finalizeDocumentHtml(opts: {
         ? `\n    <script>(function(){if(window.__edgeMount)return;var c=new WeakMap();function clean(el){if(!el)return;var s=c.get(el);if(s){s.forEach(function(fn){try{fn();}catch(e){}});c.delete(el);}if(el.querySelectorAll){el.querySelectorAll('[data-block-id],[data-edge-comp]').forEach(function(n){var cs=c.get(n);if(cs){cs.forEach(function(fn){try{fn();}catch(e){}});c.delete(n);}});}}document.addEventListener('htmx:beforeCleanupElement',function(e){clean(e&&e.detail?e.detail.elt:null);});window.__edgeMount=function(scriptEl,fn){if(typeof fn!=='function')return;var el=scriptEl||document.currentScript;var root=el&&el.closest?(el.closest('[data-block-id],[data-edge-comp]')||el.parentElement):null;if(!root)return;var $=function(q){return root.querySelector(q);};var $$=function(q){return Array.from(root.querySelectorAll(q));};var onCleanup=function(cb){if(typeof cb!=='function')return;var s=c.get(root);if(!s){s=new Set();c.set(root,s);}s.add(cb);};try{fn(root,$,$$,onCleanup);}catch(err){console.error('[edgeMount]',err);}};})();</script>`
         : '';
 
+    const needsHtmx = isPreview || themeMeta?.uses_htmx === true || /\bhx-[a-z-]+=/i.test(opts.layoutHtml);
     // Run theme-init before CSS links (after #edge-i18n-dict and window.__EDGE__) so anti-FOUC JS never stalls on CSSOM.
     const buildHeadAssetsBlock = (seoBlock: string) => [
         seoBlock,
         inlineI18nTag,
         `${frontendContextScript}${edgeMountScript}`,
         `<script src="/shared/theme-init.js?v=${coreAssetVer}"></script>`,
-        `<script src="/shared/htmx.min.js?v=${coreAssetVer}" defer></script>`,
+        needsHtmx ? `<script src="/shared/htmx.min.js?v=${coreAssetVer}" defer></script>` : '',
         siteVarsStyleTag,
         styleTags,
         customCss
@@ -305,7 +312,7 @@ export function finalizeDocumentHtml(opts: {
         : undefined;
     const actualInlineScript = getInlineI18nScript(
         locale,
-        resolveThemeLocaleDict(themeMeta?.locales, locale),
+        undefined,
         brandReplacement,
         { visitorOnly: true }
     );

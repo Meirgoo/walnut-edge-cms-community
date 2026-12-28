@@ -1,25 +1,18 @@
 import { Hono, type Context } from 'hono';
 import type { AppHonoEnv, MediaAsset } from '../types';
-import {
-    checkQueryRateLimitWithRetry,
-    computeTokenSha256,
-    findApiTokenByHash,
-    findSiteById,
-    findSiteMemberRole,
-    findUserById,
-    resolveSitePublicName,
-    touchApiTokenLastUsed,
-    resolveMasterSiteId,
-    getRequestDb
-} from '../core/dal';
+import { checkQueryRateLimitWithRetry } from '../core/dal/runtime-cache.dal';
+import { computeTokenSha256, findApiTokenByHash, touchApiTokenLastUsed } from '../core/dal/tokens.dal';
+import { findSiteById, resolveSitePublicName, resolveMasterSiteId } from '../core/dal/sites.dal';
+import { findSiteMemberRole, findUserById } from '../core/dal/auth.dal';
+import { getRequestDb } from '../core/dal/d1-session';
 import {
     ALLOWED_ECOSYSTEM_APPS,
     ECOSYSTEM_APP_HEADERS,
     ECOSYSTEM_PROTOCOL_VERSION_HEADERS,
     SUPPORTED_ECOSYSTEM_PROTOCOL_VERSIONS,
     resolveEcosystemProtocolVersion
-} from '../services/ecosystem-bridge.plugin';
-import { resolveCurrentUser } from '../core/auth';
+} from '../../shared/ecosystem-protocol';
+import { resolveCurrentUser } from '../core/auth/session';
 import { createHookContext, extractTrustedEventLoopMeta } from '../kernel';
 import { DEFAULT_DEV_HOST } from '../core/url';
 import { extractClientIp, isSiteAdminUser, verifySameOriginRequest, validateMediaUploadFile } from '../core/utils';

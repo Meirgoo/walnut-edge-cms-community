@@ -1,8 +1,12 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser, Dataset, DatasetCollection } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, parseJson, formatRelativeOrShortTime, getUserTimezone, extractSchemaFields, ENGINE_CORE_VERSION } from '../../engine';
-import { safeJsonStringify } from '../../engine/render/markdown-parser';
+import type { Site, AuthenticatedUser, Dataset, DatasetCollection } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone } from '../../engine/core/i18n';
+import { parseJson, safeJsonStringify } from '../../engine/core/utils';
+import { extractSchemaFields } from '../../engine/core/dal/datasets.dal';
+import { ENGINE_CORE_VERSION } from '../../engine/kernel';
 import { escapeHtmlAttr, renderEmptyTableRow, renderTrashBadgeHtml, renderNewSchemaModalHtml, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
 
 export const DatasetListPage = async (props: {

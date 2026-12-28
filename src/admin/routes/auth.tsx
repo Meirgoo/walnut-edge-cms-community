@@ -1,28 +1,20 @@
 import { Hono } from 'hono';
 import { setCookie, deleteCookie } from 'hono/cookie';
-import type { AppHonoEnv, LoginContextResult } from '../../engine';
-import {
-    setSessionCookie,
-    clearSessionCookie,
-    getAdminLocale,
-    getAdminI18nSlice,
-    t,
-    resolveSiteBrandInfo,
-    getSystemMetaValue,
-    resolveOemSealKey,
-    extractCFAccessIdentity,
-    isCFAccessBuildEnabled,
-    findSessionUserWithRole,
-    findAndBindCFAccessUser,
-    findSiteMemberRole,
-    findUserAdminSites,
-    getRequestDb,
-    checkQueryRateLimit,
-    extractClientIp,
-    isSecureContext
-} from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import type { LoginContextResult } from '../../engine/services/users-auth.plugin';
+import { setSessionCookie, clearSessionCookie } from '../../engine/core/auth/session';
+import { getAdminLocale, getAdminI18nSlice, t } from '../../engine/core/i18n';
+import { resolveSiteBrandInfo, getSystemMetaValue, resolveOemSealKey } from '../../engine/core/dal/sites.dal';
+import { extractCFAccessIdentity } from '../../engine/core/auth/cf-access';
+import { isCFAccessBuildEnabled } from '../../engine/core/auth/cf-access-flag';
+import { findSessionUserWithRole, findAndBindCFAccessUser, findSiteMemberRole, findUserAdminSites } from '../../engine/core/dal/auth.dal';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
+import { checkQueryRateLimit } from '../../engine/core/dal/runtime-cache.dal';
+import { extractClientIp } from '../../engine/core/utils';
+import { isSecureContext } from '../../engine/core/url';
 import { LoginPage } from '../pages/Login';
-import { runAdminPipeline, renderStatusMessage } from './common';
+import { renderStatusMessage } from './common-ui';
+import { runAdminPipeline } from './pipeline';
 
 const authRouter = new Hono<AppHonoEnv>();
 

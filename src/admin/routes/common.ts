@@ -1,82 +1,39 @@
 import type { Context, Hono } from 'hono';
-import type { AppHonoEnv, SaveEntityResult } from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import type { SaveEntityResult } from '../../engine/services/common.helper';
+import { createHookContext, getSharedPluginEngine, isLicenseFeatureGranted, normalizeEntitySlug } from '../../engine/kernel';
+import { findActiveSites } from '../../engine/core/dal/sites.dal';
+import { findUserAdminSites } from '../../engine/core/dal/auth.dal';
+import { findPublishedTheme } from '../../engine/core/dal/themes.dal';
+import { getAdminLocale, getUserTimezone, parseDateTimeLocalInZoneToUtcIso, t } from '../../engine/core/i18n';
+import { getTranslationGroupsData } from '../../engine/core/dal/relations.dal';
+import { DEFAULT_DEV_HOST } from '../../engine/core/url';
+import { normalizeRoutePath, normalizeContentSlug, normalizeOptionalSortOrder } from '../../shared/content-rules';
+import { inspectSpecialRoute } from '../../engine/core/dal/special-route-check';
+import { normalizeContentVisibility } from '../../engine/core/dal/content-common';
+import { escapeHtml, escapeHtmlAttr, parseJson } from '../../engine/core/utils';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
+import { renderStatusMessage, renderStatusBadge } from './common-ui';
+import { runAdminPipeline, resolveAdminErrorStatus } from './pipeline';
 import {
-    createHookContext,
-    findActiveSites,
-    findUserAdminSites,
-    findPublishedTheme,
-    getAdminLocale,
-    getUserTimezone,
-    parseDateTimeLocalInZoneToUtcIso,
-    isSystemInstalled,
-    getSharedPluginEngine,
-    isLicenseFeatureGranted,
-    getTranslationGroupsData,
-    t,
-    DEFAULT_DEV_HOST,
-    normalizeRoutePath,
-    normalizeContentSlug,
-    normalizeEntitySlug,
-    normalizeOptionalSortOrder,
-    inspectSpecialRoute,
-    normalizeContentVisibility,
+    resetSystemInstalledCache,
+    checkSystemInstalledCached,
+    hasCommercialFeature,
+    initAdminPluginEngine
+} from '../install-guard';
+
+export * from './common-ui';
+export { runAdminPipeline, resolveAdminErrorStatus };
+export {
     escapeHtml,
     escapeHtmlAttr,
     parseJson,
-    getRequestDb,
-    getRawD1Database
-} from '../../engine';
-import { renderStatusMessage, renderStatusBadge } from './common-ui';
-
-export * from './common-ui';
-export { escapeHtml, escapeHtmlAttr, parseJson };
-
-const installedDbSet = new WeakSet<object>();
-
-export { getSharedPluginEngine };
-
-export function resetSystemInstalledCache(db?: any): void {
-    if (db) {
-        const raw = (getRawD1Database(db) || db) as object;
-        installedDbSet.delete(raw);
-    }
-}
-
-export async function checkSystemInstalledCached(db: any): Promise<boolean> {
-    if (!db) return false;
-    const rawKey = (getRawD1Database(db) || db) as object;
-    if (installedDbSet.has(rawKey)) return true;
-    const installed = await isSystemInstalled(db);
-    if (installed) {
-        installedDbSet.add(rawKey);
-    }
-    return installed;
-}
-
-export function hasCommercialFeature(c: Context<AppHonoEnv>, feature: string = 'cms:*'): boolean {
-    const isBuildCommunity = typeof __BUILD_EDITION__ !== 'undefined' && __BUILD_EDITION__ === 'community';
-    if (isBuildCommunity) return false;
-
-    const pluginEngine = c.get('pluginEngine') || getSharedPluginEngine();
-    if (!pluginEngine.hasCommercialPlugins()) return false;
-
-    const licenseResult = c.get('licenseResult' as any);
-    if (!licenseResult || !licenseResult.valid) {
-        return false;
-    }
-
-    const features: string[] = Array.isArray(licenseResult.features)
-        ? licenseResult.features
-        : (Array.isArray(licenseResult.payload?.limits?.features) ? licenseResult.payload.limits.features : []);
-
-    return isLicenseFeatureGranted(features, feature);
-}
-
-export function initAdminPluginEngine(c: Context<AppHonoEnv>) {
-    const pluginEngine = c.get('pluginEngine') || getSharedPluginEngine();
-    c.set('pluginEngine', pluginEngine);
-    return pluginEngine;
-}
+    getSharedPluginEngine,
+    resetSystemInstalledCache,
+    checkSystemInstalledCached,
+    hasCommercialFeature,
+    initAdminPluginEngine
+};
 
 export async function getAdminRouteContext(c: Context<AppHonoEnv>, preloadedSites?: any[]) {
     const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
@@ -148,17 +105,6 @@ export async function extractReqEntityIds(c: Context<any>): Promise<string[]> {
     const isJson = Boolean(c.req.header('content-type')?.includes('application/json'));
     const body = isJson ? await c.req.json().catch(() => ({})) : await c.req.parseBody().catch(() => ({}));
     return parseEntityIds((body as any).ids);
-}
-
-export async function runAdminPipeline<TData = any, TResult = any>(
-    c: Context<AppHonoEnv>,
-    action: string,
-    data: TData,
-    siteId?: string
-): Promise<TResult> {
-    const pluginEngine = c.get('pluginEngine') || getSharedPluginEngine();
-    const txContext = createHookContext<TData, TResult>({ action, data, c, siteId });
-    return pluginEngine.runPipeline(txContext);
 }
 
 export async function handleSaveEntity(c: Context<AppHonoEnv>) {
@@ -415,15 +361,6 @@ export async function handleSaveEntity(c: Context<AppHonoEnv>) {
             ...(mappedKey ? { errorCode: rawCode } : {})
         }, errMsg, 'text-red-600 bg-red-50 border-red-200', statusCode);
     }
-}
-
-export function resolveAdminErrorStatus(err: unknown): 400 | 403 | 404 | 409 | 500 {
-    const msg = String((err as any)?.message || err || '');
-    if (/FORBIDDEN|UNAUTHORIZED|LICENSE_/i.test(msg)) return 403;
-    if (/NOT_FOUND/i.test(msg)) return 404;
-    if (/CONFLICT|occupied|exists|VERSION_CONFLICT/i.test(msg)) return 409;
-    if (/INVALID|REQUIRED|EXCEEDED|EMPTY|CANNOT_|VALIDATION|CONTRACT_VIOLATION|JSON|SyntaxError|BAD_REQUEST|UNSUPPORTED_LOCALE|REDIRECT_LOOP/i.test(msg) || (err instanceof SyntaxError)) return 400;
-    return 500;
 }
 
 export const createDeleteRouteHandler = (action: string) => async (c: Context<AppHonoEnv>) => {

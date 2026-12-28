@@ -30,6 +30,26 @@
         if (syncBar) {
             syncBar.style.display = tabId === 'tab-traffic' ? 'flex' : 'none';
         }
+        const activeTabEl = document.getElementById(tabId);
+        if (activeTabEl && activeTabEl.hasAttribute('data-lazy-tab') && activeTabEl.dataset.loading !== '1') {
+            activeTabEl.dataset.loading = '1';
+            fetch('/admin/audit/tab/' + encodeURIComponent(tabId), { headers: { 'HX-Request': 'true' } })
+                .then(function(res) { return res.ok ? res.text() : ''; })
+                .then(function(html) {
+                    if (html) {
+                        activeTabEl.innerHTML = html;
+                        activeTabEl.removeAttribute('data-lazy-tab');
+                        if (window.htmx && typeof window.htmx.process === 'function') {
+                            window.htmx.process(activeTabEl);
+                        }
+                        if (tabId === 'tab-workers' && typeof window.loadExternalWorkersList === 'function') {
+                            window.loadExternalWorkersList();
+                        }
+                    }
+                })
+                .catch(function() {})
+                .finally(function() { delete activeTabEl.dataset.loading; });
+        }
     };
 
     window.openNewUserModal = function() {
@@ -124,16 +144,50 @@
         }
     };
 
+    const RECOMMENDED_TASK_SCHEDULES = {
+        publish_node: { scheduleType: 'once', preset: 'custom', minutes: 15 },
+        scheduled_unpublish: { scheduleType: 'once', preset: 'custom', minutes: 15 },
+        recompile_dirty_routes: { scheduleType: 'recurring', preset: 'custom', minutes: 15 },
+        purge_deleted: { scheduleType: 'recurring', preset: 'daily', minutes: 1440 },
+        calibrate_storage_usage: { scheduleType: 'recurring', preset: 'daily', minutes: 1440 },
+        traffic_metrics_sync: { scheduleType: 'recurring', preset: 'hourly', minutes: 60 },
+        r2_scheduled_backup: { scheduleType: 'recurring', preset: 'daily', minutes: 1440 },
+        webhook_retry_sweep: { scheduleType: 'recurring', preset: 'custom', minutes: 15 },
+        archive_analytics: { scheduleType: 'recurring', preset: 'weekly', minutes: 10080 },
+        external_worker_call: { scheduleType: 'recurring', preset: 'hourly', minutes: 60 }
+    };
+
+    const PRESET_MINUTES = {
+        hourly: 60,
+        daily: 1440,
+        weekly: 10080,
+        monthly: 43200
+    };
+
     window.setTaskIntervalPreset = function(preset, label) {
         const input = document.getElementById('task-form-interval-preset');
         const lbl = document.getElementById('task-preset-selected-label');
         const menu = document.getElementById('task-preset-dropdown-menu');
         const customWrap = document.getElementById('task-field-custom-minutes');
+        const intervalInput = document.getElementById('task-form-interval');
+        const modal = document.getElementById('task-modal');
+        const resolvedLabel = label || modal?.querySelector(`[data-preset="${preset}"]`)?.dataset?.label || '';
         if (input) input.value = preset;
-        if (lbl && label) lbl.innerText = label;
+        if (lbl && resolvedLabel) lbl.innerText = resolvedLabel;
         if (menu) menu.classList.add('hidden');
         if (customWrap) customWrap.classList.toggle('hidden', preset !== 'custom');
+        if (intervalInput && PRESET_MINUTES[preset]) {
+            intervalInput.value = String(PRESET_MINUTES[preset]);
+        }
     };
+
+    function applyRecommendedScheduleForType(taskType) {
+        const rec = RECOMMENDED_TASK_SCHEDULES[taskType] || { scheduleType: 'recurring', preset: 'hourly', minutes: 60 };
+        const interval = document.getElementById('task-form-interval');
+        if (interval) interval.value = String(rec.minutes);
+        window.setTaskScheduleType(rec.scheduleType);
+        window.setTaskIntervalPreset(rec.preset);
+    }
 
     window.selectTaskType = function(taskType, label) {
         const formType = document.getElementById('task-form-type-input');
@@ -143,11 +197,7 @@
         if (typeLabel && label) typeLabel.innerText = label;
         if (menu) menu.classList.add('hidden');
         window.syncTaskModalFields(taskType);
-        if (taskType === 'publish_node' || taskType === 'scheduled_unpublish') {
-            window.setTaskScheduleType('once');
-        } else {
-            window.setTaskScheduleType('recurring');
-        }
+        applyRecommendedScheduleForType(taskType);
     };
 
     function populateTaskModal(task) {
@@ -166,13 +216,13 @@
         if (isEdit) {
             try { payload = typeof task.payload === 'string' ? JSON.parse(task.payload) : (task.payload || {}); } catch {}
         }
-        const taskType = isEdit ? task.task_type : 'publish_node';
+        const rawTaskType = isEdit ? task.task_type : 'publish_node';
+        const taskType = (rawTaskType === 'cache_warmup' || rawTaskType === 'update_sitemap') ? 'recompile_dirty_routes' : rawTaskType;
         if (title) title.innerText = (isEdit ? modal?.dataset?.titleEdit : modal?.dataset?.titleNew) || title.innerText;
         if (formId) formId.value = isEdit ? task.id : '';
         if (formType) formType.value = taskType;
         const opt = isEdit ? modal?.querySelector(`[data-task-type="${taskType}"]`) : null;
         if (typeLabel) typeLabel.innerText = isEdit ? (opt?.dataset?.label || taskType) : (modal?.dataset?.defaultLabel || typeLabel.innerText);
-        if (interval) interval.value = isEdit ? (task.cron_interval_minutes || 5) : '5';
         if (runAtInput) {
             runAtInput.value = isEdit && task.next_run_at
                 ? (typeof window.formatDateTimeLocal === 'function' ? window.formatDateTimeLocal(task.next_run_at) : String(task.next_run_at).slice(0, 16))
@@ -182,10 +232,14 @@
         if (retDays) retDays.value = isEdit ? (payload.retention_days || 30) : '30';
         if (retCount) retCount.value = isEdit ? (payload.retention_count || 7) : '7';
         window.syncTaskModalFields(taskType);
-        window.setTaskScheduleType(isEdit ? (task.schedule_type || 'recurring') : 'recurring');
-        const preset = isEdit ? (task.interval_preset || 'custom') : 'custom';
-        const presetOpt = modal?.querySelector(`[data-preset="${preset}"]`);
-        window.setTaskIntervalPreset(preset, presetOpt?.dataset?.label || '');
+        if (isEdit) {
+            if (interval) interval.value = String(task.cron_interval_minutes || RECOMMENDED_TASK_SCHEDULES[taskType]?.minutes || 60);
+            window.setTaskScheduleType(task.schedule_type || 'recurring');
+            const preset = task.interval_preset || 'custom';
+            window.setTaskIntervalPreset(preset);
+        } else {
+            applyRecommendedScheduleForType(taskType);
+        }
         if (modal) modal.classList.remove('hidden');
     }
 
@@ -294,12 +348,14 @@
         const id = (document.getElementById('wh-input-id')?.value || '').trim();
         const name = (document.getElementById('wh-input-name')?.value || '').trim();
         const form_id = (document.getElementById('wh-input-form-id')?.value || '').trim();
-        const form_webhook_url = (document.getElementById('wh-input-url')?.value || '').trim();
+        const urlInput = document.getElementById('wh-input-url');
+        const urlRequired = !urlInput || urlInput.required;
+        const form_webhook_url = (urlInput?.value || '').trim();
         const form_webhook_secret = (document.getElementById('wh-input-secret')?.value || '').trim();
         const clear_secret = Boolean(document.getElementById('wh-clear-secret')?.checked);
         const is_active = document.getElementById('wh-input-active')?.checked ? 1 : 0;
 
-        if (!name || !form_id || !form_webhook_url) {
+        if (!name || !form_id || (urlRequired && !form_webhook_url)) {
             window.showToast(t('common.fill_required'), 'warning');
             return;
         }

@@ -126,6 +126,9 @@ export async function insertFormSubmission(
     const runInsert = () => db.prepare(`
         INSERT INTO form_submissions (id, site_id, form_id, form_name, payload, status, delivery_state, last_error, client_ip, created_at)
         VALUES (?, ?, ?, ?, ?, 'unread', ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(id) DO UPDATE SET
+            delivery_state = excluded.delivery_state,
+            last_error = excluded.last_error
     `).bind(
         entry.id,
         entry.siteId,

@@ -1,9 +1,10 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { buildLocalizedRoutePath, normalizeLocaleCode } from '../core/i18n';
+import { buildLocalizedRoutePath, normalizeLocaleCode } from '../core/locale-utils';
 import { buildContentVariantUrl } from '../core/url';
 import { extractPlainSummary } from '../core/utils';
-import { queryContentEntities, queryDatasetsWithJson1Filter, queryPublicMediaAssets, findSchemasBySite, findSiteById, findPublishedTheme, resolveWikiLinkTargetsMap, getNodeBacklinks, getArticleNavigationAndRelated } from '../core/dal';
-import { extractWikiSlugs } from './md-core';
+import { queryContentEntities } from '../core/dal/content-read.dal';
+import { findSiteById } from '../core/dal/site-fast.dal';
+import { resolveWikiLinkTargetsMap, getNodeBacklinks, getArticleNavigationAndRelated } from '../core/dal/relations.dal';
 import {
     parseStaticApiProtocolQuery,
     collectApiDepsFromQuery,
@@ -13,7 +14,7 @@ import {
     type StaticParsedApiQuery,
     type InlineApiMatch
 } from '../../shared/content-rules';
-import { processThemeMarkdownComponents, escapeHtmlAttr, sanitizeUrlAttr } from './markdown-parser';
+import { escapeHtmlAttr, sanitizeUrlAttr } from '../../shared/safe-html';
 
 export {
     parseStaticApiProtocolQuery,
@@ -119,7 +120,8 @@ export async function queryAggregatedFeedWithCount(
     params: URLSearchParams,
     pageLocale?: string,
     excludeApiOnly = false,
-    siteDefaultLocaleParam?: string
+    siteDefaultLocaleParam?: string,
+    themeMetaOverride?: Record<string, any>
 ): Promise<{ items: FeedItem[]; total: number }> {
     const limit = Math.max(1, Math.min(100, Number(params.get('limit')) || 20));
     const page = Math.max(1, Math.min(1000, Number(params.get('page')) || 1));
@@ -138,9 +140,6 @@ export async function queryAggregatedFeedWithCount(
     const siteDefaultLocale = siteDefaultLocaleParam || (await findSiteById(db, siteId).catch(() => null))?.default_locale || 'zh-CN';
 
     const { includeArticles, includeMicros, datasetSchemas } = parseFeedSources(params);
-    const activeTheme = (includeArticles || includeMicros)
-        ? await findPublishedTheme(db, siteId).catch(() => null)
-        : null;
     const tasks: Array<Promise<{ items: FeedItem[]; total: number }>> = [];
 
     const mapContentRowToFeedItem = (r: any, kind: 'article' | 'micro'): FeedItem => {
@@ -240,6 +239,7 @@ export async function queryAggregatedFeedWithCount(
     }
 
     if (datasetSchemas.length > 0) {
+        const { findSchemasBySite, queryDatasetsWithJson1Filter } = await import('../core/dal/datasets.dal');
         const siteSchemas = await findSchemasBySite(db, siteId).catch(() => []);
         const apiOnlySchemaSet = excludeApiOnly
             ? new Set(siteSchemas.filter((s: any) => s.api_only).map((s: any) => s.slug))
@@ -296,15 +296,22 @@ export async function queryAggregatedFeedWithCount(
     });
 
     const sliced = merged.slice(offset, offset + limit);
-    // Defer Markdown compilation and wiki link resolution until after merge/sort/slice to avoid compiling discarded items.
+    // Defer Markdown compilation, theme lookup, and wiki link resolution until after merge/sort/slice.
     const needsCompile = sliced.filter((it) => (it.kind === 'article' || it.kind === 'micro') && !it.content_html && it.content_raw);
     if (needsCompile.length > 0) {
+        const [{ extractWikiSlugs }, { processThemeMarkdownComponents }, resolvedThemeMeta] = await Promise.all([
+            import('./md-core'),
+            import('./markdown-parser'),
+            themeMetaOverride !== undefined
+                ? Promise.resolve(themeMetaOverride)
+                : import('../core/dal/themes.dal').then((m) => m.findPublishedThemeBundle(db, siteId).then((b) => b.themeNode?.metadata).catch(() => undefined))
+        ]);
         const wikiSlugs = Array.from(new Set(needsCompile.flatMap((it) => extractWikiSlugs(String(it.content_raw || '')))));
         const wikiTargetMap = wikiSlugs.length > 0
             ? await resolveWikiLinkTargetsMap(db, siteId, wikiSlugs, resolvedLocale || siteDefaultLocale, siteDefaultLocale)
             : {};
         for (const it of needsCompile) {
-            it.content_html = processThemeMarkdownComponents(String(it.content_raw), activeTheme?.metadata, {
+            it.content_html = processThemeMarkdownComponents(String(it.content_raw), resolvedThemeMeta, {
                 currentLocale: it.locale || pageLocale || siteDefaultLocale,
                 defaultLocale: siteDefaultLocale,
                 targetPathMap: wikiTargetMap
@@ -352,6 +359,7 @@ export interface ApiResolveContext {
         page?: number;
     };
     baseCanonicalPath?: string;
+    themeMeta?: Record<string, any>;
 }
 
 export interface ParsedApiQuery {
@@ -557,7 +565,7 @@ export async function resolveApiProtocolResult(
     }
 
     if (kind === 'feed') {
-        const feedRes = await queryAggregatedFeedWithCount(db, siteId, params, pageLocale, true, siteDefaultLocaleParam);
+        const feedRes = await queryAggregatedFeedWithCount(db, siteId, params, pageLocale, true, siteDefaultLocaleParam, context?.themeMeta);
         return wrapResult(feedRes.items, feedRes.total);
     }
 
@@ -647,19 +655,21 @@ export async function resolveApiProtocolResult(
     }
 
     if (kind === 'media') {
+        const { queryPublicMediaAssets, countPublicMediaAssets } = await import('../core/dal/media.dal');
         const mime = params.get('mime') || params.get('type') || undefined;
         const folder = params.get('folder') || undefined;
         const id = params.get('id') || undefined;
         const [items, totalCount] = await Promise.all([
             queryPublicMediaAssets(db, siteId, { id, mime, folder, limit, offset, publicAssetsDomain }),
             hasBoundPageParam
-                ? import('../core/dal').then((m) => m.countPublicMediaAssets(db, siteId, { id, mime, folder }))
+                ? countPublicMediaAssets(db, siteId, { id, mime, folder })
                 : Promise.resolve(undefined)
         ]);
         return wrapResult(items, totalCount);
     }
 
     if (kind === 'dataset') {
+        const { findSchemasBySite, queryDatasetsWithJson1Filter } = await import('../core/dal/datasets.dal');
         const targetSlug = params.get('collection') || params.get('collection_slug') || params.get('schema') || params.get('schema_slug') || bareValue || undefined;
         const siteSchemas = await findSchemasBySite(db, siteId).catch(() => []);
         const apiOnlySchemaSet = new Set(siteSchemas.filter((s: any) => s.api_only).map((s: any) => s.slug));

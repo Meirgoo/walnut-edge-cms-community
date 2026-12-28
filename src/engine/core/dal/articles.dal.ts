@@ -590,6 +590,7 @@ export async function findNewArticleEditorDependencies(
     translationGroups: Array<{ id: string; name: string }>;
     existingCategories: string[];
     existingProgress: string[];
+    themeMeta: Record<string, any>;
 }> {
     const deps = await findContentEditorDependencies(db, siteId, '', '', '');
     return {
@@ -599,6 +600,7 @@ export async function findNewArticleEditorDependencies(
         schemas: deps.schemas,
         translationGroups: deps.translationGroups,
         existingCategories: deps.existingCategories,
-        existingProgress: deps.existingProgress
+        existingProgress: deps.existingProgress,
+        themeMeta: deps.themeMeta
     };
 }

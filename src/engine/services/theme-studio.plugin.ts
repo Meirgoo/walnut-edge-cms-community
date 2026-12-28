@@ -7,10 +7,9 @@ import {
     buildUpdateThemeMetadataStatement,
     findThemeById,
     findSiteIdsUsingTheme,
-    checkThemeSlugExists,
-    markSiteRoutesDirty,
-    purgeEdgeAndZoneCache
-} from '../core/dal';
+    checkThemeSlugExists
+} from '../core/dal/themes.dal';
+import { markSiteRoutesDirty, purgeEdgeAndZoneCache } from '../core/dal/cache-purge.dal';
 import {
     computeCodeHash,
     clearConflict,

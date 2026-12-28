@@ -4,7 +4,44 @@ import { invalidateSiteCache, markTranslationGroupPeersDirty, buildMarkHomeAndSi
 import { findInboundRelationSourcePaths } from './relations.dal';
 import { findSiteById } from './sites.dal';
 import { buildPageTypeNotInSqlPredicate } from './content-common';
-import { buildLocalizedRoutePath } from '../i18n';
+import { buildLocalizedRoutePath, parseUtcDate } from '../locale-utils';
+import {
+    SCHEDULER_HEARTBEAT_KEY,
+    SCHEDULER_HEARTBEAT_MIN_INTERVAL_MS,
+    SCHEDULER_STALE_AFTER_MS,
+    CRON_NEXT_WAKE_KEY,
+    CRON_WAKE_IDLE_SENTINEL,
+    type SchedulerHealthStatus,
+    type SchedulerHealthSummary,
+    type ScheduledCronProbeResult,
+    probeScheduledCronWork,
+    probeScheduledCronState,
+    syncCronNextWakeAt,
+    recordSchedulerHeartbeatIfDue,
+    getSchedulerHealth,
+    recoverZombieRunningTasks,
+    countFailedTasks,
+    findQuickActionStateBatch
+} from './cron-probe.dal';
+
+export {
+    SCHEDULER_HEARTBEAT_KEY,
+    SCHEDULER_HEARTBEAT_MIN_INTERVAL_MS,
+    SCHEDULER_STALE_AFTER_MS,
+    CRON_NEXT_WAKE_KEY,
+    CRON_WAKE_IDLE_SENTINEL,
+    type SchedulerHealthStatus,
+    type SchedulerHealthSummary,
+    type ScheduledCronProbeResult,
+    probeScheduledCronWork,
+    probeScheduledCronState,
+    syncCronNextWakeAt,
+    recordSchedulerHeartbeatIfDue,
+    getSchedulerHealth,
+    recoverZombieRunningTasks,
+    countFailedTasks,
+    findQuickActionStateBatch
+};
 
 export async function findTasksBySite(
     db: D1Database,
@@ -28,6 +65,7 @@ export interface DueTaskItem {
     interval_preset?: string;
     payload?: string;
     cron_interval_minutes: number;
+    next_run_at?: string | null;
 }
 
 export async function findTaskById(
@@ -37,12 +75,12 @@ export async function findTaskById(
 ): Promise<DueTaskItem | null> {
     const row = siteId
         ? await db.prepare(`
-            SELECT id, site_id, task_type, schedule_type, interval_preset, payload, cron_interval_minutes
+            SELECT id, site_id, task_type, schedule_type, interval_preset, payload, cron_interval_minutes, next_run_at
             FROM scheduled_tasks
             WHERE id = ? AND site_id = ?
         `).bind(taskId, siteId).first<DueTaskItem>()
         : await db.prepare(`
-            SELECT id, site_id, task_type, schedule_type, interval_preset, payload, cron_interval_minutes
+            SELECT id, site_id, task_type, schedule_type, interval_preset, payload, cron_interval_minutes, next_run_at
             FROM scheduled_tasks
             WHERE id = ?
         `).bind(taskId).first<DueTaskItem>();
@@ -55,7 +93,7 @@ export async function findDueTasks(
     limit = 10
 ): Promise<DueTaskItem[]> {
     const { results } = await db.prepare(`
-        SELECT id, site_id, task_type, schedule_type, interval_preset, payload, cron_interval_minutes 
+        SELECT id, site_id, task_type, schedule_type, interval_preset, payload, cron_interval_minutes, next_run_at 
         FROM scheduled_tasks 
         WHERE status IN ('pending', 'active', 'scheduled')
           AND (next_run_at IS NULL OR REPLACE(next_run_at, ' ', 'T') <= ?)
@@ -126,8 +164,16 @@ export function buildRescheduleTaskStatement(
     taskId: string,
     nextRunAtIso: string,
     lastResult?: string,
-    nowIso: string = new Date().toISOString()
+    nowIso: string = new Date().toISOString(),
+    payloadJson?: string
 ): D1PreparedStatement {
+    if (payloadJson !== undefined) {
+        return db.prepare(`
+            UPDATE scheduled_tasks 
+            SET status = 'pending', next_run_at = ?, last_run_at = ?, last_result = ?, payload = ?
+            WHERE id = ? AND status = 'running'
+        `).bind(nextRunAtIso, nowIso, lastResult || null, payloadJson, taskId);
+    }
     return db.prepare(`
         UPDATE scheduled_tasks 
         SET status = 'pending', next_run_at = ?, last_run_at = ?, last_result = ?
@@ -389,34 +435,6 @@ export function buildCleanupSoftDeletedEntitiesStatements(
     ];
 }
 
-// Mark timed-out one-off tasks as failed and re-queue recurring preset schedules so cron outages do not permanently kill them.
-export async function recoverZombieRunningTasks(
-    db: D1Database,
-    zombieCutoffIso: string,
-    reason = 'Execution timeout (suspected edge CPU limit)'
-): Promise<number> {
-    try {
-        const nowIso = new Date().toISOString();
-        const [failRes, retryRes] = await db.batch([
-            db.prepare(`
-                UPDATE scheduled_tasks
-                SET status = 'failed', last_result = ?
-                WHERE status = 'running' AND REPLACE(COALESCE(last_run_at, created_at), ' ', 'T') <= ?
-                  AND (schedule_type = 'once' OR interval_preset IS NULL OR interval_preset NOT IN ('hourly', 'daily', 'weekly', 'monthly'))
-            `).bind(reason, zombieCutoffIso),
-            db.prepare(`
-                UPDATE scheduled_tasks
-                SET status = 'pending', next_run_at = ?, last_result = ?
-                WHERE status = 'running' AND REPLACE(COALESCE(last_run_at, created_at), ' ', 'T') <= ?
-                  AND schedule_type = 'recurring' AND interval_preset IN ('hourly', 'daily', 'weekly', 'monthly')
-            `).bind(nowIso, reason, zombieCutoffIso)
-        ]);
-        return (failRes.meta?.changes || 0) + (retryRes.meta?.changes || 0);
-    } catch {
-        return 0;
-    }
-}
-
 // Lightweight probe to skip loading heavy task modules when no work is due.
 export async function hasDueOrScheduledWork(
     db: D1Database,
@@ -427,170 +445,5 @@ export async function hasDueOrScheduledWork(
         return res.hasWork;
     } catch {
         return false;
-    }
-}
-
-export const SCHEDULER_HEARTBEAT_KEY = 'cron_last_completed_at';
-export const SCHEDULER_HEARTBEAT_MIN_INTERVAL_MS = 120_000;
-export const SCHEDULER_STALE_AFTER_MS = 300_000;
-
-export type SchedulerHealthStatus = 'healthy' | 'stale' | 'unknown';
-
-export interface SchedulerHealthSummary {
-    status: SchedulerHealthStatus;
-    lastCompletedAt: string | null;
-}
-
-function buildScheduledWorkProbeStatements(
-    db: D1Database,
-    nowIso: string,
-    zombieCutoffIso: string
-) {
-    return [
-        db.prepare(`SELECT 1 FROM scheduled_tasks WHERE status = 'running' AND REPLACE(COALESCE(last_run_at, created_at), ' ', 'T') <= ? LIMIT 1`).bind(zombieCutoffIso),
-        db.prepare(`SELECT 1 FROM scheduled_tasks WHERE status IN ('pending', 'active', 'scheduled') AND (next_run_at IS NULL OR REPLACE(next_run_at, ' ', 'T') <= ?) LIMIT 1`).bind(nowIso),
-        db.prepare(`SELECT 1 FROM articles WHERE status = 'scheduled' AND deleted_at IS NULL AND NULLIF(published_at, '') IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
-        db.prepare(`SELECT 1 FROM pages WHERE status = 'scheduled' AND deleted_at IS NULL AND NULLIF(published_at, '') IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
-        db.prepare(`SELECT 1 FROM micros WHERE status = 'scheduled' AND deleted_at IS NULL AND NULLIF(published_at, '') IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
-        db.prepare(`SELECT 1 FROM articles WHERE status = 'published' AND deleted_at IS NULL AND (visibility IS NULL OR visibility != 'api_only') AND published_at IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? AND NOT EXISTS (SELECT 1 FROM site_routes sr WHERE sr.site_id = articles.site_id AND sr.entity_id = articles.id) LIMIT 1`).bind(nowIso),
-        db.prepare(`SELECT 1 FROM pages WHERE status = 'published' AND deleted_at IS NULL AND (visibility IS NULL OR visibility != 'api_only') AND ${buildPageTypeNotInSqlPredicate('', ['template'])} AND (slug IS NULL OR slug NOT LIKE '%:%') AND published_at IS NOT NULL AND REPLACE(published_at, ' ', 'T') <= ? AND NOT EXISTS (SELECT 1 FROM site_routes sr WHERE sr.site_id = pages.site_id AND sr.entity_id = pages.id) LIMIT 1`).bind(nowIso),
-        db.prepare(`SELECT 1 FROM articles WHERE status = 'published' AND deleted_at IS NULL AND NULLIF(json_extract(metadata, '$.unpublish_at'), '') IS NOT NULL AND REPLACE(json_extract(metadata, '$.unpublish_at'), ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
-        db.prepare(`SELECT 1 FROM pages WHERE status = 'published' AND deleted_at IS NULL AND NULLIF(json_extract(metadata, '$.unpublish_at'), '') IS NOT NULL AND REPLACE(json_extract(metadata, '$.unpublish_at'), ' ', 'T') <= ? LIMIT 1`).bind(nowIso),
-        db.prepare(`SELECT 1 FROM micros WHERE status = 'published' AND deleted_at IS NULL AND NULLIF(json_extract(metadata, '$.unpublish_at'), '') IS NOT NULL AND REPLACE(json_extract(metadata, '$.unpublish_at'), ' ', 'T') <= ? LIMIT 1`).bind(nowIso)
-    ];
-}
-
-function summarizeWorkProbeResults(rows: any[]): { hasZombie: boolean; hasWork: boolean } {
-    const hasResults = (res: any) => Boolean(res?.results && res.results.length > 0);
-    return {
-        hasZombie: hasResults(rows[0]),
-        hasWork: rows.slice(1, 10).some(hasResults)
-    };
-}
-
-// Single read-only batch probe for Worker scheduled(): avoids unconditional D1 writes and TaskPlugin loading on idle ticks.
-export async function probeScheduledCronWork(
-    db: D1Database,
-    nowIso: string,
-    zombieCutoffIso: string
-): Promise<{ hasZombie: boolean; hasWork: boolean }> {
-    try {
-        const results = await db.batch(buildScheduledWorkProbeStatements(db, nowIso, zombieCutoffIso));
-        return summarizeWorkProbeResults(results);
-    } catch {
-        return { hasZombie: false, hasWork: false };
-    }
-}
-
-export async function probeScheduledCronState(
-    db: D1Database,
-    nowIso: string,
-    zombieCutoffIso: string
-): Promise<{ hasZombie: boolean; hasWork: boolean; heartbeatNeeded: boolean }> {
-    try {
-        const results = await db.batch([
-            ...buildScheduledWorkProbeStatements(db, nowIso, zombieCutoffIso),
-            db.prepare(`SELECT value FROM system_runtime WHERE key = ? LIMIT 1`).bind(SCHEDULER_HEARTBEAT_KEY)
-        ]);
-        const base = summarizeWorkProbeResults(results);
-        const hbVal = String((results[10]?.results?.[0] as any)?.value || '').trim();
-        const nowMs = Date.parse(nowIso);
-        const hbMs = hbVal ? Date.parse(hbVal) : NaN;
-        const heartbeatNeeded = Number.isNaN(hbMs) || Number.isNaN(nowMs) || (nowMs - hbMs) >= SCHEDULER_HEARTBEAT_MIN_INTERVAL_MS;
-        return { ...base, heartbeatNeeded };
-    } catch {
-        return { hasZombie: false, hasWork: false, heartbeatNeeded: false };
-    }
-}
-
-export async function recordSchedulerHeartbeatIfDue(
-    db: D1Database,
-    nowMs: number = Date.now(),
-    force = false
-): Promise<boolean> {
-    try {
-        const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
-        const nowIso = new Date(safeNowMs).toISOString();
-        const minPrevIso = new Date(safeNowMs - SCHEDULER_HEARTBEAT_MIN_INTERVAL_MS).toISOString();
-        const stmt = force
-            ? db.prepare(
-                `INSERT INTO system_runtime (key, value, updated_at) VALUES (?, ?, ?)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-            ).bind(SCHEDULER_HEARTBEAT_KEY, nowIso, nowIso)
-            : db.prepare(
-                `INSERT INTO system_runtime (key, value, updated_at) VALUES (?, ?, ?)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-                 WHERE system_runtime.value <= ?`
-            ).bind(SCHEDULER_HEARTBEAT_KEY, nowIso, nowIso, minPrevIso);
-        const res = await stmt.run();
-        return Number(res?.meta?.changes || 0) > 0;
-    } catch {
-        return false;
-    }
-}
-
-export async function getSchedulerHealth(
-    db: D1Database,
-    nowMs: number = Date.now()
-): Promise<SchedulerHealthSummary> {
-    try {
-        const row = await db.prepare(`SELECT value FROM system_runtime WHERE key = ? LIMIT 1`)
-            .bind(SCHEDULER_HEARTBEAT_KEY)
-            .first<{ value: string }>();
-        const rawVal = String(row?.value || '').trim();
-        if (!rawVal) return { status: 'unknown', lastCompletedAt: null };
-        const ts = Date.parse(rawVal);
-        if (Number.isNaN(ts)) return { status: 'unknown', lastCompletedAt: null };
-        const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
-        const isHealthy = (safeNowMs - ts) <= SCHEDULER_STALE_AFTER_MS;
-        return {
-            status: isHealthy ? 'healthy' : 'stale',
-            lastCompletedAt: new Date(ts).toISOString()
-        };
-    } catch {
-        return { status: 'unknown', lastCompletedAt: null };
-    }
-}
-
-export async function countFailedTasks(
-    db: D1Database,
-    siteId: string,
-    includeGlobal = false
-): Promise<number> {
-    try {
-        const whereScope = includeGlobal ? '(site_id = ? OR site_id IS NULL)' : 'site_id = ?';
-        const row = await db.prepare(
-            `SELECT COUNT(*) as total FROM scheduled_tasks WHERE ${whereScope} AND status = 'failed'`
-        ).bind(siteId).first<{ total: number }>();
-        return Number(row?.total || 0);
-    } catch {
-        return 0;
-    }
-}
-
-// Batch user, role, and failed-task queries into a single D1 round-trip.
-export async function findQuickActionStateBatch(
-    db: D1Database,
-    userId: string,
-    siteId: string
-): Promise<{ user: any | null; siteRole: string | null; failedTasksCount: number }> {
-    try {
-        const [uRes, mRes, fRes] = await db.batch([
-            db.prepare(
-                `SELECT u.id, u.username, u.email, u.global_role, u.token_version, u.preferences AS metadata
-                 FROM users u
-                 WHERE u.id = ?
-                 LIMIT 1`
-            ).bind(userId),
-            db.prepare(`SELECT role FROM site_members WHERE site_id = ? AND user_id = ? LIMIT 1`).bind(siteId, userId),
-            db.prepare(`SELECT SUM(CASE WHEN site_id = ? THEN 1 ELSE 0 END) as site_total, COUNT(*) as all_total FROM scheduled_tasks WHERE (site_id = ? OR site_id IS NULL) AND status = 'failed'`).bind(siteId, siteId)
-        ]);
-        const user = (uRes.results?.[0] as any) || null;
-        const siteRole = (mRes.results?.[0] as any)?.role || null;
-        const fRow = (fRes.results?.[0] as any) || {};
-        const failedTasksCount = Number(user?.global_role === 'superadmin' ? (fRow.all_total || 0) : (fRow.site_total || 0));
-        return { user, siteRole, failedTasksCount };
-    } catch {
-        return { user: null, siteRole: null, failedTasksCount: 0 };
     }
 }

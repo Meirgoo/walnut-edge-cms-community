@@ -17,7 +17,18 @@ export const SUPPORTED_LOCALES: Record<string, string> = {
     'en-US': 'English'
 };
 
-import { SITE_LOCALE_RULES } from '../../shared/content-rules';
+import { SITE_LOCALE_RULES } from '../../shared/route-path-utils';
+import {
+    SITE_LOCALE_BY_CODE,
+    SITE_LOCALE_BY_LOWER,
+    normalizeLocaleCode,
+    resolveLocaleFromPathSegment,
+    getLocaleShortPrefix,
+    getSiteSupportedLocales,
+    buildLocalizedRoutePath,
+    parseUtcDate,
+    isFutureUtcTimestamp
+} from './locale-utils';
 
 export interface SiteLocaleMeta {
     code: string;
@@ -47,31 +58,19 @@ export const SITE_LOCALE_CATALOG: readonly SiteLocaleMeta[] = SITE_LOCALE_RULES.
     ...(LOCALE_DISPLAY_METADATA[r.code] || { nativeLabel: r.code, zhLabel: r.code, enLabel: r.code })
 }));
 
-const SITE_LOCALE_BY_CODE = new Map<string, SiteLocaleMeta>(
+const SITE_LOCALE_META_BY_CODE = new Map<string, SiteLocaleMeta>(
     SITE_LOCALE_CATALOG.map(m => [m.code, m])
 );
-const SITE_LOCALE_BY_LOWER = new Map<string, SiteLocaleMeta>();
-for (const meta of SITE_LOCALE_CATALOG) {
-    SITE_LOCALE_BY_LOWER.set(meta.code.toLowerCase(), meta);
-    if (!SITE_LOCALE_BY_LOWER.has(meta.prefix)) {
-        SITE_LOCALE_BY_LOWER.set(meta.prefix, meta);
-    }
-}
 
-export function normalizeLocaleCode(loc?: string | null): string {
-    const raw = String(loc || '').trim();
-    if (!raw) return '';
-    const hyphenated = raw.replace(/_/g, '-');
-    const matched = SITE_LOCALE_BY_LOWER.get(hyphenated.toLowerCase());
-    if (matched) return matched.code;
-    return hyphenated;
-}
-
-export function resolveLocaleFromPathSegment(segment?: string | null): string {
-    const clean = String(segment || '').trim().toLowerCase();
-    if (!clean) return '';
-    return SITE_LOCALE_BY_LOWER.get(clean)?.code || '';
-}
+export {
+    normalizeLocaleCode,
+    resolveLocaleFromPathSegment,
+    getLocaleShortPrefix,
+    getSiteSupportedLocales,
+    buildLocalizedRoutePath,
+    parseUtcDate,
+    isFutureUtcTimestamp
+};
 
 export function resolveThemeLocaleDict(
     localesObj: Record<string, any> | undefined | null,
@@ -103,7 +102,7 @@ export function isCatalogLocaleCode(loc?: string | null): boolean {
 
 export function getLocaleDisplayLabel(code: string, uiLocale: string = 'zh-CN'): string {
     const norm = normalizeLocaleCode(code);
-    const meta = SITE_LOCALE_BY_CODE.get(norm);
+    const meta = SITE_LOCALE_META_BY_CODE.get(norm);
     if (!meta) return code;
     const isZh = String(uiLocale || 'zh-CN').toLowerCase().startsWith('zh');
     if (isZh) {
@@ -114,33 +113,6 @@ export function getLocaleDisplayLabel(code: string, uiLocale: string = 'zh-CN'):
     return meta.enLabel === meta.nativeLabel
         ? `${meta.nativeLabel} (${meta.code})`
         : `${meta.enLabel} · ${meta.nativeLabel} (${meta.code})`;
-}
-
-export function getSiteSupportedLocales(site?: { default_locale?: string | null; settings?: unknown } | null): string[] {
-    const defaultLoc = normalizeLocaleCode(site?.default_locale || 'zh-CN') || 'zh-CN';
-    let settingsObj: Record<string, any> = {};
-    if (site?.settings) {
-        if (typeof site.settings === 'string') {
-            try { settingsObj = JSON.parse(site.settings) || {}; } catch { settingsObj = {}; }
-        } else if (typeof site.settings === 'object') {
-            settingsObj = site.settings as Record<string, any>;
-        }
-    }
-    const rawList = settingsObj.supported_locales;
-    if (Array.isArray(rawList) && rawList.length > 0) {
-        const cleaned: string[] = [];
-        for (const item of rawList) {
-            const norm = normalizeLocaleCode(String(item || ''));
-            if (norm && (SITE_LOCALE_BY_CODE.has(norm) || norm === defaultLoc) && !cleaned.includes(norm)) {
-                cleaned.push(norm);
-            }
-        }
-        if (cleaned.length > 0) {
-            if (!cleaned.includes(defaultLoc)) cleaned.unshift(defaultLoc);
-            return cleaned;
-        }
-    }
-    return Array.from(new Set([defaultLoc, 'zh-CN', 'en-US']));
 }
 
 export function normalizeSupportedLocalesInput(rawInput: unknown, defaultLocale: string = 'zh-CN'): string[] {
@@ -208,31 +180,6 @@ export function formatSafeLocaleDate(dateInput: Date | string | number, rawLocal
     }
 }
 
-export function getLocaleShortPrefix(locale?: string | null): string {
-    const norm = normalizeLocaleCode(locale);
-    if (!norm) return '';
-    const meta = SITE_LOCALE_BY_CODE.get(norm);
-    if (meta) return meta.prefix;
-    return norm.split('-')[0].toLowerCase();
-}
-
-export function buildLocalizedRoutePath(
-    rawSlug: string,
-    targetLocale: string,
-    siteDefaultLocale: string = 'zh-CN'
-): string {
-    const cleanSlug = String(rawSlug || '').trim().replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
-    const effectiveSlug = cleanSlug === 'index' ? '' : cleanSlug;
-    const effectiveTarget = targetLocale || siteDefaultLocale;
-    const isDefault = normalizeLocaleCode(effectiveTarget) === normalizeLocaleCode(siteDefaultLocale);
-    if (isDefault) {
-        return effectiveSlug === '' ? '/' : `/${effectiveSlug}`;
-    }
-    const prefix = getLocaleShortPrefix(effectiveTarget);
-    if (!prefix) return effectiveSlug === '' ? '/' : `/${effectiveSlug}`;
-    return effectiveSlug === '' ? `/${prefix}` : `/${prefix}/${effectiveSlug}`;
-}
-
 export function renderLocaleOptions(selectedLocale: string): string {
     return Object.entries(SUPPORTED_LOCALES)
         .map(([val, label]) => `<option value="${val}" ${val === selectedLocale ? 'selected' : ''}>${label}</option>`)
@@ -241,20 +188,92 @@ export function renderLocaleOptions(selectedLocale: string): string {
 
 export const ADMIN_LOCALE_COOKIE = 'edge_admin_locale';
 
-export async function loadAdminLocales(env?: any): Promise<void> {
-    const targetEnv = env || (typeof globalThis !== 'undefined' && (globalThis as any).__CF_ENV__);
-    for (const lang of ['zh-CN', 'en-US'] as const) {
-        if (!ADMIN_LOCALES[lang] || Object.keys(ADMIN_LOCALES[lang]).length === 0) {
-            const raw = await fetchAsset(`/locales/${lang}.json`, targetEnv);
-            if (raw) {
-                try {
-                    ADMIN_LOCALES[lang] = JSON.parse(raw);
-                } catch (e) {
-                    console.warn(`[loadAdminLocales] Failed to parse ${lang}.json:`, e);
-                }
-            }
+const VISITOR_COMMON_LOCALES: Record<string, { common: Record<string, string>; editor: Record<string, string> }> = {
+    'zh-CN': {
+        common: {
+            copy: '复制',
+            copied: '已复制',
+            copy_clipboard_success: '已复制到剪贴板！',
+            loading: '加载中...',
+            success: '操作成功',
+            error: '操作失败',
+            network_error: '网络连接异常',
+            theme_switched_toast: '主题已切换为: {mode}',
+            theme_system: '跟随系统',
+            theme_light: '日间模式',
+            theme_dark: '夜间模式',
+            close: '关闭',
+            confirm: '确定',
+            cancel: '取消',
+            fill_required: '请填写所有必填字段',
+            powered_by_brand: 'Walnut Edge CMS',
+            home: '首页'
+        },
+        editor: {
+            password_gate_title: '受保护的内容',
+            password_gate_desc: '此页面已开启密码访问保护，请输入访问密码后继续浏览。',
+            password_gate_placeholder: '请输入访问密码',
+            password_gate_submit: '验证并访问',
+            password_gate_error: '访问密码错误，请重新输入。'
+        }
+    },
+    'en-US': {
+        common: {
+            copy: 'Copy',
+            copied: 'Copied',
+            copy_clipboard_success: 'Copied to clipboard!',
+            loading: 'Loading...',
+            success: 'Success',
+            error: 'Error',
+            network_error: 'Network Connection Error',
+            theme_switched_toast: 'Theme switched to: {mode}',
+            theme_system: 'System',
+            theme_light: 'Light',
+            theme_dark: 'Dark',
+            close: 'Close',
+            confirm: 'Confirm',
+            cancel: 'Cancel',
+            fill_required: 'Please fill in all required fields',
+            powered_by_brand: 'Walnut Edge CMS',
+            home: 'Home'
+        },
+        editor: {
+            password_gate_title: 'Protected Content',
+            password_gate_desc: 'This page is password protected. Enter the access password to continue.',
+            password_gate_placeholder: 'Enter access password',
+            password_gate_submit: 'Unlock & View',
+            password_gate_error: 'Incorrect password. Please try again.'
         }
     }
+};
+
+const localeLoadInFlight = new Map<string, Promise<void>>();
+
+export async function loadAdminLocales(env?: any, targetLocale?: string): Promise<void> {
+    const targetEnv = env || (typeof globalThis !== 'undefined' && (globalThis as any).__CF_ENV__);
+    const langs: ReadonlyArray<'zh-CN' | 'en-US'> = targetLocale === 'en-US'
+        ? ['en-US']
+        : (targetLocale === 'zh-CN' ? ['zh-CN'] : ['zh-CN', 'en-US']);
+    await Promise.all(langs.map(async (lang) => {
+        if (ADMIN_LOCALES[lang] && Object.keys(ADMIN_LOCALES[lang]).length > 0) return;
+        let inflight = localeLoadInFlight.get(lang);
+        if (!inflight) {
+            inflight = (async () => {
+                const raw = await fetchAsset(`/locales/${lang}.json`, targetEnv);
+                if (raw) {
+                    try {
+                        ADMIN_LOCALES[lang] = JSON.parse(raw);
+                    } catch (e) {
+                        console.warn(`[loadAdminLocales] Failed to parse ${lang}.json:`, e);
+                    }
+                }
+            })().finally(() => {
+                localeLoadInFlight.delete(lang);
+            });
+            localeLoadInFlight.set(lang, inflight);
+        }
+        await inflight;
+    }));
 }
 
 export function getAdminLocale(c: Context): string {
@@ -313,6 +332,21 @@ export function t(locale: string, path: string, params?: Record<string, any>): s
         if (current && typeof current === 'object' && part in current) {
             current = current[part];
         } else {
+            const visitorFallbackDict = VISITOR_COMMON_LOCALES[locale] || VISITOR_COMMON_LOCALES['zh-CN'];
+            let vCur: any = visitorFallbackDict;
+            let foundVisitor = true;
+            for (const fPart of parts) {
+                if (vCur && typeof vCur === 'object' && fPart in vCur) {
+                    vCur = vCur[fPart];
+                } else {
+                    foundVisitor = false;
+                    break;
+                }
+            }
+            if (foundVisitor && typeof vCur === 'string') {
+                current = vCur;
+                break;
+            }
             let fallback: any = ADMIN_LOCALES['zh-CN'] || {};
             for (const fPart of parts) {
                 if (fallback && typeof fallback === 'object' && fPart in fallback) {
@@ -448,6 +482,14 @@ const PUBLIC_VISITOR_COMMON_KEYS = [
     'cancel'
 ] as const;
 
+const VISITOR_EXCLUDED_SLICE_KEYS = new Set([
+    'nav', 't', 'format', 'editor', 'admin', 'quick_actions',
+    'settings', 'setup', 'login', 'dashboard', 'articles', 'pages',
+    'micro', 'datasets', 'schemas', 'media', 'themes', 'trash',
+    'users', 'audit', 'logs', 'tasks', 'webhooks', 'profile',
+    'connect', 'content_transfer'
+]);
+
 // Inline JSON script avoids extra network round-trips and prevents FOUC.
 export function getInlineI18nScript(
     locale = 'zh-CN',
@@ -455,15 +497,21 @@ export function getInlineI18nScript(
     brandReplacement?: string,
     options?: { visitorOnly?: boolean }
 ): string {
-    const full = ADMIN_LOCALES[locale] || ADMIN_LOCALES['zh-CN'] || {};
+    const loadedDict = (ADMIN_LOCALES[locale] && Object.keys(ADMIN_LOCALES[locale]).length > 0)
+        ? ADMIN_LOCALES[locale]
+        : (ADMIN_LOCALES['zh-CN'] && Object.keys(ADMIN_LOCALES['zh-CN']).length > 0 ? ADMIN_LOCALES['zh-CN'] : null);
+    const full = options?.visitorOnly
+        ? (loadedDict || VISITOR_COMMON_LOCALES[locale] || VISITOR_COMMON_LOCALES['zh-CN'])
+        : (loadedDict || {});
     let commonPayload: Record<string, any> = full.common || {};
     if (options?.visitorOnly) {
+        const visitorBase = VISITOR_COMMON_LOCALES[locale]?.common || VISITOR_COMMON_LOCALES['zh-CN'].common;
         const filteredCommon: Record<string, string> = {};
         for (const key of PUBLIC_VISITOR_COMMON_KEYS) {
-            const val = full.common?.[key];
+            const val = full.common?.[key] ?? visitorBase[key];
             if (typeof val === 'string' && val) filteredCommon[key] = val;
         }
-        const fillReq = full.common?.fill_required ?? full.forms?.fill_required;
+        const fillReq = full.common?.fill_required ?? (full as Record<string, any>).forms?.fill_required ?? visitorBase.fill_required;
         if (typeof fillReq === 'string' && fillReq) {
             filteredCommon.fill_required = fillReq;
         }
@@ -473,6 +521,7 @@ export function getInlineI18nScript(
     const base: Record<string, any> = { common: commonPayload };
     if (clientSlice) {
         for (const [k, v] of Object.entries(clientSlice)) {
+            if (options?.visitorOnly && VISITOR_EXCLUDED_SLICE_KEYS.has(k)) continue;
             if (v && typeof v === 'object' && !Array.isArray(v) && k !== 'nav' && k !== 't' && k !== 'format') {
                 base[k] = v;
             }
@@ -581,34 +630,6 @@ export function formatTimezoneOffsetLabel(timeZone = 'UTC'): string {
     } catch {
         return 'UTC+0';
     }
-}
-
-// SQLite CURRENT_TIMESTAMP emits naive UTC strings; append 'Z' when no timezone offset is present.
-export function parseUtcDate(dateStrOrNum?: string | number | Date | null): Date | null {
-    if (!dateStrOrNum) return null;
-    if (dateStrOrNum instanceof Date) return isNaN(dateStrOrNum.getTime()) ? null : dateStrOrNum;
-    if (typeof dateStrOrNum === 'number') {
-        const d = new Date(dateStrOrNum);
-        return isNaN(d.getTime()) ? null : d;
-    }
-    const raw = String(dateStrOrNum).trim();
-    if (!raw) return null;
-    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(?:\.\d+)?)?$/.test(raw)) {
-        const d = new Date(raw.replace(' ', 'T') + 'Z');
-        if (!isNaN(d.getTime())) return d;
-    }
-    const d = new Date(raw);
-    return isNaN(d.getTime()) ? null : d;
-}
-
-export function isFutureUtcTimestamp(
-    raw?: string | number | Date | null,
-    refNow?: string | number | Date
-): boolean {
-    const dt = parseUtcDate(raw);
-    if (!dt) return false;
-    const refMs = refNow !== undefined ? (parseUtcDate(refNow)?.getTime() ?? Date.now()) : Date.now();
-    return dt.getTime() > refMs;
 }
 
 export function formatSiteDateTime(

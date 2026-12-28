@@ -1,7 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { ThemeComponentManifest } from '../types';
 import { renderTemplate } from './template';
-import { resolveWikiLinkTargetsMap } from '../core/dal';
+import { resolveWikiLinkTargetsMap } from '../core/dal/relations.dal';
 import {
     parseApiProtocolQuery,
     collectApiDepsFromQuery,
@@ -15,11 +15,11 @@ import {
     type ApiPaginationMeta
 } from './api-protocol';
 import { isForbiddenRoutePrefixSegment, RESERVED_SYSTEM_EXACT_PATHS } from '../../shared/content-rules';
-import { processThemeMarkdownComponents, escapeHtmlAttr, sanitizeSafeUrlRaw } from './markdown-parser';
+import { escapeHtmlAttr, sanitizeSafeUrlRaw } from '../../shared/safe-html';
+import { processThemeMarkdownComponents } from './markdown-parser';
 import { extractWikiSlugs, sanitizeHtmlFragment, shieldCodeBeforeSyntaxScan } from './md-core';
-import { scanThemeSecurityCode } from '../services/theme-repo';
 import { isForbiddenProtoKey } from '../core/utils';
-import { buildLocalizedRoutePath, normalizeLocaleCode, resolveLocaleFromPathSegment } from '../core/i18n';
+import { buildLocalizedRoutePath, normalizeLocaleCode, resolveLocaleFromPathSegment } from '../core/locale-utils';
 import {
     buildTemplateScope,
     applyBlockFieldMap,
@@ -329,7 +329,8 @@ export async function renderBlockItem(
         precomputedNextArticle: precomputed.nextArticle,
         precomputedRelatedArticles: precomputed.relatedArticles,
         routeParams: precomputed.routeParams,
-        baseCanonicalPath: precomputed.baseCanonicalPath
+        baseCanonicalPath: precomputed.baseCanonicalPath,
+        themeMeta: precomputed.markdownThemeMeta
     };
     const apiCache = precomputed.apiCache || (precomputed.apiCache = new Map<string, Promise<ApiProtocolResolveResult>>());
     const resolveCachedApiResult = (parsed: ParsedApiQuery): Promise<ApiProtocolResolveResult> => {
@@ -609,12 +610,13 @@ export async function renderBlockItem(
         }
     }
 
+    const effectivePagination = blockPagination as ApiPaginationMeta | null | undefined;
     const baseExtra: Record<string, any> = {
         translations: precomputed.translations,
         translations_json: precomputed.translationsJson,
         i18n: precomputed.themeLocaleDict || {},
         _i18n: precomputed.themeLocaleDict || {},
-        ...(blockPagination ? { pagination: blockPagination } : {})
+        ...(effectivePagination && effectivePagination.total_pages > 1 ? { pagination: effectivePagination } : {})
     };
 
     const allowCustomJs = compMeta.allow_custom_js === true;
@@ -627,8 +629,11 @@ export async function renderBlockItem(
             .replace(/<\/script\b[^>]*>\s*$/i, '')
             .trim()
             .replace(/<\/script\b[^>]*>/gi, '<\\/script>');
-        if (jsBody && scanThemeSecurityCode(jsBody, 'js').safe) {
-            mountScriptTag = `<script>window.__edgeMount(document.currentScript,function(root,$,$$,onCleanup){${jsBody}\n})</script>`;
+        if (jsBody) {
+            const { scanThemeSecurityCode } = await import('../../shared/theme-security');
+            if (scanThemeSecurityCode(jsBody, 'js').safe) {
+                mountScriptTag = `<script>window.__edgeMount(document.currentScript,function(root,$,$$,onCleanup){${jsBody}\n})</script>`;
+            }
         }
     }
 

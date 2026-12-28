@@ -5,10 +5,54 @@
  * and uploads them to the configured Cloudflare R2 bucket under keys theme/<slug>/<relPath>.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+let cachedEsbuild = undefined;
+function tryLoadEsbuild() {
+    if (cachedEsbuild !== undefined) return cachedEsbuild;
+    try {
+        const req = createRequire(import.meta.url);
+        cachedEsbuild = req('esbuild');
+    } catch {
+        cachedEsbuild = null;
+    }
+    return cachedEsbuild;
+}
+
+function prepareUploadPath(file) {
+    const ext = path.extname(file.fullPath).toLowerCase();
+    if ((ext !== '.js' && ext !== '.css') || file.fullPath.endsWith('.min.js') || file.fullPath.endsWith('.min.css')) {
+        return { uploadPath: file.fullPath, cleanup: null };
+    }
+    const esbuild = tryLoadEsbuild();
+    if (!esbuild?.transformSync) {
+        return { uploadPath: file.fullPath, cleanup: null };
+    }
+    try {
+        const raw = fs.readFileSync(file.fullPath, 'utf8');
+        const res = esbuild.transformSync(raw, {
+            loader: ext === '.css' ? 'css' : 'js',
+            minify: true,
+            target: 'es2022'
+        });
+        if (!res?.code || res.code.length >= raw.length) {
+            return { uploadPath: file.fullPath, cleanup: null };
+        }
+        const tmpFile = path.join(os.tmpdir(), `walnut-theme-${process.pid}-${Date.now()}-${path.basename(file.fullPath)}`);
+        fs.writeFileSync(tmpFile, res.code, 'utf8');
+        return {
+            uploadPath: tmpFile,
+            cleanup: () => { try { fs.unlinkSync(tmpFile); } catch {} }
+        };
+    } catch {
+        return { uploadPath: file.fullPath, cleanup: null };
+    }
+}
 
 const MIME_MAP = {
     '.css': 'text/css; charset=utf-8',
@@ -215,6 +259,7 @@ export function syncThemesToR2({ themesDir = resolveDefaultThemesDir(), bucketNa
     for (let idx = 0; idx < files.length; idx++) {
         const file = files[idx];
         const target = `${bucketName}/${file.r2Key}`;
+        const prepared = prepareUploadPath(file);
         const args = [
             ...prefixArgs,
             'r2',
@@ -222,7 +267,7 @@ export function syncThemesToR2({ themesDir = resolveDefaultThemesDir(), bucketNa
             'put',
             target,
             '--file',
-            file.fullPath,
+            prepared.uploadPath,
             '--content-type',
             file.contentType,
             remote ? '--remote' : '--local'
@@ -237,6 +282,8 @@ export function syncThemesToR2({ themesDir = resolveDefaultThemesDir(), bucketNa
             throw new Error(
                 `Failed to upload "${file.r2Key}" to R2 bucket "${bucketName}" (${remote ? 'remote' : 'local'}): ${err?.message || err}`
             );
+        } finally {
+            prepared.cleanup?.();
         }
     }
     return files.length;

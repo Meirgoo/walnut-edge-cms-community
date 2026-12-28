@@ -1,5 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { hashPassword, DEFAULT_DEV_HOST, nanoId, WALNUT_SCHEMA_VERSION } from '../../engine';
+import { hashPassword } from '../../engine/core/auth/crypto';
+import { DEFAULT_DEV_HOST } from '../../engine/core/url';
+import { nanoId, WALNUT_SCHEMA_VERSION } from '../../engine/kernel';
 
 export const CURRENT_SCHEMA_VERSION = WALNUT_SCHEMA_VERSION;
 

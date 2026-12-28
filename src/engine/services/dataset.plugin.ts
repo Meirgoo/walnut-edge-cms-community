@@ -12,19 +12,17 @@ import {
     buildUpdateDatasetCollectionStatement,
     buildSoftDeleteDatasetCollectionStatement,
     buildSoftDeleteDatasetsByCollectionStatement,
-    buildInsertAuditLogStatement,
-    findMaxEntityVersionNumberByType,
-    findLatestEntityVersionByType,
     buildUpdateDatasetStatement,
-    buildUpdateEntityVersionSnapshotStatement,
     buildInsertDatasetStatement,
     buildInsertDatasetVersionStatement,
-    buildSoftDeleteNodeStatements,
     findDatasetSlugConflict,
     buildPurgeTrashedDatasetStatements,
-    buildPurgeTrashedDatasetCollectionStatement,
-    invalidateSiteCache
-} from '../core/dal';
+    buildPurgeTrashedDatasetCollectionStatement
+} from '../core/dal/datasets.dal';
+import { buildInsertAuditLogStatement } from '../core/dal/audit.dal';
+import { findMaxEntityVersionNumberByType, findLatestEntityVersionByType, buildUpdateEntityVersionSnapshotStatement } from '../core/dal/versions.dal';
+import { buildSoftDeleteNodeStatements } from '../core/dal/trash.dal';
+import { invalidateSiteCache } from '../core/dal/cache-purge.dal';
 import { assertSiteAdmin, resolveActiveSiteId, assertExpectedVersionMatch, denyCrossSite, assertPresent, normalizeMetaForDiff, isJsonSemanticallyEqual } from './common.helper';
 import { registerDatasetSchemaServices } from './dataset-schemas';
 
@@ -353,16 +351,19 @@ export const datasetPlugin: WalnutPlugin = {
             }
         );
 
-        engine.tapAfter<SaveDatasetParams, { id: string; success: boolean; versionNumber: number; collectionSlug?: string; schemaSlug?: string }>(
+        engine.tapAfter<SaveDatasetParams, { id: string; success: boolean; unchanged?: boolean; versionNumber: number; collectionSlug?: string; schemaSlug?: string }>(
             'DATASET_SAVE',
             async (ctx) => {
+                if (ctx.result?.unchanged) return;
                 const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 const depCandidates = Array.from(new Set([
                     ctx.data?.schemaSlug,
                     ctx.result?.schemaSlug,
                     ctx.result?.collectionSlug
                 ].filter((v): v is string => Boolean(v))));
-                const keys = Array.from(new Set([...depCandidates.map(s => `dataset:${s}`), 'dataset:*']));
+                const keys = depCandidates.length > 0
+                    ? depCandidates.map(s => `dataset:${s}`)
+                    : ['dataset:*'];
                 await invalidateSiteCache(ctx.dal.db, {
                     siteId,
                     invalidateSiteMemory: false,
@@ -498,7 +499,9 @@ export const datasetPlugin: WalnutPlugin = {
             async (ctx) => {
                 const siteId = await resolveActiveSiteId(ctx.dal, ctx.data?.siteId || ctx.siteId);
                 const slugs = ctx.result?.slugs || [];
-                const keys = [...slugs.map((s) => `dataset:${s}`), 'dataset:*'];
+                const keys = slugs.length > 0
+                    ? Array.from(new Set(slugs.map((s) => `dataset:${s}`)))
+                    : ['dataset:*'];
                 await invalidateSiteCache(ctx.dal.db, {
                     siteId,
                     invalidateSiteMemory: false,

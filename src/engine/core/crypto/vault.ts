@@ -1,10 +1,9 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { getSystemMetaValue, ensureSystemMetaValue } from '../dal';
+import { getSystemMetaValue, ensureSystemMetaValue } from '../dal/sites.dal';
 import { createSingleFlightState, runSingleFlightValue, type SingleFlightState } from '../utils';
-import * as commercialBundleMod from './commercial-bundle.enc';
+import { bytesToBase64, base64ToBytes, decodeBase64UrlBytes, decodeBase64UrlText } from './base64';
 
-const LICENSE_PUBLIC_KEY_SPKI = commercialBundleMod.LICENSE_PUBLIC_KEY_SPKI;
-const COMMERCIAL_BUNDLE_ENC = commercialBundleMod.COMMERCIAL_BUNDLE_ENC;
+export { bytesToBase64, base64ToBytes, decodeBase64UrlBytes, decodeBase64UrlText };
 
 const OBFUSCATION_FACTOR = 'walnut-cms-hkdf-core-salt-v2.2-fixed-factor';
 const subKeyCache = new Map<string, CryptoKey>();
@@ -113,33 +112,6 @@ export async function deriveSubKey(
 }
 
 // Bind ciphertext to siteId:fieldName via AEAD additionalData to prevent cross-tenant or cross-field tampering.
-export function bytesToBase64(bytes: Uint8Array): string {
-    let binary = '';
-    for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i]);
-    }
-    return btoa(binary);
-}
-
-export function base64ToBytes(b64: string): Uint8Array {
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-}
-
-export function decodeBase64UrlBytes(input: string): Uint8Array {
-    const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
-    const padLen = (4 - (normalized.length % 4)) % 4;
-    return base64ToBytes(normalized + '='.repeat(padLen));
-}
-
-export function decodeBase64UrlText(input: string): string {
-    return new TextDecoder().decode(decodeBase64UrlBytes(input));
-}
-
 export interface ParsedLicenseEnvelope {
     format: 'v1';
     alg: 'ECDSA-P384-SHA384';
@@ -385,28 +357,33 @@ function normalizeVfsKey(name: string, defaultExt: string): string {
     return clean.includes('.') ? clean : `${clean}${defaultExt}`;
 }
 
-// Verify ECDSA P-384 signature, decrypt VFS bundle with payload CEK, and cache in memory by token fingerprint.
+// Verify ECDSA P-384 signature (or reuse pre-verified CEK), decrypt VFS bundle, and cache in memory by token fingerprint.
 export async function unlockCommercialVfs(
     licenseToken?: string | null,
     publicKeySpkiB64?: string | null,
-    encryptedBundle?: string | null
+    encryptedBundle?: string | null,
+    verifiedCek?: string | null
 ): Promise<CommercialVfsBundle | null> {
     const token = typeof licenseToken === 'string' ? licenseToken.trim() : '';
-    const bundleEnc = typeof encryptedBundle === 'string' && encryptedBundle.trim()
-        ? encryptedBundle.trim()
-        : COMMERCIAL_BUNDLE_ENC;
-
     const envelope = parseLicenseEnvelope(token);
     if (!envelope) {
         return null;
     }
     const { kid, payloadB64, signatureB64, signingInput } = envelope;
 
+    let bundleEnc = typeof encryptedBundle === 'string' && encryptedBundle.trim()
+        ? encryptedBundle.trim()
+        : '';
+    if (!bundleEnc) {
+        const commercialMod = await import('./commercial-bundle.enc');
+        bundleEnc = commercialMod.COMMERCIAL_BUNDLE_ENC;
+    }
+
     if (!bundleEnc || !bundleEnc.includes('.')) {
         return testVfsOverride;
     }
 
-    const fingerprint = `${token}:${bundleEnc.slice(0, 32)}`;
+    const fingerprint = `${token}:${publicKeySpkiB64 || ''}:${bundleEnc.slice(0, 32)}`;
     let state = vfsCacheByFingerprint.get(fingerprint);
     if (!state) {
         if (vfsCacheByFingerprint.size >= MAX_VFS_CACHE_ENTRIES) {
@@ -416,36 +393,38 @@ export async function unlockCommercialVfs(
         state = createSingleFlightState<CommercialVfsBundle | null>();
         vfsCacheByFingerprint.set(fingerprint, state);
     }
-    if (state.hasValue) {
-        return state.value ?? null;
+    if (state.hasValue && state.value) {
+        return state.value;
     }
 
     try {
-        return await runSingleFlightValue(state, async () => {
-            const keyRingField = 'LICENSE_PUBLIC_KEYS';
-            const builtinKeys = (commercialBundleMod as Record<string, any>)[keyRingField] as Record<string, string> | undefined;
-            const spkiB64 = resolveLicensePublicKeyByKid(
-                kid,
-                publicKeySpkiB64,
-                builtinKeys,
-                LICENSE_PUBLIC_KEY_SPKI
-            );
-            if (!spkiB64) return null;
+        const unlocked = await runSingleFlightValue(state, async () => {
+            let cekStr = typeof verifiedCek === 'string' && verifiedCek.trim() ? verifiedCek.trim() : '';
+            if (!cekStr) {
+                const keyMod = await import('./license-keys');
+                const spkiB64 = resolveLicensePublicKeyByKid(
+                    kid,
+                    publicKeySpkiB64,
+                    keyMod.LICENSE_PUBLIC_KEYS,
+                    keyMod.LICENSE_PUBLIC_KEY_SPKI
+                );
+                if (!spkiB64) return null;
 
-            const isValid = await verifyEcdsaP384Signature(spkiB64, signatureB64, signingInput);
-            if (!isValid) return null;
+                const isValid = await verifyEcdsaP384Signature(spkiB64, signatureB64, signingInput);
+                if (!isValid) return null;
 
-            const payloadRaw = decodeBase64UrlText(payloadB64);
-
-            const payload = JSON.parse(payloadRaw) as { cek?: string };
-            if (!payload?.cek || typeof payload.cek !== 'string') {
-                return testVfsOverride;
+                const payloadRaw = decodeBase64UrlText(payloadB64);
+                const payload = JSON.parse(payloadRaw) as { cek?: string };
+                if (!payload?.cek || typeof payload.cek !== 'string') {
+                    return testVfsOverride;
+                }
+                cekStr = payload.cek;
             }
 
             const [ivB64, cipherTagB64] = bundleEnc.split('.');
             if (!ivB64 || !cipherTagB64) return testVfsOverride;
 
-            const cekBytes = decodeBase64UrlBytes(payload.cek);
+            const cekBytes = decodeBase64UrlBytes(cekStr);
             const ivBytes = decodeBase64UrlBytes(ivB64);
             const cipherTagBytes = decodeBase64UrlBytes(cipherTagB64);
 
@@ -477,8 +456,13 @@ export async function unlockCommercialVfs(
                 return null;
             }
             return parsedVfs;
-        }, { reclaimMs: 15_000 });
+        }, { reclaimMs: 15_000, ttlMs: 3_600_000, bypassCache: !state.value });
+        if (!unlocked) {
+            vfsCacheByFingerprint.delete(fingerprint);
+        }
+        return unlocked;
     } catch {
+        vfsCacheByFingerprint.delete(fingerprint);
         return testVfsOverride;
     }
 }

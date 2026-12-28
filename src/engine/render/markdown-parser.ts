@@ -1,5 +1,6 @@
 import { renderTemplate } from './template';
-import { buildLocalizedRoutePath } from '../core/i18n';
+import { buildLocalizedRoutePath } from '../core/locale-utils';
+import { safeJsonStringify } from '../../shared/safe-html';
 import {
     renderMarkdownCore,
     processMarkdownComponentsCore,
@@ -17,17 +18,7 @@ export interface MarkdownWikiLinkOptions {
     preEscapedTokens?: string[];
 }
 
-export { escapeHtmlAttr, sanitizeUrlAttr, sanitizeSafeUrlRaw };
-
-// Escape HTML-significant characters so embedded JSON cannot break out of an inline <script> tag.
-export function safeJsonStringify(obj: any): string {
-    return JSON.stringify(obj)
-        .replace(/</g, '\\u003c')
-        .replace(/>/g, '\\u003e')
-        .replace(/\//g, '\\u002f')
-        .replace(/\u2028/g, '\\u2028')
-        .replace(/\u2029/g, '\\u2029');
-}
+export { escapeHtmlAttr, sanitizeUrlAttr, sanitizeSafeUrlRaw, safeJsonStringify };
 
 function buildServerRenderOptions(wikiOpts?: MarkdownWikiLinkOptions): MarkdownRenderOptions {
     return {

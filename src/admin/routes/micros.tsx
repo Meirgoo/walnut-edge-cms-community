@@ -1,16 +1,13 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv } from '../../engine';
-import {
-    getMicrosListData,
-    createHookContext,
-    findContentEntityById,
-    findLatestActiveVersion,
-    getContentEditorInitData,
-    findNewArticleEditorDependencies,
-    findPublishedTheme,
-    parseJson,
-    t
-} from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { getMicrosListData } from '../../engine/core/dal/micro-contents.dal';
+import { createHookContext } from '../../engine/kernel';
+import { findContentEntityById, findLatestActiveVersion } from '../../engine/core/dal/content-read.dal';
+import { getContentEditorInitData } from '../../engine/core/dal/dashboard.dal';
+import { findNewArticleEditorDependencies } from '../../engine/core/dal/articles.dal';
+import { findPublishedTheme } from '../../engine/core/dal/themes.dal';
+import { parseJson } from '../../engine/core/utils';
+import { t } from '../../engine/core/i18n';
 import { MicroListPage, MicroRow } from '../pages/MicroContentList';
 import { ContentEditorPage } from '../pages/ContentEditor';
 import {
@@ -66,11 +63,8 @@ microsRouter.get('/', async (c) => {
 
 microsRouter.get('/new', async (c) => {
     const ctx = await getAdminRouteContext(c);
-    const [deps, theme] = await Promise.all([
-        findNewArticleEditorDependencies(ctx.db, ctx.activeSiteId),
-        findPublishedTheme(ctx.db, ctx.activeSiteId)
-    ]);
-    const themeMeta = parseJson<Record<string, any>>(theme?.metadata, {});
+    const deps = await findNewArticleEditorDependencies(ctx.db, ctx.activeSiteId);
+    const themeMeta = deps.themeMeta || {};
 
     return c.html(
         <ContentEditorPage
@@ -93,11 +87,8 @@ microsRouter.get('/edit/:id', async (c) => {
     const node = await findContentEntityById(ctx.db, id, 'micro', ctx.activeSiteId);
     if (!node) return c.redirect('/admin/micros');
 
-    const [deps, theme] = await Promise.all([
-        getContentEditorInitData(ctx.db, ctx.activeSiteId, node),
-        findPublishedTheme(ctx.db, ctx.activeSiteId)
-    ]);
-    const themeMeta = parseJson<Record<string, any>>(theme?.metadata, {});
+    const deps = await getContentEditorInitData(ctx.db, ctx.activeSiteId, node);
+    const themeMeta = deps.themeMeta || {};
 
     return c.html(
         <ContentEditorPage

@@ -1,17 +1,10 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv } from '../../engine';
-import {
-    findArticlesListBundle,
-    findNewArticleEditorDependencies,
-    findContentEntityById,
-    getContentEditorInitData,
-    findPublishedTheme,
-    parseJson,
-    getAdminLocale,
-    getUserTimezone,
-    t,
-    getRequestDb
-} from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { findArticlesListBundle, findNewArticleEditorDependencies } from '../../engine/core/dal/articles.dal';
+import { findContentEntityById } from '../../engine/core/dal/content-read.dal';
+import { getContentEditorInitData } from '../../engine/core/dal/dashboard.dal';
+import { getAdminLocale, getUserTimezone, t } from '../../engine/core/i18n';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { ArtifactListPage, ArticleRow } from '../pages/ArtifactList';
 import { ContentEditorPage } from '../pages/ContentEditor';
 import {
@@ -101,11 +94,8 @@ articlesRouter.get('/new/:type', async (c) => {
     const ctx = await getAdminRouteContext(c);
     const type = c.req.param('type');
 
-    const [deps, theme] = await Promise.all([
-        findNewArticleEditorDependencies(ctx.db, ctx.activeSiteId),
-        findPublishedTheme(ctx.db, ctx.activeSiteId)
-    ]);
-    const themeMeta = parseJson<Record<string, any>>(theme?.metadata, {});
+    const deps = await findNewArticleEditorDependencies(ctx.db, ctx.activeSiteId);
+    const themeMeta = deps.themeMeta || {};
 
     return c.html(
         <ContentEditorPage
@@ -128,11 +118,8 @@ articlesRouter.get('/edit/:id', async (c) => {
     const node = await findContentEntityById(ctx.db, id, undefined, ctx.activeSiteId);
     if (!node) return c.redirect('/admin/articles');
 
-    const [deps, theme] = await Promise.all([
-        getContentEditorInitData(ctx.db, ctx.activeSiteId, node),
-        findPublishedTheme(ctx.db, ctx.activeSiteId)
-    ]);
-    const themeMeta = parseJson<Record<string, any>>(theme?.metadata, {});
+    const deps = await getContentEditorInitData(ctx.db, ctx.activeSiteId, node);
+    const themeMeta = deps.themeMeta || {};
 
     return c.html(
         <ContentEditorPage

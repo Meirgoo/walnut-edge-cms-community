@@ -1,7 +1,11 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatSiteDateTime, getUserTimezone, t, escapeHtmlAttr, ENGINE_CORE_VERSION } from '../../engine';
+import type { Site, AuthenticatedUser } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, formatSiteDateTime, getUserTimezone, t } from '../../engine/core/i18n';
+import { escapeHtmlAttr } from '../../engine/core/utils';
+import { ENGINE_CORE_VERSION } from '../../engine/kernel';
 
 export interface TrashVersionItem {
     versionId: string;
@@ -41,14 +45,24 @@ export const TrashListPage = async (props: {
     const timezone = getUserTimezone(props.currentUser, activeSite);
     const i18n = getAdminI18nSlice(locale, ['trash', 'common']);
 
-    const trashListTemplate = await fetchAsset('/admin/pages/trash-list.html');
-    const snapshotPreviewModalTemplate = await fetchAsset('/admin/modals/snapshot-preview-modal.html');
-    const trashGroupCardTemplate = await fetchAsset('/admin/snippets/trash-group-card.html');
-    const trashVersionItemTemplate = await fetchAsset('/admin/snippets/trash-version-item.html');
-    const emptyPlaceholderTemplate = await fetchAsset('/admin/snippets/empty-placeholder.html');
     const activeTab = props.activeTab || 'article';
-
     const filteredGroups = props.groups.filter(g => g.type === activeTab);
+    const hasGroups = filteredGroups.length > 0;
+    const hasVersions = filteredGroups.some(g => g.versions.length > 0);
+
+    const [
+        trashListTemplate,
+        snapshotPreviewModalTemplate,
+        trashGroupCardTemplate,
+        trashVersionItemTemplate,
+        emptyPlaceholderTemplate
+    ] = await Promise.all([
+        fetchAsset('/admin/pages/trash-list.html'),
+        fetchAsset('/admin/modals/snapshot-preview-modal.html'),
+        hasGroups ? fetchAsset('/admin/snippets/trash-group-card.html') : Promise.resolve(''),
+        hasVersions ? fetchAsset('/admin/snippets/trash-version-item.html') : Promise.resolve(''),
+        hasGroups ? Promise.resolve('') : fetchAsset('/admin/snippets/empty-placeholder.html')
+    ]);
 
     const articleCount = props.articleCount ?? props.groups.filter(g => g.type === 'article').length;
     const pageCount = props.pageCount ?? props.groups.filter(g => g.type === 'page').length;

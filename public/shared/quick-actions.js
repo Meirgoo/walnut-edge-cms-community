@@ -15,10 +15,48 @@
     class EdgeQuickActionEngine {
         constructor() {
             this.state = null;
+            this.stateLoaded = false;
+            this.stateLoadPromise = null;
             this.activeModal = null;
             this.paletteActiveIndex = 0;
             this.availableCommands = [];
             this.init();
+        }
+
+        async ensureStateLoaded() {
+            if (this.stateLoaded) return this.state;
+            if (!this.stateLoadPromise) {
+                this.stateLoadPromise = (async () => {
+                    try {
+                        const res = await fetch('/api/quick-actions/state', {
+                            headers: { 'Accept': 'application/json' }
+                        });
+                        if (!res.ok) return null;
+                        const raw = await res.text();
+                        const data = raw ? JSON.parse(raw) : null;
+                        if (!data || !data.authenticated) return null;
+                        this.state = data;
+                        this.stateLoaded = true;
+                        rt.isAdmin = true;
+                        if (data.i18n && typeof data.i18n === 'object') {
+                            const i18nStore = (window.__EDGE_I18N__ = window.__EDGE_I18N__ || {});
+                            i18nStore.dict = i18nStore.dict || {};
+                            for (const ns of Object.keys(data.i18n)) {
+                                i18nStore.dict[ns] = Object.assign({}, i18nStore.dict[ns] || {}, data.i18n[ns]);
+                            }
+                            i18nStore.adminDict = i18nStore.dict;
+                        }
+                        this.buildAvailableCommands();
+                        this.mountFloatingActionButton();
+                        return data;
+                    } catch {
+                        return null;
+                    } finally {
+                        if (!this.stateLoaded) this.stateLoadPromise = null;
+                    }
+                })();
+            }
+            return this.stateLoadPromise;
         }
 
         async init() {
@@ -40,35 +78,21 @@
                     return;
                 }
 
-                const parseJsonSafe = async (res) => {
-                    try {
-                        const raw = await res.text();
-                        return raw ? JSON.parse(raw) : null;
-                    } catch {
-                        return null;
-                    }
-                };
-
-                const res = await fetch('/api/quick-actions/state', {
-                    headers: { 'Accept': 'application/json' }
-                });
-                if (!res.ok) return;
-
-                const data = await parseJsonSafe(res);
-                if (!data || !data.authenticated) {
+                // On authenticated /admin/* shells, bind shortcuts & trigger immediately and defer /api/quick-actions/state until first open
+                // so normal page navigation does not fire an extra Worker + D1 auth request.
+                if (typeof location !== 'undefined' && /^\/admin(?:\/|$)/.test(location.pathname || '')) {
+                    const activeSiteId = (document.body && document.body.getAttribute('data-active-site-id')) || '';
+                    this.state = { authenticated: true, siteId: activeSiteId || undefined, shortcut: 'alt+k,cmd+k' };
+                    rt.isAdmin = true;
+                    this.buildAvailableCommands();
+                    this.mountFloatingActionButton();
+                    this.bindShortcutListener();
                     return;
                 }
 
-                this.state = data;
-                rt.isAdmin = true;
-
-                if (data.i18n && typeof data.i18n === 'object') {
-                    const i18nStore = (window.__EDGE_I18N__ = window.__EDGE_I18N__ || {});
-                    i18nStore.dict = i18nStore.dict || {};
-                    for (const ns of Object.keys(data.i18n)) {
-                        i18nStore.dict[ns] = Object.assign({}, i18nStore.dict[ns] || {}, data.i18n[ns]);
-                    }
-                    i18nStore.adminDict = i18nStore.dict;
+                const data = await this.ensureStateLoaded();
+                if (!data || !data.authenticated) {
+                    return;
                 }
 
                 // Load icon font stylesheet only for authenticated admins so anonymous visitors incur zero font-CSS overhead.
@@ -421,6 +445,15 @@
             if (this.activeModal) {
                 this.closeActiveModal();
                 return;
+            }
+
+            if (!this.stateLoaded) {
+                this.ensureStateLoaded().then(() => {
+                    const inputEl = document.getElementById('edge-palette-input');
+                    if (this.activeModal && inputEl) {
+                        this.renderPaletteResults(inputEl.value || '');
+                    }
+                });
             }
 
             this.buildAvailableCommands();

@@ -734,6 +734,11 @@
 
         if (slugInput) slugInput.value = slugVal;
         if (statusInput) statusInput.value = statusValue;
+        const formLocaleInput = document.getElementById('form-locale-input');
+        const microLocaleSelect = document.getElementById('micro-locale-select');
+        if (formLocaleInput && microLocaleSelect && microLocaleSelect.value) {
+            formLocaleInput.value = microLocaleSelect.value;
+        }
 
         flushPendingTagInput();
 

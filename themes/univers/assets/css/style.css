@@ -724,7 +724,7 @@ body.dark .univers-drawer-content {
 .univers-drawer-content.active {
   transform: translateX(0);
 }
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .univers-desktop-nav {
     display: none !important;
   }

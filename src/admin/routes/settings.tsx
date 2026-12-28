@@ -1,10 +1,17 @@
 import { Hono, type Context } from 'hono';
 import { setCookie } from 'hono/cookie';
-import type { AppHonoEnv } from '../../engine';
-import { getAdminLocale, getAdminI18nSlice, t, isFeatureEnabled, resolveMasterSiteId, findArticleCapableTemplatePages, getSiteRouteCompileStats, inspectSiteVaultSecurity, listSiteEcosystemTokens, MAX_ECOSYSTEM_TOKENS_PER_SITE, getRequestDb, isSecureContext } from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { getAdminLocale, getAdminI18nSlice, t } from '../../engine/core/i18n';
+import { isFeatureEnabled } from '../../engine/kernel';
+import { resolveMasterSiteId, inspectSiteVaultSecurity } from '../../engine/core/dal/sites.dal';
+import { findArticleCapableTemplatePages } from '../../engine/core/dal/dashboard.dal';
+import { getSiteRouteCompileStats } from '../../engine/core/dal/cache-index.dal';
+import { listSiteEcosystemTokens, MAX_ECOSYSTEM_TOKENS_PER_SITE } from '../../engine/core/dal/tokens.dal';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
+import { isSecureContext } from '../../engine/core/url';
 import { SettingsPage, renderEcosystemTokensListHtml } from '../pages/Settings';
 import { SiteWizardPage } from '../pages/SiteWizard';
-import { getAdminRouteContext, runAdminPipeline, renderStatusBadge, escapeHtml, parseJson, hasCommercialFeature } from './common';
+import { getAdminRouteContext, runAdminPipeline, renderStatusBadge, asciiSafeJson, escapeHtml, parseJson, hasCommercialFeature } from './common';
 import { verifyRootAccess, hasAdminRootSession } from './root';
 
 const sitesRouter = new Hono<AppHonoEnv>();
@@ -77,7 +84,11 @@ const handleCreateSite = async (c: Context<AppHonoEnv>) => {
         if (initMode === 'clone' || initMode === 'snapshot') {
             const guard = await verifyRootAccess(c);
             if (!guard.allowed) {
-                return c.html(guard.error || 'Forbidden: Root access required for site cloning', 403);
+                const msg = guard.error || 'Forbidden: Root access required for site cloning';
+                if (c.req.header('HX-Request')) {
+                    c.header('HX-Trigger', asciiSafeJson({ showToast: { message: msg, type: 'error' } }));
+                }
+                return c.html(msg, 403);
             }
             const cloneRes = await runAdminPipeline<any, { newSiteId: string; success: boolean }>(c, 'SITE_CLONE', {
                 sourceSiteId: initMode === 'clone' ? String(form['source_site_id'] || '').trim() : undefined,
@@ -110,10 +121,14 @@ const handleCreateSite = async (c: Context<AppHonoEnv>) => {
         }
         return c.redirect('/admin');
     } catch (e: any) {
-        if (c.req.path.endsWith('/api/create') || c.req.header('HX-Request')) {
-            return c.json({ success: false, error: e?.message || 'Site creation failed' }, 400);
+        const errMsg = e?.message || 'Site creation failed';
+        if (c.req.header('HX-Request')) {
+            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: errMsg, type: 'error' } }));
         }
-        return c.html(escapeHtml(e?.message || 'Site creation failed'), 400);
+        if (c.req.path.endsWith('/api/create') || c.req.header('HX-Request')) {
+            return c.json({ success: false, error: errMsg }, 400);
+        }
+        return c.html(escapeHtml(errMsg), 400);
     }
 };
 

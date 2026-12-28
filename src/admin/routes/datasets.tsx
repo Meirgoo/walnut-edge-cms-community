@@ -1,22 +1,10 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv } from '../../engine';
-import {
-    findSchemasBySite,
-    findSchemaBySlug,
-    findDatasetsListBundle,
-    findDatasetById,
-    findEntityVersions,
-    findDatasetsByIdsForExport,
-    findDatasetCollectionById,
-    findDatasetCollectionBySlug,
-    findDatasetCollectionsByIdsForExport,
-    findDatasetsByCollectionId,
-    getAdminLocale,
-    getAdminI18nSlice,
-    t,
-    getRequestDb,
-    normalizeContentSlug
-} from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { findSchemasBySite, findSchemaBySlug, findDatasetsListBundle, findDatasetById, findDatasetsByIdsForExport, findDatasetCollectionById, findDatasetCollectionBySlug, findDatasetCollectionsByIdsForExport, findDatasetsByCollectionId } from '../../engine/core/dal/datasets.dal';
+import { findEntityVersions } from '../../engine/core/dal/versions.dal';
+import { getAdminLocale, getAdminI18nSlice, t } from '../../engine/core/i18n';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
+import { normalizeContentSlug } from '../../shared/content-rules';
 import { DatasetListPage } from '../pages/DatasetList';
 import { DatasetEditorPage } from '../pages/DatasetEditor';
 import { DatasetCollectionEditorPage } from '../pages/DatasetCollectionEditor';

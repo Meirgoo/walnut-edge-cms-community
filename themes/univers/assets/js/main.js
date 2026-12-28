@@ -1089,19 +1089,20 @@
       const raw = (el.textContent || '').trim();
       if (!raw) return;
       let formatted = '';
-      const slashOrDash = raw.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[T\s].*)?$/);
-      if (slashOrDash) {
-        const y = slashOrDash[1];
-        const m = slashOrDash[2].padStart(2, '0');
-        const d = slashOrDash[3].padStart(2, '0');
-        formatted = `${y}-${m}-${d}`;
+      const ymd = raw.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[T\s].*)?$/);
+      const mdy = !ymd && raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      if (ymd) {
+        formatted = `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+      } else if (mdy) {
+        formatted = `${mdy[3]}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}`;
       } else {
         const parsed = Date.parse(raw);
         if (!Number.isNaN(parsed)) {
           const dt = new Date(parsed);
-          const y = dt.getUTCFullYear();
-          const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
-          const d = String(dt.getUTCDate()).padStart(2, '0');
+          const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+          const y = hasExplicitTz ? dt.getUTCFullYear() : dt.getFullYear();
+          const m = String((hasExplicitTz ? dt.getUTCMonth() : dt.getMonth()) + 1).padStart(2, '0');
+          const d = String(hasExplicitTz ? dt.getUTCDate() : dt.getDate()).padStart(2, '0');
           formatted = `${y}-${m}-${d}`;
         }
       }
@@ -1113,7 +1114,7 @@
   }
 
   const syncDocLangFromEdge = () => {
-    const loc = window.__EDGE__?.route?.locale || window.__EDGE__?.route?.resolved_locale || window.__EDGE__?.site?.locale;
+    const loc = window.__EDGE__?.route?.requested_locale || window.__EDGE__?.route?.locale || window.__EDGE__?.route?.resolved_locale || window.__EDGE__?.site?.locale;
     if (loc && document.documentElement && document.documentElement.lang !== loc) {
       document.documentElement.lang = loc;
     }

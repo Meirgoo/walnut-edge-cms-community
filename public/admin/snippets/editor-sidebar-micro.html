@@ -62,8 +62,9 @@
         <div class="space-y-1.5">
             <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{field_locale}}</label>
             <edge-select
-                class="w-full h-8 bg-[var(--admin-surface)] text-[var(--admin-text)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-medium"
+                id="micro-locale-select"
                 name="locale"
+                class="w-full h-8 bg-[var(--admin-surface)] text-[var(--admin-text)] border border-[var(--admin-border)] rounded-lg px-2.5 text-[13px] font-medium"
                 value="{{current_locale}}"
                 onchange="const locInput = document.getElementById('form-locale-input'); if (locInput) locInput.value = this.value;"
             >

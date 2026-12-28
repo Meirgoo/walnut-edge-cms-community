@@ -1,19 +1,11 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser, MediaAsset } from '../../engine';
-import {
-    renderTemplate,
-    fetchAsset,
-    getAdminI18nSlice,
-    collectSiteMediaFolders,
-    extractMediaAssetFolder,
-    getParentMediaFolderPath,
-    getMediaFolderBasename,
-    normalizeMediaFolderPath,
-    escapeHtmlAttr,
-    safeJsonStringify,
-    parseJson
-} from '../../engine';
+import type { Site, AuthenticatedUser, MediaAsset } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice } from '../../engine/core/i18n';
+import { collectSiteMediaFolders, extractMediaAssetFolder, getParentMediaFolderPath, getMediaFolderBasename, normalizeMediaFolderPath } from '../../engine/core/dal/media.dal';
+import { escapeHtmlAttr, safeJsonStringify, parseJson } from '../../engine/core/utils';
 
 function buildThumbHtml(asset: MediaAsset): string {
     const displayUrl = escapeHtmlAttr(asset.public_url || '');

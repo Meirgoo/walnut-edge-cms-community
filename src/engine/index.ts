@@ -12,9 +12,9 @@ export {
     FEATURE_FLAGS,
     isFeatureEnabled,
     isLicenseFeatureGranted,
-    forwardWorkerBridgeProxy,
     nanoId
 } from './kernel';
+export { forwardExtProxy, forwardExtProxy as forwardWorkerBridgeProxy } from './ext-proxy';
 export { DAL, createDAL } from './dal';
 export * from './core/utils';
 export * from './core/url';
@@ -25,7 +25,9 @@ export * from './services';
 export * from './types';
 
 export { renderDynamicVisitorPage } from './render/dynamic-renderer';
-export { assertThemeManifestSafe, inspectThemeTemplateWarnings, type ThemeTemplateLintReport } from './services/theme-repo';
+export { SeoPlugin } from './render/seo-head';
+export * from './services/theme-repo';
+export { assertThemeManifestSafe, inspectThemeTemplateWarnings, type ThemeTemplateLintReport } from '../shared/theme-security';
 export { renderMarkdownToHtml, safeJsonStringify, sanitizeUrlAttr } from './render/markdown-parser';
 export { extractWikiLinks, extractWikiSlugs, parseWikiReference, sanitizeHtmlFragment, type ParsedWikiRef } from './render/md-core';
 export {

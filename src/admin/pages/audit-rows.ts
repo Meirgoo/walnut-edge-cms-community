@@ -1,13 +1,8 @@
-import type { Site, AuthenticatedUser, ScheduledTask, SchedulerHealthSummary } from '../../engine';
-import {
-    renderTemplate,
-    formatSiteDateTime,
-    formatHourBucketInZone,
-    t,
-    escapeHtml,
-    escapeHtmlAttr,
-    escapeJsAttr
-} from '../../engine';
+import type { Site, AuthenticatedUser, ScheduledTask } from '../../engine/types';
+import type { SchedulerHealthSummary } from '../../engine/core/dal/cron-probe.dal';
+import { renderTemplate } from '../../engine/render/template';
+import { formatSiteDateTime, formatHourBucketInZone, t } from '../../engine/core/i18n';
+import { escapeHtml, escapeHtmlAttr, escapeJsAttr } from '../../engine/core/utils';
 import { renderEmptyTableRow, mi } from '../routes/common';
 
 export interface UserRow {
@@ -219,11 +214,23 @@ export function buildTaskRowsHtml(
             ? `<div class="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5 truncate max-w-xs" title="${safeLastResult}">${safeLastResult}</div>`
             : '';
 
+        const normalizedTypeKey = (task.task_type === 'cache_warmup' || task.task_type === 'update_sitemap')
+            ? 'recompile_dirty_routes'
+            : task.task_type;
+        const taskTypeLabel = i18n?.[`type_${normalizedTypeKey}`] || i18n?.tasks?.[`type_${normalizedTypeKey}`] || task.task_type;
+        const presetKey = task.interval_preset && task.interval_preset !== 'custom' ? `preset_${task.interval_preset}` : '';
+        const presetLabel = presetKey ? (i18n?.[presetKey] || i18n?.tasks?.[presetKey] || '') : '';
+        const intervalLabel = task.schedule_type === 'once'
+            ? (i18n?.schedule_once || i18n?.tasks?.schedule_once || 'once')
+            : (presetLabel || `${task.cron_interval_minutes} ${i18n.minutes}`);
+
         return renderTemplate(taskRowTemplate, {
             id: task.id,
             task_type: task.task_type,
+            task_type_label: taskTypeLabel,
             last_result_html: lastResultHtml,
             cron_interval_minutes: task.cron_interval_minutes,
+            interval_label: intervalLabel,
             minutes: i18n.minutes,
             next_run_at: task.next_run_at,
             next_run_at_formatted: formatSiteDateTime(task.next_run_at, locale, timezone),

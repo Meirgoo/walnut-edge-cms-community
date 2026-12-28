@@ -1,7 +1,11 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv } from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { getDashboardOverviewData, findBrokenPageBlocksBySite } from '../../engine/core/dal/dashboard.dal';
+import { inspectSiteVaultSecurity } from '../../engine/core/dal/sites.dal';
+import { getStorageUsageSummary } from '../../engine/core/dal/storage.dal';
+import { t, getUserTimezone } from '../../engine/core/i18n';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { DashboardPage } from '../pages/Dashboard';
-import { getDashboardOverviewData, findBrokenPageBlocksBySite, inspectSiteVaultSecurity, getStorageUsageSummary, t, getUserTimezone, getRequestDb } from '../../engine';
 import { getAdminRouteContext, runAdminPipeline } from './common';
 
 const dashboardRouter = new Hono<AppHonoEnv>();

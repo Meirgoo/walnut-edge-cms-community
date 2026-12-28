@@ -1,7 +1,10 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatSiteDateTime, getUserTimezone, SUPPORTED_TIMEZONES, normalizeTimezoneOptionValue, parseJson, t, escapeHtmlAttr } from '../../engine';
+import type { Site, AuthenticatedUser } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, formatSiteDateTime, getUserTimezone, SUPPORTED_TIMEZONES, normalizeTimezoneOptionValue, t } from '../../engine/core/i18n';
+import { parseJson, escapeHtmlAttr } from '../../engine/core/utils';
 
 export const UserProfilePage = async (props: {
     user?: AuthenticatedUser;

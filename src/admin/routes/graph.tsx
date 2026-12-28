@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv } from '../../engine';
-import { findSiteImpactAnalysisGraph, isFeatureEnabled } from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { findSiteImpactAnalysisGraph } from '../../engine/core/dal/relations.dal';
+import { isFeatureEnabled } from '../../engine/kernel';
 import { AdminWikiGraphPage, WikiRelationItem, WikiNodeItem } from '../pages/AdminWikiGraph';
 import { getAdminRouteContext, runAdminPipeline, hasCommercialFeature } from './common';
 

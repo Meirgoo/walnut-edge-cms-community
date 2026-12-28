@@ -1,22 +1,14 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv } from '../../engine';
-import {
-    getPagesListData,
-    findPagesListBundle,
-    getPageEditorInitData,
-    findContentEntityById,
-    findLatestActiveVersion,
-    findEntityVersions,
-    getTranslationGroupsData,
-    findSchemasBySite,
-    findDatasetCollectionsBySite,
-    getAdminLocale,
-    buildLocalizedRoutePath,
-    parseJson,
-    isFeatureEnabled,
-    t,
-    getRequestDb
-} from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { getPagesListData, findPagesListBundle, getPageEditorInitData } from '../../engine/core/dal/pages.dal';
+import { findContentEntityById, findLatestActiveVersion } from '../../engine/core/dal/content-read.dal';
+import { findEntityVersions } from '../../engine/core/dal/versions.dal';
+import { getTranslationGroupsData } from '../../engine/core/dal/relations.dal';
+import { findSchemasBySite, findDatasetCollectionsBySite } from '../../engine/core/dal/datasets.dal';
+import { getAdminLocale, buildLocalizedRoutePath, t } from '../../engine/core/i18n';
+import { parseJson } from '../../engine/core/utils';
+import { isFeatureEnabled } from '../../engine/kernel';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { PagesListPage, PageRow } from '../pages/PagesList';
 import { PageEditorPage } from '../pages/PageEditor';
 import {

@@ -436,7 +436,7 @@
         "field_interval": "Interval (Minutes)",
         "type_publish_node": "Publish Scheduled Articles",
         "type_scheduled_unpublish": "Scheduled Unpublish / Offline",
-        "type_recompile_dirty_routes": "Refresh Pending Cached Pages",
+        "type_recompile_dirty_routes": "Refresh Pending Cache, Routes & Sitemap",
         "type_update_sitemap": "Scan Routes & Update Sitemap.xml",
         "type_cache_warmup": "Scheduled Site Edge Cache Warmup",
         "type_traffic_metrics_sync": "Sync Cloudflare Edge Traffic Metrics",
@@ -468,7 +468,9 @@
         "save_success": "Task updated successfully",
         "trigger_success": "Task triggered successfully",
         "minutes": "min",
-        "not_run_yet": "Not run yet"
+        "not_run_yet": "Not run yet",
+        "interval_recommended_hint": "Recommended intervals auto-fill by task type: cache, route & sitemap refresh backs off up to 60 min when idle, while trash purge and storage calibration are best scheduled daily or weekly.",
+        "schedule_timing_notice": "Scheduling Note: Tasks are strictly isolated per site and run on your Worker's configured Cron trigger interval (5 minutes by default, or whatever 1 / 5 / 10 min interval is deployed), so actual execution may occur up to one Cron cycle after the configured time (eventual consistency). Use immediate publish or \"Run Now\" for exact timing."
     },
     "logs": {
         "title": "Audit & Operation Logs",

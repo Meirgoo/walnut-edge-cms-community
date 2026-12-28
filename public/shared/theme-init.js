@@ -22,14 +22,10 @@
         else document.documentElement.classList.remove('dark');
         document.documentElement.setAttribute('data-theme-mode', mode);
 
-        // Lock admin color palette before first paint to prevent FOUC across palette switches.
-        const rawPalette = localStorage.getItem('edge_admin_palette') || 'walnut';
-        const validPalettes = ['walnut', 'monochrome', 'cosmic'];
-        document.documentElement.dataset.palette = validPalettes.indexOf(rawPalette) !== -1 ? rawPalette : 'walnut';
-
-        // Pre-inject icon visibility rules before app.css parses to prevent all three theme icons flashing on first paint.
+        // Pre-inject admin theme-icon visibility rules before app.css parses; skip on visitor pages that don't use .theme-icon-*.
+        const isAdminPage = typeof location !== 'undefined' && /^\/admin(?:\/|$)/.test(location.pathname || '');
         let styleTheme = document.getElementById('edge-theme-icons-preload');
-        if (!styleTheme && document.head) {
+        if (isAdminPage && !styleTheme && document.head) {
             styleTheme = document.createElement('style');
             styleTheme.id = 'edge-theme-icons-preload';
             styleTheme.textContent = 'html[data-theme-mode="light"] .theme-icon-dark,html[data-theme-mode="light"] .theme-icon-system,html[data-theme-mode="dark"] .theme-icon-light,html[data-theme-mode="dark"] .theme-icon-system,html:not([data-theme-mode]) .theme-icon-light,html:not([data-theme-mode]) .theme-icon-dark,html[data-theme-mode="system"] .theme-icon-light,html[data-theme-mode="system"] .theme-icon-dark{display:none!important;}';
@@ -56,7 +52,6 @@
 
     const i18nStore = (window.__EDGE_I18N__ = window.__EDGE_I18N__ || {});
     i18nStore.dict = i18nStore.dict || {};
-    i18nStore.adminDict = i18nStore.adminDict || i18nStore.dict;
 
     function syncInlineDict(root) {
         try {
@@ -65,7 +60,6 @@
             if (el && el.textContent) {
                 const dict = JSON.parse(el.textContent);
                 mergeDict(i18nStore.dict, dict);
-                i18nStore.adminDict = i18nStore.dict;
             }
         } catch(e){}
     }
@@ -78,7 +72,7 @@
     if (!i18nStore.t) {
         i18nStore.t = function(path, params) {
             if (!path || typeof path !== 'string') return '';
-            const dict = i18nStore.dict || i18nStore.adminDict || {};
+            const dict = i18nStore.dict || {};
             const parts = path.split('.');
             let cur = dict;
             for (let i = 0; i < parts.length; i++) {
@@ -99,31 +93,6 @@
                 }
             }
             return cur;
-        };
-    }
-
-    if (!window.switchAdminLocale) {
-        window.switchAdminLocale = async function(locale, fixedRedirect) {
-            const targetRedirect = fixedRedirect || (window.location.pathname + window.location.search);
-            const metaCsrf = document.querySelector('meta[name="walnut-csrf-token"]');
-            const headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
-            if (metaCsrf && metaCsrf.content) {
-                headers['X-Admin-CSRF-Token'] = metaCsrf.content;
-            }
-            try {
-                const res = await fetch('/admin/switch-locale', {
-                    method: 'POST',
-                    headers: headers,
-                    credentials: 'same-origin',
-                    body: JSON.stringify({ locale: locale, redirect: targetRedirect })
-                });
-                if (res.ok) {
-                    const data = await res.json().catch(function() { return null; });
-                    window.location.href = (data && data.redirect) ? data.redirect : targetRedirect;
-                    return;
-                }
-            } catch (e) {}
-            window.location.href = targetRedirect;
         };
     }
 })();

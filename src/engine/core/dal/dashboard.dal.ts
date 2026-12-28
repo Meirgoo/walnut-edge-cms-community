@@ -36,7 +36,7 @@ function buildDashboardCountStatements(db: D1Database, siteId: string): D1Prepar
         db.prepare(`SELECT COUNT(*) as count, COUNT(DISTINCT NULLIF(TRIM(json_extract(metadata, '$.category')), '')) as category_count FROM micros WHERE ${SQL_ACTIVE}`).bind(siteId),
         db.prepare(`SELECT COUNT(*) as total FROM pages WHERE ${SQL_ACTIVE}`).bind(siteId),
         db.prepare(`SELECT COUNT(*) as count FROM dataset_collections WHERE ${SQL_ACTIVE}`).bind(siteId),
-        db.prepare(`SELECT COUNT(*) as count, SUM(CASE WHEN is_dirty = 1 THEN 1 ELSE 0 END) as dirty FROM site_routes WHERE site_id = ?`).bind(siteId)
+        db.prepare(`SELECT COUNT(*) as count, SUM(CASE WHEN is_dirty = 1 THEN 1 ELSE 0 END) as dirty FROM site_routes WHERE site_id = ? AND entity_type != 'fallback'`).bind(siteId)
     ];
 }
 
@@ -541,6 +541,7 @@ export async function findContentEditorDependencies(
     peerTranslations: Array<{ id: string; title: string; slug: string; locale: string }>;
     existingCategories: string[];
     existingProgress: string[];
+    themeMeta: Record<string, any>;
 }> {
     const safeNodeId = nodeId ?? '';
     const qVersStmt = (entityType: string) =>
@@ -628,7 +629,8 @@ export async function findContentEditorDependencies(
         translationGroups: transGroupsRes,
         peerTranslations,
         existingCategories,
-        existingProgress
+        existingProgress,
+        themeMeta
     };
 }
 

@@ -6,14 +6,16 @@ import {
     findWebhooksBySite,
     findWebhookSiteId,
     buildUpsertWebhookStatement,
-    buildDeleteWebhookStatement,
+    buildDeleteWebhookStatement
+} from '../core/dal/sites.dal';
+import {
     insertFormSubmission,
     updateFormSubmissionStatus,
     deleteFormSubmission
-} from '../core/dal';
+} from '../core/dal/audit.dal';
 import { parseJson } from '../core/utils';
-import { vaultDecrypt, vaultEncrypt } from '../core/crypto';
-import { assertAdminUser, resolveActiveSiteId, requireScopedSiteAdmin, denyCrossSite } from './common.helper';
+import { vaultDecrypt, vaultEncrypt } from '../core/crypto/vault';
+import { assertAdminUser, resolveActiveSiteId, requireScopedSiteAdmin, denyCrossSite } from './auth-guard.helper';
 
 const CONTENT_CHANGE_ACTIONS = new Set([
     'ARTICLE_SAVE',
@@ -393,24 +395,39 @@ export const webhookCorePlugin: WalnutPlugin = {
                 denyCrossSite();
             }
 
+            const rawSecretInput = data.form_webhook_secret ?? data.secret;
+            const trimmedSecret = rawSecretInput !== undefined && rawSecretInput !== null ? String(rawSecretInput).trim() : '';
+            const existing = (!rawUrl || rawUrl === '******' || rawUrl === '••••••••' || !trimmedSecret || trimmedSecret === '******' || trimmedSecret === '••••••••')
+                ? (await findWebhooksBySite(ctx.dal.db, siteId)).find(r => r.id === id)
+                : undefined;
+
             let storedUrl = '';
             if (!rawUrl || rawUrl === '******' || rawUrl === '••••••••') {
-                const existing = (await findWebhooksBySite(ctx.dal.db, siteId)).find(r => r.id === id);
                 if (!existing?.url) throw new Error('VALIDATION_FAILED');
-                storedUrl = existing.url;
+                // Re-encrypt preserved ciphertext when form_id changed so AES-GCM AAD stays aligned.
+                if (existing.form_id && existing.form_id !== formId && existing.url.startsWith('enc:v1:')) {
+                    const plainOldUrl = await vaultDecrypt(existing.url, siteId, `webhook_url_${existing.form_id}`, ctx.env, ctx.dal.db);
+                    if (!plainOldUrl || plainOldUrl.startsWith('enc:v1:')) throw new Error('WEBHOOK_REENCRYPT_FAILED');
+                    storedUrl = await vaultEncrypt(plainOldUrl, siteId, `webhook_url_${formId}`, ctx.env, ctx.dal.db);
+                } else {
+                    storedUrl = existing.url;
+                }
             } else {
                 if (!isSafeCoreWebhookUrl(rawUrl, selfHosts)) throw new Error('FORM_INVALID_WEBHOOK_URL: Target URL blocked by SSRF policy');
                 storedUrl = await vaultEncrypt(rawUrl, siteId, `webhook_url_${formId}`, ctx.env, ctx.dal.db);
             }
             const clearSecret = data.clear_secret === true || data.clear_secret === '1' || data.clear_secret === 'true' || data.clearSecret === true;
-            const rawSecretInput = data.form_webhook_secret ?? data.secret;
-            const trimmedSecret = rawSecretInput !== undefined && rawSecretInput !== null ? String(rawSecretInput).trim() : '';
             let secret: string | null = null;
             if (clearSecret) {
                 secret = null;
             } else if (!trimmedSecret || trimmedSecret === '******' || trimmedSecret === '••••••••') {
-                const existing = (await findWebhooksBySite(ctx.dal.db, siteId)).find(r => r.id === id);
-                secret = existing?.secret || null;
+                if (existing?.secret && existing.form_id && existing.form_id !== formId && existing.secret.startsWith('enc:v1:')) {
+                    const plainOldSecret = await vaultDecrypt(existing.secret, siteId, `webhook_secret_${existing.form_id}`, ctx.env, ctx.dal.db);
+                    if (!plainOldSecret || plainOldSecret.startsWith('enc:v1:')) throw new Error('WEBHOOK_REENCRYPT_FAILED');
+                    secret = await vaultEncrypt(plainOldSecret, siteId, `webhook_secret_${formId}`, ctx.env, ctx.dal.db);
+                } else {
+                    secret = existing?.secret || null;
+                }
             } else {
                 secret = await vaultEncrypt(trimmedSecret, siteId, `webhook_secret_${formId}`, ctx.env, ctx.dal.db);
             }

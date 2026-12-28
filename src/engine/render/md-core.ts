@@ -1,4 +1,27 @@
-import { isReservedWikiPrefix, scanInlineCodeSpans, shieldCodeBeforeSyntaxScan } from '../../shared/content-rules';
+import {
+    isReservedWikiPrefix,
+    scanInlineCodeSpans,
+    shieldCodeBeforeSyntaxScan,
+    parseWikiReference,
+    type ParsedWikiRef
+} from '../../shared/content-rules';
+import {
+    escapeHtmlText,
+    escapeHtmlAttr,
+    decodeHtmlEntitiesOnce,
+    sanitizeSafeUrlRaw,
+    sanitizeUrlAttr
+} from '../../shared/safe-html';
+
+export {
+    parseWikiReference,
+    type ParsedWikiRef,
+    escapeHtmlText,
+    escapeHtmlAttr,
+    decodeHtmlEntitiesOnce,
+    sanitizeSafeUrlRaw,
+    sanitizeUrlAttr
+};
 export { shieldCodeBeforeSyntaxScan };
 
 /**
@@ -24,66 +47,6 @@ export interface MarkdownComponentRenderOptions extends MarkdownRenderOptions {
     renderComponentTemplate?: (tpl: string, data: { content: string; raw_content?: string; title: string }) => string;
     /** Optional post-render sanitizer hook per component block (used by admin preview). */
     onComponentHtml?: (html: string) => string;
-}
-
-export function escapeHtmlText(str: string): string {
-    return String(str || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-}
-
-export function escapeHtmlAttr(str: string): string {
-    if (!str) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/\b(on[a-z]+)\s*=/gi, '$1&#61;');
-}
-
-export function decodeHtmlEntitiesOnce(raw: string): string {
-    return String(raw || '').replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(amp|lt|gt|quot|apos|nbsp));/gi, (m, dec, hex, named) => {
-        if (dec) {
-            const cp = parseInt(dec, 10);
-            return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-        }
-        if (hex) {
-            const cp = parseInt(hex, 16);
-            return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
-        }
-        const n = String(named || '').toLowerCase();
-        if (n === 'amp') return '&';
-        if (n === 'lt') return '<';
-        if (n === 'gt') return '>';
-        if (n === 'quot') return '"';
-        if (n === 'apos') return '\'';
-        if (n === 'nbsp') return ' ';
-        return m;
-    });
-}
-
-// Validate URL safety without HTML-escaping so template.ts {{...}} remains the single escaping boundary.
-export function sanitizeSafeUrlRaw(rawUrl: string): string {
-    if (!rawUrl || typeof rawUrl !== 'string') return '#blocked';
-    const trimmed = rawUrl.trim();
-    const decoded = decodeHtmlEntitiesOnce(trimmed);
-    const disarmed = decoded.replace(/[\x00-\x1f\x7f\s]+/g, '');
-    if (/^(?:javascript|vbscript|data|blob):/i.test(disarmed)) {
-        return '#blocked';
-    }
-    if (/["'<>]|\bon[a-z]+\s*=/i.test(trimmed) || /["'<>]/.test(decoded)) {
-        return '#blocked';
-    }
-    return trimmed;
-}
-
-// Reject dangerous URI schemes (including control-char/entity obfuscation) and HTML attribute breakout characters.
-export function sanitizeUrlAttr(rawUrl: string): string {
-    const safe = sanitizeSafeUrlRaw(rawUrl);
-    return safe === '#blocked' ? safe : escapeHtmlAttr(safe);
 }
 
 const ALLOWED_HTML_TAGS = new Set([
@@ -739,37 +702,7 @@ export function defaultWikiLinkResolver(rawSlug: string): string {
     return sanitizeUrlAttr('/' + clean);
 }
 
-export interface ParsedWikiRef {
-    rawTarget: string;
-    targetType?: 'article' | 'page' | 'micro';
-    targetKey: string;
-    label?: string;
-}
-
-export function parseWikiReference(rawTarget: string, rawLabel?: string): ParsedWikiRef | null {
-    const raw = String(rawTarget || '').trim();
-    if (!raw) return null;
-    const prefixMatch = raw.match(/^(article|page|micro)\s*[:：]\s*(.+)$/i);
-    if (prefixMatch) {
-        const targetType = prefixMatch[1].toLowerCase() as 'article' | 'page' | 'micro';
-        const targetKey = prefixMatch[2].trim();
-        if (!targetKey) return null;
-        return {
-            rawTarget: `${targetType}:${targetKey}`,
-            targetType,
-            targetKey,
-            ...(rawLabel !== undefined ? { label: String(rawLabel).trim() } : {})
-        };
-    }
-    if (raw.includes(':') || raw.includes('：')) return null;
-    return {
-        rawTarget: raw,
-        targetKey: raw,
-        ...(rawLabel !== undefined ? { label: String(rawLabel).trim() } : {})
-    };
-}
-
-// Inline code scanning and syntax shielding live in shared/content-rules for server/client parity.
+// parseWikiReference, extractWikiLinks, and syntax shielding share core helpers from shared/content-rules.
 
 export function extractWikiLinks(markdown: string): ParsedWikiRef[] {
     if (!markdown || typeof markdown !== 'string' || !markdown.includes('[[')) return [];

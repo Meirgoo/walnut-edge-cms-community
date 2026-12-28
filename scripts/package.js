@@ -287,15 +287,37 @@ export function verifyWorkerBundleStartup(filePath, label) {
     }
 }
 
-export function measureWorkerBundle(filePath, label, strictCap = true) {
-    const buf = fs.readFileSync(filePath);
-    const rawKb = buf.length / 1024;
-    const gzKb = zlib.gzipSync(buf).length / 1024;
-    const ratio = rawKb / gzKb;
+export function collectJsBundleFiles(dir) {
+    if (!fs.existsSync(dir)) return [];
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...collectJsBundleFiles(full));
+        else if (entry.isFile() && entry.name.endsWith('.js')) out.push(full);
+    }
+    return out.sort();
+}
+
+export function measureWorkerBundle(entryPath, label, strictCap = true) {
+    const rootDir = fs.statSync(entryPath).isDirectory() ? entryPath : path.dirname(entryPath);
+    const jsFiles = collectJsBundleFiles(rootDir);
+    const buffers = jsFiles.map((f) => fs.readFileSync(f));
+    const totalRaw = buffers.reduce((sum, b) => sum + b.length, 0);
+    const totalGz = zlib.gzipSync(Buffer.concat(buffers)).length;
+    const rawKb = totalRaw / 1024;
+    const gzKb = totalGz / 1024;
+    const ratio = gzKb > 0 ? rawKb / gzKb : 0;
+    const entrySize = fs.existsSync(entryPath) && fs.statSync(entryPath).isFile() ? fs.statSync(entryPath).size : 0;
     if (strictCap && ratio > 3.3) {
         throw new Error(`Release bundle "${label}" Gzip ratio ${ratio.toFixed(2)}x exceeded hard cap 3.30x`);
     }
-    return { rawKb: rawKb.toFixed(2), gzKb: gzKb.toFixed(2), ratio: ratio.toFixed(2) };
+    return {
+        rawKb: rawKb.toFixed(2),
+        gzKb: gzKb.toFixed(2),
+        ratio: ratio.toFixed(2),
+        entryKb: (entrySize / 1024).toFixed(2),
+        chunkCount: jsFiles.length
+    };
 }
 
 export function packThemeZipArtifacts(sourceDir, artifactsDir) {
@@ -356,10 +378,14 @@ export async function buildCommunityReleaseArtifacts(options = {}) {
 
     try {
         // 1. Standard zero-config Community Edition (no Cloudflare Access prerequisite)
-        fs.mkdirSync(path.join(commStageDir, 'dist'), { recursive: true });
+        const commDistDir = path.join(commStageDir, 'dist');
+        removeIfExists(commDistDir);
+        fs.mkdirSync(commDistDir, { recursive: true });
         await esbuild.build({
-            entryPoints: [path.join(sourceDir, 'src/index.tsx')],
+            entryPoints: { index: path.join(sourceDir, 'src/index.tsx') },
             bundle: true,
+            splitting: true,
+            chunkNames: 'chunks/[name]-[hash]',
             minify: true,
             format: 'esm',
             target: 'es2022',
@@ -371,7 +397,7 @@ export async function buildCommunityReleaseArtifacts(options = {}) {
             charset: 'utf8',
             plugins: [...extraPlugins, createMinifyTemplatePlugin()],
             define: { __BUILD_EDITION__: '"community"', __BUILD_CFA_ENABLED__: 'false' },
-            outfile: path.join(commStageDir, 'dist/index.js')
+            outdir: commDistDir
         });
         stageDeployableAssets(commStageDir, {
             sourceDir,
@@ -380,15 +406,19 @@ export async function buildCommunityReleaseArtifacts(options = {}) {
             extraRootFiles: communityExtraFiles,
             cleanStagePublic: options.cleanStagePublic
         });
-        verifyWorkerBundleStartup(path.join(commStageDir, 'dist/index.js'), 'walnut-edge-cms-community');
+        verifyWorkerBundleStartup(path.join(commDistDir, 'index.js'), 'walnut-edge-cms-community');
         const commTarPath = path.join(artifactsDir, `walnut-edge-cms-community-v${version}.tar.gz`);
         gzipTarStageDirectory(commStageDir, commTarPath);
 
         // 2. CFA-hardened Community Edition (Cloudflare Access Zero Trust on /admin/setup, /admin/auth/cf-access, /admin/root/*)
-        fs.mkdirSync(path.join(commCfaStageDir, 'dist'), { recursive: true });
+        const commCfaDistDir = path.join(commCfaStageDir, 'dist');
+        removeIfExists(commCfaDistDir);
+        fs.mkdirSync(commCfaDistDir, { recursive: true });
         await esbuild.build({
-            entryPoints: [path.join(sourceDir, 'src/index.tsx')],
+            entryPoints: { index: path.join(sourceDir, 'src/index.tsx') },
             bundle: true,
+            splitting: true,
+            chunkNames: 'chunks/[name]-[hash]',
             minify: true,
             format: 'esm',
             target: 'es2022',
@@ -400,7 +430,7 @@ export async function buildCommunityReleaseArtifacts(options = {}) {
             charset: 'utf8',
             plugins: [...extraPlugins, createMinifyTemplatePlugin()],
             define: { __BUILD_EDITION__: '"community"', __BUILD_CFA_ENABLED__: 'true' },
-            outfile: path.join(commCfaStageDir, 'dist/index.js')
+            outdir: commCfaDistDir
         });
         stageDeployableAssets(commCfaStageDir, {
             sourceDir,
@@ -434,14 +464,17 @@ async function runCommunityPackageCli() {
     await buildMdCoreAsset();
     syncStaticAssetVersions();
     const distDir = path.resolve('dist');
+    removeIfExists(distDir);
     fs.mkdirSync(distDir, { recursive: true });
     const outfile = path.join(distDir, 'index.js');
     const metafilePath = path.join(distDir, 'meta.json');
 
-    console.log('⚡ 打包构建 Walnut Edge CMS Community Worker 单一脚本...');
+    console.log('⚡ 打包构建 Walnut Edge CMS Community ESM Split Worker...');
     const result = await esbuild.build({
-        entryPoints: [path.resolve('src/index.tsx')],
+        entryPoints: { index: path.resolve('src/index.tsx') },
         bundle: true,
+        splitting: true,
+        chunkNames: 'chunks/[name]-[hash]',
         minify: true,
         format: 'esm',
         target: 'es2022',
@@ -456,13 +489,13 @@ async function runCommunityPackageCli() {
             __BUILD_EDITION__: '"community"',
             __BUILD_CFA_ENABLED__: 'false'
         },
-        outfile,
+        outdir: distDir,
         metafile: true
     });
 
     fs.writeFileSync(metafilePath, JSON.stringify(result.metafile, null, 2));
     const stats = measureWorkerBundle(outfile, 'dist/index.js', false);
-    console.log(`\n✅ Worker 构建完成: dist/index.js (${stats.rawKb} KB, Gzip: ${stats.gzKb} KB, 压缩比: ${stats.ratio}x)`);
+    console.log(`\n✅ Worker 构建完成: dist/index.js (Entry: ${stats.entryKb} KB, Chunks: ${stats.chunkCount}, Total: ${stats.rawKb} KB, Gzip: ${stats.gzKb} KB, 压缩比: ${stats.ratio}x)`);
     verifyWorkerBundleStartup(outfile, 'dist/index.js');
 
     const rel = await buildCommunityReleaseArtifacts();

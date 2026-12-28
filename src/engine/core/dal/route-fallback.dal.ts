@@ -1,33 +1,11 @@
-import { t, normalizeLocaleCode } from '../i18n';
+import { normalizeLocaleCode } from '../locale-utils';
 import { escapeXml } from '../utils';
 import { getEdgeCache } from '../platform';
 import { ENGINE_CORE_VERSION } from '../../version';
-import { normalizeRoutePath, inspectSpecialRouteRule } from '../../../shared/content-rules';
+import { normalizeRoutePath } from '../../../shared/route-path-utils';
 import { withStaticAssetVersion } from '../../../shared/asset-versions';
 
 export { normalizeRoutePath };
-
-export interface SpecialRouteCheckResult {
-    normPath: string;
-    level: 'none' | 'warning' | 'forbidden';
-    code?: 'HOME_INDEX' | 'CUSTOM_404' | 'CUSTOM_500' | 'CUSTOM_503' | 'RESERVED_SYSTEM';
-    message?: string;
-}
-
-export function inspectSpecialRoute(
-    rawSlugOrPath?: string | null,
-    parentSlugOrPath?: string | null,
-    locale: string = 'zh-CN',
-    extraLocaleCodes?: readonly string[]
-): SpecialRouteCheckResult {
-    const res = inspectSpecialRouteRule(rawSlugOrPath, parentSlugOrPath, extraLocaleCodes);
-    return {
-        normPath: res.normPath,
-        level: res.level,
-        ...(res.code ? { code: res.code } : {}),
-        ...(res.i18nKey ? { message: t(locale, res.i18nKey, res.i18nParams) } : {})
-    };
-}
 
 export function buildSpecialRouteCacheRequest(siteId: string, routeKey: '404' | '500' | '503', locale?: string): Request {
     const locKey = encodeURIComponent(normalizeLocaleCode(locale || '').toLowerCase() || 'default');

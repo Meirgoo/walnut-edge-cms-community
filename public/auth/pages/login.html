@@ -9,9 +9,10 @@
   <link rel="icon" href="{{favicon_url}}" />
   <link rel="stylesheet" href="/shared/app.css?v={{engine_version}}" />
   <link rel="stylesheet" href="/admin/palettes.css?v={{engine_version}}" />
-  <script src="/shared/htmx.min.js?v={{engine_version}}"></script>
+  <script src="/shared/htmx.min.js?v={{engine_version}}" defer></script>
   {{{inline_i18n_script}}}
   <script src="/shared/theme-init.js?v={{engine_version}}"></script>
+  <script src="/admin/js/admin-head-init.js?v={{engine_version}}"></script>
 </head>
 <body class="admin-ambient-canvas bg-[var(--admin-canvas)] text-[var(--admin-text)] flex flex-col items-center justify-center min-h-screen w-full p-4 antialiased" style="min-height: 100vh; width: 100%; margin: 0;">
   <div class="bg-[var(--admin-surface)] p-8 rounded-2xl shadow-xl w-full max-w-sm border border-[var(--admin-border)] my-auto" style="margin-top: auto !important; margin-bottom: auto !important;">

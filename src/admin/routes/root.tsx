@@ -1,15 +1,13 @@
 import { Hono, type Context } from 'hono';
-import type { AppHonoEnv } from '../../engine';
-import {
-    extractCFAccessIdentity,
-    isCFAccessBuildEnabled,
-    exportAuditLogsBySite,
-    getAdminLocale,
-    hashPassword,
-    t,
-    getRequestDb,
-    setSessionCookie
-} from '../../engine';
+import type { R2Bucket } from '@cloudflare/workers-types';
+import type { AppHonoEnv } from '../../engine/types';
+import { extractCFAccessIdentity } from '../../engine/core/auth/cf-access';
+import { isCFAccessBuildEnabled } from '../../engine/core/auth/cf-access-flag';
+import { exportAuditLogsBySite } from '../../engine/core/dal/audit.dal';
+import { getAdminLocale, t } from '../../engine/core/i18n';
+import { hashPassword } from '../../engine/core/auth/crypto';
+import { getRequestDb } from '../../engine/core/dal/d1-session';
+import { setSessionCookie } from '../../engine/core/auth/session';
 import { runAdminPipeline, renderStatusMessage } from './common';
 
 export async function verifyRootAccess(c: Context<AppHonoEnv>): Promise<{ allowed: boolean; code?: string; error?: string }> {
@@ -127,9 +125,9 @@ rootRouter.get('/backups/download', async (c) => {
     if (!key || (!key.startsWith('database-snapshots/') && !key.startsWith('backups/d1/'))) {
         return renderStatusMessage(c, t(locale, 'common.not_found'), 'error', 400);
     }
-    const dal = c.get('dal');
-    if (!dal) return renderStatusMessage(c, t(locale, 'common.not_found'), 'error', 404);
-    const object = await dal.getBackupObject(key);
+    const backupBucket = ((c.env as any)?.BUCKET_BACKUP ?? c.env?.BUCKET) as R2Bucket | undefined;
+    if (!backupBucket) return renderStatusMessage(c, t(locale, 'common.not_found'), 'error', 404);
+    const object = await backupBucket.get(key);
     if (!object) return renderStatusMessage(c, t(locale, 'common.not_found'), 'error', 404);
     const rawFilename = key.split('/').pop() || 'd1-backup.json';
     const filename = rawFilename.replace(/[^a-zA-Z0-9._-]/g, '_') || 'd1-backup.json';

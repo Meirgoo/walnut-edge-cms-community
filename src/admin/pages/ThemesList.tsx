@@ -1,19 +1,12 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser, Theme, BrokenComponentsDiagnostic } from '../../engine';
-import {
-    renderTemplate,
-    fetchAsset,
-    getAdminI18nSlice,
-    t,
-    parseJson,
-    escapeHtmlAttr,
-    escapeJsAttr,
-    sanitizeUrlAttr,
-    localizeThemeComponentsForAdmin,
-    localizeThemeTemplatesForAdmin,
-    localizeThemeMdComponentsForAdmin
-} from '../../engine';
+import type { Site, AuthenticatedUser, Theme } from '../../engine/types';
+import type { BrokenComponentsDiagnostic } from '../../engine/core/dal/dashboard.dal';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, t } from '../../engine/core/i18n';
+import { parseJson, escapeHtmlAttr, escapeJsAttr, sanitizeUrlAttr } from '../../engine/core/utils';
+import { localizeThemeComponentsForAdmin, localizeThemeTemplatesForAdmin, localizeThemeMdComponentsForAdmin } from '../../engine/core/dal/themes.dal';
 
 function sanitizeExternalHttpUrl(raw: unknown): string {
     if (typeof raw !== 'string') return '';

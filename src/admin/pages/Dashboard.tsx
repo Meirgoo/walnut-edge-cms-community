@@ -1,7 +1,11 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser, DashboardActionItem, BrokenComponentsDiagnostic } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, t, escapeHtmlAttr } from '../../engine';
+import type { Site, AuthenticatedUser } from '../../engine/types';
+import type { DashboardActionItem, BrokenComponentsDiagnostic } from '../../engine/core/dal/dashboard.dal';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, t } from '../../engine/core/i18n';
+import { escapeHtmlAttr } from '../../engine/core/utils';
 
 export interface DashboardStats {
     totalNodes: number;
@@ -61,13 +65,16 @@ export const DashboardPage = async (props: {
     const locale = props.locale || 'zh-CN';
     const i18n = getAdminI18nSlice(locale, ['dashboard', 'common']);
 
-    const dashboardTemplate = await fetchAsset('/admin/pages/dashboard.html');
-    const feedItemTemplate = await fetchAsset('/admin/snippets/dashboard-feed-item.html');
-    const taskItemTemplate = await fetchAsset('/admin/snippets/dashboard-task-item.html');
-
     const timelineSource = (props.recentFeed && props.recentFeed.length > 0)
         ? props.recentFeed
         : (props.recentContent || []);
+    const hasTimeline = timelineSource.length > 0;
+    const hasActionAlerts = Boolean(props.actionAlerts && props.actionAlerts.length > 0);
+    const [dashboardTemplate, feedItemTemplate, taskItemTemplate] = await Promise.all([
+        fetchAsset('/admin/pages/dashboard.html'),
+        hasTimeline ? fetchAsset('/admin/snippets/dashboard-feed-item.html') : Promise.resolve(''),
+        hasActionAlerts ? fetchAsset('/admin/snippets/dashboard-task-item.html') : Promise.resolve('')
+    ]);
 
     const timelineRowsHtml = timelineSource.slice(0, 10).map((item) => {
         const isSystem = item.category === 'system' || item.itemType === 'automated_task' || item.itemType === 'audit_log';

@@ -88,7 +88,7 @@
                 }
                 if (parsed.route) {
                     edge.route = parsed.route;
-                    const nextLoc = parsed.route.locale || parsed.route.resolved_locale || (parsed.entity && parsed.entity.locale);
+                    const nextLoc = parsed.route.requested_locale || parsed.route.locale || parsed.route.resolved_locale || (parsed.entity && parsed.entity.locale);
                     if (nextLoc && document.documentElement) {
                         document.documentElement.lang = nextLoc;
                         document.documentElement.setAttribute('data-page-locale', nextLoc);

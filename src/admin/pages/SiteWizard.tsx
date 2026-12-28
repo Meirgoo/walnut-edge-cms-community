@@ -1,7 +1,11 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, SUPPORTED_LOCALES, getCommercialSnippet, escapeHtmlAttr } from '../../engine';
+import type { Site, AuthenticatedUser } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, SUPPORTED_LOCALES } from '../../engine/core/i18n';
+import { getCommercialSnippet } from '../../engine/core/crypto/vault';
+import { escapeHtmlAttr } from '../../engine/core/utils';
 
 export const SiteWizardPage = async (props: {
     sites: Site[];

@@ -2,19 +2,12 @@ import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import type { IPluginEngine } from '../types';
 import { t } from '../core/i18n';
 import { parseJson } from '../core/utils';
-import {
-    findPublishedTheme,
-    findSiteById,
-    extractSchemaFields,
-    buildUpdateThemeMetadataStatement,
-    buildUpdateSiteSettingsOnlyStatement,
-    countActiveSchemaDependents,
-    markSiteRoutesDirty,
-    purgeEdgeAndZoneCache,
-    invalidateQueryCache,
-    invalidateSiteMemoryCache
-} from '../core/dal';
-import { assertSiteAdmin, resolveActiveSiteId } from './common.helper';
+import { findPublishedTheme, buildUpdateThemeMetadataStatement } from '../core/dal/themes.dal';
+import { findSiteById, buildUpdateSiteSettingsOnlyStatement, invalidateSiteMemoryCache } from '../core/dal/sites.dal';
+import { extractSchemaFields, countActiveSchemaDependents } from '../core/dal/datasets.dal';
+import { markSiteRoutesDirty, purgeEdgeAndZoneCache } from '../core/dal/cache-purge.dal';
+import { invalidateQueryCache } from '../core/dal/runtime-cache.dal';
+import { assertSiteAdmin, resolveActiveSiteId } from './auth-guard.helper';
 
 async function loadSiteSchemaContext(db: D1Database, siteId: string) {
     const [site, theme] = await Promise.all([findSiteById(db, siteId), findPublishedTheme(db, siteId)]);

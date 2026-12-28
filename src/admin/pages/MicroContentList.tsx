@@ -1,8 +1,12 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import type { Site, AuthenticatedUser } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, parseJson, getSiteSupportedLocales, ENGINE_CORE_VERSION, buildLocalizedMdComponentContractItems } from '../../engine';
-import { safeJsonStringify } from '../../engine/render/markdown-parser';
+import type { Site, AuthenticatedUser } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, getSiteSupportedLocales } from '../../engine/core/i18n';
+import { parseJson, safeJsonStringify } from '../../engine/core/utils';
+import { ENGINE_CORE_VERSION } from '../../engine/kernel';
+import { buildLocalizedMdComponentContractItems } from '../../engine/core/dal/themes.dal';
 import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderCategoryChips, renderTrashBadgeHtml, renderContentTransferModalHtml, escapeHtmlAttr, renderAdminPaginationHtml } from '../routes/common';
 
 export interface MicroRow {

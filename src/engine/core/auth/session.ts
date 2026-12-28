@@ -2,14 +2,12 @@ import type { Context } from 'hono';
 import { getCookie, getSignedCookie, setSignedCookie, deleteCookie } from 'hono/cookie';
 import type { AuthenticatedUser, SiteRole } from '../../types';
 import type { AppHonoEnv } from '../../types';
-import { findSessionUserWithRole, findAndBindCFAccessUser, findUserMetadataById, type SessionUserRow } from '../dal';
+import { findSessionUserWithRole, findAndBindCFAccessUser, findUserMetadataById, type SessionUserRow } from '../dal/auth.dal';
 import { getRequestDb } from '../dal/d1-session';
-import { isCFAccessBuildEnabled, extractCFAccessIdentity } from './cf-access';
+import { isCFAccessBuildEnabled, isLocalDevCFAccessBypassEnabled } from './cf-access-flag';
 import { isSecureContext } from '../url';
 import { parseJson, isStrictLocalDevEnv } from '../utils';
 import { bytesToHex } from './crypto';
-
-const SESSION_COOKIE_NAME = 'edge_session';
 
 export const NOCFA_SETUP_CONTEXT = 'walnut:nocfa:setup';
 
@@ -29,7 +27,7 @@ export async function deriveNoCfaSetupPassword(secret: string): Promise<string> 
         false,
         ['sign']
     );
-    const sig = await crypto.subtle.sign('HMAC', key, enc.encode(NOCFA_SETUP_CONTEXT));
+    const sig = await crypto.subtle.sign('HMAC', key, enc.encode('walnut:nocfa:setup'));
     return bytesToHex(new Uint8Array(sig)).slice(0, 16);
 }
 
@@ -93,7 +91,7 @@ function parseSessionCookiePayload(raw: string): { userId: string; tokenVersion:
 export async function getSessionCookiePayload(c: Context<AppHonoEnv>): Promise<{ userId: string; tokenVersion: number; isCfAccess: boolean } | null> {
     try {
         const secret = getSessionSecret(c);
-        const signedVal = await getSignedCookie(c, secret, SESSION_COOKIE_NAME);
+        const signedVal = await getSignedCookie(c, secret, 'edge_session');
         if (typeof signedVal === 'string') {
             return parseSessionCookiePayload(signedVal);
         }
@@ -130,7 +128,7 @@ export async function setSessionCookie(
     const maxAgeSec = Math.max(60, Math.round(60 * 60 * 24 * maxAgeDays));
     const expSec = Math.floor(Date.now() / 1000) + maxAgeSec;
     const isHttps = isSecureContext(c);
-    await setSignedCookie(c, SESSION_COOKIE_NAME, `${userId}:tv${tv || 1}:exp${expSec}${suffix}`, secret, {
+    await setSignedCookie(c, 'edge_session', `${userId}:tv${tv || 1}:exp${expSec}${suffix}`, secret, {
         path: '/',
         secure: isHttps,
         httpOnly: true,
@@ -140,15 +138,13 @@ export async function setSessionCookie(
 }
 
 export function clearSessionCookie(c: Context<AppHonoEnv>): void {
-    deleteCookie(c, SESSION_COOKIE_NAME, {
+    deleteCookie(c, 'edge_session', {
         path: '/',
         secure: isSecureContext(c),
         httpOnly: true,
         sameSite: 'Lax',
     });
 }
-
-const ADMIN_CSRF_CONTEXT = 'walnut:admin-csrf:v1';
 
 function resolveAdminCsrfSubject(
     c: Context<AppHonoEnv>,
@@ -183,7 +179,7 @@ export async function deriveAdminCsrfToken(
             false,
             ['sign']
         );
-        const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${ADMIN_CSRF_CONTEXT}:${subject}`));
+        const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`walnut:admin-csrf:v1:${subject}`));
         return bytesToHex(new Uint8Array(sig)).slice(0, 32);
     } catch {
         return '';
@@ -238,17 +234,27 @@ export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<Authen
         let resolvedSub = cfAccessSub;
         let resolvedEmail = cfAccessEmail;
         if (!resolvedSub && allowCfa) {
-            try {
-                const cfIdentity = await extractCFAccessIdentity(c);
-                if (cfIdentity?.sub) {
-                    resolvedSub = cfIdentity.sub;
-                    resolvedEmail = cfIdentity.email;
-                    if (typeof (c as any)?.set === 'function') {
-                        c.set('cfAccessSub', resolvedSub);
-                        if (resolvedEmail) c.set('cfAccessEmail', resolvedEmail);
+            const hasCfaSignal = Boolean(
+                c.req.header('cf-access-jwt-assertion')
+                || c.req.header('Cf-Access-Jwt-Assertion')
+                || c.req.header('cf-access-authenticated-user-email')
+                || c.req.header('Cf-Access-Authenticated-User-Email')
+                || isLocalDevCFAccessBypassEnabled(c)
+            );
+            if (hasCfaSignal) {
+                try {
+                    const { extractCFAccessIdentity } = await import('./cf-access');
+                    const cfIdentity = await extractCFAccessIdentity(c);
+                    if (cfIdentity?.sub) {
+                        resolvedSub = cfIdentity.sub;
+                        resolvedEmail = cfIdentity.email;
+                        if (typeof (c as any)?.set === 'function') {
+                            c.set('cfAccessSub', resolvedSub);
+                            if (resolvedEmail) c.set('cfAccessEmail', resolvedEmail);
+                        }
                     }
-                }
-            } catch {}
+                } catch {}
+            }
         }
         if (resolvedSub) {
             try {

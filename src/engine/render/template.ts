@@ -1,8 +1,7 @@
 import { formatSafeLocaleDate, buildLocalizedRoutePath, resolveGlobalLocaleValue } from '../core/i18n';
 import { fetchAsset } from '../core/assets';
 import { ENGINE_CORE_VERSION } from '../version';
-import { COMMERCIAL_BUNDLE_SRC_HASH } from '../core/crypto/commercial-bundle.enc';
-import { rewriteStaticAssetVersions } from '../../shared/asset-versions';
+import { rewriteStaticAssetVersions, COMMERCIAL_BUNDLE_VERSION } from '../../shared/asset-versions';
 
 export { fetchAsset };
 
@@ -115,7 +114,8 @@ function stripProtoKeys(obj: Record<string, any>): Record<string, any> {
 const SCALAR_ITEM_SHADOW_KEYS = [
     'url', 'href', 'title', 'text', 'label', 'summary', 'description',
     'slug', 'category', 'progress', 'published_date', 'published_at',
-    'author', 'tags', 'id', 'cover_image', 'badge', 'locale'
+    'author', 'tags', 'id', 'cover_image', 'cover_image_url', 'thumbnail_url',
+    'badge', 'locale', 'type', 'status', 'subtitle'
 ];
 
 function expandLoopItemScope(parentValues: Record<string, any>, item: any, idx: number, len: number): Record<string, any> {
@@ -172,10 +172,10 @@ function expandLoopItemScope(parentValues: Record<string, any>, item: any, idx: 
             progress: itemProgress
         };
         const shadowedParentKeys: Record<string, undefined> = {};
+        for (const k of SCALAR_ITEM_SHADOW_KEYS) {
+            shadowedParentKeys[k] = undefined;
+        }
         if (isPlainRecord(parentValues._ownLoopScope)) {
-            for (const k of SCALAR_ITEM_SHADOW_KEYS) {
-                shadowedParentKeys[k] = undefined;
-            }
             for (const k of Object.keys(parentValues._ownLoopScope)) {
                 if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype') {
                     shadowedParentKeys[k] = undefined;
@@ -509,6 +509,5 @@ export function renderTemplate(
     const restored = result
         .replace(/\x00WALNUT_TPL_LB\x00/g, '{{')
         .replace(/\x00WALNUT_TPL_RB\x00/g, '}}');
-    const commShortVer = COMMERCIAL_BUNDLE_SRC_HASH ? COMMERCIAL_BUNDLE_SRC_HASH.slice(0, 8) : '';
-    return rewriteStaticAssetVersions(restored, commShortVer);
+    return rewriteStaticAssetVersions(restored, COMMERCIAL_BUNDLE_VERSION);
 }

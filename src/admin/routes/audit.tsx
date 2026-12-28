@@ -1,20 +1,19 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv, ScheduledTask } from '../../engine';
-import {
-    querySiteUsers,
-    queryAuditLogsWithUsers,
-    findTasksBySite,
-    getSchedulerHealth,
-    findWebhooksBySite,
-    getAdminLocale,
-    t,
-    isFeatureEnabled
-} from '../../engine';
+import type { AppHonoEnv, ScheduledTask } from '../../engine/types';
+import { querySiteUsers } from '../../engine/core/dal/auth.dal';
+import { queryAuditLogsWithUsers } from '../../engine/core/dal/audit.dal';
+import { findTasksBySite } from '../../engine/core/dal/tasks.dal';
+import { getSchedulerHealth } from '../../engine/core/dal/cron-probe.dal';
+import { findWebhooksBySite } from '../../engine/core/dal/sites.dal';
+import { getAdminLocale, t } from '../../engine/core/i18n';
+import { isFeatureEnabled } from '../../engine/kernel';
 import { getAdminRouteContext, runAdminPipeline, renderStatusMessage, resolveAdminErrorStatus } from './common';
 import { fetchWebhookLogs, resolveWebhookConfigsForAdmin } from './webhooks';
 import { hasAdminRootSession } from './root';
 import {
     AuditListPage,
+    renderAuditTabPanelHtml,
+    type AuditTabId,
     type D1SnapshotListItem,
     type UserRow,
     type AuditLogRow,
@@ -23,6 +22,87 @@ import {
 } from '../pages/AuditList';
 
 const auditRouter = new Hono<AppHonoEnv>();
+
+function resolveRequestedAuditTab(
+    rawTab: string | undefined,
+    isCommercial: boolean,
+    trafficEnabled: boolean
+): AuditTabId {
+    if (rawTab === 'logs' || rawTab === 'tab-logs') return isCommercial ? 'tab-logs' : 'tab-tasks';
+    if (rawTab === 'tasks' || rawTab === 'tab-tasks') return 'tab-tasks';
+    if (rawTab === 'webhooks' || rawTab === 'tab-webhooks') return isCommercial ? 'tab-webhooks' : 'tab-tasks';
+    if (rawTab === 'backups' || rawTab === 'tab-backups') return isCommercial ? 'tab-backups' : 'tab-tasks';
+    if (rawTab === 'blocklist' || rawTab === 'tab-blocklist') return isCommercial ? 'tab-blocklist' : 'tab-tasks';
+    if (trafficEnabled && (rawTab === 'traffic' || rawTab === 'tab-traffic')) return 'tab-traffic';
+    if (isCommercial && (rawTab === 'workers' || rawTab === 'tab-workers')) return 'tab-workers';
+    if (rawTab === 'users' || rawTab === 'tab-users') return 'tab-users';
+    return isCommercial ? 'tab-logs' : 'tab-tasks';
+}
+
+async function loadSingleAuditTabData(
+    c: any,
+    ctx: any,
+    activeSite: any,
+    activeSiteId: string,
+    tabId: AuditTabId,
+    isCommercial: boolean,
+    trafficEnabled: boolean
+) {
+    let users: UserRow[] = [];
+    let tasks: ScheduledTask[] = [];
+    let schedulerHealth: { status: 'healthy' | 'stale' | 'unknown'; lastCompletedAt: string | null } = { status: 'unknown', lastCompletedAt: null };
+    let logs: AuditLogRow[] = [];
+    let webhookConfigs: WebhookConfigItem[] = [];
+    let webhookLogs: WebhookLogItem[] = [];
+    let backups: D1SnapshotListItem[] = [];
+    let blocklist: any[] = [];
+    let traffic: any = null;
+    let isCfAccess = false;
+
+    if (tabId === 'tab-users') {
+        users = await querySiteUsers(ctx.db, activeSiteId).catch(() => []) as UserRow[];
+    } else if (tabId === 'tab-tasks') {
+        [tasks, schedulerHealth] = await Promise.all([
+            findTasksBySite(ctx.db, activeSiteId, ctx.isSuperAdmin).catch(() => []),
+            getSchedulerHealth(ctx.db).catch(() => ({ status: 'unknown' as const, lastCompletedAt: null }))
+        ]);
+    } else if (isCommercial && tabId === 'tab-logs') {
+        logs = await queryAuditLogsWithUsers(ctx.db, activeSiteId, 100, ctx.isSuperAdmin).catch(() => []);
+    } else if (isCommercial && tabId === 'tab-webhooks') {
+        const [dbWebhooks, whLogsRes] = await Promise.all([
+            findWebhooksBySite(ctx.db, activeSiteId).catch(() => []),
+            fetchWebhookLogs(ctx.db, activeSiteId, 100).catch(() => [])
+        ]);
+        webhookConfigs = await resolveWebhookConfigsForAdmin(ctx.db, c.env, activeSiteId, activeSite?.settings, dbWebhooks);
+        webhookLogs = whLogsRes;
+    } else if (isCommercial && tabId === 'tab-backups') {
+        const [listRes, cfOk] = await Promise.all([
+            runAdminPipeline<{ siteId?: string }, { snapshots: D1SnapshotListItem[] }>(
+                c,
+                'D1_SNAPSHOT_LIST',
+                { siteId: activeSiteId }
+            ).catch(() => null),
+            hasAdminRootSession(c)
+        ]);
+        backups = listRes?.snapshots || [];
+        isCfAccess = cfOk;
+    } else if (isCommercial && tabId === 'tab-blocklist') {
+        const blRes = await runAdminPipeline<{ siteId?: string }, { blocklist: any[] }>(
+            c,
+            'BLOCKLIST_QUERY',
+            { siteId: activeSiteId }
+        ).catch(() => null);
+        blocklist = blRes?.blocklist || [];
+    } else if (isCommercial && trafficEnabled && tabId === 'tab-traffic') {
+        traffic = await runAdminPipeline<{ siteId?: string; limit?: number }, any>(
+            c,
+            'TRAFFIC_QUERY',
+            { siteId: activeSiteId, limit: 14 }
+        ).catch(() => null);
+    }
+
+    return { users, tasks, schedulerHealth, logs, webhookConfigs, webhookLogs, backups, blocklist, traffic, isCfAccess };
+}
 
 auditRouter.get('/', async (c) => {
     const ctx = await getAdminRouteContext(c);
@@ -33,87 +113,37 @@ auditRouter.get('/', async (c) => {
 
     const activeSite = ctx.sites.find(s => s.id === ctx.activeSiteId) || ctx.sites[0];
     const activeSiteId = activeSite?.id || ctx.siteId || '';
-
-    let users: UserRow[] = [];
-    let tasks: ScheduledTask[] = [];
-    const [usersRes, tasksAlwaysRes, schedulerHealth] = await Promise.all([
-        querySiteUsers(ctx.db, activeSiteId).catch(() => []),
-        findTasksBySite(ctx.db, activeSiteId, ctx.isSuperAdmin).catch(() => []),
-        getSchedulerHealth(ctx.db).catch(() => ({ status: 'unknown' as const, lastCompletedAt: null }))
-    ]);
-    users = usersRes as UserRow[];
-    tasks = tasksAlwaysRes;
-
-    // Skip commercial queries in community edition to avoid unnecessary D1/pipeline overhead.
     const isCommercial = ctx.canUseFeature ? ctx.canUseFeature('cms:*') : false;
-    let logs: AuditLogRow[] = [];
-    let webhookConfigs: WebhookConfigItem[] = [];
-    let webhookLogs: WebhookLogItem[] = [];
-    let backups: D1SnapshotListItem[] = [];
-    let blocklist: any[] = [];
-    let traffic: any = null;
-    const isCfAccess = await hasAdminRootSession(c);
-
     const trafficEnabled = isFeatureEnabled('trafficAnalytics', c.env) && Boolean(ctx.canUseFeature?.('cms:traffic_analytics'));
-
-    if (isCommercial) {
-        const [dbWebhooks, logsRes, whLogsRes, listRes, blRes, trRes] = await Promise.all([
-            findWebhooksBySite(ctx.db, activeSiteId).catch(() => []),
-            queryAuditLogsWithUsers(ctx.db, activeSiteId, 100, ctx.isSuperAdmin).catch(() => []),
-            fetchWebhookLogs(ctx.db, activeSiteId, 100).catch(() => []),
-            runAdminPipeline<{ siteId?: string }, { snapshots: D1SnapshotListItem[] }>(
-                c,
-                'D1_SNAPSHOT_LIST',
-                { siteId: activeSiteId }
-            ).catch(() => null),
-            runAdminPipeline<{ siteId?: string }, { blocklist: any[] }>(
-                c,
-                'BLOCKLIST_QUERY',
-                { siteId: activeSiteId }
-            ).catch(() => null),
-            trafficEnabled
-                ? runAdminPipeline<{ siteId?: string; limit?: number }, any>(
-                    c,
-                    'TRAFFIC_QUERY',
-                    { siteId: activeSiteId, limit: 14 }
-                ).catch(() => null)
-                : Promise.resolve(null),
-        ]);
-        webhookConfigs = await resolveWebhookConfigsForAdmin(ctx.db, c.env, activeSiteId, activeSite?.settings, dbWebhooks);
-        logs = logsRes;
-        webhookLogs = whLogsRes;
-        backups = listRes?.snapshots || [];
-        blocklist = blRes?.blocklist || [];
-        traffic = trRes || null;
-    }
-
-    const tabParam = c.req.query('tab');
-    let activeTab: 'tab-logs' | 'tab-tasks' | 'tab-webhooks' | 'tab-backups' | 'tab-blocklist' | 'tab-traffic' | 'tab-workers' | 'tab-users' | undefined = undefined;
-    if (tabParam === 'logs' || tabParam === 'tab-logs') activeTab = 'tab-logs';
-    else if (tabParam === 'tasks' || tabParam === 'tab-tasks') activeTab = 'tab-tasks';
-    else if (tabParam === 'webhooks' || tabParam === 'tab-webhooks') activeTab = 'tab-webhooks';
-    else if (tabParam === 'backups' || tabParam === 'tab-backups') activeTab = 'tab-backups';
-    else if (tabParam === 'blocklist' || tabParam === 'tab-blocklist') activeTab = 'tab-blocklist';
-    else if (trafficEnabled && (tabParam === 'traffic' || tabParam === 'tab-traffic')) activeTab = 'tab-traffic';
-    else if (isCommercial && (tabParam === 'workers' || tabParam === 'tab-workers')) activeTab = 'tab-workers';
-    else if (tabParam === 'users' || tabParam === 'tab-users') activeTab = 'tab-users';
+    const activeTab = resolveRequestedAuditTab(c.req.query('tab'), isCommercial, trafficEnabled);
+    const data = await loadSingleAuditTabData(c, ctx, activeSite, activeSiteId, activeTab, isCommercial, trafficEnabled);
 
     return c.html(
         <AuditListPage
             activeTab={activeTab}
-            users={users}
-            logs={logs}
-            tasks={tasks}
-            webhookConfigs={webhookConfigs}
-            webhookLogs={webhookLogs}
-            backups={backups}
-            blocklist={blocklist}
-            traffic={traffic}
-            schedulerHealth={schedulerHealth}
-            isCfAccess={isCfAccess}
+            {...data}
             {...ctx}
         />
     );
+});
+
+auditRouter.get('/tab/:tabId', async (c) => {
+    const ctx = await getAdminRouteContext(c);
+    if (ctx.user && ctx.user.site_role === 'visitor' && !ctx.isSuperAdmin && ctx.user.global_role !== 'superadmin') {
+        return c.text('Forbidden', 403);
+    }
+    const activeSite = ctx.sites.find(s => s.id === ctx.activeSiteId) || ctx.sites[0];
+    const activeSiteId = activeSite?.id || ctx.siteId || '';
+    const isCommercial = ctx.canUseFeature ? ctx.canUseFeature('cms:*') : false;
+    const trafficEnabled = isFeatureEnabled('trafficAnalytics', c.env) && Boolean(ctx.canUseFeature?.('cms:traffic_analytics'));
+    const tabId = resolveRequestedAuditTab(c.req.param('tabId'), isCommercial, trafficEnabled);
+    const data = await loadSingleAuditTabData(c, ctx, activeSite, activeSiteId, tabId, isCommercial, trafficEnabled);
+    const html = await renderAuditTabPanelHtml(tabId, {
+        activeTab: tabId,
+        ...data,
+        ...ctx
+    });
+    return c.html(html);
 });
 
 auditRouter.post('/api/blocklist/add', async (c) => {

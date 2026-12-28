@@ -5,6 +5,15 @@
 
 export const DEFAULT_DEV_HOST = 'localhost:8787';
 
+/** Encode non-ASCII sequences for Fetch Location/ETag headers while preserving existing ASCII percent-escapes. */
+export function encodeAsciiHeaderValue(raw: string): string {
+  if (!raw) return '';
+  const cleaned = raw.replace(/[\r\n]/g, '');
+  return /[^\x20-\x7e]/.test(cleaned)
+    ? cleaned.replace(/[^\x20-\x7e]+/g, (seq) => encodeURI(seq))
+    : cleaned;
+}
+
 export function isLocalHost(host?: string | null): boolean {
   if (!host) return false;
   const trimmed = host.trim().toLowerCase();

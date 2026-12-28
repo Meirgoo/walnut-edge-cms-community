@@ -17,9 +17,25 @@ import type {
 } from './types';
 
 import { ENGINE_CORE_VERSION } from './version';
+import { normalizeContentSlug, type SlugEntityKind } from '../shared/content-rules';
 export { WALNUT_VERSION, WALNUT_SCHEMA_VERSION, ENGINE_CORE_VERSION } from './version';
 export const nanoId = (prefix = '', len = 12) => `${prefix ? prefix + '_' : ''}${crypto.randomUUID().replace(/-/g, '').slice(0, len)}`;
 
+export function normalizeEntitySlug(rawSlugInput: string | undefined, defaultPrefix: string): string {
+    const kind: SlugEntityKind = defaultPrefix === 'page'
+        ? 'page'
+        : (defaultPrefix === 'micro' ? 'micro' : (defaultPrefix === 'dataset' ? 'dataset' : (defaultPrefix === 'theme' ? 'theme' : 'article')));
+    const clean = normalizeContentSlug(rawSlugInput, kind);
+    return clean || nanoId(defaultPrefix, 8);
+}
+
+
+const READ_GUARD_ONLY_ACTIONS = new Set([
+    'LICENSE_READ',
+    'API_TOKEN_VERIFY',
+    'WORKER_BRIDGE_RESOLVE_PUBLIC',
+    'WORKER_BRIDGE_PROXY'
+]);
 
 /**
  * Three-stage transaction pipeline: synchronous `before` guards, atomic `execute` service,
@@ -31,6 +47,12 @@ export class PluginEngine implements IPluginEngine {
     private readonly afterHooks: Map<ActionType, AfterHookHandler[]> = new Map();
     private readonly registeredPlugins: Map<string, WalnutPlugin> = new Map();
     private readonly quickActions: Map<string, QuickActionItem> = new Map();
+    private guardPluginLoader: (() => Promise<void>) | null = null;
+    private guardLoadPromise: Promise<void> | null = null;
+    private guardPluginsLoaded = false;
+    private pluginLoader: (() => Promise<void>) | null = null;
+    private pluginLoadPromise: Promise<void> | null = null;
+    private fullPluginsLoaded = false;
     private firewallHandler?: (ip: string, isWrite: boolean, reqUrl: URL, env: any, reqHeaders?: Headers, opts?: { isAdminSession?: boolean }) => Promise<{ allowed: boolean; status?: number; reason?: string }> | { allowed: boolean; status?: number; reason?: string };
 
     public tapBefore<TData = any>(
@@ -109,6 +131,70 @@ export class PluginEngine implements IPluginEngine {
         return this.services.has(action);
     }
 
+    public hasPluginsRegistered(): boolean {
+        return this.registeredPlugins.size > 0;
+    }
+
+    public hasHooksFor(action: string): boolean {
+        const before = this.beforeHooks.get(action);
+        const after = this.afterHooks.get(action);
+        return Boolean((before && before.length > 0) || (after && after.length > 0));
+    }
+
+    public hasFirewallHandler(): boolean {
+        return this.firewallHandler !== undefined;
+    }
+
+    public hasPluginLoader(): boolean {
+        return this.pluginLoader !== null;
+    }
+
+    public setGuardPluginLoader(loader: () => Promise<void>): void {
+        this.guardPluginLoader = loader;
+        this.guardLoadPromise = null;
+    }
+
+    public async ensureGuardPluginsLoaded(): Promise<void> {
+        if (this.fullPluginsLoaded || this.guardPluginsLoaded) return;
+        if (!this.guardPluginLoader) {
+            await this.ensurePluginsLoaded();
+            return;
+        }
+        if (!this.guardLoadPromise) {
+            this.guardLoadPromise = this.guardPluginLoader()
+                .then(() => {
+                    this.guardPluginsLoaded = true;
+                })
+                .catch((err) => {
+                    this.guardLoadPromise = null;
+                    throw err;
+                });
+        }
+        await this.guardLoadPromise;
+    }
+
+    public setPluginLoader(loader: () => Promise<void>): void {
+        this.pluginLoader = loader;
+        this.pluginLoadPromise = null;
+        this.fullPluginsLoaded = false;
+    }
+
+    public async ensurePluginsLoaded(): Promise<void> {
+        if (this.fullPluginsLoaded || !this.pluginLoader) return;
+        if (!this.pluginLoadPromise) {
+            this.pluginLoadPromise = this.pluginLoader()
+                .then(() => {
+                    this.fullPluginsLoaded = true;
+                    this.guardPluginsLoaded = true;
+                })
+                .catch((err) => {
+                    this.pluginLoadPromise = null;
+                    throw err;
+                });
+        }
+        await this.pluginLoadPromise;
+    }
+
     public setFirewallHandler(handler: (ip: string, isWrite: boolean, reqUrl: URL, env: any, reqHeaders?: Headers, opts?: { isAdminSession?: boolean }) => Promise<{ allowed: boolean; status?: number; reason?: string }> | { allowed: boolean; status?: number; reason?: string }): void {
         this.firewallHandler = handler;
     }
@@ -123,6 +209,15 @@ export class PluginEngine implements IPluginEngine {
     public async runPipeline<TData = any, TResult = any>(
         ctx: HookContext<TData, TResult>
     ): Promise<TResult> {
+        const isGuardOnlyAction = READ_GUARD_ONLY_ACTIONS.has(ctx.action);
+        if (isGuardOnlyAction) {
+            await this.ensureGuardPluginsLoaded();
+            if (!this.services.has(ctx.action) && !this.fullPluginsLoaded) {
+                await this.ensurePluginsLoaded();
+            }
+        } else if (!this.fullPluginsLoaded) {
+            await this.ensurePluginsLoaded();
+        }
         if (!ctx.engine) {
             ctx.engine = this;
         }
@@ -257,13 +352,15 @@ export function createPluginEngine(): PluginEngine {
 
 export function getSharedPluginEngine(): PluginEngine {
     if (!sharedPluginEngine) {
-        sharedPluginEngine = new PluginEngine();
+        sharedPluginEngine = ((globalThis as any).__walnutSharedPluginEngine as PluginEngine | undefined) || new PluginEngine();
     }
+    (globalThis as any).__walnutSharedPluginEngine = sharedPluginEngine;
     return sharedPluginEngine;
 }
 
 export function resetSharedPluginEngine(): PluginEngine {
     sharedPluginEngine = new PluginEngine();
+    (globalThis as any).__walnutSharedPluginEngine = sharedPluginEngine;
     return sharedPluginEngine;
 }
 
@@ -307,41 +404,4 @@ export function isLicenseFeatureGranted(grantedFeatures: string[] | undefined, r
     }
     const [domain] = requiredFeature.split(':');
     return grantedFeatures.includes(requiredFeature) || Boolean(domain && grantedFeatures.includes(`${domain}:*`));
-}
-
-export async function forwardWorkerBridgeProxy(
-    c: any,
-    pluginEngine: PluginEngine,
-    scope: 'admin' | 'public',
-    prefixBase: '/admin/ext' | '/ext',
-    siteId: string
-): Promise<Response> {
-    const slug = (c.req.param('slug') || '').trim().toLowerCase();
-    const contentLen = Number(c.req.header('content-length') || 0);
-    if (Number.isFinite(contentLen) && contentLen > 512 * 1024) {
-        return c.text('Payload Too Large', 413);
-    }
-    const reqUrl = new URL(c.req.url);
-    const prefix = `${prefixBase}/${slug}`;
-    const restPath = reqUrl.pathname.toLowerCase().startsWith(prefix) ? (reqUrl.pathname.slice(prefix.length) || '/') : '/';
-    const forwardPath = `${restPath}${reqUrl.search || ''}`;
-    const headers: Record<string, string> = {};
-    c.req.raw.headers.forEach((v: string, k: string) => { headers[k] = v; });
-    const bodyText = (c.req.method !== 'GET' && c.req.method !== 'HEAD') ? await c.req.text() : '';
-    if (bodyText && new TextEncoder().encode(bodyText).byteLength > 512 * 1024) {
-        return c.text('Payload Too Large', 413);
-    }
-    try {
-        const res = await pluginEngine.runPipeline(createHookContext({
-            action: 'WORKER_BRIDGE_PROXY',
-            data: { scope, slug, forwardPath, method: c.req.method, headers, bodyText, siteId },
-            c,
-            siteId,
-            user: scope === 'admin' ? c.get('user') : undefined
-        }));
-        return new Response(res.bodyText, { status: res.status || 200, headers: res.headers });
-    } catch (err: any) {
-        const msg = String(err?.message || 'Worker proxy error');
-        return c.text(msg, (msg.startsWith('LICENSE_') ? 403 : 502) as any);
-    }
 }

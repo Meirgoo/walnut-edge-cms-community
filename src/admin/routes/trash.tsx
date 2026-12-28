@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
-import type { AppHonoEnv } from '../../engine';
-import { getTrashListData, normalizeTrashCategory, getAdminLocale, t } from '../../engine';
+import type { AppHonoEnv } from '../../engine/types';
+import { getTrashListData, normalizeTrashCategory } from '../../engine/core/dal/trash.dal';
+import { getAdminLocale, t } from '../../engine/core/i18n';
 import { TrashListPage } from '../pages/TrashList';
 import {
     getAdminRouteContext,

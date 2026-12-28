@@ -716,6 +716,7 @@ export interface IPluginEngine {
     registerQuickAction(action: QuickActionItem): this;
     getQuickActions(licenseTier?: string): QuickActionItem[];
     hasCommercialPlugins(): boolean;
+    ensurePluginsLoaded?(): Promise<void>;
 }
 
 export interface WalnutPlugin {

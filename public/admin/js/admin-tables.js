@@ -1067,68 +1067,6 @@
         window.location.href = '/admin/articles/api/export-selected?ids=' + ids.join(',');
     };
 
-    window.handleArticleFileImport = async function(fileInput) {
-        const file = fileInput.files && fileInput.files[0];
-        if (!file) return;
-
-        const fileName = file.name || 'article.md';
-        const isMarkdown = fileName.endsWith('.md') || fileName.endsWith('.markdown');
-
-        try {
-            const fileRes = await window.__WALNUT_UTILS__.readTextFile(file);
-            const content = fileRes.text;
-            let items = [];
-
-            if (isMarkdown) {
-                const lines = content.split('\n');
-                let title = fileName.replace(/\.[^/.]+$/, '');
-                if (lines[0] && lines[0].startsWith('# ')) {
-                    title = lines[0].replace(/^#\s+/, '').trim();
-                }
-                items.push({
-                    title: title,
-                    slug: window.WalnutContentRules && window.WalnutContentRules.normalizeContentSlug
-                        ? window.WalnutContentRules.normalizeContentSlug(title, 'article')
-                        : title.toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-'),
-                    content: content,
-                    type: 'article'
-                });
-            } else {
-                try {
-                    const parsed = JSON.parse(content);
-                    items = Array.isArray(parsed) ? parsed : [parsed];
-                } catch {
-                    if (window.showToast) window.showToast(t('common.error'), 'error');
-                    return;
-                }
-            }
-
-            if (typeof window.runChunkedBatchRequest === 'function') {
-                await window.runChunkedBatchRequest({
-                    items: items,
-                    chunkSize: 15,
-                    fallbackError: t('common.error'),
-                    sendChunk: async function(chunk) {
-                        const res = await fetch('/admin/articles/api/batch-import', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ items: chunk })
-                        });
-                        const rawText = await res.clone().text();
-                        let data = {};
-                        try { data = JSON.parse(rawText || '{}'); } catch {}
-                        if (!res.ok || !data.success) {
-                            return { ok: false, status: res.status, rawText: rawText, error: data.error || t('common.error') };
-                        }
-                        return { ok: true, count: chunk.length };
-                    }
-                });
-            }
-        } catch {
-            if (window.showToast) window.showToast(t('common.network_error'), 'error');
-        }
-    };
-
     window.refreshAdminListView = async function() {
         const root = document.querySelector('[data-list-refresh-root]');
         if (!root || !root.id || !window.htmx || typeof window.htmx.ajax !== 'function') {

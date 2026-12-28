@@ -4,18 +4,16 @@ import {
     type HookContext,
     type MediaAsset
 } from '../types';
+import { markRoutesDirtyByDependency, purgeEdgeAndZoneCache } from '../core/dal/cache-purge.dal';
+import { invalidateQueryCache } from '../core/dal/runtime-cache.dal';
+import { invalidateSiteMemoryCache, buildUpdateSiteSettingsOnlyStatement } from '../core/dal/sites.dal';
 import {
-    markRoutesDirtyByDependency,
-    purgeEdgeAndZoneCache,
-    invalidateQueryCache,
-    invalidateSiteMemoryCache,
     buildInsertMediaAssetStatement,
     buildSoftDeleteMediaAssetStatement,
     buildRestoreMediaAssetStatement,
     buildHardDeleteMediaAssetStatement,
     buildRenameMediaAssetStatement,
     buildUpdateMediaAssetMetadataStatement,
-    buildUpdateSiteSettingsOnlyStatement,
     findMediaAssetById,
     findMediaAssetByIdAnyState,
     findMediaAssetsBySite,
@@ -24,8 +22,8 @@ import {
     getParentMediaFolderPath,
     expandMediaFolderAncestors,
     extractMediaAssetFolder
-} from '../core/dal';
-import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite, assertPresent } from './common.helper';
+} from '../core/dal/media.dal';
+import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite, assertPresent } from './auth-guard.helper';
 import { validateMediaUploadFile } from '../core/utils';
 import { buildContentVariantUrl } from '../core/url';
 import type { D1PreparedStatement } from '@cloudflare/workers-types';

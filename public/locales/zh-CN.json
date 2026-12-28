@@ -436,7 +436,7 @@
         "field_interval": "错峰周期 (分钟)",
         "type_publish_node": "定时发布文章",
         "type_scheduled_unpublish": "定时取消发布 / 下线",
-        "type_recompile_dirty_routes": "后台自动刷新待更新页面",
+        "type_recompile_dirty_routes": "缓存与路由自动刷新（含 Sitemap）",
         "type_update_sitemap": "扫描路由表更新 Sitemap.xml",
         "type_cache_warmup": "全站边缘缓存定时刷新",
         "type_traffic_metrics_sync": "商业版边缘流量拉取落表",
@@ -468,7 +468,9 @@
         "save_success": "定时任务已更新",
         "trigger_success": "已触发任务执行",
         "minutes": "分钟",
-        "not_run_yet": "尚未执行"
+        "not_run_yet": "尚未执行",
+        "interval_recommended_hint": "选择任务类型后将自动填入推荐周期：缓存与路由自动刷新（含 Sitemap）支持闲时自动退避（最高 60 分钟）；清理回收站与存储校准建议按天或按周低频执行。",
+        "schedule_timing_notice": "调度说明：定时任务按站点独立隔离运行，实际执行时机取决于 Worker 实际配置的 Cron 巡检周期（默认 5 分钟，按实际配置的 1 / 5 / 10 分钟等周期为准），因此可能在设定时间后产生最多一个 Cron 周期的最终一致性延迟。如需精确或立即生效，请直接发布或点击「立即执行」。"
     },
     "logs": {
         "title": "操作与安全审计日志",

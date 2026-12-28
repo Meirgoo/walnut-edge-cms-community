@@ -2,8 +2,8 @@ import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import {
     buildUpsertThemeStatement,
     buildInsertThemeVersionStatement
-} from '../core/dal';
-import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite } from './common.helper';
+} from '../core/dal/themes.dal';
+import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite } from './auth-guard.helper';
 import { bytesToHex } from '../core/auth/crypto';
 
 export function sanitizeSafeThemeSlug(raw?: string | null): string {

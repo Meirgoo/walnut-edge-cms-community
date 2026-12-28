@@ -1,8 +1,11 @@
 import { raw } from 'hono/html';
 import { AdminLayout } from '../layout';
-import { safeJsonStringify } from '../../engine/render/markdown-parser';
-import type { Site, AuthenticatedUser, Dataset } from '../../engine';
-import { renderTemplate, fetchAsset, getAdminI18nSlice, extractSchemaFields, parseJson, getUserTimezone, escapeHtmlAttr, escapeJsAttr } from '../../engine';
+import { safeJsonStringify, parseJson, escapeHtmlAttr, escapeJsAttr } from '../../engine/core/utils';
+import type { Site, AuthenticatedUser, Dataset } from '../../engine/types';
+import { renderTemplate } from '../../engine/render/template';
+import { fetchAsset } from '../../engine/core/assets';
+import { getAdminI18nSlice, getUserTimezone } from '../../engine/core/i18n';
+import { extractSchemaFields } from '../../engine/core/dal/datasets.dal';
 import { renderPastVersionsHtml, renderNewSchemaModalHtml, renderSchemaFieldsHtml } from '../routes/common';
 
 export const DatasetEditorPage = async (props: {

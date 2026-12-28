@@ -1,45 +1,67 @@
 import { Hono } from 'hono';
 import type { ScheduledEvent, ExecutionContext } from '@cloudflare/workers-types';
 import type { AppHonoEnv } from './engine/types';
-import { commercialPlugins } from './commercial';
-import { getSharedPluginEngine, forwardWorkerBridgeProxy } from './engine/kernel';
-import { DAL } from './engine/dal';
-import { coreServicePlugins } from './engine/services';
-import type { TaskPlugin } from './engine/services/task.plugin';
-import { visitorApp, handleSpecialRouteFallback } from './engine/visitor';
-import { checkQueryRateLimit, checkQueryRateLimitWithRetry } from './engine/core/dal';
-import { resolveSiteWithMemoryCache, findSiteById, resolveEffectiveSiteLicenseKey } from './engine/core/dal/sites.dal';
-import { probeScheduledCronState, recordSchedulerHeartbeatIfDue } from './engine/core/dal/tasks.dal';
+import type { PluginEngine } from './engine/kernel';
+import { createSubAppDispatcher } from './shared/hono-subapp';
+import { tryServeVisitorEdgeHitOrFastPath } from './engine/visitor/edge-hit';
+import { resolveSiteWithMemoryCache, findSiteById, resolveEffectiveSiteLicenseKey } from './engine/core/dal/site-fast.dal';
 import {
     D1_BOOKMARK_COOKIE,
     D1_BOOKMARK_HEADER,
-    createD1Session,
-    initRequestD1Session,
     getRequestDb,
     getRequestEnv
 } from './engine/core/dal/d1-session';
-import { loadAdminLocales, resolveLocaleFromPathSegment, t } from './engine/core/i18n';
-import { fetchAsset } from './engine/core/assets';
-import { renderTemplate } from './engine/render/template';
-import { ENGINE_CORE_VERSION } from './engine/version';
-import { DEFAULT_DEV_HOST, sanitizeHostHeader, isSecureContext, isLocalHost, buildForceHttpsRedirectUrl, resolveMediaVariantR2Key } from './engine/core/url';
-import { createDefaultExecutionContext, getEdgeCache, type PlatformExecutionContext, type PlatformRuntimeEnv } from './engine/core/platform';
-import { resolveCurrentUser, isLocalDevCFAccessBypassEnabled, isCFAccessBuildEnabled } from './engine/core/auth';
+import { resolveLocaleFromPathSegment } from './shared/route-path-utils';
+import { DEFAULT_DEV_HOST, sanitizeHostHeader, isSecureContext, isLocalHost, buildForceHttpsRedirectUrl } from './engine/core/url';
+import type { PlatformExecutionContext, PlatformRuntimeEnv } from './engine/core/platform';
+import { isLocalDevCFAccessBypassEnabled, isCFAccessBuildEnabled } from './engine/core/auth/cf-access-flag';
 import {
     ServerTimingRecorder,
-    escapeHtmlAttr,
     extractClientIp,
     getCookieValue,
+    isPreviewRequest,
     isSiteAdminUser,
-    isStrictLocalDevEnv,
-    parseJson
-} from './engine/core/utils';
+    isStrictLocalDevEnv
+} from './engine/core/utils-core';
 
 const app = new Hono<AppHonoEnv>();
 
-const pluginEngine = getSharedPluginEngine();
-pluginEngine.registerPlugins(coreServicePlugins);
-pluginEngine.registerPlugins(commercialPlugins);
+const loadGuardPlugins = async (engine: PluginEngine) => {
+    const commercialMod = await (
+        (typeof __BUILD_EDITION__ !== 'undefined' && __BUILD_EDITION__ === 'community')
+            ? Promise.resolve({ commercialPlugins: [] })
+            : import('./commercial')
+    );
+    engine.registerPlugins(commercialMod.commercialPlugins);
+};
+
+const loadDefaultPlugins = async (engine: PluginEngine) => {
+    const [{ coreServicePlugins }, commercialMod] = await Promise.all([
+        import('./engine/services'),
+        (typeof __BUILD_EDITION__ !== 'undefined' && __BUILD_EDITION__ === 'community')
+            ? Promise.resolve({ commercialPlugins: [] })
+            : import('./commercial')
+    ]);
+    engine.registerPlugins(coreServicePlugins);
+    engine.registerPlugins(commercialMod.commercialPlugins);
+};
+
+function getLoadedSharedPluginEngine(): PluginEngine | undefined {
+    return (globalThis as any).__walnutSharedPluginEngine as PluginEngine | undefined;
+}
+
+async function getRuntimePluginEngine(): Promise<PluginEngine> {
+    let engine = getLoadedSharedPluginEngine();
+    if (!engine) {
+        const { getSharedPluginEngine } = await import('./engine/kernel');
+        engine = getSharedPluginEngine();
+    }
+    if (!engine.hasPluginLoader()) {
+        engine.setGuardPluginLoader(() => loadGuardPlugins(engine!));
+        engine.setPluginLoader(() => loadDefaultPlugins(engine!));
+    }
+    return engine;
+}
 
 // Registered before global middleware to serve static assets with zero D1 queries.
 const serveStaticAsset = async (c: any) => {
@@ -82,152 +104,14 @@ app.get('/shared/*', serveStaticAsset);
 app.get('/admin/js/*', serveStaticAsset);
 app.get('/admin/palettes.css', serveStaticAsset);
 app.get('/admin/theme-contract.md', serveStaticAsset);
+app.get('/api/health', (c) => c.json({ status: 'ok', timestamp: new Date().toISOString() }));
 
-const serveR2MediaAsset = async (c: any, r2Key: string) => {
-    if (r2Key.includes('\0') || r2Key.includes('%00')) {
-        return c.text('Bad Request: Invalid path characters', 400);
-    }
-
-    let decoded = r2Key;
-    try {
-        decoded = decodeURIComponent(r2Key);
-    } catch {
-        return c.text('Bad Request: Malformed URI encoding', 400);
-    }
-
-    if (decoded.includes('\0')) {
-        return c.text('Bad Request: Invalid path characters', 400);
-    }
-
-    const segments = decoded.split(/[/\\]+/).filter(Boolean);
-    if (segments.some(seg => seg === '..' || seg === '.')) {
-        return c.text('Forbidden: Directory traversal attempt detected', 403);
-    }
-
-    const cleanKey = segments.join('/');
-
-    // Restrict R2 reads to content/ and theme/ prefixes to prevent leaking snapshots, backups, or root objects.
-    if (!cleanKey.startsWith('content/') && !cleanKey.startsWith('theme/')) {
-        return c.text('Forbidden: Access outside allowed asset root is prohibited', 403);
-    }
-
-    const reqMethod = (c.req.method || 'GET').toUpperCase();
-    const edgeCache = (reqMethod === 'GET' || reqMethod === 'HEAD') ? getEdgeCache(c.env) : null;
-    let edgeCacheKey: Request | null = null;
-    if (edgeCache) {
-        const rawReqUrl = new URL(c.req.url);
-        const canonicalCacheUrl = new URL(`${rawReqUrl.origin}/${cleanKey}`);
-        if (cleanKey.startsWith('content/')) {
-            const qW = c.req.query('w');
-            const qSize = c.req.query('size');
-            if (qW) canonicalCacheUrl.searchParams.set('w', qW);
-            if (qSize) canonicalCacheUrl.searchParams.set('size', qSize);
-        }
-        const qVer = c.req.query('v');
-        if (qVer) canonicalCacheUrl.searchParams.set('v', qVer);
-        edgeCacheKey = new Request(canonicalCacheUrl.toString(), { method: 'GET' });
-    }
-    const ifNoneMatch = c.req.header('if-none-match');
-
-    if (edgeCache && edgeCacheKey) {
-        try {
-            const edgeHit = await edgeCache.match(edgeCacheKey);
-            if (edgeHit) {
-                const hitEtag = edgeHit.headers.get('etag');
-                if (ifNoneMatch && hitEtag && ifNoneMatch === hitEtag) {
-                    const headers304 = new Headers(edgeHit.headers);
-                    headers304.set('X-Edge-Cache', 'HIT-304');
-                    return new Response(null, { status: 304, headers: headers304 });
-                }
-                const hitHeaders = new Headers(edgeHit.headers);
-                hitHeaders.set('X-Edge-Cache', 'HIT');
-                return new Response(reqMethod === 'HEAD' ? null : edgeHit.body, {
-                    status: edgeHit.status,
-                    headers: hitHeaders
-                });
-            }
-        } catch {}
-    }
-
-    const bucket = c.env?.BUCKET;
-    if (!bucket) {
-        return c.text('R2 Storage Not Configured', 500);
-    }
-
-    const variantReq = cleanKey.startsWith('content/')
-        ? resolveMediaVariantR2Key(cleanKey, c.req.query('w'), c.req.query('size'))
-        : null;
-    let object = variantReq ? await bucket.get(variantReq.variantKey) : null;
-    let servedVariant: string = object && variantReq ? variantReq.tier : 'original';
-    if (!object) {
-        object = await bucket.get(cleanKey);
-        servedVariant = 'original';
-    }
-    if (!object) {
-        return c.notFound();
-    }
-
-    const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    headers.set('etag', object.httpEtag);
-    // Only content/* (immutable unique keys) or explicitly versioned ?v= assets qualify for 1-year immutable caching across POPs.
-    const isImmutableR2Url = cleanKey.startsWith('content/') || Boolean(c.req.query('v'));
-    headers.set('Cache-Control', isImmutableR2Url ? 'public, max-age=31536000, immutable' : 'public, max-age=300, s-maxage=3600');
-    headers.set('X-Content-Type-Options', 'nosniff');
-    headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-    if (cleanKey.startsWith('content/')) {
-        headers.set('Vary', 'Accept');
-        headers.set('X-Media-Variant', servedVariant);
-        const contentTypeLower = (headers.get('content-type') || '').toLowerCase();
-        const isActiveNonRaster = /\.(?:svg|html?|xhtml|xml|pdf)$/i.test(cleanKey)
-            || contentTypeLower.includes('svg')
-            || contentTypeLower.includes('html')
-            || contentTypeLower.includes('xml')
-            || contentTypeLower.includes('pdf');
-        if (isActiveNonRaster && !headers.has('content-disposition')) {
-            const rawFileName = segments[segments.length - 1] || 'download';
-            const asciiFallback = rawFileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\;]/g, '_');
-            // Escape parentheses/apostrophes/asterisks per RFC 5987 since encodeURIComponent leaves them unencoded.
-            const rfc5987Name = encodeURIComponent(rawFileName).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-            headers.set('Content-Disposition', `attachment; filename="${asciiFallback}"; filename*=UTF-8''${rfc5987Name}`);
-        }
-    } else if (cleanKey.startsWith('theme/')) {
-        // Sandboxed srcdoc preview runs from an opaque null origin, requiring CORS for ESM scripts and @font-face.
-        headers.set('Access-Control-Allow-Origin', '*');
-    }
-
-    if (ifNoneMatch && object.httpEtag && ifNoneMatch === object.httpEtag) {
-        await (object.body as any)?.cancel?.().catch?.(() => {});
-        return new Response(null, { status: 304, headers });
-    }
-
-    if (reqMethod === 'HEAD') {
-        await (object.body as any)?.cancel?.().catch?.(() => {});
-        return new Response(null, { headers, status: 200 });
-    }
-
-    const r2Res = new Response(object.body, {
-        headers,
-        status: 200,
-    });
-    let execCtx: any;
-    try { execCtx = c.executionCtx; } catch { execCtx = undefined; }
-    if (edgeCache && edgeCacheKey && reqMethod === 'GET' && execCtx?.waitUntil) {
-        const cacheHeaders = new Headers(headers);
-        // Strip Vary: Accept when putting into caches.default so CF Cache API accepts the entry cleanly.
-        cacheHeaders.delete('Vary');
-        const cacheableClone = r2Res.clone();
-        execCtx.waitUntil(
-            edgeCache.put(edgeCacheKey, new Response(cacheableClone.body, { status: 200, headers: cacheHeaders })).catch(() => {})
-        );
-    }
-    return r2Res;
+const dispatchR2Asset = async (c: any) => {
+    const { serveR2MediaAsset } = await import('./engine/r2-assets');
+    return serveR2MediaAsset(c, c.req.path.replace(/^\//, ''));
 };
-
-app.get('/content/*', (c) => serveR2MediaAsset(c, c.req.path.replace(/^\//, '')));
-app.get('/theme/*', (c) => serveR2MediaAsset(c, c.req.path.replace(/^\//, '')));
-
-let taskPluginInstance: TaskPlugin | null = null;
+app.get('/content/*', dispatchR2Asset);
+app.get('/theme/*', dispatchR2Asset);
 
 app.use('*', async (c, next) => {
     const tTotalStart = performance.now();
@@ -236,6 +120,7 @@ app.use('*', async (c, next) => {
     (globalThis as any).__CF_ENV__ = c.env;
 
     const url = new URL(c.req.url);
+    c.set('reqUrl' as any, url);
     const reqMethod = (c.req.method || 'GET').toUpperCase();
     const FORCE_HTTPS_REDIRECT_STATUS = 301 as const;
 
@@ -258,6 +143,14 @@ app.use('*', async (c, next) => {
         }
     }
 
+    if (rawPathname === '/admin/switch-locale' && reqMethod !== 'POST') {
+        return c.text('Method Not Allowed', 405);
+    }
+    if (rawPathname === '/admin/api/login' && reqMethod !== 'POST') {
+        c.header('Allow', 'POST');
+        return c.text('Method Not Allowed', 405);
+    }
+
     const isAdminPath = rawPathname === '/admin' || rawPathname.startsWith('/admin/');
     const isApiAdminPath = rawPathname === '/api/admin' || rawPathname.startsWith('/api/admin/');
     if (isAdminPath || isApiAdminPath) {
@@ -266,7 +159,7 @@ app.use('*', async (c, next) => {
             rawPathname === '/admin/api/login' ||
             rawPathname === '/admin/auth/cf-access' ||
             rawPathname.startsWith('/admin/setup') ||
-            rawPathname.startsWith('/admin/switch-locale');
+            rawPathname === '/admin/switch-locale';
         if (!isPublicAdminAuthPath) {
             const authHeader = c.req.header('authorization') || '';
             const hasBearer = authHeader.startsWith('Bearer ') && authHeader.length > 16;
@@ -314,27 +207,110 @@ app.use('*', async (c, next) => {
     }
     c.set('actualPath', actualPath);
 
-    const d1Session = initRequestD1Session(c);
-    const reqEnv = getRequestEnv(c);
-    const db = d1Session?.sessionDb ?? c.env?.DB;
-
-    const isAdminRoute = rawPathname === '/admin' || rawPathname.startsWith('/admin/');
+    const isAdminRoute = isAdminPath;
+    const isPublicAdminEntry =
+        rawPathname === '/admin/login'
+        || rawPathname === '/admin/api/login'
+        || rawPathname === '/admin/auth/cf-access'
+        || rawPathname.startsWith('/admin/setup')
+        || rawPathname === '/admin/switch-locale';
     const isQuickActionsState = rawPathname === '/api/quick-actions/state';
     const isQuickActionsRoute = isQuickActionsState || rawPathname.startsWith('/api/quick-actions/');
     const isApiPathRoute = rawPathname === '/api' || rawPathname.startsWith('/api/');
     const isApiRoute = isApiPathRoute && !isQuickActionsState;
+    const isApiV1Route = rawPathname === '/api/v1' || rawPathname.startsWith('/api/v1/');
     const isExtRoute = rawPathname === '/ext' || rawPathname.startsWith('/ext/');
     const isConnectHandoffRoute = rawPathname === '/connect/grain' || rawPathname === '/connect/grain/';
     const hasSessionOrAccess = hasValidFormatSession || hasCfAccess;
 
     const authHeader = c.req.header('authorization') || '';
     const hasBearer = authHeader.startsWith('Bearer ') && authHeader.length > 16;
+    const hasApiKeyHeader = Boolean(c.req.header('x-api-key'));
+    if (isApiV1Route && !hasBearer && !hasApiKeyHeader) {
+        return c.json({ error: 'TOKEN_EMPTY: Missing Authorization Bearer token', code: 'UNAUTHORIZED_TOKEN' }, 401);
+    }
+
+    // Short-circuit unknown /api/* paths and wrong-method probes before plugin hydration, D1 site lookup, or 167KB API chunk loading.
+    if (isApiPathRoute && !isApiV1Route && !isApiAdminPath) {
+        const isPostOnlyApi =
+            rawPathname === '/api/upload'
+            || rawPathname === '/api/forms/submit'
+            || rawPathname.startsWith('/api/forms/submit/')
+            || rawPathname === '/api/webhooks/submit'
+            || rawPathname.startsWith('/api/webhooks/submit/')
+            || rawPathname === '/api/quick-actions/purge-cache'
+            || rawPathname === '/api/quick-actions/micro'
+            || rawPathname === '/api/ecosystem/pair'
+            || rawPathname === '/api/ecosystem/exchange'
+            || rawPathname === '/api/ecosystem/media/upload'
+            || rawPathname === '/api/ecosystem/sync';
+        const isGetOnlyApi =
+            rawPathname === '/api/health'
+            || rawPathname === '/api/status'
+            || rawPathname === '/api/articles'
+            || rawPathname === '/api/micros'
+            || rawPathname === '/api/datasets'
+            || rawPathname === '/api/media'
+            || rawPathname === '/api/feed'
+            || rawPathname === '/api/search'
+            || rawPathname === '/api/quick-actions/state'
+            || rawPathname === '/api/quick-actions/search'
+            || rawPathname === '/api/ecosystem/status'
+            || rawPathname === '/api/ecosystem/me';
+        if (isPostOnlyApi) {
+            if (reqMethod !== 'POST' && reqMethod !== 'OPTIONS') {
+                c.header('Allow', 'POST');
+                return c.json({ success: false, error: 'Method Not Allowed' }, 405);
+            }
+        } else if (isGetOnlyApi) {
+            if (reqMethod !== 'GET' && reqMethod !== 'HEAD' && reqMethod !== 'OPTIONS') {
+                c.header('Allow', 'GET, HEAD');
+                return c.json({ success: false, error: 'Method Not Allowed' }, 405);
+            }
+        } else {
+            return c.json({ success: false, error: 'Not Found' }, 404);
+        }
+    }
+
+    const isWriteEndpoint = reqMethod !== 'GET' && reqMethod !== 'HEAD' && reqMethod !== 'OPTIONS';
+    const isStandalonePublicLogin = (rawPathname === '/admin/login' || rawPathname === '/admin/auth/cf-access')
+        && (reqMethod === 'GET' || reqMethod === 'HEAD');
+    const isStandaloneAdminSession = rawPathname === '/admin/api/session'
+        && (reqMethod === 'GET' || reqMethod === 'HEAD');
+
+    // Load full write plugins only on mutating requests or admin API writes; read-only admin/API/ext paths load only guard/license plugins
+    // (0 KB in Community edition; skips all 10 core write service plugins in Pro).
+    const needsFullPlugins = isWriteEndpoint || isApiAdminPath;
+    const needsGuardPlugins =
+        !needsFullPlugins && !isStandaloneAdminSession && (
+            (isAdminRoute && !isPublicAdminEntry)
+            || (isApiV1Route && (hasBearer || hasApiKeyHeader))
+            || isExtRoute
+            || (isApiPathRoute && (hasBearer || hasApiKeyHeader || hasSessionOrAccess))
+        );
+    let pluginEngine = getLoadedSharedPluginEngine();
+    if (needsFullPlugins || needsGuardPlugins || (isAdminRoute && !isStandalonePublicLogin && !isStandaloneAdminSession) || isApiPathRoute || isExtRoute) {
+        pluginEngine = await getRuntimePluginEngine();
+    }
+    if (needsFullPlugins && pluginEngine) {
+        await pluginEngine.ensurePluginsLoaded();
+    } else if (needsGuardPlugins && pluginEngine) {
+        await pluginEngine.ensureGuardPluginsLoaded();
+    }
+
     const resolveAndBindSite = async () => {
-        if (!db || c.get('siteId')) return;
+        if (!c.env?.DB || c.get('siteId')) return;
         const tSiteStart = performance.now();
         try {
-            const switchedSiteId = isAdminPath ? getCookieValue(cookieStr, 'edge_active_site') : '';
-            const primaryDbForAdmin = (isAdminPath || isApiAdminPath) ? (getRequestDb(c, 'first-primary') ?? db) : db;
+            const rawSwitchedSite = (isAdminPath || isQuickActionsRoute) ? getCookieValue(cookieStr, 'edge_active_site') : '';
+            let switchedSiteId = '';
+            if (rawSwitchedSite) {
+                try { switchedSiteId = decodeURIComponent(rawSwitchedSite); } catch { switchedSiteId = rawSwitchedSite; }
+            }
+            const primaryDbForAdmin = (isAdminPath || isApiAdminPath)
+                ? getRequestDb(c, 'first-primary')
+                : getRequestDb(c);
+            if (!primaryDbForAdmin) return;
             const site = (switchedSiteId ? await findSiteById(primaryDbForAdmin, switchedSiteId).catch(() => null) : null)
                 || await resolveSiteWithMemoryCache(primaryDbForAdmin, host);
             if (site && site.status === 'active') {
@@ -354,13 +330,12 @@ app.use('*', async (c, next) => {
         await resolveAndBindSite();
     }
 
-    const clientIp = extractClientIp(c);
-    const isWriteEndpoint = c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.method !== 'OPTIONS';
     let isAdminSession = false;
-    if ((isAdminPath || isApiAdminPath || isQuickActionsRoute) && (hasSessionOrAccess || hasBearer) && db) {
+    if ((isAdminPath || isApiAdminPath || isQuickActionsRoute) && (hasSessionOrAccess || hasBearer) && c.env?.DB) {
         if (isAdminPath || isApiAdminPath || isWriteEndpoint) {
             getRequestDb(c, 'first-primary');
         }
+        const { resolveCurrentUser } = await import('./engine/core/auth/session');
         const fwUser = await resolveCurrentUser(c).catch(() => null);
         if (fwUser) {
             c.set('user', fwUser);
@@ -368,14 +343,43 @@ app.use('*', async (c, next) => {
         }
         isAdminSession = isSiteAdminUser(fwUser);
     }
-    if (pluginEngine && typeof (pluginEngine as any).checkFirewall === 'function') {
-        const firewallResult = await (pluginEngine as any).checkFirewall(clientIp, isWriteEndpoint, url, reqEnv, c.req.raw.headers, { isAdminSession });
+    if (pluginEngine?.hasFirewallHandler()) {
+        const reqEnv = getRequestEnv(c);
+        const firewallResult = await pluginEngine.checkFirewall(extractClientIp(c), isWriteEndpoint, url, reqEnv, c.req.raw.headers, { isAdminSession });
         if (!firewallResult.allowed) {
             return c.text(firewallResult.reason || 'Forbidden', (firewallResult.status || 403) as any);
         }
     }
 
-    if (!url.pathname.startsWith('/shared') && !url.pathname.startsWith('/admin/js')) {
+    const hasValidConnectCode = isConnectHandoffRoute && /^wn_code_[a-zA-Z0-9_-]{8,128}$/.test((url.searchParams.get('code') || '').trim());
+
+    // Defer i18n dictionary loading unless serving an authenticated admin route or setup;
+    // standalone /admin/login loads locales in parallel with D1 checks, /admin/api/session needs no i18n, and /connect/grain loads lazily after code checks.
+    if (isAdminRoute && !isStandalonePublicLogin && !isStandaloneAdminSession && (hasSessionOrAccess || rawPathname.startsWith('/admin/setup'))) {
+        const { loadAdminLocales, getAdminLocale } = await import('./engine/core/i18n');
+        await loadAdminLocales(c.env, getAdminLocale(c));
+    }
+
+    // Skip site D1 lookup and JSON.parse on anonymous visitor GET/* so visitor fast-path can hit caches.default first.
+    if (isApiRoute && rawPathname !== '/api/health') {
+        await resolveAndBindSite();
+    }
+
+    if ((isAdminRoute || isApiPathRoute || isExtRoute || hasValidConnectCode) && (reqMethod === 'GET' || reqMethod === 'HEAD') && !isSecureContext(c) && !isLocalHost(url.hostname) && !isLocalHost(host) && c.env?.DB) {
+        await resolveAndBindSite();
+        const forceHttpsTarget = buildForceHttpsRedirectUrl(c, c.get('site' as any) as any);
+        if (forceHttpsTarget) {
+            return c.redirect(forceHttpsTarget, FORCE_HTTPS_REDIRECT_STATUS);
+        }
+    }
+
+    if ((isAdminRoute || isApiPathRoute || isExtRoute) && pluginEngine) {
+        c.set('pluginEngine', pluginEngine);
+    }
+
+    await next();
+
+    if (!isAdminRoute && !isApiPathRoute && !isExtRoute && !isConnectHandoffRoute && !rawPathname.startsWith('/shared')) {
         try {
             (c.env as any)?.PAGE_METRICS?.writeDataPoint?.({
                 blobs: [
@@ -385,51 +389,20 @@ app.use('*', async (c, next) => {
                     (c.req.header('user-agent') || '').slice(0, 100),
                     (c.req.header('referer') || '').slice(0, 100)
                 ],
-                doubles: [200, 1],
+                doubles: [c.res?.status || 200, 1],
                 indexes: [host]
             });
         } catch {}
     }
 
-    const hasValidConnectCode = isConnectHandoffRoute && /^wn_code_[a-zA-Z0-9_-]{8,128}$/.test((url.searchParams.get('code') || '').trim());
-
-    // Defer i18n dictionary loading unless serving an authenticated admin route, login, or setup;
-    // connect handoff loads locales lazily only after rate-limit & code checks inside its route handler.
-    if (isAdminRoute && (hasSessionOrAccess || rawPathname === '/admin/login' || rawPathname === '/admin/auth/cf-access' || rawPathname.startsWith('/admin/setup'))) {
-        await loadAdminLocales(c.env);
-    }
-
-    // Skip site D1 lookup and JSON.parse on anonymous visitor GET/* so visitorApp can hit caches.default first.
-    if (isApiRoute) {
-        await resolveAndBindSite();
-    }
-
-    if ((isAdminRoute || isApiPathRoute || isExtRoute || hasValidConnectCode) && (reqMethod === 'GET' || reqMethod === 'HEAD') && !isSecureContext(c) && !isLocalHost(url.hostname) && !isLocalHost(host) && db) {
-        await resolveAndBindSite();
-        const forceHttpsTarget = buildForceHttpsRedirectUrl(c, c.get('site' as any) as any);
-        if (forceHttpsTarget) {
-            return c.redirect(forceHttpsTarget, FORCE_HTTPS_REDIRECT_STATUS);
-        }
-    }
-
-    // Skip DAL allocation on visitor routes; visitorApp only uses lightweight DAL helpers directly.
-    if (isAdminRoute || isApiPathRoute || isExtRoute) {
-        c.set('dal', new DAL({
-            DB: db as any,
-            BUCKET: c.env.BUCKET,
-            BUCKET_BACKUP: (c.env as any).BUCKET_BACKUP
-        }));
-        c.set('pluginEngine', pluginEngine);
-    }
-
-    await next();
-
     timing.add('total', performance.now() - tTotalStart);
     const stHeader = timing.header();
     const isWorkerBridgeProxyPath = isExtRoute || rawPathname.startsWith('/admin/ext/');
-    const activeSession = (c.get('d1Session') as typeof d1Session | undefined) || d1Session;
+    const activeSession = c.get('d1Session') as any;
     const latestBookmark = (!isWorkerBridgeProxyPath && activeSession?.isPrimaryWritePath) ? activeSession.getBookmark() : null;
-    const emitBookmarkCookie = Boolean(latestBookmark && (isAdminRoute || hasSessionOrAccess || c.get('user')));
+    // Never emit D1 bookmark cookies on anonymous GET /admin/login or failed /admin/auth/cf-access,
+    // which would otherwise bypass POP edge cache on subsequent public visitor requests for 60s.
+    const emitBookmarkCookie = Boolean(latestBookmark && (hasSessionOrAccess || c.get('user') || (isAdminRoute && isWriteEndpoint)));
     if (c.res && (emitBookmarkCookie || latestBookmark || stHeader)) {
         const applyHeaders = (headers: Headers) => {
             if (emitBookmarkCookie && latestBookmark) {
@@ -462,201 +435,81 @@ app.use('*', async (c, next) => {
     }
 });
 
-const subAppVarsMap = new WeakMap<Request, { vars: Record<string, any>; parentC: any }>();
+app.get('/admin/login', async (c) => {
+    const { handlePublicAdminLoginPage } = await import('./admin/public-login');
+    return handlePublicAdminLoginPage(c);
+});
+app.get('/admin/auth/cf-access', async (c) => {
+    const { handlePublicAdminCfAccess } = await import('./admin/public-login');
+    return handlePublicAdminCfAccess(c);
+});
+app.get('/admin/api/session', (c) => {
+    if (isPreviewRequest(c)) {
+        return c.text('Forbidden: Admin workspace cannot be accessed within preview sandbox.', 403);
+    }
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Content-Security-Policy', "frame-ancestors 'none'");
+    c.header('X-Robots-Tag', 'noindex, nofollow');
+    c.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    c.header('Pragma', 'no-cache');
+    const user = c.get('user');
+    if (!user) {
+        return c.json({ success: false, authenticated: false }, 401);
+    }
+    return c.json({
+        success: true,
+        authenticated: true,
+        userId: user.id,
+        siteId: c.get('siteId') || ''
+    });
+});
 
-function createSubAppDispatcher(mountPath: '/admin' | '/api', loadSubApp: () => Promise<Hono<AppHonoEnv>>) {
-    let cachedWrapper: Hono<AppHonoEnv> | null = null;
-    return async (c: any) => {
-        if (!cachedWrapper) {
-            const subApp = await loadSubApp();
-            const wrapper = new Hono<AppHonoEnv>();
-            wrapper.use('*', async (subC, next) => {
-                const inherited = subAppVarsMap.get(subC.req.raw);
-                if (inherited) {
-                    for (const [k, v] of Object.entries(inherited.vars)) {
-                        subC.set(k as any, v);
-                    }
-                }
-                await next();
-                const upgradedSession = subC.get('d1Session' as any);
-                if (inherited?.parentC && upgradedSession) {
-                    inherited.parentC.set('d1Session', upgradedSession);
-                    inherited.parentC.set('db', upgradedSession.sessionDb);
-                    inherited.parentC.set('sessionEnv', undefined);
-                }
-            });
-            wrapper.route(mountPath, subApp);
-            cachedWrapper = wrapper;
-        }
-        subAppVarsMap.set(c.req.raw, { vars: { ...(c.var || {}) }, parentC: c });
-        let execCtx: any;
-        try { execCtx = c.executionCtx; } catch { execCtx = undefined; }
-        return cachedWrapper.fetch(c.req.raw, getRequestEnv(c), execCtx);
-    };
-}
-
-const dispatchAdminApp = createSubAppDispatcher('/admin', async () => (await import('./admin')).adminApp);
+const dispatchAdminApp = createSubAppDispatcher('/admin', async () => (await import('./admin')).adminApp, getRequestEnv);
 app.all('/admin', dispatchAdminApp);
 app.all('/admin/*', dispatchAdminApp);
 
-const dispatchApiApp = createSubAppDispatcher('/api', async () => (await import('./engine/api')).apiApp);
+const dispatchApiApp = createSubAppDispatcher('/api', async () => (await import('./engine/api')).apiApp, getRequestEnv);
 app.all('/api', dispatchApiApp);
 app.all('/api/*', dispatchApiApp);
 
-const handlePublicExtProxy = async (c: any) => {
-    if (!pluginEngine.hasService('WORKER_BRIDGE_PROXY')) {
-        return c.notFound();
-    }
-    const contentLen = Number(c.req.header('content-length') || 0);
-    if (Number.isFinite(contentLen) && contentLen > 512 * 1024) {
-        return c.text('Payload Too Large', 413);
-    }
-    const db = getRequestDb(c);
-    if (!db) return c.text('Database unavailable', 500);
-    const host = (c.get('host') as string | undefined) || sanitizeHostHeader(c.req.header('host')) || DEFAULT_DEV_HOST;
-    const site = await resolveSiteWithMemoryCache(db, host);
-    if (!site) return c.notFound();
-    c.set('siteId', site.id);
-    c.set('siteDomain', site.primary_domain);
-    c.set('site' as any, site);
-    const siteSettings = parseJson<Record<string, any>>(site.settings, {});
-    const rawSiteMode = siteSettings.site_mode as string | undefined;
-    const isInternalMode = rawSiteMode === 'internal' || rawSiteMode === 'maintenance' || siteSettings.routing?.maintenance_mode === 1;
-    if (isInternalMode) {
-        const user = c.get('user') || await resolveCurrentUser(c).catch(() => null);
-        if (!isSiteAdminUser(user)) {
-            return c.text('Forbidden: Internal mode closes public extension proxy', 403);
-        }
-    }
-    if (siteSettings.ext_degrade_mode === true) {
-        c.header('X-Edge-Degraded', '1');
-        c.header('Cache-Control', 'no-store');
-        return c.text('Service Unavailable: Extension proxy temporarily degraded', 503);
-    }
-    const slug = (c.req.param('slug') || '').trim().toLowerCase();
-    const clientIp = extractClientIp(c);
-    const method = (c.req.method || 'GET').toUpperCase();
-    const isRead = method === 'GET' || method === 'HEAD';
-    const allowed = checkQueryRateLimit(`${isRead ? 'ext_read' : 'ext_write'}:${clientIp}:${site.id}:${slug}`, isRead ? 120 : 20);
-    if (!allowed) {
-        c.header('Retry-After', '60');
-        return c.text('Too Many Requests: Extension rate limit exceeded', 429);
-    }
-
-    return await forwardWorkerBridgeProxy(c, pluginEngine, 'public', '/ext', site.id);
+const dispatchPublicExt = async (c: any) => {
+    const { handlePublicExtProxy } = await import('./engine/ext-proxy');
+    return handlePublicExtProxy(c, getRuntimePluginEngine);
 };
-app.all('/ext/:slug', handlePublicExtProxy);
-app.all('/ext/:slug/*', handlePublicExtProxy);
+app.all('/ext/:slug', dispatchPublicExt);
+app.all('/ext/:slug/*', dispatchPublicExt);
 
-const GRAIN_CODE_PATTERN = /^wn_code_[a-zA-Z0-9_-]{8,128}$/;
-
-function enforceConnectHandoffRateLimit(c: any): Response | null {
-    const clientIp = extractClientIp(c);
-    const rl = checkQueryRateLimitWithRetry(`connect_handoff:${clientIp}`, 30);
-    if (!rl.allowed) {
-        c.header('Retry-After', String(rl.retryAfterSeconds));
-        c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
-        c.header('X-Robots-Tag', 'noindex, nofollow');
-        return c.text('Too Many Requests: Pairing handoff rate limit exceeded', 429);
-    }
-    return null;
-}
-
-app.get('/connect/grain/', (c) => {
-    const limited = enforceConnectHandoffRateLimit(c);
-    if (limited) return limited;
-    const reqUrl = new URL(c.req.url);
-    c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
-    return c.redirect(`/connect/grain${reqUrl.search}`, 302);
+app.get('/connect/grain/', async (c) => {
+    const { handleConnectGrainSlash } = await import('./engine/connect-grain');
+    return handleConnectGrainSlash(c);
 });
-
 app.get('/connect/grain', async (c) => {
-    const limited = enforceConnectHandoffRateLimit(c);
-    if (limited) return limited;
-
-    const reqUrl = new URL(c.req.url);
-    const host = (c.get('host') as string | undefined) || sanitizeHostHeader(c.req.header('host')) || reqUrl.host || DEFAULT_DEV_HOST;
-    const scheme = isSecureContext(c) ? 'https:' : reqUrl.protocol;
-    const currentOrigin = `${scheme}//${host}`;
-
-    const rawCode = (c.req.query('code') || '').trim();
-    const validCode = GRAIN_CODE_PATTERN.test(rawCode) ? rawCode : '';
-    const isValid = Boolean(validCode);
-
-    // Skip D1 entirely on invalid/missing code scans so arbitrary probing cannot touch SQLite.
-    const db = isValid ? getRequestDb(c) : null;
-    const site = (isValid && db) ? await resolveSiteWithMemoryCache(db, host).catch(() => null) : null;
-    await loadAdminLocales(c.env);
-    const acceptLang = c.req.header('accept-language') || '';
-    const langQuery = (c.req.query('lang') || '').trim();
-    const resolvedLocale = langQuery === 'en-US' || langQuery === 'zh-CN'
-        ? langQuery
-        : (/^en\b/i.test(acceptLang) ? 'en-US' : (/^zh\b/i.test(acceptLang) ? 'zh-CN' : (site?.default_locale || 'zh-CN')));
-
-    const rawVersion = Number.parseInt((c.req.query('v') || '1').trim(), 10);
-    const protocolVersion = Number.isFinite(rawVersion) && rawVersion > 0 ? rawVersion : 1;
-
-    // Bind origin strictly to the verified request origin to prevent open-redirect phishing via spoofed ?origin=.
-    const rawOriginQuery = (c.req.query('origin') || '').trim();
-    let effectiveOrigin = currentOrigin;
-    if (rawOriginQuery) {
-        try {
-            const parsedOrigin = new URL(rawOriginQuery);
-            if (parsedOrigin.origin === currentOrigin) {
-                effectiveOrigin = parsedOrigin.origin;
-            }
-        } catch {}
-    }
-
-    const cbParams = new URLSearchParams();
-    if (validCode) cbParams.set('code', validCode);
-    cbParams.set('v', String(protocolVersion));
-    cbParams.set('origin', effectiveOrigin);
-    const qs = cbParams.toString();
-    const grainUrl = validCode ? `grain://connect/callback?${qs}` : '';
-    const intentUrl = validCode
-        ? `intent://connect/callback?${qs}#Intent;scheme=grain;package=net.meirgoo.reader;end`
-        : '';
-
-    const tpl = await fetchAsset('/shared/connect-grain.html', c.env);
-    const siteName = site?.name || 'Walnut Edge CMS';
-    const html = renderTemplate(tpl, {
-        lang: resolvedLocale === 'en-US' ? 'en' : 'zh-CN',
-        engine_version: ENGINE_CORE_VERSION,
-        title: t(resolvedLocale, isValid ? 'connect.handoff_title' : 'connect.handoff_invalid_title'),
-        site_name: siteName,
-        heading: t(resolvedLocale, isValid ? 'connect.handoff_title' : 'connect.handoff_invalid_title'),
-        description: t(resolvedLocale, isValid ? 'connect.handoff_desc' : 'connect.handoff_invalid_desc'),
-        is_valid: isValid ? '1' : '0',
-        grain_url: grainUrl,
-        intent_url: intentUrl,
-        valid_section_class: isValid ? '' : 'hidden',
-        invalid_section_class: isValid ? 'hidden' : '',
-        open_btn_label: t(resolvedLocale, 'connect.handoff_open_btn'),
-        scheme_fallback_label: t(resolvedLocale, 'connect.handoff_scheme_fallback'),
-        origin_label: t(resolvedLocale, 'connect.epub_origin_label'),
-        code_label: t(resolvedLocale, 'connect.epub_code_label'),
-        copy_btn_label: t(resolvedLocale, 'connect.handoff_copy_btn'),
-        copy_done_label: t(resolvedLocale, 'connect.handoff_copied'),
-        display_origin: effectiveOrigin,
-        display_code: validCode,
-        invalid_desc: t(resolvedLocale, 'connect.handoff_invalid_desc')
-    });
-
-    c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
-    c.header('X-Robots-Tag', 'noindex, nofollow');
-    c.header('Referrer-Policy', 'no-referrer');
-    c.header('X-Content-Type-Options', 'nosniff');
-    c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
-    return c.html(html, isValid ? 200 : 400);
+    const { handleConnectGrain } = await import('./engine/connect-grain');
+    return handleConnectGrain(c);
 });
 
-app.route('/', visitorApp);
+let visitorModulePromise: Promise<typeof import('./engine/visitor')> | null = null;
+const getVisitorModule = () => {
+    if (!visitorModulePromise) {
+        visitorModulePromise = import('./engine/visitor');
+    }
+    return visitorModulePromise;
+};
+
+const dispatchVisitorApp = createSubAppDispatcher('/', async () => (await getVisitorModule()).visitorApp, getRequestEnv);
+app.all('*', async (c) => {
+    const method = (c.req.method || 'GET').toUpperCase();
+    if (method === 'GET' || method === 'HEAD') {
+        const fastRes = await tryServeVisitorEdgeHitOrFastPath(c);
+        if (fastRes) return fastRes;
+    }
+    return dispatchVisitorApp(c);
+});
 
 app.onError(async (err, c) => {
     console.error('[Global App Error]', err);
 
-    const url = new URL(c.req.url);
+    const url = (c.get('reqUrl' as any) as URL | undefined) || new URL(c.req.url);
     if (url.pathname.startsWith('/admin')) {
         return c.text(`Admin Error (500): ${err.message || 'Internal Server Error'}`, 500);
     }
@@ -669,6 +522,7 @@ app.onError(async (err, c) => {
     let execCtx: any;
     try { execCtx = c.executionCtx; } catch { execCtx = undefined; }
     c.header('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const { handleSpecialRouteFallback } = await getVisitorModule();
     return handleSpecialRouteFallback(c, site, 500, locale, execCtx, getRequestDb(c));
 });
 
@@ -677,51 +531,8 @@ export async function runScheduled(
     ctx?: PlatformExecutionContext | ExecutionContext,
     event?: Partial<ScheduledEvent> & { cron?: string; scheduledTime?: number; noRetry?: () => void }
 ): Promise<void> {
-    if (env) {
-        (globalThis as any).__CF_ENV__ = env;
-    }
-    const rawDb = env?.DB;
-    if (!rawDb) return;
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const zombieCutoffIso = new Date(nowMs - 2 * 60_000).toISOString();
-
-    // Read-only probe hits the nearest read replica via unconstrained session; upgrade to first-primary only when work exists.
-    const probeDb = createD1Session(rawDb, 'first-unconstrained').sessionDb;
-    const probe = await probeScheduledCronState(probeDb, nowIso, zombieCutoffIso);
-    if (!probe.hasZombie && !probe.hasWork && !probe.heartbeatNeeded) return;
-
-    const primaryDb = createD1Session(rawDb, 'first-primary').sessionDb;
-    if (probe.hasZombie) {
-        const { recoverZombieRunningTasks } = await import('./engine/core/dal/tasks.dal');
-        await recoverZombieRunningTasks(primaryDb, zombieCutoffIso);
-    }
-    if (probe.hasWork) {
-        if (!taskPluginInstance) {
-            const { TaskPlugin } = await import('./engine/services/task.plugin');
-            taskPluginInstance = new TaskPlugin();
-        }
-        const runtimeCtx = ctx || createDefaultExecutionContext();
-        const scheduledEvent = (event && 'type' in event
-            ? event
-            : { cron: event?.cron || '* * * * *', scheduledTime: event?.scheduledTime ?? nowMs, noRetry: event?.noRetry || (() => {}) }
-        ) as ScheduledEvent;
-        await taskPluginInstance.handleScheduled(
-            scheduledEvent,
-            {
-                ...(env || {}),
-                DB: primaryDb,
-                BUCKET: env.BUCKET,
-                BUCKET_BACKUP: env.BUCKET_BACKUP,
-                AI: env.AI,
-                CF_ZONE_ID: env.CF_ZONE_ID,
-                CF_API_TOKEN: env.CF_API_TOKEN
-            },
-            runtimeCtx as ExecutionContext,
-            getSharedPluginEngine()
-        );
-    }
-    await recordSchedulerHeartbeatIfDue(primaryDb, Date.now(), Boolean(probe.hasZombie || probe.hasWork));
+    const { runScheduled: runScheduledImpl } = await import('./engine/scheduled');
+    return runScheduledImpl(env, getRuntimePluginEngine, ctx, event);
 }
 
 export { app };
