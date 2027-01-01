@@ -1,9 +1,12 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import {
     buildUpsertThemeStatement,
+    buildUpdateThemeOnImportStatement,
     buildInsertThemeVersionStatement,
-    findSiteIdsUsingTheme
+    findSiteIdsUsingTheme,
+    findThemeRawById
 } from '../core/dal/themes.dal';
+import { nanoId } from '../kernel';
 import { markSiteRoutesDirty } from '../core/dal/cache-purge.dal';
 import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite } from './auth-guard.helper';
 import { bytesToHex } from '../core/auth/crypto';
@@ -106,13 +109,21 @@ export const makeThemeMeta = (m: any, extra: any = {}) => ({
     ...extra
 });
 
+export async function resolveUniqueNewThemeId(db: any, safeSlug: string): Promise<string> {
+    const preferred = `theme_${safeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+    const collision = await findThemeRawById(db, preferred);
+    return collision ? nanoId('theme', 10) : preferred;
+}
+
 export const makeThemeUpsertBatch = (
     db: any,
-    th: { id: string; siteId: string; slug: string; name: string; author?: string; version: string; description?: string; previewImage?: string; metadataJson: string; versionId: string },
+    th: { id: string; siteId: string; slug: string; name: string; author?: string; version: string; description?: string; previewImage?: string; metadataJson: string; versionId: string; isExistingUpdate?: boolean },
     ver: { id: string; versionNumber?: number; versionTag: string; metadataSnapshot: string; commitMessage?: string; authorId?: string }
 ): D1PreparedStatement[] => [
     buildInsertThemeVersionStatement(db, { id: ver.id, siteId: th.siteId, themeId: th.id, versionNumber: ver.versionNumber, versionTag: ver.versionTag, metadataSnapshot: ver.metadataSnapshot, commitMessage: ver.commitMessage, authorId: ver.authorId }),
-    buildUpsertThemeStatement(db, { id: th.id, siteId: th.siteId, slug: th.slug, name: th.name, author: th.author || 'Unknown', version: th.version, description: th.description || '', previewImage: th.previewImage || '', metadataJson: th.metadataJson, currentVersionId: th.versionId })
+    th.isExistingUpdate
+        ? buildUpdateThemeOnImportStatement(db, { id: th.id, name: th.name, author: th.author || 'Unknown', version: th.version, description: th.description || '', previewImage: th.previewImage || '', metadataJson: th.metadataJson, currentVersionId: th.versionId })
+        : buildUpsertThemeStatement(db, { id: th.id, siteId: th.siteId, slug: th.slug, name: th.name, author: th.author || 'Unknown', version: th.version, description: th.description || '', previewImage: th.previewImage || '', metadataJson: th.metadataJson, currentVersionId: th.versionId })
 ];
 
 // Three-way merge: auto-upgrade unmodified components, keep local-only edits, and stage upstream conflicts on dual edits.

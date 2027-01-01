@@ -184,7 +184,7 @@
         };
 
         const file = fileInput && fileInput.files && fileInput.files[0];
-        const isZip = file && (file.name.endsWith('.zip') || file.type.includes('zip'));
+        const isZip = file && (file.name.toLowerCase().endsWith('.zip') || file.type.includes('zip'));
 
         if (!file && !jsonInput?.value?.trim()) {
             if (msgBox) {
@@ -248,11 +248,12 @@
                     body: JSON.stringify({ manifest: manifestObj, tokens: tokensObj })
                 }, t('themes.import_session_failed'));
                 const initData = initRes.data || {};
-                if (!initRes.ok) {
+                if (!initRes.ok || initData.success !== true || !initData.themeNodeId) {
                     throw new Error(initRes.error || t('themes.import_session_failed'));
                 }
 
-                const themeId = initData.themeId || manifestObj.id;
+                const themeId = initData.themeId || manifestObj.slug || manifestObj.id;
+                const themeNodeId = initData.themeNodeId;
 
                 const components = [];
                 const rawManifestComps = manifestObj.components || [];
@@ -319,12 +320,13 @@
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             theme_id: themeId,
+                            theme_node_id: themeNodeId,
                             components: components,
                             templates: templates,
                             schemas: schemas
                         })
                     }, t('themes.import_chunk_failed'));
-                    if (!blocksRes.ok) {
+                    if (!blocksRes.ok || blocksRes.data?.success !== true) {
                         throw new Error(blocksRes.error || t('themes.import_chunk_failed'));
                     }
                 }
@@ -347,7 +349,7 @@
                             is_base64: true
                         })
                     }, t('themes.import_chunk_failed'));
-                    if (!assetRes.ok) {
+                    if (!assetRes.ok || assetRes.data?.success !== true) {
                         throw new Error(assetRes.error || t('themes.import_chunk_failed'));
                     }
                     const pct = Math.floor(50 + (((i + 1) / totalAssets) * 40));
@@ -358,14 +360,13 @@
                 const compRes = await walnutSafeFetchJson('/admin/themes/api/chunk/finish', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ theme_id: themeId, activate: true })
+                    body: JSON.stringify({ theme_id: themeId, theme_node_id: themeNodeId, activate: false })
                 }, t('themes.import_compile_failed'));
-                if (!compRes.ok) {
+                if (!compRes.ok || compRes.data?.success !== true) {
                     throw new Error(compRes.error || t('themes.import_compile_failed'));
                 }
 
                 updateProgress(100, t('themes.import_status_done'));
-                try { sessionStorage.setItem('edge_theme_activated_check', '1'); } catch {}
                 if (window.showToast) window.showToast(t('themes.import_status_done'), 'success');
                 setTimeout(function() { window.location.reload(); }, 600);
             } else {
@@ -516,7 +517,7 @@
         const token = (document.getElementById('theme-repo-token')?.value || '').trim();
         const branch = (document.getElementById('theme-repo-branch')?.value || '').trim();
         const activateEl = document.getElementById('theme-repo-activate');
-        const activate = activateEl ? !!activateEl.checked : true;
+        const activate = activateEl ? !!activateEl.checked : false;
         const btn = document.getElementById('theme-repo-import-btn');
         const msg = document.getElementById('repo-import-msg');
         const esc = window.escapeAdminHtml;

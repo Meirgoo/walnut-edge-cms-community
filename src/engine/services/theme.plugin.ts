@@ -4,6 +4,7 @@ import { ThemeComponentManifestZod } from '../types';
 import { nanoId } from '../kernel';
 import {
     buildUpsertThemeStatement,
+    buildUpdateThemeOnImportStatement,
     buildInsertThemeVersionStatement,
     buildUpdateThemeMetadataStatement,
     buildUpdateThemeVersionSnapshotStatement,
@@ -14,6 +15,7 @@ import {
     findLatestThemeBySite,
     findPublishedTheme,
     findThemeById,
+    findThemeByIdOrSlug,
     findThemesBySite,
     findThemeVersions,
     countActiveThemesBySite,
@@ -48,6 +50,7 @@ import {
     assertThemeOwnershipForMutation,
     makeThemeMeta,
     makeThemeUpsertBatch,
+    resolveUniqueNewThemeId,
     mergeThemeComponentsThreeWay,
     syncRepoAssetsToR2,
     markThemeSitesDirty
@@ -151,12 +154,25 @@ export const themePlugin: WalnutPlugin = {
 
                 await ctx.dal.batch(makeThemeUpsertBatch(
                     ctx.dal.db,
-                    { id: themeId, siteId, slug: themeSlug, name: themeTitle, author: pkg.author, version: String(pkg.version || '1.0.0'), description: themeSummary, previewImage: pkg.preview_image || pkg.previewImage || '', metadataJson: metadataStr, versionId },
+                    {
+                        id: themeId,
+                        siteId: existingSameSlug?.site_id || siteId,
+                        slug: themeSlug,
+                        name: themeTitle,
+                        author: pkg.author,
+                        version: String(pkg.version || '1.0.0'),
+                        description: themeSummary,
+                        previewImage: pkg.preview_image || pkg.previewImage || '',
+                        metadataJson: metadataStr,
+                        versionId,
+                        isExistingUpdate: Boolean(existingSameSlug)
+                    },
                     { id: versionId, versionNumber: nextVersionNumber, versionTag: String(pkg.version || '1.0.0'), metadataSnapshot: metadataStr, authorId }
                 ));
 
                 await invalidateSiteCache(ctx.dal.db, {
                     siteId,
+                    invalidateSiteMemory: true,
                     invalidateQuery: true,
                     invalidateAssetCache: true,
                     markAllNonRedirectDirty: true,
@@ -166,7 +182,8 @@ export const themePlugin: WalnutPlugin = {
                     host: ctx.host,
                     skipPurge: true
                 });
-                ctx.meta._themePurgeTarget = { siteIds: [siteId] };
+                const affectedSites = await markThemeSitesDirty(ctx.dal.db, themeId, themeSlug, siteId, { skipPurge: true });
+                ctx.meta._themePurgeTarget = { siteIds: affectedSites };
 
                 return { themeNodeId: themeId, versionId, success: true };
             }
@@ -190,7 +207,7 @@ export const themePlugin: WalnutPlugin = {
             if (existingSameSlug) {
                 await assertThemeOwnershipForMutation(ctx, existingSameSlug, siteId);
             }
-            const themeNodeId = existingSameSlug?.id || `theme_${safeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+            const themeNodeId = existingSameSlug?.id || await resolveUniqueNewThemeId(ctx.dal.db, safeSlug);
             const parsedChunkMeta = (() => {
                 try { return JSON.parse(String(params.metadataJson || '{}')); } catch { return {}; }
             })();
@@ -201,23 +218,35 @@ export const themePlugin: WalnutPlugin = {
                 : 1;
             const versionTag = String(parsedChunkMeta.version || '1.0.0');
             const versionId = `ver_${themeNodeId}_v${nextVersionNumber}_${Date.now().toString(36)}`;
+            const targetSiteId = existingSameSlug?.site_id || siteId;
 
             await ctx.dal.batch([
-                buildUpsertThemeStatement(ctx.dal.db, {
-                    id: themeNodeId,
-                    siteId,
-                    slug: safeSlug,
-                    name: params.themeTitle,
-                    author: parsedChunkMeta.author,
-                    version: versionTag,
-                    description: params.themeSummary,
-                    previewImage: parsedChunkMeta.preview_image || parsedChunkMeta.previewImage || '',
-                    metadataJson: params.metadataJson,
-                    currentVersionId: versionId
-                }),
+                existingSameSlug
+                    ? buildUpdateThemeOnImportStatement(ctx.dal.db, {
+                        id: themeNodeId,
+                        name: params.themeTitle,
+                        author: parsedChunkMeta.author,
+                        version: versionTag,
+                        description: params.themeSummary,
+                        previewImage: parsedChunkMeta.preview_image || parsedChunkMeta.previewImage || '',
+                        metadataJson: params.metadataJson,
+                        currentVersionId: versionId
+                    })
+                    : buildUpsertThemeStatement(ctx.dal.db, {
+                        id: themeNodeId,
+                        siteId: targetSiteId,
+                        slug: safeSlug,
+                        name: params.themeTitle,
+                        author: parsedChunkMeta.author,
+                        version: versionTag,
+                        description: params.themeSummary,
+                        previewImage: parsedChunkMeta.preview_image || parsedChunkMeta.previewImage || '',
+                        metadataJson: params.metadataJson,
+                        currentVersionId: versionId
+                    }),
                 buildInsertThemeVersionStatement(ctx.dal.db, {
                     id: versionId,
-                    siteId,
+                    siteId: targetSiteId,
                     themeId: themeNodeId,
                     versionNumber: nextVersionNumber,
                     versionTag,
@@ -226,6 +255,7 @@ export const themePlugin: WalnutPlugin = {
                     authorId: ctx.user?.id || 'admin'
                 })
             ]);
+            invalidateQueryCache();
 
             return { themeNodeId, success: true };
         });
@@ -311,6 +341,7 @@ export const themePlugin: WalnutPlugin = {
             {
                 siteId: string;
                 themeSlug?: string;
+                themeNodeId?: string;
                 components?: any[];
                 templates?: any[];
                 schemas?: any[];
@@ -319,11 +350,10 @@ export const themePlugin: WalnutPlugin = {
         >('THEME_CHUNK_BLOCKS', async (ctx) => {
             const params = ctx.data;
             const siteId = await resolveThemeSiteId(ctx);
-            const targetThemeId = params.themeSlug
-                ? `theme_${sanitizeSafeThemeSlug(params.themeSlug).replace(/[^a-zA-Z0-9_]/g, '_')}`
-                : '';
-            // Target the explicitly initialized theme by slug/id so same-second SQLite timestamps never misroute blocks.
-            const theme = (targetThemeId ? await findThemeById(ctx.dal.db, targetThemeId, siteId) : null)
+            const safeSlug = params.themeSlug ? sanitizeSafeThemeSlug(params.themeSlug) : '';
+            const explicitLookup = params.themeNodeId || safeSlug;
+            // Target the explicitly initialized theme by id/slug so same-second SQLite timestamps never misroute blocks.
+            const theme = (explicitLookup ? await findThemeByIdOrSlug(ctx.dal.db, explicitLookup, siteId, true) : null)
                 || await findLatestThemeBySite(ctx.dal.db, siteId);
             if (theme) {
                 await assertThemeOwnershipForMutation(ctx, theme, siteId);
@@ -400,14 +430,19 @@ export const themePlugin: WalnutPlugin = {
             {
                 siteId: string;
                 themeSlug: string;
+                themeNodeId?: string;
                 activate?: boolean;
             },
-            { success: boolean }
+            { success: boolean; themeNodeId?: string }
         >('THEME_CHUNK_FINISH', async (ctx) => {
             const siteId = await resolveThemeSiteId(ctx);
             const params = ctx.data;
             const safeSlug = sanitizeSafeThemeSlug(params.themeSlug);
-            const themeNodeId = `theme_${safeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+            const resolvedTheme = await findThemeByIdOrSlug(ctx.dal.db, params.themeNodeId || safeSlug, siteId, true);
+            if (!resolvedTheme) {
+                throw new Error('THEME_NOT_FOUND');
+            }
+            const themeNodeId = resolvedTheme.id;
             const statements: D1PreparedStatement[] = [];
 
             if (params.activate) {
@@ -419,19 +454,31 @@ export const themePlugin: WalnutPlugin = {
             if (statements.length > 0) {
                 await ctx.dal.batch(statements);
             }
-            await invalidateSiteCache(ctx.dal.db, {
-                siteId,
-                invalidateQuery: true,
-                invalidateAssetCache: true,
-                markAllNonRedirectDirty: true,
-                includeSystemFeeds: true,
-                purgeEverything: true,
-                env: ctx.env,
-                host: ctx.host,
-                skipPurge: true
-            });
-            ctx.meta._themePurgeTarget = { siteIds: [siteId] };
-            return { success: true };
+            const usingSites = await findSiteIdsUsingTheme(ctx.dal.db, themeNodeId, safeSlug);
+            const affectedSites = params.activate
+                ? Array.from(new Set([siteId, ...usingSites]))
+                : usingSites;
+            if (affectedSites.length > 0) {
+                for (const sid of affectedSites) {
+                    await invalidateSiteCache(ctx.dal.db, {
+                        siteId: sid,
+                        invalidateSiteMemory: true,
+                        invalidateQuery: true,
+                        invalidateAssetCache: true,
+                        markAllNonRedirectDirty: true,
+                        includeSystemFeeds: true,
+                        purgeEverything: true,
+                        env: ctx.env,
+                        host: ctx.host,
+                        skipPurge: true
+                    });
+                }
+                ctx.meta._themePurgeTarget = { siteIds: affectedSites };
+            } else {
+                // Newly imported inactive theme: avoid dirtying or purging the currently active site's routes.
+                invalidateQueryCache();
+            }
+            return { success: true, themeNodeId };
         });
 
         engine.tapBefore('THEME_REPO_IMPORT', (ctx) => {
@@ -500,7 +547,7 @@ export const themePlugin: WalnutPlugin = {
             await syncRepoAssetsToR2(ctx.dal, themeSlug, repoData.assets, ctx.executionCtx);
 
             const metadataJson = JSON.stringify(themeMetadata);
-            const themeId = existingSameSlug?.id || `theme_${themeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+            const themeId = existingSameSlug?.id || await resolveUniqueNewThemeId(ctx.dal.db, themeSlug);
             const existingVersions = existingSameSlug ? await findThemeVersions(ctx.dal.db, themeId) : [];
             const nextVersionNumber = existingVersions.length > 0
                 ? Math.max(...existingVersions.map((v) => Number(v.version_number || 0))) + 1
@@ -509,7 +556,19 @@ export const themePlugin: WalnutPlugin = {
 
             const statements: D1PreparedStatement[] = makeThemeUpsertBatch(
                 ctx.dal.db,
-                { id: themeId, siteId, slug: themeSlug, name: themeTitle, author: manifest.author, version: versionTag, description: themeSummary, previewImage: manifest.preview_image || '', metadataJson, versionId },
+                {
+                    id: themeId,
+                    siteId: existingSameSlug?.site_id || siteId,
+                    slug: themeSlug,
+                    name: themeTitle,
+                    author: manifest.author,
+                    version: versionTag,
+                    description: themeSummary,
+                    previewImage: manifest.preview_image || '',
+                    metadataJson,
+                    versionId,
+                    isExistingUpdate: Boolean(existingSameSlug)
+                },
                 { id: versionId, versionNumber: nextVersionNumber, versionTag, metadataSnapshot: metadataJson, commitMessage: `[Repo Import] ${existingSameSlug ? 'Overwrite' : 'Initial'} import from ${repoData.repoConfig.url}`, authorId }
             );
 
@@ -521,6 +580,7 @@ export const themePlugin: WalnutPlugin = {
             if (ctx.data.activate) {
                 await invalidateSiteCache(ctx.dal.db, {
                     siteId,
+                    invalidateSiteMemory: true,
                     invalidateQuery: true,
                     invalidateAssetCache: true,
                     markAllNonRedirectDirty: true,
@@ -530,7 +590,9 @@ export const themePlugin: WalnutPlugin = {
                     host: ctx.host,
                     skipPurge: true
                 });
-                ctx.meta._themePurgeTarget = { siteIds: [siteId] };
+                const affectedSites = await markThemeSitesDirty(ctx.dal.db, themeId, themeSlug, siteId, { skipPurge: true });
+                for (const sid of affectedSites) invalidateSiteMemoryCache(sid);
+                ctx.meta._themePurgeTarget = { siteIds: affectedSites };
             }
 
             return {
@@ -713,6 +775,7 @@ export const themePlugin: WalnutPlugin = {
             await ctx.dal.batch(buildActivateThemeStatements(ctx.dal.db, siteId, theme.id));
             await invalidateSiteCache(ctx.dal.db, {
                 siteId,
+                invalidateSiteMemory: true,
                 invalidateQuery: true,
                 invalidateAssetCache: true,
                 markAllNonRedirectDirty: true,

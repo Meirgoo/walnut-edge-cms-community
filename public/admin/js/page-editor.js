@@ -476,7 +476,7 @@
         }
 
         if (!currentBlocks || currentBlocks.length === 0) {
-            container.className = 'space-y-3';
+            container.className = 'shrink-0 space-y-3';
             if (emptyTip) {
                 if (tplBlocks.length === 0) emptyTip.classList.remove('hidden');
                 else emptyTip.classList.add('hidden');
@@ -485,7 +485,7 @@
         }
 
         if (emptyTip) emptyTip.classList.add('hidden');
-        container.className = 'bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)] overflow-hidden';
+        container.className = 'shrink-0 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)] overflow-hidden';
 
         currentBlocks.forEach(function(block, index) {
             const compName = block.component || block.componentType || block.type || '';

@@ -393,9 +393,9 @@ export function buildUpsertThemeStatement(
 ): D1PreparedStatement {
     return db.prepare(`
         INSERT INTO themes (
-            id, site_id, slug, name, author, version, description, preview_image, status, metadata, current_version_id
+            id, site_id, slug, name, author, version, description, preview_image, status, metadata, current_version_id, deleted_at
         ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?, NULL
         )
         ON CONFLICT(site_id, slug) DO UPDATE SET
             name = excluded.name,
@@ -403,8 +403,10 @@ export function buildUpsertThemeStatement(
             version = excluded.version,
             description = excluded.description,
             preview_image = excluded.preview_image,
+            status = 'published',
             metadata = excluded.metadata,
             current_version_id = excluded.current_version_id,
+            deleted_at = NULL,
             updated_at = CURRENT_TIMESTAMP
     `).bind(
         theme.id,
@@ -417,6 +419,45 @@ export function buildUpsertThemeStatement(
         theme.previewImage || '',
         sanitizeThemeMetadataJson(theme.metadataJson),
         theme.currentVersionId
+    );
+}
+
+/** Updates an existing theme row in place by primary key so cross-site upgrades (e.g. seeded site_default themes) never hit PK collisions and soft-deleted themes are restored. */
+export function buildUpdateThemeOnImportStatement(
+    db: D1Database,
+    theme: {
+        id: string;
+        name: string;
+        author?: string;
+        version?: string;
+        description?: string;
+        previewImage?: string;
+        metadataJson: string;
+        currentVersionId: string;
+    }
+): D1PreparedStatement {
+    return db.prepare(`
+        UPDATE themes
+        SET name = ?,
+            author = ?,
+            version = ?,
+            description = ?,
+            preview_image = ?,
+            status = 'published',
+            metadata = ?,
+            current_version_id = ?,
+            deleted_at = NULL,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+    `).bind(
+        theme.name,
+        theme.author || 'Admin',
+        theme.version || '1.0.0',
+        theme.description || '',
+        theme.previewImage || '',
+        sanitizeThemeMetadataJson(theme.metadataJson),
+        theme.currentVersionId,
+        theme.id
     );
 }
 
@@ -566,6 +607,38 @@ export async function findThemeById(
         : `SELECT * FROM themes WHERE id = ? LIMIT 1`;
     const params = siteId ? [siteId, themeId] : [themeId];
     const row = await db.prepare(query).bind(...params).first<Theme & { is_active?: number }>();
+    if (!row) return null;
+    return {
+        ...row,
+        metadata: normalizeThemeMetadata(parseJson(row.metadata, {}))
+    };
+}
+
+export async function findThemeByIdOrSlug(
+    db: D1Database,
+    idOrSlug: string,
+    siteId?: string,
+    includeDeleted = false
+): Promise<(Theme & { is_active?: number }) | null> {
+    const target = String(idOrSlug || '').trim();
+    if (!target) return null;
+    const deletedFilter = includeDeleted ? '' : 'AND t.deleted_at IS NULL';
+    const row = siteId
+        ? await db.prepare(`
+            SELECT t.*,
+                   CASE WHEN s.theme_id IS NOT NULL AND (t.id = s.theme_id OR t.slug = s.theme_id) THEN 1 ELSE 0 END as is_active
+            FROM themes t
+            LEFT JOIN sites s ON s.id = ?
+            WHERE (t.id = ? OR t.slug = ?) ${deletedFilter}
+            ORDER BY CASE WHEN t.id = ? THEN 0 WHEN t.site_id = ? THEN 1 ELSE 2 END ASC, t.updated_at DESC
+            LIMIT 1
+        `).bind(siteId, target, target, target, siteId).first<Theme & { is_active?: number }>()
+        : await db.prepare(`
+            SELECT * FROM themes t
+            WHERE (t.id = ? OR t.slug = ?) ${deletedFilter}
+            ORDER BY CASE WHEN t.id = ? THEN 0 ELSE 1 END ASC, t.updated_at DESC
+            LIMIT 1
+        `).bind(target, target, target).first<Theme & { is_active?: number }>();
     if (!row) return null;
     return {
         ...row,

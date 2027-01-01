@@ -96,7 +96,7 @@
     </header>
 
     <div class="flex-1 flex min-h-0 overflow-hidden relative">
-        <div class="flex-1 flex flex-col min-w-0 bg-[var(--admin-canvas)] overflow-hidden p-3 sm:p-6 space-y-3 sm:space-y-4">
+        <div class="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--admin-canvas)] overflow-hidden p-3 sm:p-6 space-y-3 sm:space-y-4">
             <div class="flex items-center justify-between shrink-0 gap-3">
                 <div class="h-8 inline-flex items-center p-0.5 rounded-lg bg-[var(--admin-surface)] border border-[var(--admin-border)] shrink-0">
                     <button
@@ -143,8 +143,8 @@
                 </div>
             </div>
 
-            <div id="pane-visual-editor" class="flex-1 flex flex-col min-w-0 overflow-y-auto space-y-3 pr-1 thin-scrollbar">
-                <div id="visual-blocks-container" class="space-y-3"></div>
+            <div id="pane-visual-editor" class="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto space-y-3 pr-1 pb-12 thin-scrollbar">
+                <div id="visual-blocks-container" class="shrink-0 space-y-3"></div>
                 <div id="visual-blocks-empty" class="hidden bg-[var(--admin-surface)] p-12 rounded-xl border border-dashed border-[var(--admin-border)] text-center text-[var(--admin-text-muted)] space-y-2">
                     <span class="material-symbols-outlined text-[36px] text-[var(--admin-text-muted)] opacity-60">widgets</span>
                     <p class="text-xs font-bold text-[var(--admin-text-muted)]">

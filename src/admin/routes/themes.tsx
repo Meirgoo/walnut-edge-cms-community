@@ -144,17 +144,20 @@ themesRouter.post('/api/chunk/blocks', (c) => handleChunkApi(c, async () => {
     const siteId = c.get('siteId') || '';
     const body = await c.req.json<any>();
     const { count } = await runAdminPipeline<
-        { siteId: string; themeSlug?: string; components?: any[]; templates?: any[]; schemas?: any[] },
+        { siteId: string; themeSlug?: string; themeNodeId?: string; components?: any[]; templates?: any[]; schemas?: any[] },
         { count: number; success: boolean }
-    >(c, 'THEME_CHUNK_BLOCKS', { siteId, themeSlug: body.theme_id, components: body.components, templates: body.templates, schemas: body.schemas }, siteId);
+    >(c, 'THEME_CHUNK_BLOCKS', { siteId, themeSlug: body.theme_id, themeNodeId: body.theme_node_id, components: body.components, templates: body.templates, schemas: body.schemas }, siteId);
     return { success: true, count };
 }));
 
 themesRouter.post('/api/chunk/finish', (c) => handleChunkApi(c, async () => {
     const siteId = c.get('siteId') || '';
     const body = await c.req.json<any>();
-    await runAdminPipeline(c, 'THEME_CHUNK_FINISH', { siteId, themeSlug: body.theme_id, activate: body.activate }, siteId);
-    return { success: true };
+    const res = await runAdminPipeline<
+        { siteId: string; themeSlug: string; themeNodeId?: string; activate?: boolean },
+        { success: boolean; themeNodeId?: string }
+    >(c, 'THEME_CHUNK_FINISH', { siteId, themeSlug: body.theme_id, themeNodeId: body.theme_node_id, activate: body.activate }, siteId);
+    return { success: true, themeNodeId: res?.themeNodeId };
 }));
 
 async function handleThemeAction(
