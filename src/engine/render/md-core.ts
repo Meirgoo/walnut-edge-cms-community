@@ -30,9 +30,15 @@ export { shieldCodeBeforeSyntaxScan };
  * Emits clean semantic HTML only; presentation styles belong in CSS (.md-preview-prose / theme CSS).
  */
 
+export interface ResolvedWikiLink {
+    href: string;
+    internal?: boolean;
+    broken?: boolean;
+}
+
 export interface MarkdownRenderOptions {
     /** Resolves [[slug]] or [[slug|label]] hrefs per environment (Worker D1 map vs client preview). */
-    resolveWikiLink?: (slug: string, label?: string) => string;
+    resolveWikiLink?: (slug: string, label?: string) => string | ResolvedWikiLink;
     /** Controls when target="_blank" rel="noopener noreferrer" is added on [text](href). Default: 'external'. */
     externalLinkTarget?: 'external' | 'all' | 'none';
     /** Returns empty string for JSON array payloads (e.g. Page Blocks stored in content_raw). Default: false. */
@@ -856,6 +862,15 @@ function renderInlineInternal(
 
         const labelText = rawLabel !== undefined ? decodeBasicEntities(restoreEscapes(rawLabel)).trim() : undefined;
         const resolved = opts.resolveWikiLink ? opts.resolveWikiLink(canonicalTarget, labelText) : defaultWikiLinkResolver(canonicalTarget);
+        if (resolved && typeof resolved === 'object') {
+            const safeHref = sanitizeUrlAttr(resolved.href || '#');
+            const cls = resolved.broken ? 'internal broken' : (resolved.internal ? 'internal' : '');
+            const clsAttr = cls ? ` class="${cls}"` : '';
+            const dataAttr = resolved.broken
+                ? ' data-wiki-link="1" data-wiki-broken="1"'
+                : (resolved.internal ? ' data-wiki-link="1"' : '');
+            return maskMediaHtml(`<a href="${safeHref}"${clsAttr}${dataAttr}>${displayLabel}</a>`);
+        }
         const safeHref = sanitizeUrlAttr(resolved || '#');
         return maskMediaHtml(`<a href="${safeHref}">${displayLabel}</a>`);
     };

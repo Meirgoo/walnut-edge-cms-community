@@ -1,26 +1,26 @@
 <div class="p-4 sm:p-6 lg:p-8 space-y-5 overflow-y-auto thin-scrollbar h-full w-full">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--admin-border)] pb-4 shrink-0">
-        <div class="flex items-center space-x-3">
-            <a href="/admin/datasets" class="p-1.5 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out">
-                <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+        <div class="flex items-center gap-2 min-w-0">
+            <a href="/admin/datasets" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition shrink-0">
+                <span class="material-symbols-outlined text-[15px]">arrow_back</span>
+                <span>{{breadcrumb_root}}</span>
             </a>
-            <div>
-                <div class="flex items-center space-x-2">
-                    <a href="/admin/datasets" class="text-sm font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)]">{{breadcrumb_root}}</a>
-                    <span class="text-sm text-[var(--admin-text-muted)]">/</span>
-                    <h1 class="text-lg font-bold text-[var(--admin-text)] tracking-tight">{{collection_title}}</h1>
+            <span class="text-xs text-[var(--admin-border)] select-none shrink-0">/</span>
+            <div class="min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <h1 class="text-base sm:text-lg font-semibold text-[var(--admin-text)] tracking-tight truncate">{{collection_title}}</h1>
                     <span class="list-pill list-pill-locale">{{schema_label}}</span>
                 </div>
-                <p class="text-xs text-[var(--admin-text-muted)] mt-0.5">{{collection_subtitle}}</p>
+                <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 truncate">{{collection_subtitle}}</p>
             </div>
         </div>
 
-        <div class="flex items-center flex-wrap gap-2 shrink-0">
+        <div class="flex items-center flex-wrap gap-1.5 shrink-0">
             <button
                 type="button"
                 id="btn-open-collection-transfer"
                 onclick="window.openContentTransferModal && window.openContentTransferModal('dataset', 'editor', 'import')"
-                class="h-8 px-3 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                class="w-btn-ghost"
             >
                 <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">auto_awesome</span>
                 <span>{{content_transfer.btn_entry}}</span>
@@ -28,7 +28,7 @@
             <button
                 type="button"
                 id="btn-add-collection-row"
-                class="h-8 px-3 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                class="w-btn-ghost"
             >
                 <span class="material-symbols-outlined text-[15px]">add</span>
                 <span>{{btn_add_row}}</span>
@@ -44,7 +44,7 @@
         </div>
     </div>
 
-    <div class="bg-[var(--admin-surface)] rounded-2xl border border-[var(--admin-border)] shadow-sm overflow-hidden">
+    <div class="bg-[var(--admin-surface)] rounded-xl border border-[var(--admin-border)] shadow-sm overflow-hidden">
         <div class="overflow-x-auto thin-scrollbar">
             <table class="w-full text-left border-collapse" id="collection-editor-table">
                 <thead>

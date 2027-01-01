@@ -6,7 +6,7 @@
                     <span class="material-symbols-outlined text-[20px]">arrow_back</span>
                 </a>
                 <div>
-                    <h1 class="text-2xl font-black text-stone-900 dark:text-white tracking-tight">{{wizard_title}}</h1>
+                    <h1 class="text-2xl font-semibold text-stone-900 dark:text-white tracking-tight">{{wizard_title}}</h1>
                     <p class="text-xs text-stone-500 dark:text-stone-400 mt-1">{{subtitle_desc}}</p>
                 </div>
             </div>
@@ -91,7 +91,7 @@
                     <div
                         id="dropdown-menu-wizard-locale"
                         data-role="menu"
-                        class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-2xl py-1 z-30 text-xs divide-y divide-stone-50 dark:divide-stone-700"
+                        class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-md py-1 z-30 text-xs divide-y divide-stone-50 dark:divide-stone-700"
                     >
                         {{{wizard_locale_options_html}}}
                     </div>
@@ -121,11 +121,11 @@
             </div>
 
             <div class="space-y-3">
-                <label class="block p-4 rounded-2xl border border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/20 hover:border-amber-500 cursor-pointer transition-colors duration-75">
+                <label class="block p-4 rounded-xl border border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/20 hover:border-amber-500 cursor-pointer transition-colors duration-75">
                     <div class="flex items-start space-x-3">
                         <input type="radio" name="init_mode" value="preset" checked onchange="window.toggleWizardInitMode('preset')" class="mt-0.5 text-amber-600 focus:ring-0" />
                         <div class="min-w-0 flex-1">
-                            <div class="text-xs font-black text-stone-900 dark:text-white inline-flex items-center gap-1.5"><span class="material-symbols-outlined text-[15px] text-[#B45309] dark:text-amber-400">eco</span><span>{{wizard.mode_preset_title}}</span></div>
+                            <div class="text-xs font-semibold text-stone-900 dark:text-white inline-flex items-center gap-1.5"><span class="material-symbols-outlined text-[15px] text-[#B45309] dark:text-amber-400">eco</span><span>{{wizard.mode_preset_title}}</span></div>
                             <p class="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">{{wizard.mode_preset_desc}}</p>
                         </div>
                     </div>
@@ -141,7 +141,7 @@
             </a>
             <button
                 type="submit"
-                class="bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-6 py-2.5 rounded-xl text-xs font-black shadow-md transition flex items-center space-x-1.5 cursor-pointer"
+                class="bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-6 py-2.5 rounded-xl text-xs font-semibold shadow-md transition flex items-center space-x-1.5 cursor-pointer"
             >
                 <span class="material-symbols-outlined text-[16px]">rocket_launch</span>
                 <span>{{btn_finish}}</span>

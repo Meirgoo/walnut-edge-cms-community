@@ -5,7 +5,7 @@ import { withStaticAssetVersion } from '../../shared/asset-versions';
 import { renderTemplate } from './template';
 import { resolveSiteBrandInfo, resolveSitePublicName, resolveSiteThemeConfig } from '../core/dal/site-fast.dal';
 import { sanitizeHexColor } from '../core/utils';
-import { getInlineI18nScript } from '../core/i18n';
+import { getInlineI18nScript } from '../core/visitor-i18n';
 import { EXT_ISLAND_SLUG_RE, resolveThemeAssetUrl } from './block-renderer';
 import { sanitizeExtScriptPath } from '../../shared/content-rules';
 import { escapeHtmlAttr, safeJsonStringify } from '../../shared/safe-html';
@@ -27,8 +27,8 @@ export async function resolveActivePublicExtensionsMap(
     if (!Array.isArray(siteSettingsObj?.external_workers) || siteSettingsObj.external_workers.length === 0) {
         return activeExtMap;
     }
-    const { getSharedPluginEngine, createHookContext } = await import('../kernel');
-    const pluginEngine = getSharedPluginEngine();
+    const { getRuntimePluginEngineAndContext } = await import('../app-gateway');
+    const { pluginEngine, createHookContext } = await getRuntimePluginEngineAndContext();
     await pluginEngine.ensureGuardPluginsLoaded();
     if (pluginEngine.hasService('WORKER_BRIDGE_RESOLVE_PUBLIC')) {
         try {
@@ -90,6 +90,27 @@ function shouldInjectExtensionScript(
     return true;
 }
 
+const RTL_LANG_BASES = new Set(['ar', 'fa', 'he', 'ur', 'ps', 'prs', 'ug', 'syc', 'dv', 'yi']);
+
+function resolveLocaleDir(loc?: string): 'rtl' | 'ltr' {
+    const base = String(loc || '').trim().toLowerCase().split(/[-_]/)[0] || '';
+    return RTL_LANG_BASES.has(base) ? 'rtl' : 'ltr';
+}
+
+function resolveContrastOnHex(hexColor: string): '#111827' | '#ffffff' {
+    const clean = hexColor.replace(/^#/, '');
+    const full = clean.length === 3
+        ? clean.split('').map((ch) => ch + ch).join('')
+        : clean;
+    if (full.length !== 6) return '#ffffff';
+    const r = Number.parseInt(full.slice(0, 2), 16);
+    const g = Number.parseInt(full.slice(2, 4), 16);
+    const b = Number.parseInt(full.slice(4, 6), 16);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return '#ffffff';
+    const yiq = (r * 299 + g * 587 + b * 114) / 1000;
+    return yiq >= 150 ? '#111827' : '#ffffff';
+}
+
 export function finalizeDocumentHtml(opts: {
     layoutHtml: string;
     site: Site;
@@ -132,10 +153,14 @@ export function finalizeDocumentHtml(opts: {
         return u.includes('?') ? `${u}&v=${themeAssetVer}` : `${u}?v=${themeAssetVer}`;
     };
     const styleSet = new Set<string>([...(themeMeta.global_assets?.styles || []), themeMeta.assets?.css].filter(Boolean).map(toThemeUrl));
+    const printStyleSet = new Set<string>([...(themeMeta.global_assets?.print_styles || [])].filter(Boolean).map(toThemeUrl));
     const scriptSet = new Set<string>([...(themeMeta.global_assets?.scripts || []), themeMeta.assets?.js].filter(Boolean).map(toThemeUrl));
 
     // Emit <link rel="stylesheet"> so browsers cache declared theme CSS across navigations instead of re-downloading inline blobs.
-    const styleTags = Array.from(styleSet).map(href => `<link rel="stylesheet" href="${escapeHtmlAttr(withAssetVer(href))}" />`).join('\n    ');
+    const styleTags = [
+        ...Array.from(styleSet).map(href => `<link rel="stylesheet" href="${escapeHtmlAttr(withAssetVer(href))}" />`),
+        ...Array.from(printStyleSet).map(href => `<link rel="stylesheet" href="${escapeHtmlAttr(withAssetVer(href))}" media="print" />`)
+    ].join('\n    ');
     const scriptTags = Array.from(scriptSet).map(src => `<script src="${escapeHtmlAttr(withAssetVer(src))}" defer></script>`).join('\n    ');
     const customCss = themeMeta.custom_css ? `<style>${String(themeMeta.custom_css).replace(/<\/style\b[^>]*>/gi, '<\\/style>')}</style>` : '';
     const customJs = themeMeta.custom_js ? `<script>${String(themeMeta.custom_js).replace(/<\/script\b[^>]*>/gi, '<\\/script>')}</script>` : '';
@@ -153,9 +178,26 @@ export function finalizeDocumentHtml(opts: {
     const resolvedThemeCfg = resolveSiteThemeConfig(site);
     const lightPrimary = sanitizeHexColor(resolvedThemeCfg.primary_color ?? siteSettingsObj.appearance?.primary_color);
     const darkPrimaryRaw = sanitizeHexColor(resolvedThemeCfg.primary_color_dark ?? siteSettingsObj.appearance?.primary_color_dark);
-    const siteVarsStyleTag = lightPrimary
-        ? `<style id="edge-site-vars">:root{--edge-primary:${lightPrimary};}html.dark{--edge-primary:${darkPrimaryRaw || lightPrimary};}</style>`
-        : (darkPrimaryRaw ? `<style id="edge-site-vars">html.dark{--edge-primary:${darkPrimaryRaw};}</style>` : '');
+    const effectiveDarkPrimary = darkPrimaryRaw || lightPrimary;
+    // Compute YIQ contrast foregrounds at SSR time for both light and dark primary colors (zero client JS, zero dark-toggle drift).
+    const siteVarsStyleTag = [
+        lightPrimary
+            ? `<style id="edge-site-vars">:root{--edge-primary:${lightPrimary};}html.dark{--edge-primary:${effectiveDarkPrimary};}</style>`
+            : (effectiveDarkPrimary ? `<style id="edge-site-vars">html.dark{--edge-primary:${effectiveDarkPrimary};}</style>` : ''),
+        (lightPrimary || effectiveDarkPrimary)
+            ? `<style id="edge-site-contrast">${lightPrimary ? `:root{--edge-on-primary:${resolveContrastOnHex(lightPrimary)};}` : ''}${effectiveDarkPrimary ? `html.dark{--edge-on-primary:${resolveContrastOnHex(effectiveDarkPrimary)};}` : ''}</style>`
+            : ''
+    ].filter(Boolean).join('\n    ');
+
+    const isPublicArticleForMarkdown = !isPreview
+        && !isParameterizedPage
+        && matchedNode?.type === 'article'
+        && (!matchedNode?.visibility || matchedNode.visibility === 'public')
+        && routePath !== '/'
+        && !routePath.toLowerCase().endsWith('.md');
+    const alternateMarkdownLink = isPublicArticleForMarkdown
+        ? `<link rel="alternate" type="text/markdown" href="${escapeHtmlAttr(`${routePath.replace(/\/+$/, '')}.md`)}" />`
+        : '';
 
     const resolvedEntityLocale = builtinPage.resolved_locale || builtinPage.locale || locale || site.default_locale || 'zh-CN';
     const routeStatePayload = {
@@ -202,6 +244,7 @@ export function finalizeDocumentHtml(opts: {
     // Run theme-init before CSS links (after #edge-i18n-dict and window.__EDGE__) so anti-FOUC JS never stalls on CSSOM.
     const buildHeadAssetsBlock = (seoBlock: string) => [
         seoBlock,
+        alternateMarkdownLink,
         inlineI18nTag,
         `${frontendContextScript}${edgeMountScript}`,
         `<script src="/shared/theme-init.js?v=${coreAssetVer}"></script>`,
@@ -288,6 +331,8 @@ export function finalizeDocumentHtml(opts: {
             ? (builtinPage.requested_locale || locale || site.default_locale || 'zh-CN')
             : contentLang
     );
+    const docDir = resolveLocaleDir(docLang);
+    const contentDir = resolveLocaleDir(contentLang);
     const missingHtmlLangRe = new RegExp('<' + 'html(?![^>]*\\blang=)', 'i');
     const emptyHtmlLangRe = new RegExp('(<' + 'html[^>]*\\blang=)(["\'])\\s*\\2', 'i');
     if (missingHtmlLangRe.test(fullHtml)) {
@@ -297,6 +342,10 @@ export function finalizeDocumentHtml(opts: {
     } else if (builtinPage.translation_fallback && hasMainTag) {
         fullHtml = fullHtml.replace(new RegExp('(<' + 'html[^>]*\\blang=)(["\'])[^"\']*\\2', 'i'), `$1"${docLang}"`);
     }
+    // Emit dir="rtl" on <html> for RTL locales, and emit explicit dir on <main> whenever either shell or content is RTL.
+    if (docDir === 'rtl' && new RegExp('<' + 'html(?![^>]*\\bdir=)', 'i').test(fullHtml)) {
+        fullHtml = fullHtml.replace(new RegExp('(<' + 'html\\b[^>]*\\blang=(?:"[^"]*"|\'[^\']*\'))', 'i'), `$1 dir="rtl"`);
+    }
     if (hasMainTag) {
         const missingMainLangRe = /<main(?![^>]*\blang=)/i;
         const emptyMainLangRe = /(<main[^>]*\blang=)(["'])\s*\2/i;
@@ -304,6 +353,9 @@ export function finalizeDocumentHtml(opts: {
             fullHtml = fullHtml.replace(/<main\b/i, (m) => `${m} lang="${contentLang}"`);
         } else if (emptyMainLangRe.test(fullHtml)) {
             fullHtml = fullHtml.replace(emptyMainLangRe, `$1"${contentLang}"`);
+        }
+        if ((contentDir === 'rtl' || docDir !== contentDir) && /<main(?![^>]*\bdir=)/i.test(fullHtml)) {
+            fullHtml = fullHtml.replace(/(<main\b[^>]*\blang=(?:"[^"]*"|'[^']*'))/i, `$1 dir="${contentDir}"`);
         }
     }
     const siteBrand = resolveSiteBrandInfo(site);

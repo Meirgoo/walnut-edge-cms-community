@@ -1,18 +1,18 @@
 <div class="w-full h-full overflow-y-auto no-scrollbar [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
     <div class="p-4 sm:p-6 md:p-8 space-y-6 max-w-4xl mx-auto w-full">
-    <div class="border-b border-stone-200/80 dark:border-stone-800 pb-4 flex justify-between items-center">
-        <div class="flex items-center space-x-3">
-            <a href="/admin/datasets" class="p-2 rounded-xl text-stone-400 hover:text-stone-700 dark:hover:text-white hover:bg-stone-100 dark:hover:bg-stone-800 transition">
-                <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+    <div class="border-b border-[var(--admin-border)] pb-4 flex flex-wrap justify-between items-center gap-3">
+        <div class="flex items-center gap-2 min-w-0">
+            <a href="/admin/datasets" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition shrink-0">
+                <span class="material-symbols-outlined text-[15px]">arrow_back</span>
             </a>
-            <div>
-                <h1 class="text-xl font-black text-stone-900 dark:text-white tracking-tight">{{editor_title}}</h1>
-                <p class="text-xs text-stone-500 dark:text-stone-400 mt-0.5">{{editor_desc}}</p>
+            <div class="min-w-0">
+                <h1 class="text-lg sm:text-xl font-semibold text-[var(--admin-text)] tracking-tight truncate">{{editor_title}}</h1>
+                <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 truncate">{{editor_desc}}</p>
             </div>
         </div>
 
         <div class="flex items-center space-x-2">
-            <span id="editor-local-draft-status" class="hidden sm:inline-flex items-center text-[11px] font-mono text-[var(--admin-text-muted)] px-2 py-1 rounded-md bg-[var(--admin-surface)] border border-[var(--admin-border)]"></span>
+            <span id="editor-local-draft-status" class="hidden max-sm:hidden inline-flex items-center text-[11px] font-mono text-[var(--admin-text-muted)] px-2 py-1 rounded-md bg-[var(--admin-surface)] border border-[var(--admin-border)]"></span>
             {{{version_badge_html}}}
         </div>
     </div>
@@ -33,7 +33,7 @@
         <input type="hidden" name="expected_version_id" id="form-expected-version-id" value="{{expected_version_id}}" />
         <input type="hidden" name="is_edit" id="dataset-is-edit-input" value="{{is_edit}}" />
 
-        <div class="bg-[var(--admin-surface)] p-6 rounded-2xl border border-[var(--admin-border)] shadow-sm space-y-4">
+        <div class="bg-[var(--admin-surface)] p-6 rounded-xl border border-[var(--admin-border)] shadow-sm space-y-4">
             <div class="flex items-center space-x-2 border-b border-stone-100 dark:border-stone-700 pb-3">
                 <span class="material-symbols-outlined text-amber-500 text-[20px]">contract</span>
                 <h2 class="text-sm font-bold text-stone-900 dark:text-white uppercase tracking-wider">{{sec_contract}}</h2>
@@ -65,7 +65,7 @@
                     </button>
                     <div
                         id="dropdown-menu-dataset-schema"
-                        class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-2xl py-1 z-30 text-xs divide-y divide-stone-100 dark:divide-stone-700 max-h-56 overflow-y-auto"
+                        class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs divide-y divide-stone-100 dark:divide-stone-700 max-h-56 overflow-y-auto"
                     >
                         {{{schema_dropdown_options_html}}}
                     </div>
@@ -96,7 +96,7 @@
             </div>
         </div>
 
-        <div class="bg-[var(--admin-surface)] p-6 rounded-2xl border border-[var(--admin-border)] shadow-sm space-y-4">
+        <div class="bg-[var(--admin-surface)] p-6 rounded-xl border border-[var(--admin-border)] shadow-sm space-y-4">
             <div class="flex items-center justify-between border-b border-stone-100 dark:border-stone-700 pb-3">
                 <div class="flex items-center space-x-2">
                     <span class="material-symbols-outlined text-purple-600 dark:text-purple-400 text-[20px]">dynamic_form</span>
@@ -109,7 +109,7 @@
             </div>
         </div>
 
-        <div class="bg-[var(--admin-surface)] p-6 rounded-2xl border border-[var(--admin-border)] shadow-sm space-y-4">
+        <div class="bg-[var(--admin-surface)] p-6 rounded-xl border border-[var(--admin-border)] shadow-sm space-y-4">
             <div class="flex items-center space-x-2 border-b border-stone-100 dark:border-stone-700 pb-3">
                 <span class="material-symbols-outlined text-blue-600 dark:text-blue-400 text-[20px]">commit</span>
                 <h2 class="text-sm font-bold text-stone-900 dark:text-white uppercase tracking-wider">{{sec_vcs}}</h2>
@@ -123,7 +123,7 @@
                     <label class="font-bold text-stone-700 dark:text-stone-300 text-xs">{{editor.versions_title}}</label>
                     <span id="vcs-versions-count" class="text-[11px] font-mono text-stone-500 font-bold">{{versions_count}}</span>
                 </div>
-                <div id="vcs-versions-list" class="space-y-2 max-h-64 overflow-y-auto pr-1">
+                <div id="vcs-versions-list" class="walnut-vcs-timeline space-y-1 max-h-64 overflow-y-auto pr-1">
                     {{{past_versions_html}}}
                 </div>
             </div>
@@ -143,7 +143,7 @@
             </div>
             <div class="flex space-x-2">
                 <a href="/admin/datasets" class="px-5 py-2.5 rounded-xl text-xs font-bold text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition">{{cancel}}</a>
-                <button type="submit" class="bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] font-black text-xs px-8 py-2.5 rounded-xl shadow-lg transition-colors duration-75 ease-out cursor-pointer flex items-center space-x-1.5">
+                <button type="submit" class="bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] font-semibold text-xs px-8 py-2.5 rounded-xl shadow-lg transition-colors duration-75 ease-out cursor-pointer flex items-center space-x-1.5">
                     <span class="material-symbols-outlined text-[16px]">save</span>
                     <span>{{btn_save}}</span>
                 </button>

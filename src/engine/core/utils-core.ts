@@ -156,22 +156,26 @@ export interface SingleFlightState<T> {
     hasValue: boolean;
     value?: T;
     expiresAt: number;
-    inFlight?: { promise: Promise<T>; deadlineAt: number };
+    generation: number;
+    inFlight?: { promise: Promise<T>; deadlineAt: number; generation: number };
 }
 
 export function createSingleFlightState<T>(): SingleFlightState<T> {
-    return { hasValue: false, expiresAt: 0 };
+    return { hasValue: false, expiresAt: 0, generation: 0 };
 }
+
+const SINGLE_FLIGHT_WAIT_TIMEOUT_SENTINEL = Symbol('single_flight_wait_timeout');
 
 /**
  * Deduplicate concurrent async initialization while caching only resolved values.
- * Because workerd drops continuations when a client aborts mid-await, in-flight locks
- * carry a reclaimable deadline so cancelled requests cannot permanently poison the isolate.
+ * Because workerd drops continuations when a client aborts mid-await, waiters race
+ * the owner promise against a bounded waitMs timer and reclaim ownership via a
+ * monotonic generation fence if the originating request hangs silently.
  */
 export async function runSingleFlightValue<T>(
     state: SingleFlightState<T>,
     factory: () => Promise<T>,
-    opts?: { ttlMs?: number; reclaimMs?: number; waitUntil?: (p: Promise<unknown>) => void; bypassCache?: boolean }
+    opts?: { ttlMs?: number; reclaimMs?: number; waitMs?: number; waitUntil?: (p: Promise<unknown>) => void; bypassCache?: boolean }
 ): Promise<T> {
     const now = Date.now();
     if (!opts?.bypassCache && state.hasValue && (state.expiresAt === 0 || now < state.expiresAt)) {
@@ -179,10 +183,31 @@ export async function runSingleFlightValue<T>(
     }
 
     if (!opts?.bypassCache && state.inFlight && now < state.inFlight.deadlineAt) {
-        return state.inFlight.promise;
+        const activeFlight = state.inFlight;
+        const maxWait = Math.min(Math.max(50, opts?.waitMs ?? 2_500), Math.max(50, activeFlight.deadlineAt - now));
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const raced = await Promise.race<T | typeof SINGLE_FLIGHT_WAIT_TIMEOUT_SENTINEL>([
+                activeFlight.promise,
+                new Promise<typeof SINGLE_FLIGHT_WAIT_TIMEOUT_SENTINEL>((resolve) => {
+                    timerId = setTimeout(() => resolve(SINGLE_FLIGHT_WAIT_TIMEOUT_SENTINEL), maxWait);
+                })
+            ]);
+            if (raced !== SINGLE_FLIGHT_WAIT_TIMEOUT_SENTINEL) {
+                return raced;
+            }
+        } finally {
+            if (timerId !== undefined) clearTimeout(timerId);
+        }
+        const postWaitNow = Date.now();
+        if (state.hasValue && (state.expiresAt === 0 || postWaitNow < state.expiresAt)) {
+            return state.value as T;
+        }
     }
 
     const reclaimMs = Math.max(500, opts?.reclaimMs ?? 15_000);
+    const myGen = (state.generation || 0) + 1;
+    state.generation = myGen;
     let attempt!: Promise<T>;
     attempt = (async () => {
         try {
@@ -193,13 +218,13 @@ export async function runSingleFlightValue<T>(
             state.expiresAt = ttlMs > 0 ? Date.now() + ttlMs : 0;
             return val;
         } finally {
-            if (state.inFlight && state.inFlight.promise === attempt) {
+            if (state.inFlight && state.inFlight.generation === myGen) {
                 state.inFlight = undefined;
             }
         }
     })();
 
-    state.inFlight = { promise: attempt, deadlineAt: now + reclaimMs };
+    state.inFlight = { promise: attempt, deadlineAt: Date.now() + reclaimMs, generation: myGen };
     if (opts?.waitUntil) {
         try {
             opts.waitUntil(attempt.then(() => undefined, () => undefined));
@@ -216,4 +241,75 @@ export function getIsolateSingleton<T>(symbolName: string, create: () => T): T {
         g[sym] = create();
     }
     return g[sym] as T;
+}
+
+function shouldStripSharedCacheHeaders(headers: Headers, addingCookie: boolean): boolean {
+    if (addingCookie || headers.has('set-cookie')) return true;
+    const cc = (headers.get('cache-control') || '').toLowerCase();
+    return cc.includes('private') || cc.includes('no-store');
+}
+
+function hasSharedCacheOverrideHeaders(headers: Headers): boolean {
+    return headers.has('cdn-cache-control')
+        || headers.has('cloudflare-cdn-cache-control')
+        || headers.has('surrogate-control');
+}
+
+/**
+ * Monotonically strip CDN/shared-cache override directives whenever a response is
+ * private, no-store, or emits Set-Cookie, preventing Cloudflare Cache Rules from
+ * caching credentialed or preview responses.
+ */
+export function keepOutOfSharedCaches(headers: Headers): void {
+    headers.delete('CDN-Cache-Control');
+    headers.delete('Cloudflare-CDN-Cache-Control');
+    headers.delete('Surrogate-Control');
+}
+
+/**
+ * Append Server-Timing and optional D1 session bookmark headers/cookie onto a Response,
+ * while monotonically stripping shared-cache headers from private/Set-Cookie responses.
+ */
+export function finalizeEdgeResponseHeaders(
+    res: Response,
+    opts: {
+        serverTiming?: string;
+        bookmarkCookie?: string;
+        bookmarkHeaderName?: string;
+        bookmarkHeaderValue?: string;
+    }
+): Response {
+    const { serverTiming, bookmarkCookie, bookmarkHeaderName, bookmarkHeaderValue } = opts;
+    const mustStripShared = shouldStripSharedCacheHeaders(res.headers, Boolean(bookmarkCookie))
+        && hasSharedCacheOverrideHeaders(res.headers);
+    if (!serverTiming && !bookmarkCookie && !(bookmarkHeaderName && bookmarkHeaderValue) && !mustStripShared) {
+        return res;
+    }
+    const applyHeaders = (headers: Headers) => {
+        if (bookmarkCookie) {
+            headers.append('Set-Cookie', bookmarkCookie);
+        }
+        if (bookmarkHeaderName && bookmarkHeaderValue) {
+            headers.set(bookmarkHeaderName, bookmarkHeaderValue);
+        }
+        if (serverTiming) {
+            const existing = headers.get('Server-Timing');
+            headers.set('Server-Timing', existing ? `${existing}, ${serverTiming}` : serverTiming);
+        }
+        if (shouldStripSharedCacheHeaders(headers, Boolean(bookmarkCookie))) {
+            keepOutOfSharedCaches(headers);
+        }
+    };
+    try {
+        applyHeaders(res.headers);
+        return res;
+    } catch {
+        const headers = new Headers(res.headers);
+        applyHeaders(headers);
+        return new Response(res.body, {
+            status: res.status,
+            statusText: res.statusText,
+            headers
+        });
+    }
 }

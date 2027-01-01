@@ -128,7 +128,7 @@ async function enrichSitemapIndexLastmods(
     ]);
 
     const articleById = new Map<string, string>();
-    const publicArticles: Array<{
+    type SitemapPublicContentItem = {
         id: string;
         slug: string;
         locale: string;
@@ -136,47 +136,35 @@ async function enrichSitemapIndexLastmods(
         progress: string;
         tags: Set<string>;
         updatedAt: string;
-    }> = [];
-    for (const r of (artRes.results || []) as any[]) {
-        const ts = String(r.updated_at || r.published_at || r.created_at || '');
-        if (r.id && ts) articleById.set(r.id, ts);
-        const meta = parseJson<Record<string, any>>(r.metadata, {});
-        const vis = normalizeContentVisibility(r.visibility);
-        if (vis !== 'public' || isRestrictedAccess(r.visibility)) continue;
-        publicArticles.push({
-            id: String(r.id || ''),
-            slug: String(r.slug || '').replace(/^\/+/, '').toLowerCase(),
-            locale: normalizeLocaleCode(r.locale || defaultLocale),
-            category: normalizeTaxonomySlug(String(meta.category || '')),
-            progress: String(r.progress || '').trim().toLowerCase(),
-            tags: normalizeTagSet(meta.tags),
-            updatedAt: ts
-        });
-    }
+    };
+    const collectPublicItems = (
+        rows: unknown[],
+        onRow?: (row: Record<string, any>, ts: string) => void
+    ): SitemapPublicContentItem[] => {
+        const items: SitemapPublicContentItem[] = [];
+        for (const r of rows as Record<string, any>[]) {
+            const ts = String(r.updated_at || r.published_at || r.created_at || '');
+            if (onRow) onRow(r, ts);
+            const meta = parseJson<Record<string, any>>(r.metadata, {});
+            const vis = normalizeContentVisibility(r.visibility);
+            if (vis !== 'public' || isRestrictedAccess(r.visibility)) continue;
+            items.push({
+                id: String(r.id || ''),
+                slug: String(r.slug || '').replace(/^\/+/, '').toLowerCase(),
+                locale: normalizeLocaleCode(r.locale || defaultLocale),
+                category: normalizeTaxonomySlug(String(meta.category || '')),
+                progress: String(r.progress || '').trim().toLowerCase(),
+                tags: normalizeTagSet(meta.tags),
+                updatedAt: ts
+            });
+        }
+        return items;
+    };
 
-    const publicMicros: Array<{
-        id: string;
-        slug: string;
-        locale: string;
-        category: string;
-        progress: string;
-        tags: Set<string>;
-        updatedAt: string;
-    }> = [];
-    for (const r of (microRes.results || []) as any[]) {
-        const meta = parseJson<Record<string, any>>(r.metadata, {});
-        const vis = normalizeContentVisibility(r.visibility);
-        if (vis !== 'public' || isRestrictedAccess(r.visibility)) continue;
-        publicMicros.push({
-            id: String(r.id || ''),
-            slug: String(r.slug || '').replace(/^\/+/, '').toLowerCase(),
-            locale: normalizeLocaleCode(r.locale || defaultLocale),
-            category: normalizeTaxonomySlug(String(meta.category || '')),
-            progress: String(r.progress || '').trim().toLowerCase(),
-            tags: normalizeTagSet(meta.tags),
-            updatedAt: String(r.updated_at || r.published_at || r.created_at || '')
-        });
-    }
+    const publicArticles = collectPublicItems(artRes.results || [], (r, ts) => {
+        if (r.id && ts) articleById.set(r.id, ts);
+    });
+    const publicMicros = collectPublicItems(microRes.results || []);
 
     const themeMetaRow = (themeRes.results?.[0] as any)?.metadata;
     const themeMeta = parseJson<Record<string, any>>(themeMetaRow, {});

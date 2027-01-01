@@ -8,7 +8,9 @@ import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { vaultDecrypt } from '../../engine/core/crypto/vault';
 import type { WebhookConfigItem, WebhookLogItem } from '../pages/AuditList';
 import { AdminLayout } from '../layout';
-import { getAdminRouteContext, runAdminPipeline, resolveAdminErrorStatus, escapeHtml, parseJson } from './common';
+import { escapeHtml, parseJson } from '../../engine/core/utils';
+import { getAdminRouteContext } from './context';
+import { runAdminPipeline, resolveAdminErrorStatus } from './pipeline';
 
 const webhooksRouter = new Hono<AppHonoEnv>();
 
@@ -191,7 +193,7 @@ webhooksRouter.post('/api/inbox/:id/status', async (c) => {
         }
         return c.json({ success: true, id, status });
     } catch (e: any) {
-        return c.json({ success: false, error: e?.message || 'Failed' }, 400);
+        return c.json({ success: false, error: e?.message || 'Failed' }, resolveAdminErrorStatus(e));
     }
 });
 
@@ -203,7 +205,7 @@ webhooksRouter.delete('/api/inbox/:id', async (c) => {
         if (c.req.header('HX-Request')) return c.body(null, 200);
         return c.json({ success: true, id });
     } catch (e: any) {
-        return c.json({ success: false, error: e?.message || 'Failed' }, 400);
+        return c.json({ success: false, error: e?.message || 'Failed' }, resolveAdminErrorStatus(e));
     }
 });
 
@@ -265,7 +267,7 @@ webhooksRouter.post('/api/test/:id', async (c) => {
 
         return c.json({ success: true, data: result });
     } catch (e: any) {
-        return c.json({ success: false, error: e?.message || t(locale, 'webhooks.test_dispatch_failed') }, 400);
+        return c.json({ success: false, error: e?.message || t(locale, 'webhooks.test_dispatch_failed') }, resolveAdminErrorStatus(e));
     }
 });
 
@@ -276,7 +278,7 @@ webhooksRouter.get('/api/logs', async (c) => {
         const logs = await fetchWebhookLogs(getRequestDb(c, 'first-primary') ?? c.env.DB, siteId);
         return c.json({ success: true, data: logs });
     } catch (e: any) {
-        return c.json({ success: false, error: e?.message || t(locale, 'webhooks.query_logs_failed') }, 400);
+        return c.json({ success: false, error: e?.message || t(locale, 'webhooks.query_logs_failed') }, resolveAdminErrorStatus(e));
     }
 });
 

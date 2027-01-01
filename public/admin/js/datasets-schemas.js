@@ -238,10 +238,11 @@
 
         const fields = {};
         form.querySelectorAll('input[type="checkbox"][name^="field_"]').forEach(function(cb) {
+            if (cb.name.startsWith('field___bool_')) return;
             fields[cb.name.replace('field_', '')] = !!cb.checked;
         });
         for (const [key, value] of formData.entries()) {
-            if (key.startsWith('field_')) {
+            if (key.startsWith('field_') && !key.startsWith('field___bool_')) {
                 const fieldName = key.replace('field_', '');
                 if (typeof fields[fieldName] !== 'boolean') {
                     fields[fieldName] = value;

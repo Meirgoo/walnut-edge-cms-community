@@ -959,9 +959,10 @@
         setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
     }
 
-    function showToast(msg, type) {
+    function showToast(msg, type, opts) {
         if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
         type = type || 'success';
+        const options = (opts && typeof opts === 'object') ? opts : {};
         let container = document.getElementById('global-toast-container');
         if (!container) {
             container = document.createElement('div');
@@ -982,23 +983,38 @@
             iconName = 'info';
         }
 
-        toast.className = 'toast-animate px-4 py-2.5 rounded-xl shadow-xl border text-xs font-bold flex items-center space-x-2 pointer-events-auto ' + colorClasses;
+        toast.className = 'toast-animate px-3.5 py-2 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 pointer-events-auto ' + colorClasses;
         const iconSpan = document.createElement('span');
-        iconSpan.className = 'material-symbols-outlined text-[18px]';
+        iconSpan.className = 'material-symbols-outlined text-[16px] shrink-0';
         iconSpan.textContent = iconName;
         const textSpan = document.createElement('span');
         textSpan.textContent = String(msg ?? '');
         toast.appendChild(iconSpan);
         toast.appendChild(textSpan);
 
+        const dismiss = function() {
+            toast.style.transition = 'opacity 0.25s ease, transform 0.25s ease';
+            toast.style.opacity = '0';
+            toast.style.transform = 'translateY(12px)';
+            setTimeout(function() { toast.remove(); }, 260);
+        };
+
+        if (options.actionLabel && typeof options.onAction === 'function') {
+            const actionBtn = document.createElement('button');
+            actionBtn.type = 'button';
+            actionBtn.className = 'ml-1 px-2 py-0.5 rounded-md bg-black/15 hover:bg-black/25 text-current font-semibold text-[11px] cursor-pointer transition-colors';
+            actionBtn.textContent = String(options.actionLabel);
+            actionBtn.addEventListener('click', function() {
+                try { options.onAction(); } catch {}
+                dismiss();
+            });
+            toast.appendChild(actionBtn);
+        }
+
         container.appendChild(toast);
 
-        setTimeout(function() {
-            toast.style.transition = 'opacity 0.3s ease, transform 0.3s ease';
-            toast.style.opacity = '0';
-            toast.style.transform = 'translateY(15px)';
-            setTimeout(function() { toast.remove(); }, 300);
-        }, 3000);
+        const duration = typeof options.durationMs === 'number' ? options.durationMs : 3000;
+        setTimeout(dismiss, duration);
     }
 
     async function copyText(text, okMsg, errMsg) {
@@ -1157,7 +1173,40 @@
         }).filter(Boolean);
     }
 
+    const bodyLockKeys = new Set();
+    const bodyLock = {
+        lock: function(key) {
+            const k = String(key || 'default');
+            bodyLockKeys.add(k);
+            if (typeof document !== 'undefined' && document.body) {
+                document.body.classList.add('overflow-hidden');
+            }
+            return bodyLockKeys.size;
+        },
+        unlock: function(key) {
+            const k = String(key || 'default');
+            bodyLockKeys.delete(k);
+            if (bodyLockKeys.size === 0 && typeof document !== 'undefined' && document.body) {
+                document.body.classList.remove('overflow-hidden');
+            }
+            return bodyLockKeys.size;
+        },
+        has: function(key) {
+            return bodyLockKeys.has(String(key || 'default'));
+        },
+        count: function() {
+            return bodyLockKeys.size;
+        },
+        reset: function() {
+            bodyLockKeys.clear();
+            if (typeof document !== 'undefined' && document.body) {
+                document.body.classList.remove('overflow-hidden');
+            }
+        }
+    };
+
     window.__WALNUT_UTILS__ = {
+        bodyLock: bodyLock,
         escapeHtml: escapeHtml,
         t: t,
         showToast: showToast,
@@ -1221,5 +1270,8 @@
     }
     if (typeof window.walnutFetchJson !== 'function') {
         window.walnutFetchJson = fetchJson;
+    }
+    if (!window.walnutBodyLock) {
+        window.walnutBodyLock = bodyLock;
     }
 })();

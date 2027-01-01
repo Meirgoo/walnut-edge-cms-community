@@ -17,6 +17,7 @@ import {
     purgeEdgeAndZoneCache
 } from '../core/dal/cache-purge.dal';
 import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
+import { notifyIndexNowUrls } from './indexnow.helper';
 import { invalidateSiteMemoryCache } from '../core/dal/sites.dal';
 import { CORE_SYSTEM_FEED_PATHS } from '../core/dal/site-routes-fast.dal';
 import {
@@ -167,6 +168,9 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             });
             if (site) {
                 await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
+                if (!isTplSite && paths.size > 0) {
+                    await notifyIndexNowUrls(site, Array.from(paths), { host: ctx.host, isRemoval: true });
+                }
             }
         }
     });
@@ -449,6 +453,9 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             });
             if (site) {
                 await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
+                if (Array.isArray(item.purgePaths) && item.purgePaths.length > 0) {
+                    await notifyIndexNowUrls(site, item.purgePaths, { host: ctx.host });
+                }
             }
         }
     });
@@ -574,6 +581,12 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
             });
             if (site) {
                 await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
+                if (nodeVis === 'public') {
+                    await notifyIndexNowUrls(site, [localizedPath], {
+                        host: ctx.host,
+                        entityRobots: nodeMeta?.robots || nodeMeta?.meta_robots
+                    });
+                }
             }
         }
     );
@@ -712,7 +725,7 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
         }
     );
 
-    engine.registerService<{ id: string; siteId?: string }, { success: boolean; siteId?: string; slug?: string; type?: string }>(
+    engine.registerService<{ id: string; siteId?: string }, { success: boolean; siteId?: string; slug?: string; type?: string; translationGroupId?: string | null }>(
         'CONTENT_PURGE',
         async (ctx) => {
             const nodeId = ctx.data.id;
@@ -723,16 +736,22 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
                 throw new Error('CANNOT_PURGE_ACTIVE_ENTITY');
             }
 
+            let translationGroupId: string | null = null;
+            if (node.type === 'article' || node.type === 'page') {
+                const fullEntity = await findRestoredNodeById(ctx.dal.db, nodeId, node.site_id).catch(() => null);
+                translationGroupId = (fullEntity as any)?.translation_group_id || null;
+            }
+
             const stmts = buildHardDeleteNodeStatements(ctx.dal.db, nodeId, node.type, node.site_id);
             if (node.type === 'dataset') {
                 stmts.push(buildCleanupOrphanedDeletedDatasetCollectionsStatement(ctx.dal.db, node.site_id));
             }
             await ctx.dal.batch(stmts);
-            return { success: true, siteId: node.site_id, slug: node.slug, type: node.type };
+            return { success: true, siteId: node.site_id, slug: node.slug, type: node.type, translationGroupId };
         }
     );
 
-    engine.tapAfter<{ id: string }, { success: boolean; siteId?: string; slug?: string; type?: string }>(
+    engine.tapAfter<{ id: string }, { success: boolean; siteId?: string; slug?: string; type?: string; translationGroupId?: string | null }>(
         'CONTENT_PURGE',
         async (ctx) => {
             if (ctx.result?.siteId) {
@@ -749,7 +768,13 @@ export function registerArticleBatchAndTrashServices(engine: IPluginEngine): voi
                     });
                     return;
                 }
-                const peerPaths = await markTranslationGroupPeersDirty(ctx.dal.db, sId, ctx.data.id, undefined, ctx.result.type === 'page' ? 'page' : (ctx.result.type === 'article' ? 'article' : undefined));
+                const peerPaths = await markTranslationGroupPeersDirty(
+                    ctx.dal.db,
+                    sId,
+                    ctx.data.id,
+                    ctx.result.translationGroupId || undefined,
+                    ctx.result.type === 'page' ? 'page' : (ctx.result.type === 'article' ? 'article' : undefined)
+                );
                 await removeEntityFromSiteRoutes(ctx.dal.db, sId, ctx.data.id);
                 const site = await ctx.dal.findSiteById(sId);
                 const normSlugPath = ctx.result.slug !== undefined ? normalizeRoutePath(ctx.result.slug) : '/';

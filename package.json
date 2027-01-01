@@ -1,6 +1,6 @@
 {
   "name": "walnut",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Walnut Edge CMS — Edge-native headless & slot-assembly CMS built on Cloudflare Workers, D1, and R2.",
   "license": "MIT",
   "type": "module",
@@ -12,7 +12,7 @@
     "package": "npm run build:icons && npm run build:md && npm run build:css && npm run build:assets && node scripts/package.js",
     "build:icons": "node scripts/sync-material-symbols-subset.mjs",
     "build:md": "node scripts/build-md-core.mjs",
-    "build:css": "tailwindcss -i public/styles/input.css -o public/shared/app.css --minify",
+    "build:css": "tailwindcss -i public/styles/input.css -o public/shared/app.css --minify && tailwindcss -c themes/univers/tailwind.config.js -i themes/univers/tailwind-input.css -o themes/univers/assets/css/tailwind.css --minify && cp themes/univers/assets/css/tailwind.css themes/standalone/univers/assets/css/tailwind.css",
     "build:assets": "node scripts/sync-asset-versions.mjs"
   },
   "dependencies": {

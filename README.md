@@ -6,7 +6,7 @@
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-v1.0.0-brightgreen.svg)](https://github.com/Meirgoo/walnut-edge-cms-community/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.1-brightgreen.svg)](https://github.com/Meirgoo/walnut-edge-cms-community/releases)
 [![Runtime](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1%20%2B%20R2-F38020.svg)](https://workers.cloudflare.com/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
@@ -14,9 +14,9 @@
 
 </div>
 
-> **Release (`v1.0.0`)**: Walnut Edge CMS Community Edition `v1.0.0` is now available with schema `v1.0.0` and the official `Univers` `v1.0.0` theme.
+> **Release (`v1.0.1`)**: Walnut Edge CMS Community Edition `v1.0.1` is now available (core `v1.0.1` / schema `v1.0.0` + incremental index migration `0004` / official `Univers` & `Folio` themes `v1.0.1`, with standalone `univers.zip` and `folio.zip` bundled for in-place theme upgrades).
 >
-> **Upgrade Notice (`beta.3` / `beta.4` → `v1.0.0`)**: Instances on `beta.3` or `beta.4` can upgrade in place using `node deploy.mjs` (**Upgrade** mode, which runs `deploy.mjs` schema reconciliation—such as `articles.maturity -> progress`—and seeds; `scripts/upgrade-beta4-to-v1.sql` is also provided as a manual SQL fallback).
+> **Upgrade Notice (`v1.0.0` / `beta.3` / `beta.4` → `v1.0.1`)**: Existing instances can upgrade in place using `node deploy.mjs` (**Upgrade** mode, which automatically applies the idempotent `0004_v1_1_indexes.sql` index migration and preserves secrets/routes); upload the bundled `univers.zip` or `folio.zip` in **Admin → Themes** to upgrade existing themes in place.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
@@ -47,7 +47,7 @@
 
 ### Step 1: Configure Cloudflare Access *(Only required for the `cfa` build; skip for the standard build)*
 
-> By default, the standard `walnut-edge-cms-community-v1.0.0.tar.gz` release skips Cloudflare Access and deploys straight in Step 2 using a one-time setup password printed by `deploy.mjs`. If you prefer Cloudflare Zero Trust Access protection on `/admin/setup`, `/admin/auth/cf-access`, and `/admin/root/*`, download the **`cfa`** package (`walnut-edge-cms-community-cfa-v1.0.0.tar.gz`) from [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) and complete the steps below first.
+> By default, the standard `walnut-edge-cms-community-v1.0.1.tar.gz` release skips Cloudflare Access and deploys straight in Step 2 using a one-time setup password printed by `deploy.mjs`. If you prefer Cloudflare Zero Trust Access protection on `/admin/setup`, `/admin/auth/cf-access`, and `/admin/root/*`, download the **`cfa`** package (`walnut-edge-cms-community-cfa-v1.0.1.tar.gz`) from [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) and complete the steps below first.
 
 1. Go to **Cloudflare Zero Trust → Access controls → Applications → Add an application → Self-hosted**.
 2. Enter an application name, set **Public Hostname** to your site domain, and configure **ONLY** these 3 exact **Paths** (strictly NEVER block `/admin/*`, which would break `/admin/login` password login and admin AJAX calls):
@@ -62,7 +62,7 @@
 
 #### Option 1: One-Click Deployment via Release Package (Recommended)
 
-Download and extract `walnut-edge-cms-community-v1.0.0.tar.gz` (or `walnut-edge-cms-community-cfa-v1.0.0.tar.gz` for Zero Trust Access) from [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases), then run the zero-dependency interactive deployment wizard in the root directory:
+Download and extract `walnut-edge-cms-community-v1.0.1.tar.gz` (or `walnut-edge-cms-community-cfa-v1.0.1.tar.gz` for Zero Trust Access) from [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases), then run the zero-dependency interactive deployment wizard in the root directory:
 
 ```bash
 node deploy.mjs          # Auto-detects system language (zh / en)

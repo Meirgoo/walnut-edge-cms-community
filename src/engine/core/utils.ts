@@ -83,22 +83,7 @@ export function replaceBrandInValue<T>(val: T, brandReplacement: string): T {
     return val;
 }
 
-export function isValidRedirectTarget(rawUrl: unknown): boolean {
-    if (typeof rawUrl !== 'string') return false;
-    const trimmed = rawUrl.replace(/[\x00-\x1f\x7f]+/g, '').trim();
-    if (!trimmed) return false;
-    if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) return false;
-    if (/^(?:javascript|vbscript|data|blob):/i.test(trimmed)) return false;
-    return trimmed.startsWith('/') || /^https?:\/\//i.test(trimmed);
-}
-
-export function sanitizeRedirectTarget(rawUrl: unknown, fallback = '/'): string {
-    if (typeof rawUrl !== 'string') return fallback;
-    // Reject ASCII control chars outright because browsers strip them (turning `/\t/evil.com` into `//evil.com`).
-    if (/[\x00-\x1f\x7f]/.test(rawUrl)) return fallback;
-    const trimmed = rawUrl.trim();
-    return isValidRedirectTarget(trimmed) ? trimmed : fallback;
-}
+export { isValidRedirectTarget, sanitizeRedirectTarget } from './url';
 
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
@@ -173,7 +158,7 @@ export function normalizeSitemapChangefreq(
 export const CJK_CHAR_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/g;
 
 export const FORBIDDEN_UPLOAD_EXTENSIONS = new Set([
-    'html', 'htm', 'xhtml', 'shtml', 'js', 'mjs', 'cjs', 'ts', 'tsx',
+    'html', 'htm', 'xhtml', 'shtml', 'xml', 'svgz', 'js', 'mjs', 'cjs', 'ts', 'tsx',
     'php', 'phtml', 'sh', 'bash', 'zsh', 'bat', 'cmd', 'ps1',
     'exe', 'dll', 'so', 'dylib', 'jsp', 'asp', 'aspx', 'py', 'rb', 'pl', 'cgi'
 ]);
@@ -215,13 +200,20 @@ export async function validateMediaUploadFile(file: File | null | undefined): Pr
         };
     }
     if (ext === 'svg' || mime.includes('svg')) {
-        const textContent = await file.text();
+        const rawText = await file.text();
+        // Decode numeric/named XML character references so obfuscated handlers or javascript: URIs cannot bypass scanning.
+        const decodedSvg = rawText
+            .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16) || 0x20))
+            .replace(/&#(\d+);?/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10) || 0x20))
+            .replace(/&colon;/gi, ':')
+            .replace(/&tab;/gi, '\t')
+            .replace(/&newline;/gi, '\n')
+            .replace(/[\x00-\x1f]/g, '');
         if (
-            /<\s*script\b/i.test(textContent) ||
-            /\bon[a-z]+\s*=/i.test(textContent) ||
-            /(?:javascript|vbscript)\s*:/i.test(textContent) ||
-            /data\s*:\s*text\/html/i.test(textContent) ||
-            /<\s*foreignObject\b/i.test(textContent)
+            /<\s*(?:script|foreignObject|iframe|object|embed|use|animate|set)\b/i.test(decodedSvg) ||
+            /\bon[a-z]+\s*=/i.test(decodedSvg) ||
+            /(?:javascript|vbscript)\s*:/i.test(decodedSvg) ||
+            /data\s*:\s*(?:text\/html|image\/svg\+xml)/i.test(decodedSvg)
         ) {
             return {
                 ok: false,

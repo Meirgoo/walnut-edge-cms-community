@@ -11,6 +11,7 @@ import {
     findSiteRouteByPath,
     findSiteRouteCandidatesByPaths,
     findPublishedParameterizedPageSlugsCached,
+    persistEdgeOriginIfNeeded,
     buildUpsertSiteRouteStatement,
     buildCompiledSiteRoutePersistStatement,
     type SiteRouteRow
@@ -46,15 +47,18 @@ import {
     buildRobotsResponse,
     parseVisitorFastPathAuth,
     evaluateVisitorPathEnvelope,
+    prepareVisitorSiteEnvelope,
+    serveVisitorRobotsHit,
     buildVisitorCspHeader,
     isTrustedSiteOriginHost,
-    trackTrustedEdgeOrigin,
+    trackTrustedEdgeOrigin as recordTrustedEdgeOriginInMemory,
     sanitizeHeaderBrand,
     makeVisitorHeaders,
     makeHtmlHeaders,
+    buildHtmlCacheControl,
     extractMetaRobotsTag,
+    buildEdgeCacheMeta,
     cloneForEdgeCache,
-    hasConcurrentRouteInvalidation,
     decodeRoutePathname,
     resolveAggregateMeta,
     finishMethodResponse,
@@ -63,6 +67,32 @@ import {
     matchEdgeCacheSwrHit,
     serveCompiledSiteRouteHit
 } from './edge-helpers';
+
+export async function trackTrustedEdgeOrigin(
+    site: Site,
+    protocol: string,
+    cacheHost: string,
+    db?: any,
+    persistToDb = false
+): Promise<void> {
+    const isNewOrigin = recordTrustedEdgeOriginInMemory(site, protocol, cacheHost);
+    if (persistToDb && db && isNewOrigin && !isLocalHost(cacheHost)) {
+        await persistEdgeOriginIfNeeded(db, site.id, `${protocol}//${cacheHost}`).catch(() => {});
+    }
+}
+
+// Abort async route persistence if a concurrent mutation deleted the route or marked it dirty mid-render.
+export async function hasConcurrentRouteInvalidation(
+    db: D1Database,
+    siteId: string,
+    path: string,
+    snapshotRoute: SiteRouteRow | null | undefined
+): Promise<boolean> {
+    const latest = await findSiteRouteByPath(db, siteId, path).catch(() => null);
+    if (!latest) return Boolean(snapshotRoute);
+    if (!snapshotRoute) return latest.is_dirty === 1;
+    return latest.is_dirty === 1 && (latest.version !== (snapshotRoute.version || 0) || snapshotRoute.is_dirty === 0);
+}
 
 export {
     VISITOR_CSP_TAIL,
@@ -74,13 +104,13 @@ export {
     buildRobotsResponse,
     buildVisitorCspHeader,
     isTrustedSiteOriginHost,
-    trackTrustedEdgeOrigin,
     sanitizeHeaderBrand,
     makeVisitorHeaders,
     makeHtmlHeaders,
+    buildHtmlCacheControl,
     extractMetaRobotsTag,
+    buildEdgeCacheMeta,
     cloneForEdgeCache,
-    hasConcurrentRouteInvalidation,
     decodeRoutePathname,
     classifyVisitorPath,
     buildVisitorRouteContext,
@@ -116,9 +146,14 @@ export async function revalidateEdgeCacheEntry(params: {
         const bgBrand = resolveSiteBrandInfo(bgSite);
         const bgIsWl = Boolean(bgBrand.hasStickyWhitelabel || bgBrand.hidePoweredBy);
         if (isRobotsReq) {
+            if (!isTrustedSiteOriginHost(bgSite, cacheHost)) return;
             const bgRobotsRes = buildRobotsResponse(bgSite, host, bgBrand.providerName, bgBrand.copyrightText, bgIsWl, 'HIT-ROBOTS');
             await trackTrustedEdgeOrigin(bgSite, reqUrl.protocol, cacheHost);
-            await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRobotsRes));
+            await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRobotsRes, false, bgSite.updated_at, buildEdgeCacheMeta(bgSite, cacheHost)));
+            return;
+        }
+        if (normPath.toLowerCase().endsWith('.md') && normPath.length > 4) {
+            await evictEdgeEntry();
             return;
         }
         const bgCsp = buildVisitorCspHeader(bgSite);
@@ -144,8 +179,10 @@ export async function revalidateEdgeCacheEntry(params: {
                     'Cache-Control': 'public, max-age=3600',
                     'X-Robots-Tag': bgAggMeta.robotsTag
                 }, bgIsWl);
-                await trackTrustedEdgeOrigin(bgSite, reqUrl.protocol, cacheHost);
-                await edgeCache.put(edgeCacheKey, cloneForEdgeCache(new Response(bgAggRoute.rendered_html, { status: 200, headers: bgAggHeaders })));
+                if (isTrustedSiteOriginHost(bgSite, cacheHost)) {
+                    await trackTrustedEdgeOrigin(bgSite, reqUrl.protocol, cacheHost);
+                    await edgeCache.put(edgeCacheKey, cloneForEdgeCache(new Response(bgAggRoute.rendered_html, { status: 200, headers: bgAggHeaders }), false, bgSite.updated_at, buildEdgeCacheMeta(bgSite, cacheHost)));
+                }
             } else {
                 await evictEdgeEntry();
             }
@@ -168,13 +205,15 @@ export async function revalidateEdgeCacheEntry(params: {
             const bgHtml = applyPublicAssetDomainToHtml(bgRoute.rendered_html, c.env?.PUBLIC_ASSETS_DOMAIN);
             const bgRes = new Response(bgHtml, {
                 status: 200,
-                headers: makeHtmlHeaders(bgBrand.providerName, bgBrand.copyrightText, 'HIT', bgEtag, bgRoute.version || 1, false, bgIsWl, bgRobots, bgCsp)
+                headers: makeHtmlHeaders(bgBrand.providerName, bgBrand.copyrightText, 'HIT', bgEtag, bgRoute.version || 1, false, bgIsWl, bgRobots, bgCsp, buildHtmlCacheControl(bgSite))
             });
-            await trackTrustedEdgeOrigin(bgSite, reqUrl.protocol, cacheHost);
-            await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRes, bgIsFallback));
+            if (isTrustedSiteOriginHost(bgSite, cacheHost)) {
+                await trackTrustedEdgeOrigin(bgSite, reqUrl.protocol, cacheHost);
+                await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRes, bgIsFallback, bgSite.updated_at, buildEdgeCacheMeta(bgSite, cacheHost)));
+            }
             return;
         }
-        const { renderDynamicVisitorPage } = await import('../render');
+        const { renderDynamicVisitorPage } = await import('../render/dynamic-renderer');
         const bgRendered = await renderDynamicVisitorPage(db, bgSite, normPath, host, bgLocale, undefined, false, undefined, {
             requestPath: edgeKeyPath,
             hasExplicitLocalePrefix,
@@ -196,7 +235,7 @@ export async function revalidateEdgeCacheEntry(params: {
             return;
         }
         const nextV = (bgRoute?.version || 0) + 1;
-        const bgEtag = `W/"${bgSite.id}-${bgLocalizedPath}-v${nextV}_${new Date().toISOString()}"`;
+        const bgEtag = encodeAsciiHeaderValue(`W/"${bgSite.id}-${bgLocalizedPath}-v${nextV}_${new Date().toISOString()}"`);
         let bgRobots = extractMetaRobotsTag(bgRendered.html, bgDefaultRobots);
         if (bgVis === 'unlisted') {
             bgRobots = resolveMostRestrictiveRobots(bgRobots, 'noindex, follow');
@@ -204,7 +243,7 @@ export async function revalidateEdgeCacheEntry(params: {
         const bgHtml = applyPublicAssetDomainToHtml(bgRendered.html, c.env?.PUBLIC_ASSETS_DOMAIN);
         const bgRes = new Response(bgHtml, {
             status: bgRendered.status,
-            headers: makeHtmlHeaders(bgBrand.providerName, bgBrand.copyrightText, 'MISS', bgEtag, nextV, false, bgIsWl, bgRobots, bgCsp)
+            headers: makeHtmlHeaders(bgBrand.providerName, bgBrand.copyrightText, 'MISS', bgEtag, nextV, false, bgIsWl, bgRobots, bgCsp, buildHtmlCacheControl(bgSite))
         });
         if (await hasConcurrentRouteInvalidation(db, bgSite.id, bgLocalizedPath, bgRoute)) {
             await evictEdgeEntry();
@@ -222,8 +261,10 @@ export async function revalidateEdgeCacheEntry(params: {
         if (bgPersisted.action === 'upsert' && bgPersisted.statement) {
             await bgPersisted.statement.run();
         }
-        await trackTrustedEdgeOrigin(bgSite, reqUrl.protocol, cacheHost);
-        await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRes, Boolean(bgRendered.isTranslationFallback)));
+        if (isTrustedSiteOriginHost(bgSite, cacheHost)) {
+            await trackTrustedEdgeOrigin(bgSite, reqUrl.protocol, cacheHost);
+            await edgeCache.put(edgeCacheKey, cloneForEdgeCache(bgRes, Boolean(bgRendered.isTranslationFallback), bgSite.updated_at, buildEdgeCacheMeta(bgSite, cacheHost)));
+        }
     } catch {}
 }
 
@@ -242,7 +283,8 @@ export async function tryServeVisitorFastPath(c: any): Promise<Response | null> 
 
     const host = c.get('host') || DEFAULT_DEV_HOST;
     const timing = c.get('serverTiming' as any) as any;
-    let site: Site | null = (c.get('site' as any) as Site | undefined) || null;
+    const rawCtxSite = (c.get('site' as any) as Site | undefined) || null;
+    let site: Site | null = (rawCtxSite && !(rawCtxSite as any).__edge_lite) ? rawCtxSite : null;
     if (!site) {
         const tSiteStart = performance.now();
         site = await resolveSiteBasicWithMemoryCache(db, host);
@@ -250,22 +292,9 @@ export async function tryServeVisitorFastPath(c: any): Promise<Response | null> 
     }
     if (!site) return null;
 
-    site.settings = parseJson<Record<string, any>>(site.settings, {});
-    c.set('site', site);
-
-    const FORCE_HTTPS_REDIRECT_STATUS = 301 as const;
-    const forceHttpsTarget = buildForceHttpsRedirectUrl(c, site, normalizeRoutePath(reqUrl.pathname || '/'));
-    if (forceHttpsTarget) {
-        return c.redirect(forceHttpsTarget, FORCE_HTTPS_REDIRECT_STATUS);
-    }
-
-    const rawSiteMode = site.settings?.site_mode as string | undefined;
-    if (rawSiteMode === 'internal' || rawSiteMode === 'maintenance' || site.settings?.routing?.maintenance_mode === 1) {
-        return null;
-    }
-
-    const envCtx = evaluateVisitorPathEnvelope(c, site, reqUrl, host);
-    if (!envCtx) return null;
+    const prep = prepareVisitorSiteEnvelope(c, site, reqUrl, host);
+    if (prep.redirect) return prep.redirect;
+    if (!prep.envCtx) return null;
     const {
         siteDefaultLocale,
         hasExplicitLocalePrefix,
@@ -282,7 +311,13 @@ export async function tryServeVisitorFastPath(c: any): Promise<Response | null> 
         redirectTrailingSlashIfAllowed,
         cacheHost,
         edgeCacheKey
-    } = envCtx;
+    } = prep.envCtx;
+
+    // Defer /:slug.md and Accept: text/markdown requests to visitor/index.ts after edge-hit POP checks.
+    const wantsMarkdownHeader = (c.req.header('accept') || '').toLowerCase().includes('text/markdown');
+    if ((normPath.toLowerCase().endsWith('.md') && normPath.length > 4) || wantsMarkdownHeader) {
+        return null;
+    }
 
     let executionCtx: any;
     try { executionCtx = c.executionCtx; } catch { executionCtx = undefined; }
@@ -293,6 +328,7 @@ export async function tryServeVisitorFastPath(c: any): Promise<Response | null> 
     if (!bypassEdgeCache && isPathCanonicalMatch && edgeCache && !c.get('_siteMetaAttached')) {
         const edgeRes = await matchEdgeCacheSwrHit({
             c,
+            site,
             reqMethod,
             edgeCache,
             edgeCacheKey,
@@ -331,12 +367,21 @@ export async function tryServeVisitorFastPath(c: any): Promise<Response | null> 
             c.set('_siteMetaAttached', true);
         }
         const brandInfo = resolveSiteBrandInfo(site);
-        const robotsRes = buildRobotsResponse(site, host, brandInfo.providerName, brandInfo.copyrightText, Boolean(brandInfo.hasStickyWhitelabel || brandInfo.hidePoweredBy), 'HIT-ROBOTS');
-        if (!bypassEdgeCache && edgeCache && executionCtx?.waitUntil) {
-            await trackTrustedEdgeOrigin(site, reqUrl.protocol, cacheHost);
-            executionCtx.waitUntil(edgeCache.put(edgeCacheKey, cloneForEdgeCache(robotsRes.clone())).catch(() => {}));
-        }
-        return finishMethodResponse(reqMethod, robotsRes);
+        return serveVisitorRobotsHit({
+            site,
+            host,
+            reqUrl,
+            cacheHost,
+            edgeCache,
+            edgeCacheKey,
+            executionCtx,
+            bypassEdgeCache,
+            reqMethod,
+            providerName: brandInfo.providerName,
+            copyrightText: brandInfo.copyrightText,
+            isWhitelabel: Boolean(brandInfo.hasStickyWhitelabel || brandInfo.hidePoweredBy),
+            trackOrigin: (s, proto, h) => trackTrustedEdgeOrigin(s, proto, h, db)
+        });
     }
 
     if (aggMeta.isAgg) {
@@ -356,9 +401,9 @@ export async function tryServeVisitorFastPath(c: any): Promise<Response | null> 
                 'X-Robots-Tag': aggMeta.robotsTag
             }, Boolean(brandInfo.hasStickyWhitelabel || brandInfo.hidePoweredBy));
             const aggRes = new Response(aggRoute.rendered_html, { status: 200, headers: aggHeaders });
-            if (!bypassEdgeCache && isPathCanonicalMatch && edgeCache && executionCtx?.waitUntil) {
+            if (!bypassEdgeCache && isPathCanonicalMatch && edgeCache && executionCtx?.waitUntil && isTrustedSiteOriginHost(site, cacheHost)) {
                 await trackTrustedEdgeOrigin(site, reqUrl.protocol, cacheHost);
-                executionCtx.waitUntil(edgeCache.put(edgeCacheKey, cloneForEdgeCache(aggRes.clone())).catch(() => {}));
+                executionCtx.waitUntil(edgeCache.put(edgeCacheKey, cloneForEdgeCache(aggRes.clone(), false, site.updated_at, buildEdgeCacheMeta(site, cacheHost))).catch(() => {}));
             }
             return finishMethodResponse(reqMethod, aggRes);
         }

@@ -1,54 +1,54 @@
 <div class="w-full h-full overflow-y-auto thin-scrollbar">
-    <div class="px-4 py-5 sm:px-6 md:px-10 md:py-8 w-full space-y-8">
-        <div class="border-b border-[var(--admin-border)] pb-6 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+    <div class="px-4 py-5 sm:px-6 md:px-10 md:py-8 w-full max-w-4xl mx-auto space-y-6">
+        <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 pb-1">
             <div>
-                <h1 class="text-xl font-bold text-[var(--admin-text)] tracking-tight">{{page_title}}</h1>
+                <h1 class="text-xl font-semibold text-[var(--admin-text)] tracking-tight">{{page_title}}</h1>
                 <p class="text-xs text-[var(--admin-text-muted)] mt-1">{{page_subtitle}}</p>
             </div>
 
             <div class="flex items-center space-x-2 shrink-0">
-                <span class="text-xs font-mono font-semibold bg-[var(--admin-surface)] text-[var(--admin-text-muted)] px-3 py-1 rounded-lg border border-[var(--admin-border)]">
+                <span class="text-xs font-mono font-medium bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] px-2.5 py-1 rounded-lg border border-[var(--admin-border)]">
                     UID: {{user_id}}
                 </span>
             </div>
         </div>
 
-        <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-8 border-b border-[var(--admin-border)]">
-            <div class="space-y-1">
-                <div class="flex items-center space-x-2">
-                    <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">badge</span>
-                    <h2 class="text-sm font-bold text-[var(--admin-text)]">{{account_profile_title}}</h2>
-                </div>
-                <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{profile.account_desc}}</p>
+        <section class="space-y-2.5">
+            <div class="px-0.5">
+                <h2 class="text-sm font-semibold text-[var(--admin-text)] flex items-center gap-1.5">
+                    <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[17px]">badge</span>
+                    <span>{{account_profile_title}}</span>
+                </h2>
+                <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 leading-relaxed">{{profile.account_desc}}</p>
             </div>
 
-            <div class="lg:col-span-2 space-y-5">
-                <div class="flex items-center space-x-4">
-                    <div class="w-12 h-12 rounded-xl bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] font-bold text-lg flex items-center justify-center shrink-0">
+            <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)]">
+                <div class="p-4 sm:p-5 flex items-center gap-4">
+                    <div class="w-11 h-11 rounded-xl bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] font-semibold text-base flex items-center justify-center shrink-0">
                         {{avatar_initial}}
                     </div>
-                    <div class="space-y-1 flex-1 min-w-0">
+                    <div class="space-y-0.5 flex-1 min-w-0">
                         <div class="flex items-center flex-wrap gap-2">
-                            <h3 class="text-base font-bold text-[var(--admin-text)]">{{username}}</h3>
+                            <h3 class="text-sm font-semibold text-[var(--admin-text)]">{{username}}</h3>
                             <span class="{{role_badge_class}}">{{role_badge_text}}</span>
                         </div>
                         <p class="text-xs text-[var(--admin-text-muted)] font-mono truncate">{{email}}</p>
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
-                    <div class="bg-[var(--admin-surface)] px-3.5 py-2.5 rounded-lg border border-[var(--admin-border)]">
-                        <span class="text-[var(--admin-text-muted)] block text-[10px] uppercase">{{field_global_role}}</span>
-                        <span class="font-bold text-[var(--admin-text)] text-xs mt-1 block">{{global_role}}</span>
+                <div class="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--admin-border)] text-xs font-mono">
+                    <div class="px-4 py-3 sm:px-5">
+                        <span class="text-[var(--admin-text-muted)] block text-[11px] font-sans">{{field_global_role}}</span>
+                        <span class="font-semibold text-[var(--admin-text)] text-xs mt-1 block">{{global_role}}</span>
                     </div>
-                    <div class="bg-[var(--admin-surface)] px-3.5 py-2.5 rounded-lg border border-[var(--admin-border)]">
-                        <span class="text-[var(--admin-text-muted)] block text-[10px] uppercase">{{field_site_role}}</span>
-                        <span class="font-bold text-[var(--admin-accent-text)] text-xs mt-1 block">{{site_role}}</span>
+                    <div class="px-4 py-3 sm:px-5">
+                        <span class="text-[var(--admin-text-muted)] block text-[11px] font-sans">{{field_site_role}}</span>
+                        <span class="font-semibold text-[var(--admin-accent-text)] text-xs mt-1 block">{{site_role}}</span>
                     </div>
-                    <div class="bg-[var(--admin-surface)] px-3.5 py-2.5 rounded-lg border border-[var(--admin-border)]">
-                        <span class="text-[var(--admin-text-muted)] block text-[10px] uppercase">{{cf_access_binding}}</span>
+                    <div class="px-4 py-3 sm:px-5">
+                        <span class="text-[var(--admin-text-muted)] block text-[11px] font-sans">{{cf_access_binding}}</span>
                         <div class="flex items-center justify-between gap-2 mt-1">
-                            <span class="font-bold text-[var(--admin-text)] text-xs truncate" title="{{cf_access_email}}">
+                            <span class="font-semibold text-[var(--admin-text)] text-xs truncate" title="{{cf_access_email}}">
                                 {{cf_access_display}}
                             </span>
                             <button
@@ -57,7 +57,7 @@
                                 hx-post="/admin/profile/api/unbind-cfa"
                                 hx-confirm="{{confirm_unbind_cfa}}"
                                 hx-swap="none"
-                                class="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer {{unbind_cfa_btn_class}}"
+                                class="text-[11px] font-medium font-sans text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer {{unbind_cfa_btn_class}}"
                             >{{btn_unbind_cfa}}</button>
                         </div>
                     </div>
@@ -65,49 +65,49 @@
             </div>
         </section>
 
-        <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-8 border-b border-[var(--admin-border)]">
-            <div class="space-y-1">
-                <div class="flex items-center space-x-2">
-                    <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">tune</span>
-                    <h2 class="text-sm font-bold text-[var(--admin-text)]">{{profile.preferences_title}}</h2>
-                </div>
-                <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{profile.preferences_desc}}</p>
+        <section class="space-y-2.5">
+            <div class="px-0.5">
+                <h2 class="text-sm font-semibold text-[var(--admin-text)] flex items-center gap-1.5">
+                    <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[17px]">tune</span>
+                    <span>{{profile.preferences_title}}</span>
+                </h2>
+                <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 leading-relaxed">{{profile.preferences_desc}}</p>
             </div>
 
-            <form hx-post="/admin/profile/api/preferences" hx-target="#preferences-feedback" class="lg:col-span-2 space-y-5">
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <form hx-post="/admin/profile/api/preferences" hx-target="#preferences-feedback" class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)]">
+                <div class="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                        <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_palette}}</label>
+                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_palette}}</label>
                         <edge-select
                             id="profile-palette-select"
                             onchange="window.setAdminPalette && window.setAdminPalette(this.value)"
-                            class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block"
+                            class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block"
                         >
                             {{{pref_palette_options_html}}}
                         </edge-select>
                     </div>
                     <div>
-                        <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_timezone}}</label>
-                        <edge-select name="timezone" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block">
+                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_timezone}}</label>
+                        <edge-select name="timezone" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block">
                             {{{pref_tz_options_html}}}
                         </edge-select>
                     </div>
                     <div>
-                        <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_editor_mode}}</label>
-                        <edge-select name="editor_split_mode" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block">
+                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_editor_mode}}</label>
+                        <edge-select name="editor_split_mode" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block">
                             {{{pref_split_options_html}}}
                         </edge-select>
                     </div>
                     <div>
-                        <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_page_size}}</label>
-                        <edge-select name="list_page_size" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block">
+                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{profile.pref_page_size}}</label>
+                        <edge-select name="list_page_size" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] block">
                             {{{pref_size_options_html}}}
                         </edge-select>
                     </div>
                 </div>
 
-                <div>
-                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{settings.field_quick_action_shortcut}}</label>
+                <div class="p-4 sm:p-5">
+                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{settings.field_quick_action_shortcut}}</label>
                     <walnut-shortcut-recorder
                         class="block"
                         data-default="alt+k,cmd+k"
@@ -122,7 +122,7 @@
                             <div
                                 data-role="recorder-box"
                                 tabindex="0"
-                                class="flex-1 min-h-[32px] bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 py-1 flex flex-wrap items-center gap-1.5 cursor-pointer hover:border-[var(--admin-accent)] focus:border-[var(--admin-accent)] outline-none transition select-none"
+                                class="flex-1 min-h-[32px] bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-1 flex flex-wrap items-center gap-1.5 cursor-pointer hover:border-[var(--admin-accent)] focus:border-[var(--admin-accent)] outline-none transition select-none"
                             >
                                 <div data-role="badges-container" class="flex flex-wrap items-center gap-1.5"></div>
                                 <span data-role="status-text" class="text-xs font-mono text-[var(--admin-text-muted)]"></span>
@@ -138,14 +138,14 @@
                                 <button
                                     type="button"
                                     data-role="add-btn"
-                                    class="h-8 px-3 rounded-lg text-xs font-medium bg-[var(--admin-surface)] hover:bg-[var(--admin-chrome)] text-[var(--admin-text)] border border-[var(--admin-border)] transition cursor-pointer"
+                                    class="w-btn-chrome"
                                 >
                                     {{settings.btn_add_shortcut}}
                                 </button>
                                 <button
                                     type="button"
                                     data-role="reset-btn"
-                                    class="h-8 px-3 rounded-lg text-xs font-medium bg-[var(--admin-surface)] hover:bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] border border-[var(--admin-border)] transition cursor-pointer"
+                                    class="w-btn-ghost"
                                 >
                                     {{settings.btn_reset_shortcut}}
                                 </button>
@@ -155,8 +155,8 @@
                     <span class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 block">{{settings.tip_quick_action_shortcut}}</span>
                 </div>
 
-                <div class="flex items-center justify-between pt-1">
-                    <div id="preferences-feedback" class="text-xs font-bold"></div>
+                <div class="px-4 py-3 sm:px-5 bg-[var(--admin-chrome)]/40 rounded-b-xl flex items-center justify-between gap-3">
+                    <div id="preferences-feedback" class="text-xs font-semibold"></div>
                     <button
                         type="submit"
                         class="h-8 px-4 rounded-lg text-[13px] font-semibold bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] shadow-sm transition-colors duration-75 ease-out cursor-pointer inline-flex items-center space-x-1.5"
@@ -168,81 +168,85 @@
             </form>
         </section>
 
-        <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-8 border-b border-[var(--admin-border)]">
-            <div class="space-y-1">
-                <div class="flex items-center space-x-2">
-                    <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">lock_reset</span>
-                    <h2 class="text-sm font-bold text-[var(--admin-text)]">{{change_password_title}}</h2>
+        <section class="space-y-2.5">
+            <div class="px-0.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <h2 class="text-sm font-semibold text-[var(--admin-text)] flex items-center gap-1.5">
+                        <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[17px]">lock_reset</span>
+                        <span>{{change_password_title}}</span>
+                    </h2>
+                    <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 leading-relaxed">{{profile.change_password_desc}}</p>
                 </div>
-                <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{profile.change_password_desc}}</p>
-                <span class="inline-block mt-2 text-[10px] font-semibold bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2 py-0.5 rounded-full {{cf_quick_auth_class}}">{{cf_quick_auth_tip}}</span>
+                <span class="text-[10px] font-semibold bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2 py-0.5 rounded-full {{cf_quick_auth_class}}">{{cf_quick_auth_tip}}</span>
             </div>
 
-            <form hx-post="/admin/profile/api/change-password" hx-target="#password-feedback" class="lg:col-span-2 space-y-4">
-                <div class="bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] p-3 rounded-lg space-y-2 {{auth_mode_selector_class}}">
-                    <label class="block text-xs font-semibold text-[var(--admin-accent-text)]">{{auth_method_label}}</label>
-                    <div class="flex items-center space-x-5 text-xs">
-                        <label class="flex items-center space-x-1.5 cursor-pointer font-medium text-[var(--admin-text)]">
-                            <input
-                                type="radio"
-                                name="auth_mode"
-                                value="password"
-                                checked
-                                onchange="document.getElementById('old-password-field').classList.remove('hidden');"
-                                class="accent-[var(--admin-accent)]"
-                            />
-                            <span>{{old_password_auth}}</span>
-                        </label>
-                        <label class="flex items-center space-x-1.5 cursor-pointer font-medium text-[var(--admin-accent-text)]">
-                            <input
-                                type="radio"
-                                name="auth_mode"
-                                value="cf_access"
-                                onchange="document.getElementById('old-password-field').classList.add('hidden');"
-                                class="accent-[var(--admin-accent)]"
-                            />
-                            <span>{{cf_access_auth}}</span>
-                        </label>
+            <form hx-post="/admin/profile/api/change-password" hx-target="#password-feedback" class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)]">
+                <div class="p-4 sm:p-5 space-y-4">
+                    <div class="bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] p-3 rounded-lg space-y-2 {{auth_mode_selector_class}}">
+                        <label class="block text-xs font-semibold text-[var(--admin-accent-text)]">{{auth_method_label}}</label>
+                        <div class="flex items-center space-x-5 text-xs">
+                            <label class="flex items-center space-x-1.5 cursor-pointer font-medium text-[var(--admin-text)]">
+                                <input
+                                    type="radio"
+                                    name="auth_mode"
+                                    value="password"
+                                    checked
+                                    onchange="document.getElementById('old-password-field').classList.remove('hidden');"
+                                    class="accent-[var(--admin-accent)]"
+                                />
+                                <span>{{old_password_auth}}</span>
+                            </label>
+                            <label class="flex items-center space-x-1.5 cursor-pointer font-medium text-[var(--admin-accent-text)]">
+                                <input
+                                    type="radio"
+                                    name="auth_mode"
+                                    value="cf_access"
+                                    onchange="document.getElementById('old-password-field').classList.add('hidden');"
+                                    class="accent-[var(--admin-accent)]"
+                                />
+                                <span>{{cf_access_auth}}</span>
+                            </label>
+                        </div>
                     </div>
-                </div>
 
-                <div id="old-password-field" class="max-w-md">
-                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_old_password}}</label>
-                    <input
-                        type="password"
-                        name="old_password"
-                        placeholder="{{placeholder_old_password}}"
-                        class="w-full h-8 px-3 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
-                    />
-                </div>
-
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                        <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{profile.field_new_password}}</label>
+                    <div id="old-password-field" class="max-w-md">
+                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_old_password}}</label>
                         <input
                             type="password"
-                            name="new_password"
-                            required
-                            minlength="6"
-                            placeholder="{{password_placeholder_new}}"
-                            class="w-full h-8 px-3 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                            name="old_password"
+                            placeholder="{{placeholder_old_password}}"
+                            class="w-full h-8 px-3 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
                         />
                     </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_confirm_password}}</label>
-                        <input
-                            type="password"
-                            name="confirm_password"
-                            required
-                            minlength="6"
-                            placeholder="{{password_confirm_placeholder}}"
-                            class="w-full h-8 px-3 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
-                        />
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{profile.field_new_password}}</label>
+                            <input
+                                type="password"
+                                name="new_password"
+                                required
+                                minlength="6"
+                                placeholder="{{password_placeholder_new}}"
+                                class="w-full h-8 px-3 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                            />
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_confirm_password}}</label>
+                            <input
+                                type="password"
+                                name="confirm_password"
+                                required
+                                minlength="6"
+                                placeholder="{{password_confirm_placeholder}}"
+                                class="w-full h-8 px-3 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]"
+                            />
+                        </div>
                     </div>
                 </div>
 
-                <div class="flex items-center justify-between pt-1">
-                    <div id="password-feedback" class="text-xs font-bold"></div>
+                <div class="px-4 py-3 sm:px-5 bg-[var(--admin-chrome)]/40 rounded-b-xl flex items-center justify-between gap-3">
+                    <div id="password-feedback" class="text-xs font-semibold"></div>
                     <button
                         type="submit"
                         class="h-8 px-4 rounded-lg text-[13px] font-semibold bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] shadow-sm transition-colors duration-75 ease-out cursor-pointer inline-flex items-center space-x-1.5"

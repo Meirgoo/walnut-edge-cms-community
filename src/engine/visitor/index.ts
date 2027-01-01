@@ -37,10 +37,13 @@ import {
     VISITOR_CSP_HEADER,
     DISCOVERY_SYSTEM_FILE_PATHS,
     buildVisitorCspHeader,
+    isTrustedSiteOriginHost,
     trackTrustedEdgeOrigin,
     sanitizeHeaderBrand,
     makeVisitorHeaders,
     makeHtmlHeaders,
+    buildHtmlCacheControl,
+    buildEdgeCacheMeta,
     cloneForEdgeCache,
     hasConcurrentRouteInvalidation,
     decodeRoutePathname,
@@ -112,7 +115,7 @@ visitorApp.post('/_unlock', async (c) => {
         return c.redirect(encodeAsciiHeaderValue(safeTargetPath), 302);
     }
     site.settings = parseJson<Record<string, any>>(site.settings, {});
-    const { findContentEntityById } = await import('../core/dal/content.dal');
+    const { findContentEntityById } = await import('../core/dal/content-read.dal');
     const node = await findContentEntityById(db, entityId);
     const nodeMeta = parseJson<Record<string, any>>(node?.metadata, {});
     const isPasswordPage = Boolean(node && node.visibility === 'password');
@@ -277,7 +280,8 @@ visitorApp.get('/*', async (c) => {
     }
 
     const tSiteStart = performance.now();
-    let site: Site | null = (c.get('site' as any) as Site | undefined) || null;
+    const rawCtxSite = (c.get('site' as any) as Site | undefined) || null;
+    let site: Site | null = (rawCtxSite && !(rawCtxSite as any).__edge_lite) ? rawCtxSite : null;
     if (cookieHeader.includes('edge_active_site=')) {
         const activeSiteCookie = getCookie(c, 'edge_active_site');
         if (activeSiteCookie) {
@@ -366,7 +370,8 @@ visitorApp.get('/*', async (c) => {
     const isInternalMode = rawSiteMode === 'internal'
         || rawSiteMode === 'maintenance'
         || site.settings?.routing?.maintenance_mode === 1;
-    if (isInternalMode && !isPreview && !previewTokenTarget) {
+    const isDiscoveryOrAggregateReq = isRobotsReq || isSitemapReq || isSearchIndexReq || isFeedXmlReq || isRssXmlReq || isFeedJsonReq || isLlmTxtReq;
+    if (isInternalMode && !isPreview && (!previewTokenTarget || isDiscoveryOrAggregateReq)) {
         const internalCfg = site.settings?.internal || {};
         const internalStatus = Number(internalCfg.status_code || 503);
         if (internalStatus === 301 || internalStatus === 302) {
@@ -424,11 +429,49 @@ visitorApp.get('/*', async (c) => {
             return handleSpecialRouteFallback(c, site, 404, locale, executionCtx, db);
         }
         const robotsRes = buildRobotsResponse(site, host, providerName, copyrightText, isWhitelabel, 'HIT-ROBOTS');
-        if (!bypassEdgeCache && edgeCache && executionCtx?.waitUntil) {
+        if (!bypassEdgeCache && edgeCache && executionCtx?.waitUntil && isTrustedSiteOriginHost(site, cacheHost)) {
             await trackTrustedEdgeOrigin(site, reqUrl.protocol, cacheHost);
-            executionCtx.waitUntil(edgeCache.put(edgeCacheKey, cloneForEdgeCache(robotsRes.clone())).catch(() => {}));
+            executionCtx.waitUntil(edgeCache.put(edgeCacheKey, cloneForEdgeCache(robotsRes.clone(), false, site.updated_at, buildEdgeCacheMeta(site, cacheHost))).catch(() => {}));
         }
         return robotsRes;
+    }
+
+    // Dedicated cacheable Markdown endpoint (/:slug.md) & non-cacheable Accept: text/markdown 302 redirect (anti-CDN cache poisoning).
+    if (normPath.toLowerCase().endsWith('.md') && normPath.length > 4) {
+        const { handleMarkdownRouteRequest } = await import('./markdown-route');
+        return handleMarkdownRouteRequest({
+            c,
+            db,
+            site,
+            normPath,
+            locale,
+            siteDefaultLocale,
+            host,
+            reqUrl,
+            cacheHost,
+            edgeCache,
+            edgeCacheKey,
+            executionCtx,
+            bypassEdgeCache,
+            isPreview,
+            providerName,
+            copyrightText,
+            isWhitelabel,
+            reqMethod: (c.req.method || 'GET').toUpperCase()
+        });
+    }
+    if (!isDiscoveryOrAggregateReq && (c.req.header('accept') || '').toLowerCase().includes('text/markdown')) {
+        const { tryRedirectAcceptMarkdown } = await import('./markdown-route');
+        const mdRedirect = await tryRedirectAcceptMarkdown({
+            c,
+            db,
+            site,
+            normPath,
+            locale,
+            siteDefaultLocale,
+            isPreview
+        });
+        if (mdRedirect) return mdRedirect;
     }
 
     // Reuse site_routes is_dirty snapshots for sitemap/search-index/feed/llm.txt routes to avoid full table scans per request.
@@ -481,9 +524,9 @@ visitorApp.get('/*', async (c) => {
             'X-Robots-Tag': isSearchIndexReq ? 'noindex, follow' : siteDefaultRobots
         }, isWhitelabel);
         const aggRes = new Response(payload, { status: 200, headers: aggHeaders });
-        if (!bypassEdgeCache && isPathCanonicalMatch && edgeCache && executionCtx?.waitUntil) {
+        if (!bypassEdgeCache && isPathCanonicalMatch && edgeCache && executionCtx?.waitUntil && isTrustedSiteOriginHost(site, cacheHost)) {
             await trackTrustedEdgeOrigin(site, reqUrl.protocol, cacheHost);
-            executionCtx.waitUntil(edgeCache.put(edgeCacheKey, cloneForEdgeCache(aggRes.clone())).catch(() => {}));
+            executionCtx.waitUntil(edgeCache.put(edgeCacheKey, cloneForEdgeCache(aggRes.clone(), false, site.updated_at, buildEdgeCacheMeta(site, cacheHost))).catch(() => {}));
         }
         return aggRes;
     }
@@ -538,7 +581,7 @@ visitorApp.get('/*', async (c) => {
             }
         }
         if (!isPreview && routeVis === 'password' && routeRow.entity_id) {
-            const { findContentEntityById } = await import('../core/dal/content.dal');
+            const { findContentEntityById } = await import('../core/dal/content-read.dal');
             const pwNode = await findContentEntityById(db, routeRow.entity_id, undefined, site.id);
             if (!pwNode || pwNode.deleted_at || pwNode.status !== 'published' || isFutureUtcTimestamp(pwNode.published_at)) {
                 if (executionCtx?.waitUntil) {
@@ -597,7 +640,7 @@ visitorApp.get('/*', async (c) => {
     const tRenderStart = performance.now();
     let result: any;
     try {
-        const { renderDynamicVisitorPage } = await import('../render');
+        const { renderDynamicVisitorPage } = await import('../render/dynamic-renderer');
         const verifyPasswordUnlock = async (nodeId: string, accessPassword: string) => {
             const unlockSecret = await resolveOptionalSessionSecret(c);
             if (!unlockSecret) return false;
@@ -660,7 +703,7 @@ visitorApp.get('/*', async (c) => {
     const missRobotsTag = (result.status !== 200 || isPreview || isTokenPreview)
         ? 'noindex, nofollow'
         : (result.robots || (result.noCache ? 'noindex, nofollow' : siteDefaultRobots));
-    const resHeaders = makeHtmlHeaders(providerName, copyrightText, (bypassEdgeCache || result.noCache) ? 'BYPASS' : 'MISS', freshEtag, nextVersion, Boolean(bypassEdgeCache || result.noCache), isWhitelabel, missRobotsTag, buildVisitorCspHeader(site));
+    const resHeaders = makeHtmlHeaders(providerName, copyrightText, (bypassEdgeCache || result.noCache) ? 'BYPASS' : 'MISS', freshEtag, nextVersion, Boolean(bypassEdgeCache || result.noCache), isWhitelabel, missRobotsTag, buildVisitorCspHeader(site), buildHtmlCacheControl(site));
     if (isPreview) {
         resHeaders.set('X-Preview-Mode', '1');
     } else if (isTokenPreview) {
@@ -685,7 +728,7 @@ visitorApp.get('/*', async (c) => {
         executionCtx.waitUntil(buildDeleteSiteRouteByPathStatement(db, site.id, localizedReqPath).run().catch(() => {}));
     } else if ((result.status === 200 || isSpecialRoute) && !user && !result.noCache && executionCtx?.waitUntil) {
         const edgeClone = (!bypassEdgeCache && isPathCanonicalMatch && result.status === 200 && edgeCache)
-            ? cloneForEdgeCache(finalResponse.clone(), Boolean(result.isTranslationFallback))
+            ? cloneForEdgeCache(finalResponse.clone(), Boolean(result.isTranslationFallback), site.updated_at, buildEdgeCacheMeta(site, cacheHost))
             : null;
         executionCtx.waitUntil(
             (async () => {
@@ -706,7 +749,7 @@ visitorApp.get('/*', async (c) => {
                     if (persisted.action === 'upsert' && persisted.statement) {
                         await persisted.statement.run();
                     }
-                    if (edgeClone && edgeCache) {
+                    if (edgeClone && edgeCache && isTrustedSiteOriginHost(site, cacheHost)) {
                         await trackTrustedEdgeOrigin(site, reqUrl.protocol, cacheHost, db, true);
                         await edgeCache.put(edgeCacheKey, edgeClone).catch(() => {});
                     }

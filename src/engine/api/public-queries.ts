@@ -3,7 +3,7 @@ import type { AppHonoEnv } from '../types';
 import { checkQueryRateLimit, getCachedQueryResult, setCachedQueryResult } from '../core/dal/runtime-cache.dal';
 import { normalizePagination } from '../core/dal/content-common';
 import { queryContentEntities } from '../core/dal/content-read.dal';
-import { findSiteById, resolveSiteWithMemoryCache, resolveSitePublicName } from '../core/dal/site-fast.dal';
+import { findSiteById, probeSiteEdgeScalar, resolveSitePublicName } from '../core/dal/site-fast.dal';
 import { resolveMasterSiteId } from '../core/dal/sites.dal';
 import { findSiteMemberRole } from '../core/dal/auth.dal';
 import { getRequestDb } from '../core/dal/d1-session';
@@ -15,6 +15,10 @@ import { extractClientIp, isSiteAdminUser, parseJson, escapeXml, getCookieValue,
 import { shapeHeadlessContentItem } from '../render/field-mapping';
 import { COLLECTION_SCOPE_SLUG_RE } from '../../shared/content-rules';
 
+import { resolveApiReadAccess } from './access';
+
+export { resolveApiReadAccess };
+
 export const publicQueriesRouter = new Hono<AppHonoEnv>();
 
 async function resolveOptionalApiUser(c: Context<AppHonoEnv>) {
@@ -23,7 +27,7 @@ async function resolveOptionalApiUser(c: Context<AppHonoEnv>) {
     const cookieStr = c.req.header('cookie') || '';
     const hasCookieSession = Boolean(getCookieValue(cookieStr, 'edge_session'));
     const hasCfaHeader = Boolean(c.req.header('cf-access-jwt-assertion') || c.req.header('Cf-Access-Jwt-Assertion'));
-    const hasDevHeader = Boolean(c.req.header('X-Edge-Dev-Auth') || c.req.query('__edge_dev_auth'));
+    const hasDevHeader = Boolean(c.req.header('X-Edge-Dev-Auth'));
     if (!hasCookieSession && !hasCfaHeader && !hasDevHeader) return null;
     const user = await resolveCurrentUser(c).catch(() => null);
     if (user) c.set('user', user);
@@ -40,82 +44,25 @@ async function getApiQueryEnv(c: Context<AppHonoEnv>) {
     }
 
     const user = await resolveOptionalApiUser(c);
-    const isAuthorizedUser = isSiteAdminUser(user);
+    let isAuthorizedUser = isSiteAdminUser(user);
     const authHeader = c.req.header('authorization') || '';
     const hasExplicitToken = Boolean((authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '') || (c.req.header('x-api-key') || '').trim());
     const requestedSiteId = c.req.query('site_id')?.trim();
     const hostSiteId = c.get('siteId')
-        || (await resolveSiteWithMemoryCache(db, c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST))?.id
+        || (await probeSiteEdgeScalar(db, c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST))?.id
         || await resolveMasterSiteId(db);
     let siteId = hostSiteId;
     if (requestedSiteId && requestedSiteId !== hostSiteId) {
         if (isAuthorizedUser && user && (user.global_role === 'superadmin' || (user.id && (await findSiteMemberRole(db, requestedSiteId, user.id)) === 'admin'))) {
             siteId = requestedSiteId;
         } else if (hasExplicitToken) {
-            // Defer token authorization to resolveApiReadAccess against the requested siteId.
+            // Reset session-derived admin privilege when switching tenants so cross-site access relies strictly on the API token.
+            isAuthorizedUser = false;
             siteId = requestedSiteId;
         }
     }
 
     return { db, siteId, isAuthorizedUser };
-}
-
-export async function resolveApiReadAccess(
-    c: Context<AppHonoEnv>,
-    db: any,
-    siteId: string,
-    isAuthorizedUser: boolean,
-    requiredScope: string
-): Promise<{ allowApiOnly: boolean; site?: any } | { err: Response }> {
-    const authHeader = c.req.header('authorization') || '';
-    const rawApiToken = (authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '') || (c.req.header('x-api-key') || '').trim();
-    const pluginEngine = c.get('pluginEngine');
-    let hasValidApiToken = false;
-
-    // Explicit Bearer / X-Api-Key credentials must fail closed when invalid instead of falling back to cookie sessions.
-    if (rawApiToken) {
-        if (!pluginEngine?.hasService('API_TOKEN_VERIFY')) {
-            return { err: c.json({ error: 'Forbidden: Commercial API token guard is required', code: 'COMMERCIAL_FEATURE_REQUIRED' }, 403) };
-        }
-        try {
-            const verifyRes = await pluginEngine.runPipeline(createHookContext({
-                action: 'API_TOKEN_VERIFY',
-                data: { token: rawApiToken, siteId, requiredScope },
-                c,
-                siteId,
-                dbConstraint: 'first-unconstrained'
-            })) as { valid: boolean; error?: string };
-            if (!verifyRes?.valid) {
-                return { err: c.json({ error: `Unauthorized: ${verifyRes?.error || 'Invalid API token'}`, code: verifyRes?.error || 'UNAUTHORIZED_TOKEN' }, 401) };
-            }
-            hasValidApiToken = true;
-        } catch (err: any) {
-            const msg = String(err?.message || 'FORBIDDEN');
-            const status = msg.startsWith('LICENSE_') ? 403 : 401;
-            return { err: c.json({ error: msg, code: msg }, status as any) };
-        }
-    }
-
-    const allowApiOnly = isAuthorizedUser || hasValidApiToken;
-    if (!allowApiOnly) {
-        const host = c.get('host') || DEFAULT_DEV_HOST;
-        const resolvedSite = await resolveSiteWithMemoryCache(db, host);
-        const site = (resolvedSite && resolvedSite.id === siteId) ? resolvedSite : await findSiteById(db, siteId);
-        if (site) {
-            const settings = parseJson<Record<string, any>>(site.settings, {});
-            const rawMode = settings.site_mode as string | undefined;
-            const isInternal = rawMode === 'internal' || rawMode === 'maintenance' || settings.routing?.maintenance_mode === 1;
-            if (isInternal) {
-                if (pluginEngine?.hasService('API_TOKEN_VERIFY')) {
-                    return { err: c.json({ error: 'Unauthorized: Valid commercial API token required for internal mode', code: 'API_TOKEN_REQUIRED' }, 401) };
-                }
-                return { err: c.json({ error: 'Forbidden: Internal mode closes public API access', code: 'INTERNAL_MODE_API_FORBIDDEN' }, 403) };
-            }
-        }
-        return { allowApiOnly: false, site };
-    }
-
-    return { allowApiOnly: true };
 }
 
 async function respondCachedQuery<T>(c: Context<AppHonoEnv>, cacheKey: string, fetcher: () => Promise<T>, ttl = 30, isPrivate = false) {
@@ -197,46 +144,6 @@ async function respondHeadlessFormatCached(
     c.header('X-Edge-Cache', allowApiOnly ? 'BYPASS' : 'MISS');
     return formatHeadlessOutput(c, payload, format, site, host);
 }
-
-publicQueriesRouter.get('/status', async (c) => {
-    const db = getRequestDb(c);
-    if (!db) return c.json({ status: 'error', error: 'Database unavailable' }, 500);
-    const clientIp = extractClientIp(c);
-    if (!checkQueryRateLimit(clientIp, 60)) {
-        return c.json({ error: 'Too Many Requests', message: 'Rate limit exceeded, please try again later.' }, 429);
-    }
-    const user = await resolveOptionalApiUser(c);
-    const requestedSiteId = c.req.query('site_id');
-    const hostSiteId = c.get('siteId') || await resolveMasterSiteId(db);
-    let canAdminTarget = isSiteAdminUser(user);
-    let siteId = hostSiteId;
-    if (requestedSiteId && requestedSiteId !== hostSiteId) {
-        const canAccessRequested = Boolean(
-            user && (user.global_role === 'superadmin' || (await findSiteMemberRole(db, requestedSiteId, user.id)) === 'admin')
-        );
-        if (!canAccessRequested) {
-            return c.json({ error: 'Forbidden', code: 'FORBIDDEN_CROSS_SITE_ACCESS' }, 403);
-        }
-        siteId = requestedSiteId;
-        canAdminTarget = true;
-    }
-    const site = await findSiteById(db, siteId);
-    if (!site) return c.json({ status: 'not_found', site_id: siteId }, 404);
-    const siteMeta = buildHeadlessSiteMeta(site)!;
-    const isInternal = siteMeta.site_mode === 'internal' || siteMeta.site_mode === 'maintenance';
-    return c.json({
-        status: 'ok',
-        headless: true,
-        site_id: siteMeta.id,
-        name: siteMeta.name,
-        ...(isInternal && !canAdminTarget ? {} : { primary_domain: siteMeta.primary_domain }),
-        default_locale: siteMeta.default_locale,
-        site_mode: siteMeta.site_mode,
-        internal_status: siteMeta.internal_status,
-        ...(isInternal && !canAdminTarget ? {} : { site_description: siteMeta.site_description }),
-        timestamp: new Date().toISOString()
-    });
-});
 
 function enrichHeadlessItem(item: any, site: any, host: string): any {
     return shapeHeadlessContentItem(item, { site, host });
@@ -331,9 +238,14 @@ async function handleQueryContentList(c: Context<AppHonoEnv>, forcedType?: strin
 
         let rawItems = rawRes.items || [];
         if (isRssFmt && rawItems.length > 0) {
-            const [{ findPublishedThemeBundle }, { resolveWikiLinkTargetsMap }, { extractWikiSlugs }, { processThemeMarkdownComponents }] = await Promise.all([
-                import('../core/dal/themes.dal'),
-                import('../core/dal/relations.dal'),
+            const [
+                { findPublishedThemeBundle },
+                { resolveWikiLinkTargetsMap },
+                { extractWikiSlugs },
+                { processThemeMarkdownComponents }
+            ] = await Promise.all([
+                import('../core/dal/themes-read.dal'),
+                import('../core/dal/relations-read.dal'),
                 import('../render/md-core'),
                 import('../render/markdown-parser')
             ]);
@@ -437,7 +349,7 @@ async function handleQueryDatasetList(c: Context<AppHonoEnv>) {
     const cacheKey = `datasets:${siteId}:${normalizeHostKey(host)}:${format.toLowerCase()}:${isAuthorizedUser}:${allowApiOnly}:${schemaSlug || ''}:${limit}:${offset}:${filterKeyPart}`;
 
     return respondHeadlessFormatCached(c, cacheKey, format, host, allowApiOnly, async () => {
-        const { findSchemasBySite, queryDatasetsWithJson1Filter } = await import('../core/dal/datasets.dal');
+        const { findSchemasBySite, queryDatasetsWithJson1Filter } = await import('../core/dal/datasets-read.dal');
         const [site, siteSchemas, rawRes] = await Promise.all([
             accessRes.site ? Promise.resolve(accessRes.site) : findSiteById(db, siteId),
             findSchemasBySite(db, siteId).catch(() => []),

@@ -1057,6 +1057,9 @@ export async function runDeployWizard(hooks = {}) {
 
         const wranglerConfig = parseWranglerJsonc(fs.readFileSync(wranglerPath, 'utf8'));
         filterWranglerR2Buckets(wranglerConfig, { includeBackupBucket: hooks.includeBackupBucket === true });
+        if (wranglerConfig.observability === undefined) {
+            wranglerConfig.observability = { enabled: true, head_sampling_rate: 1 };
+        }
 
         const defaultWorkerName = wranglerConfig.name || 'walnut';
         const chosenWorkerName = (await rl.question(

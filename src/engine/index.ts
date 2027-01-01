@@ -65,7 +65,8 @@ export { renderTemplate, sweepTemplateVariables, fetchAsset } from './render/tem
 export { clearAssetCache } from './core/assets';
 
 export { visitorApp, handleSpecialRouteFallback } from './visitor';
-export { apiApp, handleMediaUpload } from './api';
+export { apiApp } from './api';
+export { handleMediaUpload } from './api/media-upload';
 
 export * from './core/auth';
 export * from './core/dal';

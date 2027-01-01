@@ -26,7 +26,7 @@ import {
 import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite, assertPresent } from './auth-guard.helper';
 import { validateMediaUploadFile } from '../core/utils';
 import { buildContentVariantUrl } from '../core/url';
-import type { D1PreparedStatement } from '@cloudflare/workers-types';
+import type { D1PreparedStatement, R2Bucket } from '@cloudflare/workers-types';
 
 export interface UploadMediaActionParams {
     file: File;
@@ -56,6 +56,44 @@ function parseAssetMetadataObj(raw: unknown): Record<string, any> {
         try { return JSON.parse(raw) || {}; } catch { return {}; }
     }
     return typeof raw === 'object' ? { ...(raw as Record<string, any>) } : {};
+}
+
+function collectAssetR2Keys(r2Key?: string | null, rawMeta?: unknown): string[] {
+    const keys = new Set<string>();
+    const cleanPrimary = String(r2Key || '').replace(/^\/+/, '');
+    if (cleanPrimary && cleanPrimary.startsWith('content/')) {
+        keys.add(cleanPrimary);
+    }
+    const meta = parseAssetMetadataObj(rawMeta);
+    if (meta.variants && typeof meta.variants === 'object') {
+        for (const vUrl of Object.values(meta.variants)) {
+            const cleanV = typeof vUrl === 'string' ? vUrl.replace(/^\/+/, '') : '';
+            if (cleanV && cleanV.startsWith('content/')) {
+                keys.add(cleanV);
+            }
+        }
+    }
+    return Array.from(keys);
+}
+
+async function syncMediaR2CustomMetadata(
+    bucket: R2Bucket | null | undefined,
+    keys: string[],
+    patch: Record<string, string>
+): Promise<void> {
+    if (!bucket || keys.length === 0) return;
+    await Promise.allSettled(keys.map(async (key) => {
+        const obj = await bucket.get(key);
+        if (!obj) return;
+        const body = await obj.arrayBuffer();
+        await bucket.put(key, body, {
+            httpMetadata: obj.httpMetadata,
+            customMetadata: {
+                ...(obj.customMetadata || {}),
+                ...patch
+            }
+        });
+    }));
 }
 
 function isSingleSegmentValid(name: string): boolean {
@@ -123,8 +161,10 @@ export function registerMediaServices(engine: IPluginEngine): void {
         const r2Path = `content/sites/${targetSiteId}/${year}/${month}/${nanoid}.${ext}`;
         const fileBuffer = await params.file.arrayBuffer();
 
+        const r2CustomMeta = { visibility: 'public', deleted: '0', site_id: targetSiteId };
         await bucket.put(r2Path, fileBuffer, {
-            httpMetadata: { contentType: params.file.type }
+            httpMetadata: { contentType: params.file.type },
+            customMetadata: r2CustomMeta
         });
 
         const uploadedVariantKeys: string[] = [];
@@ -141,7 +181,8 @@ export function registerMediaServices(engine: IPluginEngine): void {
                 if (!vCheck.ok || !String(c.file.type || '').startsWith('image/') || c.file.type === 'image/svg+xml') continue;
                 const vKey = `${baseR2Key}__w${c.width}.webp`;
                 await bucket.put(vKey, await c.file.arrayBuffer(), {
-                    httpMetadata: { contentType: c.file.type || 'image/webp' }
+                    httpMetadata: { contentType: c.file.type || 'image/webp' },
+                    customMetadata: r2CustomMeta
                 });
                 uploadedVariantKeys.push(vKey);
                 variantMap[c.tier] = `/${vKey}`;
@@ -222,21 +263,11 @@ export function registerMediaServices(engine: IPluginEngine): void {
             ? await findMediaAssetById(ctx.dal.db, mediaId, scopeSiteId)
             : await findMediaAssetByIdAnyState(ctx.dal.db, mediaId, scopeSiteId));
         let r2Key = asset.r2_key || undefined;
-        let keysToPurge: string[] = [];
+        let keysToTouch: string[] = [];
         if (mode === 'purge') {
             r2Key = asset.r2_key || await getMediaR2Key(ctx.dal.db, mediaId) || undefined;
-            if (r2Key) {
-                const assetMeta = parseAssetMetadataObj(asset.metadata);
-                const variantKeys: string[] = [];
-                if (assetMeta.variants && typeof assetMeta.variants === 'object') {
-                    for (const vUrl of Object.values(assetMeta.variants)) {
-                        const cleanV = typeof vUrl === 'string' ? vUrl.replace(/^\/+/, '') : '';
-                        if (cleanV && cleanV.startsWith('content/')) variantKeys.push(cleanV);
-                    }
-                }
-                keysToPurge = [r2Key, ...variantKeys];
-            }
         }
+        keysToTouch = collectAssetR2Keys(r2Key, asset.metadata);
         const stmt = mode === 'delete'
             ? buildSoftDeleteMediaAssetStatement(ctx.dal.db, mediaId, scopeSiteId)
             : (mode === 'restore'
@@ -244,14 +275,22 @@ export function registerMediaServices(engine: IPluginEngine): void {
                 : buildHardDeleteMediaAssetStatement(ctx.dal.db, mediaId, scopeSiteId));
         // Delete D1 metadata before R2 blobs so a D1 failure never leaves dangling broken URLs.
         await ctx.dal.batch([stmt]);
-        if (mode === 'purge' && keysToPurge.length > 0 && ctx.dal.bucket) {
-            await Promise.allSettled(keysToPurge.map(k => ctx.dal.bucket!.delete(k)));
+        if (mode === 'purge' && keysToTouch.length > 0 && ctx.dal.bucket) {
+            await Promise.allSettled(keysToTouch.map(k => ctx.dal.bucket!.delete(k)));
+        } else if ((mode === 'delete' || mode === 'restore') && keysToTouch.length > 0 && ctx.dal.bucket) {
+            const isPub = (asset as any).is_public === 0 ? 'private' : 'public';
+            await syncMediaR2CustomMetadata(ctx.dal.bucket, keysToTouch, {
+                visibility: isPub,
+                deleted: mode === 'delete' ? '1' : '0',
+                site_id: asset.site_id
+            });
         }
         return {
             success: true,
             siteId: asset.site_id,
             r2Key,
-            publicUrl: asset.public_url || undefined
+            publicUrl: asset.public_url || undefined,
+            metadata: asset.metadata
         };
     };
 
@@ -357,6 +396,15 @@ export function registerMediaServices(engine: IPluginEngine): void {
         }
 
         await ctx.dal.batch(stmts);
+        const prevIsPublic = (existing as any).is_public ?? 1;
+        if (nextIsPublic !== prevIsPublic && ctx.dal.bucket) {
+            const keysToSync = collectAssetR2Keys(existing.r2_key, existing.metadata);
+            await syncMediaR2CustomMetadata(ctx.dal.bucket, keysToSync, {
+                visibility: nextIsPublic === 1 ? 'public' : 'private',
+                deleted: existing.deleted_at ? '1' : '0',
+                site_id: existing.site_id
+            });
+        }
         if (touchedSettings) {
             invalidateSiteMemoryCache(existing.site_id);
         }
@@ -603,18 +651,30 @@ async function patchSiteMediaFolderAssets(
         const addUrlOrKey = (raw?: string | null) => {
             const v = String(raw || '').trim();
             if (!v) return;
+            let pathOnly = v;
             if (v.startsWith('http://') || v.startsWith('https://')) {
                 try {
-                    mediaPaths.add(new URL(v).pathname);
-                } catch {}
-                return;
+                    pathOnly = new URL(v).pathname;
+                } catch {
+                    return;
+                }
             }
-            mediaPaths.add(v.startsWith('/') ? v : `/${v}`);
+            const normalized = pathOnly.startsWith('/') ? pathOnly : `/${pathOnly}`;
+            mediaPaths.add(normalized);
+            if (normalized.startsWith('/content/') && !normalized.includes('?')) {
+                mediaPaths.add(`${normalized}?w=480`);
+                mediaPaths.add(`${normalized}?w=960`);
+                mediaPaths.add(`${normalized}?size=sm`);
+                mediaPaths.add(`${normalized}?size=md`);
+            }
         };
         addUrlOrKey(assetObj?.r2_key);
         addUrlOrKey(assetObj?.r2Key);
         addUrlOrKey(assetObj?.public_url);
         addUrlOrKey(assetObj?.publicUrl);
+        for (const variantKey of collectAssetR2Keys(undefined, assetObj?.metadata)) {
+            addUrlOrKey(variantKey);
+        }
         if (Array.isArray(ctx.result?.affectedPaths)) {
             for (const p of ctx.result.affectedPaths) {
                 addUrlOrKey(p);

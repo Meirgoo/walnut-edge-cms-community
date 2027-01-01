@@ -8,7 +8,8 @@ import { DEFAULT_DEV_HOST } from '../../engine/core/url';
 import { ENGINE_CORE_VERSION, isFeatureEnabled } from '../../engine/kernel';
 import { getCommercialSnippet } from '../../engine/core/crypto/vault';
 import { escapeJsAttr, safeJsonStringify } from '../../engine/core/utils';
-import { escapeHtmlAttr, formatStatusBadgeInfo, renderEmptyTableRow, renderTrashBadgeHtml, serializePageContractContext, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
+import { escapeHtmlAttr } from '../../shared/safe-html';
+import { formatStatusBadgeInfo, renderEmptyTableRow, renderTrashBadgeHtml, serializePageContractContext, renderContentTransferModalHtml, renderAdminPaginationHtml, resolveNextMissingLocale, renderAddLocalePillHtml } from '../routes/common-ui';
 
 export interface PageRow {
     id: string;
@@ -94,6 +95,7 @@ export const PagesListPage = async (props: {
     });
 
     const siteDefaultLocale = normalizeLocaleCode(activeSite?.default_locale || 'zh-CN');
+    const siteSupportedLocales = getSiteSupportedLocales(activeSite);
 
     const renderPageRow = (page: PageRow, groupItems?: PageRow[], treeOpts?: { depth: number; barePath: string; parentPath: string; hasChildren: boolean }) => {
         const { badgeClass: statusClass, badgeText: statusText } = formatStatusBadgeInfo(page.status, i18n);
@@ -109,7 +111,7 @@ export const PagesListPage = async (props: {
             : `<button type="button" onclick="window.openSandboxedPreview('${safeJsRoute}', '${safeJsTitle}')" class="text-[11px] font-mono text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] bg-[var(--admin-chrome)] px-1.5 py-0.5 rounded truncate max-w-[200px] shrink-0 cursor-pointer">${escapeHtmlAttr(normRoute)}</button>`;
         const previewHtml = isTemplate
             ? ''
-            : `<button type="button" onclick="window.openSandboxedPreview('${safeJsRoute}', '${safeJsTitle}')" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer transition">${i18n.preview}</button>`;
+            : `<button type="button" onclick="window.openSandboxedPreview('${safeJsRoute}', '${safeJsTitle}')" class="walnut-row-menu-item"><span class="material-symbols-outlined">visibility</span><span>${i18n.preview}</span></button>`;
 
         const rawVariants = groupItems && groupItems.length > 1 ? [...groupItems] : [page];
         rawVariants.sort((a, b) => {
@@ -118,10 +120,21 @@ export const PagesListPage = async (props: {
             return (a.locale || '').localeCompare(b.locale || '');
         });
 
+        const isRedirectPage = page.page_type === 'redirect';
+        const nextMissingLocale = isRedirectPage
+            ? ''
+            : resolveNextMissingLocale(siteSupportedLocales, rawVariants.map(v => v.locale || siteDefaultLocale));
+        const addLocalePillHtml = isRedirectPage
+            ? ''
+            : renderAddLocalePillHtml({
+                href: `/admin/pages/new?source_id=${encodeURIComponent(page.id)}${page.translation_group_id ? `&translation_group_id=${encodeURIComponent(page.translation_group_id)}` : ''}${nextMissingLocale ? `&locale=${encodeURIComponent(nextMissingLocale)}` : ''}`,
+                label: i18n.editor?.btn_add_translation || i18n.common?.add || '+',
+                targetLocale: nextMissingLocale || undefined
+            });
         const translationPillsHtml = `<div class="inline-flex items-center gap-1 whitespace-nowrap justify-center">${rawVariants.map(peer => {
             const isCurrent = peer.id === page.id;
             return `<a href="/admin/pages/edit/${peer.id}" class="list-pill ${isCurrent ? 'list-pill-locale-active' : 'list-pill-locale'}" title="${escapeHtmlAttr(peer.title || '')}">${escapeHtmlAttr(peer.locale || 'zh-CN')}</a>`;
-        }).join('')}</div>`;
+        }).join('')}${addLocalePillHtml}</div>`;
 
         const searchTokens = new Set<string>();
         rawVariants.forEach(v => {

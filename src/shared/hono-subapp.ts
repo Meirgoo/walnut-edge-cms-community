@@ -36,6 +36,11 @@ export function createSubAppDispatcher<E extends Env>(
                     console.error('[Admin SubApp Error]', err);
                     return subC.text(`Admin Error (500): ${err.message || 'Internal Server Error'}`, 500);
                 });
+            } else if (mountPaths.some((mp) => mp === '/api' || mp.startsWith('/api/'))) {
+                wrapper.onError((err, subC) => {
+                    console.error('[API SubApp Error]', err);
+                    return subC.json({ success: false, error: 'Internal Server Error' }, 500);
+                });
             }
             cachedWrapper = wrapper;
         }

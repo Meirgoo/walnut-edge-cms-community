@@ -1,7 +1,7 @@
 <div class="p-4 sm:p-6 md:p-8 h-full flex flex-col min-h-0 space-y-4 w-full">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0">
         <div>
-            <h1 class="text-2xl font-black text-stone-900 dark:text-white tracking-tight">{{wiki_title}}</h1>
+            <h1 class="text-2xl font-semibold text-stone-900 dark:text-white tracking-tight">{{wiki_title}}</h1>
             <p class="text-xs text-stone-500 dark:text-stone-400 mt-1">{{wiki_subtitle}}</p>
         </div>
 
@@ -82,7 +82,7 @@
         </div>
     </div>
 
-    <div class="bg-[#0b0f19] rounded-2xl border border-stone-800 shadow-2xl overflow-hidden flex-1 min-h-0 relative">
+    <div class="bg-[#0b0f19] rounded-xl border border-stone-800 shadow-lg overflow-hidden flex-1 min-h-0 relative">
         <div class="absolute top-4 left-4 z-20 flex items-center space-x-2 text-xs font-mono text-amber-400 bg-stone-900/80 px-3.5 py-1.5 rounded-xl border border-stone-800 backdrop-blur-md">
             <span class="material-symbols-outlined text-[16px]">hub</span>
             <span id="admin-wiki-stats"></span>
@@ -98,7 +98,7 @@
 
         <div
             id="admin-wiki-hover-card"
-            class="hidden absolute z-30 pointer-events-none bg-stone-950/90 text-white p-3 rounded-xl shadow-2xl border border-amber-500/40 backdrop-blur-md max-w-xs space-y-1"
+            class="hidden absolute z-30 pointer-events-none bg-stone-950/90 text-white p-3 rounded-xl shadow-lg border border-amber-500/40 backdrop-blur-md max-w-xs space-y-1"
         >
             <h4 id="admin-hover-title" class="font-bold text-xs text-white"></h4>
             <div id="admin-hover-slug" class="text-[10px] font-mono text-stone-400"></div>
@@ -107,7 +107,7 @@
 
         <div
             id="admin-wiki-inspector"
-            class="hidden absolute top-4 bottom-4 right-4 z-30 w-[calc(100%-2rem)] sm:w-80 bg-stone-900/90 text-white p-5 rounded-2xl shadow-2xl border border-stone-700/80 backdrop-blur-md flex flex-col justify-between space-y-4 overflow-y-auto"
+            class="hidden absolute top-4 bottom-4 right-4 z-30 w-[calc(100%-2rem)] sm:w-80 bg-stone-900/90 text-white p-5 rounded-xl shadow-lg border border-stone-700/80 backdrop-blur-md flex flex-col justify-between space-y-4 overflow-y-auto"
         >
             <div class="space-y-4">
                 <div class="flex items-start justify-between gap-2">

@@ -197,6 +197,23 @@ export function ensureRelativePath(path?: string | null, fallback: string = '/')
   return `/${candidate}`;
 }
 
+export function isValidRedirectTarget(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.replace(/[\x00-\x1f\x7f]+/g, '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) return false;
+  if (/^(?:javascript|vbscript|data|blob):/i.test(trimmed)) return false;
+  return trimmed.startsWith('/') || /^https?:\/\//i.test(trimmed);
+}
+
+export function sanitizeRedirectTarget(rawUrl: unknown, fallback = '/'): string {
+  if (typeof rawUrl !== 'string') return fallback;
+  // Reject ASCII control chars outright because browsers strip them (turning `/\t/evil.com` into `//evil.com`).
+  if (/[\x00-\x1f\x7f]/.test(rawUrl)) return fallback;
+  const trimmed = rawUrl.trim();
+  return isValidRedirectTarget(trimmed) ? trimmed : fallback;
+}
+
 // Ignore x-forwarded-proto/cf-visitor on direct plaintext HTTP unless backed by a trusted proxy signal (cf-ray / TRUST_PROXY).
 export function isSecureContext(c?: { req?: { url?: string; header?: (name: string) => string | undefined }; env?: Record<string, any> } | null): boolean {
   if (!c) return false;
@@ -302,7 +319,11 @@ export function buildForceHttpsRedirectUrl(
   const rawReqHost = sanitizeHostHeader(c.req.header?.('host')) || sanitizeHostHeader(reqUrl.host);
   if (isLocalHost(reqUrl.hostname) || isLocalHost(rawReqHost)) return null;
 
-  const targetHost = resolveEffectiveDomain(site.primary_domain, rawReqHost).replace(/:80$/, '');
+  // Require an explicit non-wildcard, non-local primary_domain before emitting a permanent 301 HTTPS redirect.
+  const cleanPrimary = sanitizeHostHeader(site.primary_domain);
+  if (!cleanPrimary || cleanPrimary === '*' || isLocalHost(cleanPrimary)) return null;
+
+  const targetHost = resolveEffectiveDomain(cleanPrimary, rawReqHost).replace(/:80$/, '');
   if (!targetHost || isLocalHost(targetHost)) return null;
 
   const rawPath = overridePath || reqUrl.pathname || '/';

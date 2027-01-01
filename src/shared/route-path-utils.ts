@@ -159,3 +159,53 @@ export function normalizeContentVisibility(visibility?: unknown, accessPermissio
 export function isRestrictedAccess(visibility?: string | null): boolean {
     return normalizeContentVisibility(visibility) !== 'public';
 }
+
+export type SlugEntityKind = 'article' | 'page' | 'micro' | 'theme' | 'dataset';
+
+export function normalizePageSlugSegment(raw: string): string {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith(':')) {
+        const key = trimmed.slice(1).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+        return key ? `:${key}` : ':';
+    }
+    if (trimmed.includes(':')) {
+        return trimmed.toLowerCase().replace(/\s+/g, '-');
+    }
+    return normalizeSlugSegment(trimmed);
+}
+
+export function normalizeContentSlug(
+    rawInput: string | undefined | null,
+    kind: SlugEntityKind = 'article',
+    fallbackSlug = ''
+): string {
+    const trimmed = String(rawInput || '')
+        .trim()
+        .split('?')[0]
+        .split('#')[0]
+        .replace(/\\+/g, '/');
+
+    if (kind === 'page' && (trimmed === '/' || trimmed.replace(/\/+/g, '/') === '/' || trimmed.toLowerCase() === 'index')) {
+        return '/';
+    }
+
+    if (kind === 'page') {
+        const segments = trimmed
+            .split('/')
+            .map(normalizePageSlugSegment)
+            .filter(Boolean);
+        return segments.length > 0 ? segments.join('/') : fallbackSlug;
+    }
+
+    if (kind === 'article') {
+        const segments = trimmed
+            .split('/')
+            .map(normalizeSlugSegment)
+            .filter(Boolean);
+        return segments.length > 0 ? segments.join('/') : fallbackSlug;
+    }
+
+    const single = normalizeSlugSegment(trimmed);
+    return single || fallbackSlug;
+}

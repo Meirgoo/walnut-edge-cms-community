@@ -6,7 +6,8 @@ import { getStorageUsageSummary } from '../../engine/core/dal/storage.dal';
 import { t, getUserTimezone } from '../../engine/core/i18n';
 import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { DashboardPage } from '../pages/Dashboard';
-import { getAdminRouteContext, runAdminPipeline } from './common';
+import { getAdminRouteContext } from './context';
+import { runAdminPipeline } from './pipeline';
 
 const dashboardRouter = new Hono<AppHonoEnv>();
 

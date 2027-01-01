@@ -10,7 +10,7 @@
     <td class="px-6 py-2 text-left" data-col="title" data-sort-val="{{title}}">
         <div class="flex items-center space-x-2 min-w-0" style="{{tree_indent_style}}">
             {{{tree_toggle_html}}}
-            <a href="/admin/pages/edit/{{id}}" class="font-bold text-[var(--admin-text)] hover:text-[var(--admin-accent-text)] truncate">{{title}}</a>
+            <a href="/admin/pages/edit/{{id}}" class="font-semibold text-[var(--admin-text)] hover:text-[var(--admin-accent-text)] truncate transition-colors">{{title}}</a>
             {{{route_path_html}}}
         </div>
         <div class="walnut-row-meta items-center gap-1.5 text-[11px] font-mono text-[var(--admin-text-muted)] mt-1 flex-wrap">
@@ -35,20 +35,29 @@
     <td class="px-6 py-2 text-center text-xs text-[var(--admin-text-muted)] col-updated whitespace-nowrap tabular-nums" data-col="updated" data-priority="secondary" data-sort-val="{{updated_at}}" title="{{updated_at_full}}">
         {{updated_at_formatted}}
     </td>
-    <td class="px-6 py-2 text-center space-x-2 col-actions whitespace-nowrap" data-col="actions">
-        {{{preview_html}}}
-        <a href="/admin/pages/edit/{{id}}" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition">
-            {{edit}}
-        </a>
-        <button
-            type="button"
-            hx-delete="/admin/pages/api/delete/{{id}}"
-            hx-swap="none"
-            hx-confirm="{{confirm_delete}}"
-            title="{{btn_move_to_trash}}"
-            class="p-1 rounded-md list-action-trash cursor-pointer inline-flex items-center justify-center align-middle"
-        >
-            <span class="material-symbols-outlined text-[16px]">delete</span>
-        </button>
+    <td class="px-3 py-2 text-center col-actions whitespace-nowrap" data-col="actions">
+        <walnut-row-menu class="inline-flex">
+            <button type="button" data-role="trigger" class="w-btn-icon !w-7 !h-7" aria-haspopup="menu" aria-expanded="false" title="{{edit}}">
+                <span class="material-symbols-outlined text-[16px]">more_horiz</span>
+            </button>
+            <div data-role="menu" class="walnut-row-menu-popover hidden">
+                <a href="/admin/pages/edit/{{id}}" class="walnut-row-menu-item">
+                    <span class="material-symbols-outlined">edit_note</span>
+                    <span>{{edit}}</span>
+                </a>
+                {{{preview_html}}}
+                <div class="walnut-row-menu-divider"></div>
+                <button
+                    type="button"
+                    hx-delete="/admin/pages/api/delete/{{id}}"
+                    hx-swap="none"
+                    hx-confirm="{{confirm_delete}}"
+                    class="walnut-row-menu-item walnut-row-menu-item-danger"
+                >
+                    <span class="material-symbols-outlined">delete</span>
+                    <span>{{btn_move_to_trash}}</span>
+                </button>
+            </div>
+        </walnut-row-menu>
     </td>
 </tr>

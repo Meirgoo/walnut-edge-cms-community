@@ -1,14 +1,13 @@
 import { Hono } from 'hono';
-import { setCookie } from 'hono/cookie';
 import type { AppHonoEnv, MediaAsset } from '../../engine/types';
 import { findMediaAssetsBySite, findMediaAssetsForPicker, collectSiteMediaFolders, extractMediaAssetFolder, normalizeMediaFolderPath } from '../../engine/core/dal/media.dal';
 import { findSiteById } from '../../engine/core/dal/sites.dal';
 import { parseJson } from '../../engine/core/utils';
 import { t } from '../../engine/core/i18n';
 import { getRequestDb } from '../../engine/core/dal/d1-session';
-import { isSecureContext } from '../../engine/core/url';
 import { MediaListPage } from '../pages/MediaList';
-import { getAdminRouteContext, runAdminPipeline, resolveAdminErrorStatus } from './common';
+import { getAdminRouteContext } from './context';
+import { runAdminPipeline, resolveAdminErrorStatus } from './pipeline';
 
 const mediaRouter = new Hono<AppHonoEnv>();
 
@@ -27,15 +26,6 @@ mediaRouter.get('/', async (c) => {
     const activeSiteId = resolveTargetSiteId(ctx, siteIdFromQuery);
     if (activeSiteId === null) {
         return c.text('Forbidden', 403);
-    }
-    if (siteIdFromQuery && activeSiteId && activeSiteId !== ctx.siteId) {
-        setCookie(c, 'edge_active_site', activeSiteId, {
-            path: '/',
-            httpOnly: true,
-            sameSite: 'Lax',
-            maxAge: 2592000,
-            secure: isSecureContext(c)
-        });
     }
     const activeSite = ctx.sites.find(s => s.id === activeSiteId) || ctx.activeSite;
     const siteSettings = parseJson<Record<string, any>>(activeSite?.settings, {});
@@ -122,7 +112,7 @@ mediaRouter.post('/api/update/:id', async (c) => {
         });
         return c.json({ success: true, asset: result.asset });
     } catch (err: any) {
-        return c.json({ success: false, error: err.message || 'Update failed' }, 400);
+        return c.json({ success: false, error: err.message || 'Update failed' }, resolveAdminErrorStatus(err));
     }
 });
 
@@ -195,7 +185,7 @@ mediaRouter.post('/api/batch-rename', async (c) => {
 
         return c.json(result);
     } catch (err: any) {
-        return c.json({ success: false, error: err?.message || 'Batch rename failed' }, err?.message?.includes('UNAUTHORIZED') ? 403 : 400);
+        return c.json({ success: false, error: err?.message || 'Batch rename failed' }, resolveAdminErrorStatus(err));
     }
 });
 
@@ -228,7 +218,7 @@ async function handleMediaFolderMutation(
         if (!targetSiteId) return c.json({ success: false, error: 'Forbidden' }, 403);
         return c.json({ success: true, ...(await execute(body, targetSiteId)) });
     } catch (err: any) {
-        return c.json({ success: false, error: err?.message || failMsg }, 400);
+        return c.json({ success: false, error: err?.message || failMsg }, resolveAdminErrorStatus(err));
     }
 }
 

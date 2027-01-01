@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { deleteCookie } from 'hono/cookie';
 import type { AppHonoEnv } from '../engine/types';
 import { getRequestDb } from '../engine/core/dal/d1-session';
 import {
@@ -7,14 +8,12 @@ import {
     resolveSiteBrandInfo,
     loadInstanceCommercialMeta
 } from '../engine/core/dal/site-fast.dal';
-import { isSystemInstalled } from '../engine/core/dal/runtime-cache.dal';
+import { checkSystemInstalledCached, handleExternalHtmxShellRedirect } from './install-guard';
 import { getAdminLocale, loadAdminLocales, t } from '../engine/core/i18n';
 import { DEFAULT_DEV_HOST, isSecureContext } from '../engine/core/url';
 import { getCookieValue, isPreviewRequest } from '../engine/core/utils-core';
 import { isCFAccessBuildEnabled } from '../engine/core/auth/cf-access-flag';
 import { LoginPage } from './pages/Login';
-
-const installedDbCache = new WeakSet<object>();
 
 function applyLoginSecurityHeaders(c: Context<AppHonoEnv>): void {
     c.header('X-Frame-Options', 'DENY');
@@ -22,32 +21,6 @@ function applyLoginSecurityHeaders(c: Context<AppHonoEnv>): void {
     c.header('X-Robots-Tag', 'noindex, nofollow');
     c.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     c.header('Pragma', 'no-cache');
-}
-
-function handleExternalHtmxShellRedirect(c: Context<AppHonoEnv>): Response | null {
-    if (!c.req.header('HX-Request')) return null;
-    const hxCur = c.req.header('HX-Current-URL');
-    let isExternalHxUrl = false;
-    if (hxCur) {
-        try {
-            isExternalHxUrl = !new URL(hxCur, 'http://l').pathname.startsWith('/admin');
-        } catch {
-            isExternalHxUrl = true;
-        }
-    }
-    if (c.req.header('HX-Boosted') === 'true' || isExternalHxUrl) {
-        c.header('HX-Redirect', c.req.url);
-        return c.body(null, 200);
-    }
-    return null;
-}
-
-async function checkInstalledFast(db: any): Promise<boolean> {
-    if (!db) return false;
-    if (installedDbCache.has(db)) return true;
-    const ok = await isSystemInstalled(db);
-    if (ok) installedDbCache.add(db);
-    return ok;
 }
 
 async function resolveLoginSite(db: any, host: string, activeSiteCookie: string | null) {
@@ -85,12 +58,11 @@ export async function handlePublicAdminLoginPage(c: Context<AppHonoEnv>): Promis
         c.req.header('cf-access-jwt-assertion')
         || c.req.header('Cf-Access-Jwt-Assertion')
         || c.req.header('x-edge-dev-auth')
-        || c.req.query('__edge_dev_auth')
         || (c.env as any)?.ALLOW_INSECURE_DEV_CF_ACCESS
     );
 
     const [installed, existingSite, , cfIdentity] = await Promise.all([
-        checkInstalledFast(rawDb || db),
+        checkSystemInstalledCached(rawDb || db),
         c.get('site' as any) ? Promise.resolve(c.get('site' as any)) : resolveLoginSite(db, host, activeSiteCookie),
         loadAdminLocales(c.env, locale),
         hasCfaSignal
@@ -137,7 +109,7 @@ export async function handlePublicAdminCfAccess(c: Context<AppHonoEnv>): Promise
     if (hxRedir) return hxRedir;
 
     const readDb = getRequestDb(c) ?? c.env?.DB;
-    const installed = await checkInstalledFast(c.env?.DB || readDb);
+    const installed = await checkSystemInstalledCached(c.env?.DB || readDb);
     if (!installed) {
         return c.redirect('/admin/setup');
     }
@@ -145,8 +117,7 @@ export async function handlePublicAdminCfAccess(c: Context<AppHonoEnv>): Promise
         return c.redirect('/admin/login');
     }
 
-    const [{ deleteCookie }, { extractCFAccessIdentity }, { findAndBindCFAccessUser }, { setSessionCookie }] = await Promise.all([
-        import('hono/cookie'),
+    const [{ extractCFAccessIdentity }, { findAndBindCFAccessUser }, { setSessionCookie }] = await Promise.all([
         import('../engine/core/auth/cf-access'),
         import('../engine/core/dal/auth.dal'),
         import('../engine/core/auth/session')

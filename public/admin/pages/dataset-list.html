@@ -1,25 +1,25 @@
 <div id="datasets-list-view" data-list-refresh-root class="p-4 sm:p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
         <div class="flex items-center space-x-3">
-            <h1 class="text-xl font-black text-[var(--admin-text)] tracking-tight">{{datasets_title}}</h1>
-            <span id="datasets-filter-count" data-total-label="{{total_collections_text}}" class="text-xs font-mono font-medium bg-[var(--admin-surface)] text-[var(--admin-text-muted)] px-2.5 py-0.5 rounded-full border border-[var(--admin-border)]">
+            <h1 class="text-xl font-semibold text-[var(--admin-text)] tracking-tight">{{datasets_title}}</h1>
+            <span id="datasets-filter-count" data-total-label="{{total_collections_text}}" class="text-xs font-mono font-medium bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] px-2.5 py-0.5 rounded-full border border-[var(--admin-border)]">
                 {{total_collections_text}}
             </span>
         </div>
 
-        <div class="flex items-center flex-wrap gap-2 shrink-0">
+        <div class="flex items-center flex-wrap gap-1.5 shrink-0">
             <button
                 type="button"
                 id="btn-open-dataset-transfer"
                 onclick="window.openContentTransferModal && window.openContentTransferModal('dataset', 'list', 'import')"
-                class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                class="w-btn-ghost"
             >
                 <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">auto_awesome</span>
                 <span>{{content_transfer.btn_entry}}</span>
             </button>
             <a
                 href="/admin/trash?tab=dataset"
-                class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                class="w-btn-ghost"
             >
                 <span class="material-symbols-outlined text-[15px]">delete</span>
                 <span>{{btn_trash}}</span>
@@ -30,7 +30,7 @@
                 <button
                     type="button"
                     onclick="window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('datasets-table', 'datasets')"
-                    class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                    class="w-btn-ghost"
                     title="{{common.btn_columns}}"
                 >
                     <span class="material-symbols-outlined text-[15px]">view_column</span>
@@ -56,7 +56,7 @@
             <button
                 type="button"
                 onclick="window.openManageSchemasModal && window.openManageSchemasModal()"
-                class="h-8 px-3 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer"
+                class="w-btn-ghost"
             >
                 <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">data_object</span>
                 <span>{{schemas.btn_manage_schemas}}</span>
@@ -73,43 +73,43 @@
         </div>
     </div>
 
-    <div class="bg-[var(--admin-surface)] rounded-2xl border border-[var(--admin-border)] shadow-sm overflow-hidden flex-1 min-h-0 flex flex-col">
-        <div class="px-4 py-2.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-            <div class="flex items-center space-x-2 bg-[var(--admin-surface)] px-2.5 h-8 rounded-lg border border-[var(--admin-border)] w-full sm:w-64 shrink-0 focus-within:border-[var(--admin-accent)] transition">
-                <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[16px]">search</span>
-                <input
-                    type="text"
-                    id="dataset-search-input"
-                    oninput="window.filterDatasetTable && window.filterDatasetTable(this.value)"
-                    placeholder="{{search_placeholder}}"
-                    class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
-                />
-            </div>
+    <div class="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        <div class="flex items-center space-x-2 bg-[var(--admin-surface)] px-2.5 h-8 rounded-lg border border-[var(--admin-border)] w-full sm:w-64 shrink-0 focus-within:border-[var(--admin-accent)] transition">
+            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[16px]">search</span>
+            <input
+                type="text"
+                id="dataset-search-input"
+                oninput="window.filterDatasetTable && window.filterDatasetTable(this.value)"
+                placeholder="{{search_placeholder}}"
+                class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
+            />
         </div>
+    </div>
 
-        <div id="datasets-batch-toolbar" class="hidden bg-[var(--admin-accent-soft)] border-b border-[var(--admin-accent-border)] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 transition-all">
-            <div class="flex items-center space-x-3">
-                <span id="datasets-selected-badge" class="font-semibold font-mono text-[var(--admin-accent-text)]">{{selected_count_zero}}</span>
-            </div>
-            <div class="flex items-center space-x-2">
-                <button type="button" onclick="window.handleBatchExportDatasetJson && window.handleBatchExportDatasetJson()" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
-                    <span class="material-symbols-outlined text-[14px]">file_download</span>
-                    <span>{{btn_batch_export}}</span>
-                </button>
-                <button type="button" onclick="window.handleBatchDeleteCollections && window.handleBatchDeleteCollections()" class="h-7 px-2.5 rounded-md bg-red-600 hover:bg-red-700 text-white font-medium flex items-center space-x-1 cursor-pointer transition">
-                    <span class="material-symbols-outlined text-[14px]">delete</span>
-                    <span>{{common.delete}}</span>
-                </button>
-                <button type="button" onclick="window.clearDatasetCollectionSelection && window.clearDatasetCollectionSelection()" class="h-7 px-2 rounded-md text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition cursor-pointer">
-                    {{common.cancel_selection}}
-                </button>
-            </div>
+    <div id="datasets-batch-toolbar" class="hidden rounded-xl bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 transition-all">
+        <div class="flex items-center space-x-3">
+            <span id="datasets-selected-badge" class="font-semibold font-mono text-[var(--admin-accent-text)]">{{selected_count_zero}}</span>
         </div>
+        <div class="flex items-center space-x-2">
+            <button type="button" onclick="window.handleBatchExportDatasetJson && window.handleBatchExportDatasetJson()" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
+                <span class="material-symbols-outlined text-[14px]">file_download</span>
+                <span>{{btn_batch_export}}</span>
+            </button>
+            <button type="button" onclick="window.handleBatchDeleteCollections && window.handleBatchDeleteCollections()" class="h-7 px-2.5 rounded-md bg-red-600 hover:bg-red-700 text-white font-medium flex items-center space-x-1 cursor-pointer transition">
+                <span class="material-symbols-outlined text-[14px]">delete</span>
+                <span>{{common.delete}}</span>
+            </button>
+            <button type="button" onclick="window.clearDatasetCollectionSelection && window.clearDatasetCollectionSelection()" class="h-7 px-2 rounded-md text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition cursor-pointer">
+                {{common.cancel_selection}}
+            </button>
+        </div>
+    </div>
 
-        <div class="walnut-table-tray overflow-x-auto flex-1">
+    <div class="walnut-table-tray overflow-hidden flex-1 min-h-0 flex flex-col">
+        <div class="overflow-x-auto flex-1">
             <table class="walnut-data-table w-full text-left" id="datasets-table">
                 <thead>
-                    <tr class="text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider whitespace-nowrap">
+                    <tr class="text-xs font-medium text-[var(--admin-text-muted)] whitespace-nowrap">
                         <th class="w-12 px-4 py-3 text-center whitespace-nowrap">
                             <input type="checkbox" id="dataset-select-all" onclick="window.toggleAllDatasetCheckboxes && window.toggleAllDatasetCheckboxes(this)" class="w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]" />
                         </th>
@@ -120,7 +120,7 @@
                         <th class="px-6 py-3 text-center hidden whitespace-nowrap" data-col="ref_pages" data-priority="tertiary">{{datasets.col_ref_pages}}</th>
                         <th class="px-6 py-3 text-center hidden whitespace-nowrap" data-col="created" data-priority="tertiary">{{datasets.col_created}}</th>
                         <th class="px-6 py-3 text-center whitespace-nowrap" data-priority="secondary">{{col_updated}}</th>
-                        <th class="px-6 py-3 text-center whitespace-nowrap">{{col_actions}}</th>
+                        <th class="w-14 px-3 py-3 text-center whitespace-nowrap">{{col_actions}}</th>
                     </tr>
                 </thead>
                 <tbody class="text-xs text-[var(--admin-text)]">
@@ -137,7 +137,7 @@
 </div>
 
 <div id="dataset-create-collection-modal" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-    <div id="dataset-create-collection-dialog" class="bg-[var(--admin-surface)] rounded-2xl max-w-md w-full max-h-[90vh] flex flex-col p-6 shadow-2xl border border-[var(--admin-border)] space-y-4 transition-all">
+    <div id="dataset-create-collection-dialog" class="bg-[var(--admin-surface)] rounded-xl max-w-md w-full max-h-[90vh] flex flex-col p-6 shadow-lg border border-[var(--admin-border)] space-y-4 transition-all">
         <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-3 shrink-0">
             <h3 class="text-sm font-bold text-[var(--admin-text)]">{{modal_create_collection_title}}</h3>
             <button type="button" onclick="document.getElementById('dataset-create-collection-modal').classList.add('hidden')" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer">
@@ -183,7 +183,7 @@
 
 {{{content_transfer_modal}}}
 <div id="manage-schemas-modal" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4" onclick="if(event.target===this) window.closeManageSchemasModal && window.closeManageSchemasModal()">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-2xl w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[85vh]">
+    <div class="bg-[var(--admin-surface)] rounded-xl max-w-2xl w-full shadow-lg border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[85vh]">
         <div class="px-5 py-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between gap-3 shrink-0">
             <div class="flex items-center space-x-2 min-w-0">
                 <span class="material-symbols-outlined text-[18px] text-[var(--admin-accent-text)] shrink-0">data_object</span>

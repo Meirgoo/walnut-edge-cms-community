@@ -1,0 +1,76 @@
+/* Non-blocking print stylesheet (loaded via media="print") for clean light-mode article printing. */
+:root,
+html.dark,
+body.dark,
+.dark {
+  color-scheme: light !important;
+  --univers-bg: #ffffff !important;
+  --univers-text: #111827 !important;
+  --univers-text-secondary: #374151 !important;
+  --univers-text-muted: #6b7280 !important;
+  --univers-card-bg: #ffffff !important;
+  --univers-card-border: #d1d5db !important;
+  --univers-pre-bg: #f8fafc !important;
+  --univers-code-bg: #f3f4f6 !important;
+  --univers-code-text: #111827 !important;
+}
+
+header[data-slot="header"],
+div[data-slot="subnav"],
+aside[data-slot="sidebar_left"],
+aside[data-slot="sidebar"],
+footer[data-slot="footer"],
+.univers-skip-link,
+.univers-progress-bar,
+.univers-code-copy,
+.univers-copy-md-btn,
+.univers-reader-mode-btn,
+.univers-reader-exit,
+.univers-mobile-toc,
+.univers-wiki-popover,
+.univers-search-backdrop,
+.univers-drawer-backdrop,
+.univers-left-drawer-toggle,
+.walnut-translation-links {
+  display: none !important;
+}
+
+html,
+body,
+.univers-shell-body,
+.univers-page-backdrop {
+  background: #ffffff !important;
+  color: #111827 !important;
+}
+
+.univers-page-backdrop::before,
+.univers-page-backdrop::after {
+  display: none !important;
+}
+
+.univers-shell,
+.univers-container,
+.univers-shell-grid,
+.univers-main {
+  display: block !important;
+  max-width: 100% !important;
+  width: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+pre, blockquote, figure, table, img, .walnut-callout {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  box-shadow: none !important;
+}
+
+p, li {
+  orphans: 2;
+  widows: 2;
+}

@@ -3,7 +3,7 @@
   "slug": "univers",
   "name": "Walnut Univers (官方全功能旗舰主题)",
   "author": "Walnut Edge CMS Team",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "集多设备响应式、中英双语、自定义 Markdown 容器、动态槽位配额、母版页夹心拼装、@api 数据直连（微内容/数据集/多媒体）及双向链接图谱于一体的官方门面与起步主题。",
   "preview_image": "assets/preview.png",
   "custom_css": ".univers-custom-glow{box-shadow:0 0 28px -6px color-mix(in srgb,var(--edge-primary,#342E7A) 32%,transparent)}",
@@ -89,7 +89,12 @@
             "description": "带主题强调箭头的步骤条容器，适合分步教程、部署顺序说明与操作指引。"
           }
         }
-      }
+      },
+      "skip_to_content": "跳至正文",
+      "reader_mode": "阅读模式",
+      "exit_reader_mode": "退出阅读",
+      "more_nav_label": "更多导航",
+      "broken_link_hint": "目标内容尚未发布或不存在"
     },
     "en-US": {
       "edge_status": "Cloudflare Edge SSR Active",
@@ -178,6 +183,7 @@
           "image_url": "Image URL",
           "footnote": "Footnote",
           "logo_url": "Logo Image",
+          "logo_url_dark": "Dark Mode Logo",
           "container_width": "Width",
           "section_spacing": "Spacing",
           "backdrop_style": "Backdrop",
@@ -457,11 +463,20 @@
           },
           "univers-article-view": {
             "name": "Article Reader",
-            "description": "Article detail reader (article master main slot) with reading progress bar, meta bar, translation switcher, fallback notice, tags, and prose container.",
+            "description": "Article detail reader (article master main slot) with reading progress bar, 3-track editorial canvas, feature image widths, meta bar, translation switcher, fallback notice, tags, and prose container.",
+            "fields": {
+              "feature_image_width": "Feature Image"
+            },
             "options": {
               "layout": {
                 "standard": "Standard",
                 "editorial": "Editorial"
+              },
+              "feature_image_width": {
+                "default": "Default",
+                "wide": "Wide Breakout",
+                "full": "Full Bleed",
+                "hidden": "Hidden"
               }
             }
           },
@@ -616,7 +631,12 @@
             }
           }
         }
-      }
+      },
+      "skip_to_content": "Skip to content",
+      "reader_mode": "Reader Mode",
+      "exit_reader_mode": "Exit Reader",
+      "more_nav_label": "More navigation",
+      "broken_link_hint": "Target page is unpublished or does not exist yet"
     }
   },
   "tokens": {
@@ -727,7 +747,7 @@
           "key": "show_search",
           "label": "站内搜索 (Cmd+K)",
           "type": "boolean",
-          "default": false
+          "default": true
         },
         {
           "key": "title",
@@ -739,12 +759,19 @@
           "type": "image"
         },
         {
+          "key": "logo_url_dark",
+          "label": "暗色模式 Logo",
+          "type": "image",
+          "visible_when": "logo_url:*"
+        },
+        {
           "key": "cta_text",
           "label": "行动按钮文案"
         },
         {
           "key": "cta_link",
-          "label": "行动按钮链接"
+          "label": "行动按钮链接",
+          "visible_when": "cta_text:*"
         },
         {
           "key": "nav_links",
@@ -795,7 +822,7 @@
           }
         ]
       },
-      "template_html": "<univers-navbar data-variant=\"{{#if variant}}{{variant}}{{else}}default{{/if}}\" data-container=\"{{#if container_width}}{{container_width}}{{else}}wide{{/if}}\" data-spacing=\"{{#if section_spacing}}{{section_spacing}}{{else}}comfortable{{/if}}\" data-backdrop=\"{{#if backdrop_style}}{{backdrop_style}}{{else}}mist{{/if}}\"{{#if show_search}} data-search=\"1\"{{#if i18n.search_label}} data-search-label=\"{{i18n.search_label}}\"{{/if}}{{#if i18n.search_placeholder}} data-search-placeholder=\"{{i18n.search_placeholder}}\"{{/if}}{{#if i18n.search_empty}} data-search-empty=\"{{i18n.search_empty}}\"{{/if}}{{/if}} class=\"block w-full\"><div class=\"univers-container univers-nav-inner\"><a href=\"{{#if site.home_url}}{{site.home_url}}{{else}}/{{/if}}\" class=\"univers-nav-brand\">{{#if logo_url}}<img src=\"{{logo_url}}\" alt=\"{{site.name}}\" class=\"univers-nav-logo\" />{{/if}}<span>{{#if title}}{{title}}{{else if brand_text}}{{brand_text}}{{else}}{{site.name}}{{/if}}</span></a><nav class=\"univers-desktop-nav hidden md:flex items-center gap-7 text-sm font-medium univers-text-sec\">{{#each nav_links}}<a href=\"{{url}}\"{{#if target}} target=\"{{target}}\"{{/if}}{{#if group}} data-group=\"{{group}}\"{{/if}} class=\"univers-link-accent\">{{text}}</a>{{/each}}</nav><div class=\"univers-nav-actions\">{{#if show_search}}<button type=\"button\" class=\"univers-search-trigger univers-surface-chip\"></button>{{/if}}{{#if translations}}<div class=\"univers-nav-locales\">{{#each translations}}<a href=\"{{url}}\" class=\"univers-locale-pill {{#if isCurrent}}univers-pill-active{{else}}univers-text-muted univers-link-accent{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>{{/each}}</div>{{/if}}<button type=\"button\" class=\"univers-dark-toggle\" aria-label=\"Toggle Theme\"><svg class=\"w-4 h-4 dark:hidden\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" aria-hidden=\"true\"><path d=\"M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z\"/></svg><svg class=\"w-4 h-4 hidden dark:inline\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41\"/></svg></button>{{#if cta_text}}<a href=\"{{cta_link}}\" class=\"univers-nav-cta univers-btn-primary\"><span>{{cta_text}}</span><span>&rarr;</span></a>{{/if}}<button type=\"button\" class=\"univers-drawer-toggle md:hidden\" aria-label=\"Open Menu\">☰</button></div></div><div class=\"univers-drawer-backdrop\"><div class=\"univers-drawer-content univers-card-surface\"><div class=\"univers-drawer-top\"><div class=\"univers-drawer-head\"><span class=\"font-bold text-base\">{{site.name}}</span><button type=\"button\" class=\"univers-drawer-close\">✕</button></div>{{#if show_search}}<button type=\"button\" class=\"univers-search-trigger univers-drawer-search univers-surface-chip\"></button>{{/if}}<nav class=\"univers-drawer-nav\">{{#each nav_links}}<a href=\"{{url}}\"{{#if target}} target=\"{{target}}\"{{/if}}{{#if group}} data-group=\"{{group}}\"{{/if}}>{{text}}</a>{{/each}}</nav>{{#if translations}}<div class=\"univers-drawer-lang\"><div class=\"univers-drawer-lang-title\">{{#if i18n.switch_lang_label}}{{i18n.switch_lang_label}}{{else}}Languages{{/if}}</div><div class=\"univers-drawer-pills\">{{#each translations}}<a href=\"{{url}}\" class=\"univers-locale-pill {{#if isCurrent}}univers-pill-active{{else}}univers-text-muted univers-link-accent{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>{{/each}}</div></div>{{/if}}</div>{{#if cta_text}}<a href=\"{{cta_link}}\" class=\"univers-nav-cta univers-drawer-cta univers-btn-primary\">{{cta_text}}</a>{{/if}}</div></div></univers-navbar>"
+      "template_html": "<univers-navbar data-variant=\"{{#if variant}}{{variant}}{{else}}default{{/if}}\" data-container=\"{{#if container_width}}{{container_width}}{{else}}wide{{/if}}\" data-spacing=\"{{#if section_spacing}}{{section_spacing}}{{else}}comfortable{{/if}}\" data-backdrop=\"{{#if backdrop_style}}{{backdrop_style}}{{else}}mist{{/if}}\"{{#if show_search}} data-search=\"1\"{{#if i18n.search_label}} data-search-label=\"{{i18n.search_label}}\"{{/if}}{{#if i18n.search_placeholder}} data-search-placeholder=\"{{i18n.search_placeholder}}\"{{/if}}{{#if i18n.search_empty}} data-search-empty=\"{{i18n.search_empty}}\"{{/if}}{{/if}} class=\"block w-full\"><div class=\"univers-container univers-nav-inner\"><a href=\"{{#if site.home_url}}{{site.home_url}}{{else}}/{{/if}}\" class=\"univers-nav-brand\">{{#if logo_url}}{{#if logo_url_dark}}<img src=\"{{logo_url}}\" alt=\"{{site.name}}\" class=\"univers-nav-logo univers-logo-light\" /><img src=\"{{logo_url_dark}}\" alt=\"{{site.name}}\" class=\"univers-nav-logo univers-logo-dark\" />{{else}}<img src=\"{{logo_url}}\" alt=\"{{site.name}}\" class=\"univers-nav-logo\" />{{/if}}{{/if}}<span>{{#if title}}{{title}}{{else if brand_text}}{{brand_text}}{{else}}{{site.name}}{{/if}}</span></a><nav class=\"univers-desktop-nav hidden md:flex items-center gap-7 text-sm font-medium univers-text-sec\">{{#each nav_links}}<a href=\"{{url}}\"{{#if target}} target=\"{{target}}\"{{/if}}{{#if group}} data-group=\"{{group}}\"{{/if}} class=\"univers-link-accent\">{{text}}</a>{{/each}}</nav><div class=\"univers-nav-actions\">{{#if show_search}}<button type=\"button\" class=\"univers-search-trigger univers-surface-chip\"></button>{{/if}}{{#if translations}}<div class=\"univers-nav-locales\">{{#each translations}}<a href=\"{{url}}\" class=\"univers-locale-pill {{#if isCurrent}}univers-pill-active{{else}}univers-text-muted univers-link-accent{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>{{/each}}</div>{{/if}}<button type=\"button\" class=\"univers-dark-toggle\" aria-label=\"Toggle Theme\"><svg class=\"w-4 h-4 dark:hidden\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" aria-hidden=\"true\"><path d=\"M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z\"/></svg><svg class=\"w-4 h-4 hidden dark:inline\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41\"/></svg></button>{{#if cta_text}}<a href=\"{{cta_link}}\" class=\"univers-nav-cta univers-btn-primary\"><span>{{cta_text}}</span><span>&rarr;</span></a>{{/if}}<button type=\"button\" class=\"univers-drawer-toggle md:hidden\" aria-label=\"Open Menu\">☰</button></div></div><div class=\"univers-drawer-backdrop\"><div class=\"univers-drawer-content univers-card-surface\"><div class=\"univers-drawer-top\"><div class=\"univers-drawer-head\"><span class=\"font-bold text-base\">{{site.name}}</span><button type=\"button\" class=\"univers-drawer-close\">✕</button></div>{{#if show_search}}<button type=\"button\" class=\"univers-search-trigger univers-drawer-search univers-surface-chip\"></button>{{/if}}<nav class=\"univers-drawer-nav\">{{#each nav_links}}<a href=\"{{url}}\"{{#if target}} target=\"{{target}}\"{{/if}}{{#if group}} data-group=\"{{group}}\"{{/if}}>{{text}}</a>{{/each}}</nav>{{#if translations}}<div class=\"univers-drawer-lang\"><div class=\"univers-drawer-lang-title\">{{#if i18n.switch_lang_label}}{{i18n.switch_lang_label}}{{else}}Languages{{/if}}</div><div class=\"univers-drawer-pills\">{{#each translations}}<a href=\"{{url}}\" class=\"univers-locale-pill {{#if isCurrent}}univers-pill-active{{else}}univers-text-muted univers-link-accent{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>{{/each}}</div></div>{{/if}}</div>{{#if cta_text}}<a href=\"{{cta_link}}\" class=\"univers-nav-cta univers-drawer-cta univers-btn-primary\">{{cta_text}}</a>{{/if}}</div></div></univers-navbar>"
     },
     {
       "slug": "univers-notice-bar",
@@ -909,7 +936,8 @@
         },
         {
           "key": "primary_cta_link",
-          "label": "主按钮链接"
+          "label": "主按钮链接",
+          "visible_when": "primary_cta_text:*"
         },
         {
           "key": "secondary_cta_text",
@@ -917,7 +945,8 @@
         },
         {
           "key": "secondary_cta_link",
-          "label": "次按钮链接"
+          "label": "次按钮链接",
+          "visible_when": "secondary_cta_text:*"
         },
         {
           "key": "cover_image",
@@ -930,7 +959,7 @@
         }
       ],
       "default_props": {},
-      "template_html": "<univers-hero data-layout=\"{{#if layout}}{{layout}}{{else}}auto{{/if}}\" class=\"univers-hero univers-hero-section block py-6 sm:py-10\"><div class=\"univers-hero-container {{#if cover_image}}univers-hero-has-visual{{else}}univers-hero-no-visual{{/if}}\"><div class=\"univers-hero-text space-y-5 min-w-0\">{{#if badge_text}}<div class=\"univers-pill-badge univers-badge-accent\">{{badge_text}}</div>{{/if}}<h1 class=\"univers-hero-h1\">{{headline}}</h1>{{#if subtitle}}<p class=\"univers-hero-sub\">{{subtitle}}</p>{{/if}}<div class=\"univers-hero-cta flex flex-wrap items-center gap-3 pt-2 empty:hidden\">{{#if primary_cta_text}}<a href=\"{{primary_cta_link}}\" class=\"univers-hero-btn univers-btn-primary\">{{primary_cta_text}} &rarr;</a>{{/if}}{{#if secondary_cta_text}}<a href=\"{{secondary_cta_link}}\" class=\"univers-hero-btn univers-surface-chip\">{{secondary_cta_text}}</a>{{/if}}</div>{{#if footnote}}<p class=\"univers-hero-footnote text-xs font-mono univers-text-muted pt-1\">{{footnote}}</p>{{/if}}</div>{{#if cover_image}}<div class=\"univers-hero-visual w-full min-w-0\"><img src=\"{{cover_image}}\" alt=\"{{headline}}\" class=\"w-full h-auto max-h-80 object-contain rounded-xl univers-surface-chip p-4\" /></div>{{/if}}</div></univers-hero>"
+      "template_html": "<univers-hero data-layout=\"{{#if layout}}{{layout}}{{else}}auto{{/if}}\" class=\"univers-hero univers-hero-section block py-6 sm:py-10\"><div class=\"univers-hero-container {{#if cover_image}}univers-hero-has-visual{{else}}univers-hero-no-visual{{/if}}\"><div class=\"univers-hero-text space-y-5 min-w-0\">{{#if badge_text}}<div class=\"univers-pill-badge univers-badge-accent\">{{badge_text}}</div>{{/if}}<h1 class=\"univers-hero-h1\">{{headline}}</h1>{{#if subtitle}}<p class=\"univers-hero-sub\">{{subtitle}}</p>{{/if}}<div class=\"univers-hero-cta flex flex-wrap items-center gap-3 pt-2 empty:hidden\">{{#if primary_cta_text}}<a href=\"{{primary_cta_link}}\" class=\"univers-hero-btn univers-btn-primary\">{{primary_cta_text}} &rarr;</a>{{/if}}{{#if secondary_cta_text}}<a href=\"{{secondary_cta_link}}\" class=\"univers-hero-btn univers-surface-chip\">{{secondary_cta_text}}</a>{{/if}}</div>{{#if footnote}}<p class=\"univers-hero-footnote text-xs font-mono univers-text-muted pt-1\">{{footnote}}</p>{{/if}}</div>{{#if cover_image}}<div class=\"univers-hero-visual w-full min-w-0\"><img src=\"{{cover_image}}\" alt=\"{{headline}}\" fetchpriority=\"high\" decoding=\"async\" class=\"w-full h-auto max-h-80 object-contain rounded-xl univers-surface-chip p-4\" /></div>{{/if}}</div></univers-hero>"
     },
     {
       "slug": "univers-grid",
@@ -1001,6 +1030,7 @@
           "label": "配图裁剪模式",
           "group": "style",
           "type": "select",
+          "visible_when": "variant:[card,clean]",
           "options": [
             {
               "label": "Auto (默认留白居中)",
@@ -1377,6 +1407,7 @@
           "label": "配图裁剪模式",
           "group": "style",
           "type": "select",
+          "visible_when": "layout:[grid,list]",
           "options": [
             {
               "label": "Auto (默认留白居中)",
@@ -1512,7 +1543,7 @@
           "label": "封面配图"
         }
       ],
-      "template_html": "<univers-dataset-viewer data-layout=\"{{#if layout}}{{layout}}{{else}}grid{{/if}}\" data-surface=\"{{#if surface}}{{surface}}{{else}}card{{/if}}\" data-media-fit=\"{{#if media_fit}}{{media_fit}}{{else}}auto{{/if}}\"{{#if show_filters}} data-filters=\"1\"{{/if}}{{#if show_search}} data-search=\"1\"{{/if}}{{#if i18n.filter_placeholder}} data-filter-placeholder=\"{{i18n.filter_placeholder}}\"{{/if}}{{#if i18n.filter_empty}} data-filter-empty=\"{{i18n.filter_empty}}\"{{/if}} class=\"univers-dataset-viewer block space-y-6\"><div class=\"univers-section-head empty:hidden\">{{#if title}}<h2 class=\"univers-section-title\">{{title}}</h2>{{/if}}{{#if subtitle}}<p class=\"univers-section-subtitle\">{{subtitle}}</p>{{/if}}</div><div class=\"univers-dataset-toolbar empty:hidden\"></div><div class=\"univers-dataset-grid\">{{#each items}}<div class=\"univers-dataset-card group\" data-entity-id=\"{{id}}\" data-category=\"{{#if badge}}{{badge}}{{else if category}}{{category}}{{/if}}\"><div class=\"univers-dataset-main\">{{#if image}}<div class=\"univers-dataset-media\"><img src=\"{{image}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{else if cover_image}}<div class=\"univers-dataset-media\"><img src=\"{{cover_image}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain\" /></div>{{/if}}<div class=\"univers-dataset-headline\">{{#if icon}}<span class=\"text-base leading-none shrink-0\">{{icon}}</span>{{/if}}{{#if title}}<h3 class=\"univers-dataset-title univers-group-accent\">{{title}}</h3>{{/if}}{{#if badge}}<span class=\"univers-dataset-badge\">{{badge}}</span>{{else if category}}<span class=\"univers-dataset-badge\">{{category}}</span>{{/if}}{{#if meta}}<span class=\"univers-dataset-meta\">{{meta}}</span>{{else if metrics}}<span class=\"univers-dataset-meta\">{{metrics}}</span>{{/if}}<span data-edge-slot=\"item-meta\"></span></div>{{#if description}}<p class=\"univers-dataset-summary\">{{description}}</p>{{else if summary}}<p class=\"univers-dataset-summary\">{{summary}}</p>{{/if}}</div><div class=\"univers-dataset-footer\">{{#if tags}}<div class=\"univers-dataset-tags\">{{tags}}</div>{{else if tech_stack}}<div class=\"univers-dataset-tags\">{{tech_stack}}</div>{{/if}}{{#if link}}<a href=\"{{link}}\" class=\"univers-dataset-link\"><span>{{#if cta_label}}{{cta_label}}{{else if i18n.view_details}}{{i18n.view_details}}{{else}}View details{{/if}}</span><span>&rarr;</span></a>{{else if site_url}}<a href=\"{{site_url}}\" class=\"univers-dataset-link\"><span>{{#if cta_label}}{{cta_label}}{{else if i18n.view_details}}{{i18n.view_details}}{{else}}View details{{/if}}</span><span>&rarr;</span></a>{{/if}}</div></div>{{/each}}</div></univers-dataset-viewer>"
+      "template_html": "<univers-dataset-viewer data-layout=\"{{#if layout}}{{layout}}{{else}}grid{{/if}}\" data-surface=\"{{#if surface}}{{surface}}{{else}}card{{/if}}\" data-media-fit=\"{{#if media_fit}}{{media_fit}}{{else}}auto{{/if}}\"{{#if show_filters}} data-filters=\"1\"{{/if}}{{#if show_search}} data-search=\"1\"{{/if}}{{#if i18n.filter_placeholder}} data-filter-placeholder=\"{{i18n.filter_placeholder}}\"{{/if}}{{#if i18n.filter_empty}} data-filter-empty=\"{{i18n.filter_empty}}\"{{/if}} class=\"univers-dataset-viewer block space-y-6\"><div class=\"univers-section-head empty:hidden\">{{#if title}}<h2 class=\"univers-section-title\">{{title}}</h2>{{/if}}{{#if subtitle}}<p class=\"univers-section-subtitle\">{{subtitle}}</p>{{/if}}</div><div class=\"univers-dataset-toolbar empty:hidden\"></div><div class=\"univers-dataset-grid\">{{#each items}}<div class=\"univers-dataset-card group\" data-entity-id=\"{{id}}\" data-category=\"{{#if badge}}{{badge}}{{else if category}}{{category}}{{/if}}\"><div class=\"univers-dataset-main\">{{#if image}}<div class=\"univers-dataset-media\"><img src=\"{{image}}\" alt=\"{{title}}\" loading=\"lazy\" decoding=\"async\" class=\"max-h-full max-w-full object-contain\" /></div>{{else if cover_image}}<div class=\"univers-dataset-media\"><img src=\"{{cover_image}}\" alt=\"{{title}}\" loading=\"lazy\" decoding=\"async\" class=\"max-h-full max-w-full object-contain\" /></div>{{/if}}<div class=\"univers-dataset-headline\">{{#if icon}}<span class=\"text-base leading-none shrink-0\">{{icon}}</span>{{/if}}{{#if title}}<h3 class=\"univers-dataset-title univers-group-accent\">{{title}}</h3>{{/if}}{{#if badge}}<span class=\"univers-dataset-badge\">{{badge}}</span>{{else if category}}<span class=\"univers-dataset-badge\">{{category}}</span>{{/if}}{{#if meta}}<span class=\"univers-dataset-meta\">{{meta}}</span>{{else if metrics}}<span class=\"univers-dataset-meta\">{{metrics}}</span>{{/if}}<span data-edge-slot=\"item-meta\"></span></div>{{#if description}}<p class=\"univers-dataset-summary\">{{description}}</p>{{else if summary}}<p class=\"univers-dataset-summary\">{{summary}}</p>{{/if}}</div><div class=\"univers-dataset-footer\">{{#if tags}}<div class=\"univers-dataset-tags\">{{tags}}</div>{{else if tech_stack}}<div class=\"univers-dataset-tags\">{{tech_stack}}</div>{{/if}}{{#if link}}<a href=\"{{link}}\" class=\"univers-dataset-link\"><span>{{#if cta_label}}{{cta_label}}{{else if i18n.view_details}}{{i18n.view_details}}{{else}}View details{{/if}}</span><span>&rarr;</span></a>{{else if site_url}}<a href=\"{{site_url}}\" class=\"univers-dataset-link\"><span>{{#if cta_label}}{{cta_label}}{{else if i18n.view_details}}{{i18n.view_details}}{{else}}View details{{/if}}</span><span>&rarr;</span></a>{{/if}}</div></div>{{/each}}</div></univers-dataset-viewer>"
     },
     {
       "slug": "univers-media-gallery",
@@ -1599,7 +1630,7 @@
           }
         ]
       },
-      "template_html": "<univers-media-gallery data-layout=\"{{#if layout}}{{layout}}{{else}}grid{{/if}}\" class=\"block w-full space-y-6\"><div class=\"univers-section-head empty:hidden\">{{#if gallery_title}}<h2 class=\"univers-section-title\">{{gallery_title}}</h2>{{/if}}{{#if gallery_subtitle}}<p class=\"univers-section-subtitle\">{{gallery_subtitle}}</p>{{/if}}</div><div class=\"univers-gallery-grid\">{{#each items}}<figure class=\"univers-gallery-card group univers-card-surface univers-border-accent-hover\"><div class=\"univers-gallery-frame univers-surface-chip\"><img src=\"{{url}}\" alt=\"{{title}}\" class=\"max-h-full max-w-full object-contain transition-transform duration-300 group-hover:scale-105\" />{{#if mime_type}}<span class=\"univers-gallery-mime univers-badge-accent backdrop-blur-xs\">{{mime_type}}</span>{{/if}}</div><figcaption class=\"univers-gallery-cap\"><div class=\"text-xs font-bold univers-text-main truncate univers-group-accent\" title=\"{{title}}\">{{title}}</div>{{#if folder}}<span class=\"px-2 py-0.5 rounded-md text-[10px] font-mono univers-surface-chip shrink-0\">{{folder}}</span>{{/if}}</figcaption></figure>{{/each}}</div></univers-media-gallery>"
+      "template_html": "<univers-media-gallery data-layout=\"{{#if layout}}{{layout}}{{else}}grid{{/if}}\" class=\"block w-full space-y-6\"><div class=\"univers-section-head empty:hidden\">{{#if gallery_title}}<h2 class=\"univers-section-title\">{{gallery_title}}</h2>{{/if}}{{#if gallery_subtitle}}<p class=\"univers-section-subtitle\">{{gallery_subtitle}}</p>{{/if}}</div><div class=\"univers-gallery-grid\">{{#each items}}<figure class=\"univers-gallery-card group univers-card-surface univers-border-accent-hover\"><div class=\"univers-gallery-frame univers-surface-chip\"><img src=\"{{url}}\" alt=\"{{title}}\" loading=\"lazy\" decoding=\"async\" class=\"max-h-full max-w-full object-contain transition-transform duration-300 group-hover:scale-105\" />{{#if mime_type}}<span class=\"univers-gallery-mime univers-badge-accent backdrop-blur-xs\">{{mime_type}}</span>{{/if}}</div><figcaption class=\"univers-gallery-cap\"><div class=\"text-xs font-bold univers-text-main truncate univers-group-accent\" title=\"{{title}}\">{{title}}</div>{{#if folder}}<span class=\"px-2 py-0.5 rounded-md text-[10px] font-mono univers-surface-chip shrink-0\">{{folder}}</span>{{/if}}</figcaption></figure>{{/each}}</div></univers-media-gallery>"
     },
     {
       "slug": "univers-article-view",
@@ -1629,6 +1660,31 @@
           "default": "standard"
         },
         {
+          "key": "feature_image_width",
+          "label": "头图版幅",
+          "group": "style",
+          "type": "select",
+          "options": [
+            {
+              "label": "Default (正文同宽)",
+              "value": "default"
+            },
+            {
+              "label": "Wide (宽幅破栏)",
+              "value": "wide"
+            },
+            {
+              "label": "Full (全幅出血)",
+              "value": "full"
+            },
+            {
+              "label": "Hidden (隐藏头图)",
+              "value": "hidden"
+            }
+          ],
+          "default": "default"
+        },
+        {
           "key": "show_meta_bar",
           "label": "显示文章元信息栏",
           "group": "style",
@@ -1651,11 +1707,18 @@
         },
         {
           "key": "back_link_text",
-          "label": "返回链接文案"
+          "label": "返回链接文案",
+          "visible_when": {
+            "show_meta_bar": true
+          }
         },
         {
           "key": "back_link_url",
-          "label": "返回链接地址"
+          "label": "返回链接地址",
+          "visible_when": {
+            "show_meta_bar": true,
+            "back_link_text": "*"
+          }
         }
       ],
       "default_props": {
@@ -1667,7 +1730,7 @@
         "description": "从零了解文章排版、Markdown 容器与双向内链。",
         "content_html": "<p>文章正文预览占位内容。</p>"
       },
-      "template_html": "<univers-article-view class=\"block\" data-layout=\"{{#if layout}}{{layout}}{{else}}standard{{/if}}\"><div id=\"edge-reading-progress\" data-edge-reading-progress class=\"univers-progress-bar fixed top-0 left-0 h-1 z-50\" style=\"width:0\"></div><article class=\"univers-article-el\">{{#if page.translation_fallback}}<div class=\"univers-translation-fallback flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg text-xs border univers-border-base univers-muted-surface univers-text-sec\"><span>{{#if i18n.translation_fallback_notice}}{{i18n.translation_fallback_notice}}{{else}}No translation is available for the requested language yet; showing the original available version.{{/if}}</span>{{#if page.resolved_locale}}<span class=\"font-mono text-[11px] uppercase px-1.5 py-0.5 rounded univers-surface-chip shrink-0\">{{page.resolved_locale}}</span>{{/if}}</div>{{/if}}<header class=\"univers-article-hdr\">{{#if show_meta_bar}}<div class=\"flex flex-wrap items-center justify-between gap-2\">{{#if back_link_text}}<a href=\"{{back_link_url}}\" class=\"inline-flex items-center gap-1.5 text-xs font-bold univers-accent-text univers-link-accent\">&larr; {{back_link_text}}</a>{{/if}}<div class=\"flex flex-wrap items-center gap-2 text-xs font-mono univers-text-muted\">{{#if category}}<span class=\"univers-pill-badge univers-badge-accent\">{{category}}</span>{{else if page.category}}<span class=\"univers-pill-badge univers-badge-accent\">{{page.category}}</span>{{/if}}<span class=\"univers-date\">{{#if page.published_date}}{{page.published_date}}{{else}}{{published_date}}{{/if}}</span><span class=\"univers-meta-num\">· {{#if page.reading_time}}{{page.reading_time}}{{else}}{{reading_time}}{{/if}} {{#if i18n.reading_unit}}{{i18n.reading_unit}}{{else}}min read{{/if}}</span><span>· {{#if page.author}}{{page.author}}{{else}}{{author}}{{/if}}</span></div></div>{{/if}}{{#if show_translations}}{{#if translations}}<div class=\"walnut-translation-links flex flex-wrap gap-1.5 text-xs font-mono pt-1\">{{#each translations}}<a href=\"{{url}}\" class=\"univers-locale-pill {{#if isCurrent}}univers-pill-active{{else}}univers-text-muted univers-link-accent{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>{{/each}}</div>{{/if}}{{/if}}<h1 class=\"univers-article-title\">{{#if page.title}}{{page.title}}{{else}}{{title}}{{/if}}</h1>{{#if summary}}<p class=\"univers-article-summary\">{{summary}}</p>{{else if description}}<p class=\"univers-article-summary\">{{description}}</p>{{else if page.summary}}<p class=\"univers-article-summary\">{{page.summary}}</p>{{else if page.description}}<p class=\"univers-article-summary\">{{page.description}}</p>{{/if}}{{#if show_tags}}{{#if page.tags}}<div class=\"univers-article-tags flex flex-wrap items-center gap-2 pt-1\">{{#each page.tags}}<span class=\"univers-archive-tag font-mono\">#{{this}}</span>{{/each}}</div>{{/if}}{{/if}}</header><div class=\"walnut-article-content prose dark:prose-invert max-w-none univers-text-sec leading-relaxed\">{{{content_html}}}</div></article></univers-article-view>"
+      "template_html": "<univers-article-view class=\"block\" data-layout=\"{{#if layout}}{{layout}}{{else}}standard{{/if}}\" data-feature-width=\"{{#if feature_image_width}}{{feature_image_width}}{{else}}default{{/if}}\"><div id=\"edge-reading-progress\" data-edge-reading-progress class=\"univers-progress-bar fixed top-0 left-0 h-1 z-50\" style=\"width:0\"></div><article class=\"univers-article-el univers-canvas\">{{#if page.translation_fallback}}<div class=\"univers-translation-fallback flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg text-xs border univers-border-base univers-muted-surface univers-text-sec\"><span>{{#if i18n.translation_fallback_notice}}{{i18n.translation_fallback_notice}}{{else}}No translation is available for the requested language yet; showing the original available version.{{/if}}</span>{{#if page.resolved_locale}}<span class=\"font-mono text-[11px] uppercase px-1.5 py-0.5 rounded univers-surface-chip shrink-0\">{{page.resolved_locale}}</span>{{/if}}</div>{{/if}}<header class=\"univers-article-hdr\">{{#if show_meta_bar}}<div class=\"flex flex-wrap items-center justify-between gap-2\">{{#if back_link_text}}<a href=\"{{back_link_url}}\" class=\"inline-flex items-center gap-1.5 text-xs font-bold univers-accent-text univers-link-accent\">&larr; {{back_link_text}}</a>{{/if}}<div class=\"univers-article-meta-items flex flex-wrap items-center gap-2 text-xs font-mono univers-text-muted\">{{#if category}}<span class=\"univers-pill-badge univers-badge-accent\">{{category}}</span>{{else if page.category}}<span class=\"univers-pill-badge univers-badge-accent\">{{page.category}}</span>{{/if}}<span class=\"univers-date\">{{#if page.published_date}}{{page.published_date}}{{else}}{{published_date}}{{/if}}</span><span class=\"univers-meta-num\">{{#if page.reading_time}}{{page.reading_time}}{{else}}{{reading_time}}{{/if}} {{#if i18n.reading_unit}}{{i18n.reading_unit}}{{else}}min read{{/if}}</span><span>{{#if page.author}}{{page.author}}{{else}}{{author}}{{/if}}</span></div></div>{{/if}}{{#if show_translations}}{{#if translations}}<div class=\"walnut-translation-links flex flex-wrap gap-1.5 text-xs font-mono pt-1\">{{#each translations}}<a href=\"{{url}}\" class=\"univers-locale-pill {{#if isCurrent}}univers-pill-active{{else}}univers-text-muted univers-link-accent{{/if}}\"{{#if isCurrent}} aria-current=\"page\"{{/if}}>{{locale}}</a>{{/each}}</div>{{/if}}{{/if}}<h1 class=\"univers-article-title\">{{#if page.title}}{{page.title}}{{else}}{{title}}{{/if}}</h1>{{#if summary}}<p class=\"univers-article-summary\">{{summary}}</p>{{else if description}}<p class=\"univers-article-summary\">{{description}}</p>{{else if page.summary}}<p class=\"univers-article-summary\">{{page.summary}}</p>{{else if page.description}}<p class=\"univers-article-summary\">{{page.description}}</p>{{/if}}{{#if show_tags}}{{#if page.tags}}<div class=\"univers-article-tags flex flex-wrap items-center gap-2 pt-1\">{{#each page.tags}}<span class=\"univers-archive-tag font-mono\">#{{this}}</span>{{/each}}</div>{{/if}}{{/if}}</header>{{#if page.cover_image}}<figure class=\"univers-article-feature\"><img src=\"{{page.cover_image}}\" alt=\"{{#if page.title}}{{page.title}}{{else}}{{title}}{{/if}}\" fetchpriority=\"high\" decoding=\"async\" /></figure>{{else if cover_image}}<figure class=\"univers-article-feature\"><img src=\"{{cover_image}}\" alt=\"{{#if page.title}}{{page.title}}{{else}}{{title}}{{/if}}\" fetchpriority=\"high\" decoding=\"async\" /></figure>{{/if}}<div class=\"walnut-article-content prose dark:prose-invert max-w-none univers-text-sec leading-relaxed\">{{{content_html}}}</div></article></univers-article-view>"
     },
     {
       "slug": "univers-toc-sidebar",
@@ -2022,7 +2085,7 @@
           }
         ]
       },
-      "template_html": "<univers-article-archive class=\"univers-archive block space-y-5\" data-variant=\"{{#if variant}}{{variant}}{{else}}clean{{/if}}\" data-page-size=\"{{#if page_size}}{{page_size}}{{else}}12{{/if}}\" data-show-category=\"{{#if show_category}}true{{else}}false{{/if}}\" data-show-summary=\"{{#if show_summary}}true{{else}}false{{/if}}\" data-show-tags=\"{{#if show_tags}}true{{else}}false{{/if}}\" data-sticky=\"{{#if sticky}}true{{else}}false{{/if}}\"><div class=\"univers-section-head--row empty:hidden\"><div class=\"univers-section-head empty:hidden\">{{#if title}}<h2 class=\"univers-section-title\">{{title}}</h2>{{/if}}{{#if subtitle}}<p class=\"univers-section-subtitle\">{{subtitle}}</p>{{/if}}</div><div class=\"univers-archive-filters\"></div></div><div class=\"univers-archive-list\">{{#each items}}<a href=\"{{#if url}}{{url}}{{else}}/{{slug}}{{/if}}\" class=\"univers-archive-item group\" data-entity-id=\"{{id}}\" data-category=\"{{category}}\" data-locale=\"{{locale}}\">{{#if cover_image}}<span class=\"univers-editorial-cover\"><img src=\"{{cover_image}}\" alt=\"{{title}}\" loading=\"lazy\" /></span>{{else if cover_image_url}}<span class=\"univers-editorial-cover\"><img src=\"{{cover_image_url}}\" alt=\"{{title}}\" loading=\"lazy\" /></span>{{else if thumbnail_url}}<span class=\"univers-editorial-cover\"><img src=\"{{thumbnail_url}}\" alt=\"{{title}}\" loading=\"lazy\" /></span>{{/if}}<div class=\"univers-archive-main-col\">{{#if title}}<h3 class=\"univers-archive-title univers-group-accent\">{{title}}</h3>{{/if}}{{#if summary}}<p class=\"univers-archive-summary\">{{summary}}</p>{{/if}}</div><div class=\"univers-archive-meta\">{{#if published_date}}<time class=\"univers-date\">{{published_date}}</time>{{else if published_at}}<time class=\"univers-date\">{{published_at}}</time>{{else if date}}<time class=\"univers-date\">{{date}}</time>{{/if}}{{#if category}}<span class=\"univers-archive-category\">{{category}}</span>{{/if}}{{#if show_tags}}{{#if this.tags}}<span class=\"univers-archive-tags\">{{#each this.tags}}<span class=\"univers-archive-tag\">#{{this}}</span>{{/each}}</span>{{/if}}{{/if}}<span data-edge-slot=\"item-meta\"></span></div></a>{{/each}}</div>{{#if pagination}}<nav class=\"univers-server-pager\">{{#if pagination.has_prev}}<a href=\"{{pagination.prev_url}}\" class=\"univers-pager-btn\">&larr; {{i18n.prev_label}}</a>{{/if}}<span class=\"univers-pager-info\">{{pagination.page}}/{{pagination.total_pages}}</span>{{#if pagination.has_next}}<a href=\"{{pagination.next_url}}\" class=\"univers-pager-btn\">{{i18n.next_label}} &rarr;</a>{{/if}}</nav>{{/if}}<div class=\"univers-archive-pager\"></div></univers-article-archive>"
+      "template_html": "<univers-article-archive class=\"univers-archive block space-y-5\" data-variant=\"{{#if variant}}{{variant}}{{else}}clean{{/if}}\" data-page-size=\"{{#if page_size}}{{page_size}}{{else}}12{{/if}}\" data-show-category=\"{{#if show_category}}true{{else}}false{{/if}}\" data-show-summary=\"{{#if show_summary}}true{{else}}false{{/if}}\" data-show-tags=\"{{#if show_tags}}true{{else}}false{{/if}}\" data-sticky=\"{{#if sticky}}true{{else}}false{{/if}}\"><div class=\"univers-section-head--row empty:hidden\"><div class=\"univers-section-head empty:hidden\">{{#if title}}<h2 class=\"univers-section-title\">{{title}}</h2>{{/if}}{{#if subtitle}}<p class=\"univers-section-subtitle\">{{subtitle}}</p>{{/if}}</div><div class=\"univers-archive-filters\"></div></div><div class=\"univers-archive-list\">{{#each items}}<article class=\"univers-archive-item group\" data-entity-id=\"{{id}}\" data-category=\"{{category}}\" data-locale=\"{{locale}}\">{{#if cover_image}}<span class=\"univers-editorial-cover\"><img src=\"{{cover_image}}\" alt=\"{{title}}\" loading=\"lazy\" decoding=\"async\" /></span>{{else if cover_image_url}}<span class=\"univers-editorial-cover\"><img src=\"{{cover_image_url}}\" alt=\"{{title}}\" loading=\"lazy\" decoding=\"async\" /></span>{{else if thumbnail_url}}<span class=\"univers-editorial-cover\"><img src=\"{{thumbnail_url}}\" alt=\"{{title}}\" loading=\"lazy\" decoding=\"async\" /></span>{{/if}}<div class=\"univers-archive-main-col\">{{#if title}}<h3 class=\"univers-archive-title\"><a href=\"{{#if url}}{{url}}{{else}}/{{slug}}{{/if}}\" class=\"univers-stretched-link univers-group-accent\">{{title}}</a></h3>{{/if}}{{#if summary}}<p class=\"univers-archive-summary\">{{summary}}</p>{{/if}}</div><div class=\"univers-archive-meta\">{{#if published_date}}<time class=\"univers-date\">{{published_date}}</time>{{else if published_at}}<time class=\"univers-date\">{{published_at}}</time>{{else if date}}<time class=\"univers-date\">{{date}}</time>{{/if}}{{#if category}}<span class=\"univers-archive-category\">{{category}}</span>{{/if}}{{#if show_tags}}{{#if this.tags}}<span class=\"univers-archive-tags\">{{#each this.tags}}<span class=\"univers-archive-tag\">#{{this}}</span>{{/each}}</span>{{/if}}{{/if}}<span data-edge-slot=\"item-meta\"></span></div></article>{{/each}}</div>{{#if pagination}}<nav class=\"univers-server-pager\">{{#if pagination.has_prev}}<a href=\"{{pagination.prev_url}}\" class=\"univers-pager-btn\">&larr; {{i18n.prev_label}}</a>{{/if}}<span class=\"univers-pager-info\">{{pagination.page}}/{{pagination.total_pages}}</span>{{#if pagination.has_next}}<a href=\"{{pagination.next_url}}\" class=\"univers-pager-btn\">{{i18n.next_label}} &rarr;</a>{{/if}}</nav>{{/if}}<div class=\"univers-archive-pager\"></div></univers-article-archive>"
     },
     {
       "slug": "univers-split-feature",
@@ -2358,6 +2421,13 @@
           "label": "左栏垂直形态",
           "group": "style",
           "type": "select",
+          "visible_when": {
+            "variant": [
+              "auto",
+              "card",
+              "minimal"
+            ]
+          },
           "options": [
             {
               "label": "Compact (紧凑吸顶)",
@@ -2984,15 +3054,18 @@
     }
   ],
   "layout_file": "templates/layout.html",
-  "layout_html": "<!DOCTYPE html><html lang=\"{{page.locale}}\"><head>{{{edge_head}}}</head><body class=\"min-h-screen flex flex-col univers-shell-body antialiased transition-colors duration-200\"><header data-slot=\"header\" class=\"sticky top-0 z-50 w-full univers-header-bar empty:hidden\">{{slot:header:1}}</header><div data-slot=\"subnav\" class=\"w-full empty:hidden\">{{slot:subnav:2}}</div><div class=\"flex-1 w-full univers-page-backdrop\"><div class=\"univers-shell univers-container mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16\"><div class=\"univers-shell-grid\"><aside data-slot=\"sidebar_left\" class=\"univers-sidebar-left w-full min-w-0 space-y-6 empty:hidden\">{{slot:sidebar_left:3}}</aside><main data-slot=\"main\" class=\"univers-main w-full min-w-0\">{{slot:main}}</main><aside data-slot=\"sidebar\" class=\"univers-sidebar w-full min-w-0 space-y-6 empty:hidden\">{{slot:sidebar:3}}</aside></div></div></div><footer data-slot=\"footer\" class=\"mt-auto univers-footer-bar empty:hidden\">{{slot:footer:1}}</footer>{{{edge_foot}}}</body></html>",
+  "layout_html": "<!DOCTYPE html><html lang=\"{{page.locale}}\"><head>{{{edge_head}}}</head><body class=\"min-h-screen flex flex-col univers-shell-body antialiased transition-colors duration-200\"><a href=\"#main\" class=\"univers-skip-link\">{{#if i18n.skip_to_content}}{{i18n.skip_to_content}}{{else}}Skip to content{{/if}}</a><header data-slot=\"header\" class=\"sticky top-0 z-50 w-full univers-header-bar empty:hidden\">{{slot:header:1}}</header><div data-slot=\"subnav\" class=\"w-full empty:hidden\">{{slot:subnav:2}}</div><div class=\"flex-1 w-full univers-page-backdrop\"><div class=\"univers-shell univers-container mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16\"><div class=\"univers-shell-grid\"><aside data-slot=\"sidebar_left\" class=\"univers-sidebar-left w-full min-w-0 space-y-6 empty:hidden\">{{slot:sidebar_left:3}}</aside><main id=\"main\" tabindex=\"-1\" data-slot=\"main\" class=\"univers-main w-full min-w-0\">{{slot:main}}</main><aside data-slot=\"sidebar\" class=\"univers-sidebar w-full min-w-0 space-y-6 empty:hidden\">{{slot:sidebar:3}}</aside></div></div></div><footer data-slot=\"footer\" class=\"mt-auto univers-footer-bar empty:hidden\">{{slot:footer:1}}</footer>{{{edge_foot}}}</body></html>",
   "color_schemes": [
     "light",
     "dark"
   ],
   "global_assets": {
     "styles": [
-      "/shared/app.css",
+      "assets/css/tailwind.css",
       "assets/css/style.css"
+    ],
+    "print_styles": [
+      "assets/css/print.css"
     ],
     "scripts": [
       "assets/js/main.js"

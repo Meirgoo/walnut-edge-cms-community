@@ -18,8 +18,7 @@
     {
       "key": "category",
       "label": "所属分类",
-      "type": "text",
-      "required": false
+      "type": "text"
     }
   ]
 }

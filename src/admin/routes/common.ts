@@ -1,13 +1,10 @@
 import type { Context, Hono } from 'hono';
 import type { AppHonoEnv } from '../../engine/types';
-import type { SaveEntityResult } from '../../engine/services/common.helper';
+import type { SaveEntityResult } from '../../engine/services/entity-utils.helper';
 import { createHookContext, getSharedPluginEngine, isLicenseFeatureGranted, normalizeEntitySlug } from '../../engine/kernel';
-import { findActiveSites } from '../../engine/core/dal/sites.dal';
-import { findUserAdminSites } from '../../engine/core/dal/auth.dal';
 import { findPublishedTheme } from '../../engine/core/dal/themes.dal';
 import { getAdminLocale, getUserTimezone, parseDateTimeLocalInZoneToUtcIso, t } from '../../engine/core/i18n';
 import { getTranslationGroupsData } from '../../engine/core/dal/relations.dal';
-import { DEFAULT_DEV_HOST } from '../../engine/core/url';
 import { normalizeRoutePath, normalizeContentSlug, normalizeOptionalSortOrder } from '../../shared/content-rules';
 import { inspectSpecialRoute } from '../../engine/core/dal/special-route-check';
 import { normalizeContentVisibility } from '../../engine/core/dal/content-common';
@@ -15,6 +12,13 @@ import { escapeHtml, escapeHtmlAttr, parseJson } from '../../engine/core/utils';
 import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { renderStatusMessage, renderStatusBadge } from './common-ui';
 import { runAdminPipeline, resolveAdminErrorStatus } from './pipeline';
+import {
+    getAdminRouteContext,
+    parseNodeMetadata,
+    extractNodeCategory,
+    parseEntityIds,
+    extractReqEntityIds
+} from './context';
 import {
     resetSystemInstalledCache,
     checkSystemInstalledCached,
@@ -25,6 +29,11 @@ import {
 export * from './common-ui';
 export { runAdminPipeline, resolveAdminErrorStatus };
 export {
+    getAdminRouteContext,
+    parseNodeMetadata,
+    extractNodeCategory,
+    parseEntityIds,
+    extractReqEntityIds,
     escapeHtml,
     escapeHtmlAttr,
     parseJson,
@@ -34,78 +43,6 @@ export {
     hasCommercialFeature,
     initAdminPluginEngine
 };
-
-export async function getAdminRouteContext(c: Context<AppHonoEnv>, preloadedSites?: any[]) {
-    const db = getRequestDb(c, 'first-primary') ?? c.env.DB;
-    const user = c.get('user');
-    const isSuperAdmin = c.get('isSuperAdmin');
-    const siteId = c.get('siteId');
-    const locale = getAdminLocale(c);
-    const canUseFeature = (feature: string = 'cms:*') => hasCommercialFeature(c, feature);
-    const commercialVfs = (c.get('commercialVfs' as any) ?? null) as any;
-
-    const tDbStart = performance.now();
-    const sites = preloadedSites || (
-        isSuperAdmin
-            ? await findActiveSites(db)
-            : (user?.id ? await findUserAdminSites(db, user.id) : await findActiveSites(db))
-    );
-    if (!preloadedSites) {
-        const timing = c.get('serverTiming' as any) as any;
-        if (timing?.add) timing.add('db_sites', performance.now() - tDbStart);
-    }
-    const activeSite = (siteId ? sites.find(s => s.id === siteId) : sites[0]) || sites[0];
-    const activeSiteId = activeSite?.id || '';
-    const currentDomain = activeSite?.primary_domain || DEFAULT_DEV_HOST;
-    const requestHost = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
-
-    return {
-        db,
-        user,
-        currentUser: user,
-        isSuperAdmin: Boolean(isSuperAdmin),
-        siteId,
-        locale,
-        canUseFeature,
-        commercialVfs,
-        sites,
-        activeSite,
-        activeSiteId,
-        currentSiteId: activeSiteId,
-        currentDomain,
-        requestHost,
-        autoClaimedDomain: String(c.get('autoClaimedDomain' as any) || ''),
-        cfAccessEmail: c.get('cfAccessEmail') || '',
-        cfAccessTeam: c.get('cfAccessTeam') || '',
-        csrfToken: String(c.get('adminCsrfToken' as any) || '')
-    };
-}
-
-export const parseNodeMetadata = (metadata: unknown): Record<string, any> => parseJson<Record<string, any>>(metadata, {});
-
-export function extractNodeCategory(metaObj: Record<string, any>, fallback = ''): string {
-    const raw = metaObj && typeof metaObj.category === 'string' ? metaObj.category.trim() : '';
-    return (raw && raw !== '/') ? raw : fallback;
-}
-
-export function parseEntityIds(input: unknown): string[] {
-    if (Array.isArray(input)) return input;
-    if (typeof input === 'string') {
-        try {
-            const parsed = JSON.parse(input);
-            return Array.isArray(parsed) ? parsed : [];
-        } catch {
-            return [];
-        }
-    }
-    return [];
-}
-
-export async function extractReqEntityIds(c: Context<any>): Promise<string[]> {
-    const isJson = Boolean(c.req.header('content-type')?.includes('application/json'));
-    const body = isJson ? await c.req.json().catch(() => ({})) : await c.req.parseBody().catch(() => ({}));
-    return parseEntityIds((body as any).ids);
-}
 
 export async function handleSaveEntity(c: Context<AppHonoEnv>) {
     const formData = await c.req.parseBody();

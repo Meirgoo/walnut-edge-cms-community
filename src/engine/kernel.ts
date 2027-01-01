@@ -2,7 +2,7 @@ import type { ExecutionContext } from '@cloudflare/workers-types';
 import { DAL } from './dal';
 import { getRequestDb, createD1Session, isD1SessionDatabase } from './core/dal/d1-session';
 import { DEFAULT_DEV_HOST } from './core/url';
-import { extractClientIp } from './core/utils';
+import { extractClientIp } from './core/utils-core';
 import type {
     ActionType,
     BeforeHookHandler,
@@ -12,12 +12,13 @@ import type {
     CreateHookContextOptions,
     IPluginEngine,
     WalnutPlugin,
+    LazyPluginDescriptor,
     WalnutEnvBindings,
     QuickActionItem
 } from './types';
 
 import { ENGINE_CORE_VERSION } from './version';
-import { normalizeContentSlug, type SlugEntityKind } from '../shared/content-rules';
+import { normalizeContentSlug, type SlugEntityKind } from '../shared/route-path-utils';
 export { WALNUT_VERSION, WALNUT_SCHEMA_VERSION, ENGINE_CORE_VERSION } from './version';
 export const nanoId = (prefix = '', len = 12) => `${prefix ? prefix + '_' : ''}${crypto.randomUUID().replace(/-/g, '').slice(0, len)}`;
 
@@ -37,6 +38,13 @@ const READ_GUARD_ONLY_ACTIONS = new Set([
     'WORKER_BRIDGE_PROXY'
 ]);
 
+interface LazyPluginEntry {
+    desc: LazyPluginDescriptor;
+    order: number;
+    materialized: boolean;
+    loadPromise: Promise<WalnutPlugin> | null;
+}
+
 /**
  * Three-stage transaction pipeline: synchronous `before` guards, atomic `execute` service,
  * and non-blocking `after` side effects scheduled via `executionCtx.waitUntil`.
@@ -46,7 +54,12 @@ export class PluginEngine implements IPluginEngine {
     private readonly services: Map<ActionType, ServiceHandler> = new Map();
     private readonly afterHooks: Map<ActionType, AfterHookHandler[]> = new Map();
     private readonly registeredPlugins: Map<string, WalnutPlugin> = new Map();
+    private readonly lazyPlugins: Map<string, LazyPluginEntry> = new Map();
+    private readonly declaredServices: Set<string> = new Set();
     private readonly quickActions: Map<string, QuickActionItem> = new Map();
+    private lazyOrderSeq = 0;
+    private hasDeclaredCommercial = false;
+    private hasDeclaredFirewall = false;
     private guardPluginLoader: (() => Promise<void>) | null = null;
     private guardLoadPromise: Promise<void> | null = null;
     private guardPluginsLoaded = false;
@@ -87,6 +100,9 @@ export class PluginEngine implements IPluginEngine {
     }
 
     public registerPlugin(plugin: WalnutPlugin): this {
+        if (plugin.lazy) {
+            return this.registerLazyPlugin(plugin.lazy);
+        }
         if (this.registeredPlugins.has(plugin.name)) {
             return this;
         }
@@ -102,11 +118,70 @@ export class PluginEngine implements IPluginEngine {
         return this;
     }
 
+    public registerLazyPlugin(desc: LazyPluginDescriptor): this {
+        if (this.registeredPlugins.has(desc.name) || this.lazyPlugins.has(desc.name)) {
+            return this;
+        }
+        this.lazyPlugins.set(desc.name, {
+            desc,
+            order: ++this.lazyOrderSeq,
+            materialized: false,
+            loadPromise: null
+        });
+        if (desc.tier && desc.tier !== 'community') {
+            this.hasDeclaredCommercial = true;
+        }
+        if (desc.hasFirewall) {
+            this.hasDeclaredFirewall = true;
+        }
+        if (desc.services) {
+            for (const svc of desc.services) {
+                this.declaredServices.add(svc);
+            }
+        }
+        if (desc.quickActions) {
+            for (const qa of desc.quickActions) {
+                this.registerQuickAction(qa);
+            }
+        }
+        return this;
+    }
+
+    private async materializeLazyEntries(entries: LazyPluginEntry[]): Promise<void> {
+        const tierRank = (e: LazyPluginEntry) => (e.desc.tier && e.desc.tier !== 'community' ? 1 : 0);
+        // Core (community) plugins must always materialize before commercial extensions so overrides remain deterministic.
+        const pending = entries
+            .filter((e) => !e.materialized)
+            .sort((a, b) => (tierRank(a) - tierRank(b)) || (a.order - b.order));
+        if (pending.length === 0) return;
+
+        // Fetch all matching dynamic chunks concurrently, then register in deterministic declaration order.
+        const loaded = await Promise.all(
+            pending.map((entry) => {
+                if (!entry.loadPromise) {
+                    entry.loadPromise = entry.desc.load().catch((err) => {
+                        entry.loadPromise = null;
+                        throw err;
+                    });
+                }
+                return entry.loadPromise;
+            })
+        );
+        for (let i = 0; i < pending.length; i++) {
+            const entry = pending[i];
+            if (!entry.materialized) {
+                entry.materialized = true;
+                this.registerPlugin(loaded[i]);
+            }
+        }
+    }
+
     public hasPlugin(name: string): boolean {
-        return this.registeredPlugins.has(name);
+        return this.registeredPlugins.has(name) || this.lazyPlugins.has(name);
     }
 
     public hasCommercialPlugins(): boolean {
+        if (this.hasDeclaredCommercial) return true;
         for (const plugin of this.registeredPlugins.values()) {
             if (plugin.tier && plugin.tier !== 'community') {
                 return true;
@@ -128,21 +203,27 @@ export class PluginEngine implements IPluginEngine {
     }
 
     public hasService(action: string): boolean {
-        return this.services.has(action);
+        return this.services.has(action) || this.declaredServices.has(action);
     }
 
     public hasPluginsRegistered(): boolean {
-        return this.registeredPlugins.size > 0;
+        return this.registeredPlugins.size > 0 || this.lazyPlugins.size > 0;
     }
 
     public hasHooksFor(action: string): boolean {
         const before = this.beforeHooks.get(action);
         const after = this.afterHooks.get(action);
-        return Boolean((before && before.length > 0) || (after && after.length > 0));
+        if ((before && before.length > 0) || (after && after.length > 0)) return true;
+        for (const entry of this.lazyPlugins.values()) {
+            if (entry.materialized) continue;
+            const acts = entry.desc.actions;
+            if (acts && (acts.includes('*') || acts.includes(action))) return true;
+        }
+        return false;
     }
 
     public hasFirewallHandler(): boolean {
-        return this.firewallHandler !== undefined;
+        return this.firewallHandler !== undefined || this.hasDeclaredFirewall;
     }
 
     public hasPluginLoader(): boolean {
@@ -180,19 +261,50 @@ export class PluginEngine implements IPluginEngine {
     }
 
     public async ensurePluginsLoaded(): Promise<void> {
-        if (this.fullPluginsLoaded || !this.pluginLoader) return;
-        if (!this.pluginLoadPromise) {
-            this.pluginLoadPromise = this.pluginLoader()
-                .then(() => {
-                    this.fullPluginsLoaded = true;
-                    this.guardPluginsLoaded = true;
-                })
-                .catch((err) => {
-                    this.pluginLoadPromise = null;
-                    throw err;
-                });
+        if (this.pluginLoader && !this.fullPluginsLoaded) {
+            if (!this.pluginLoadPromise) {
+                this.pluginLoadPromise = this.pluginLoader()
+                    .then(() => {
+                        this.fullPluginsLoaded = true;
+                        this.guardPluginsLoaded = true;
+                    })
+                    .catch((err) => {
+                        this.pluginLoadPromise = null;
+                        throw err;
+                    });
+            }
+            await this.pluginLoadPromise;
         }
-        await this.pluginLoadPromise;
+    }
+
+    public async ensureTaskHandlerLoaded(taskType: string): Promise<void> {
+        if (!this.fullPluginsLoaded) {
+            await this.ensurePluginsLoaded();
+        }
+        const matching: LazyPluginEntry[] = [];
+        for (const entry of this.lazyPlugins.values()) {
+            if (!entry.materialized && entry.desc.taskTypes?.includes(taskType)) {
+                matching.push(entry);
+            }
+        }
+        await this.materializeLazyEntries(matching);
+    }
+
+    private async ensureActionPluginsMaterialized(ctx: HookContext<any, any>): Promise<void> {
+        const action = ctx.action;
+        const matching: LazyPluginEntry[] = [];
+        for (const entry of this.lazyPlugins.values()) {
+            if (entry.materialized) continue;
+            const { actions, services, shouldLoadForContext } = entry.desc;
+            const matches = Boolean(
+                (services && services.includes(action))
+                || (actions && (actions.includes('*') || actions.includes(action)))
+            );
+            if (!matches) continue;
+            if (shouldLoadForContext && !shouldLoadForContext(ctx)) continue;
+            matching.push(entry);
+        }
+        await this.materializeLazyEntries(matching);
     }
 
     public setFirewallHandler(handler: (ip: string, isWrite: boolean, reqUrl: URL, env: any, reqHeaders?: Headers, opts?: { isAdminSession?: boolean }) => Promise<{ allowed: boolean; status?: number; reason?: string }> | { allowed: boolean; status?: number; reason?: string }): void {
@@ -200,6 +312,15 @@ export class PluginEngine implements IPluginEngine {
     }
 
     public async checkFirewall(ip: string, isWrite: boolean, reqUrl: URL, env: any, reqHeaders?: Headers, opts?: { isAdminSession?: boolean }): Promise<{ allowed: boolean; status?: number; reason?: string }> {
+        if (!this.firewallHandler && this.hasDeclaredFirewall) {
+            const fwEntries: LazyPluginEntry[] = [];
+            for (const entry of this.lazyPlugins.values()) {
+                if (!entry.materialized && entry.desc.hasFirewall) {
+                    fwEntries.push(entry);
+                }
+            }
+            await this.materializeLazyEntries(fwEntries);
+        }
         if (this.firewallHandler) {
             return await this.firewallHandler(ip, isWrite, reqUrl, env, reqHeaders, opts);
         }
@@ -212,11 +333,14 @@ export class PluginEngine implements IPluginEngine {
         const isGuardOnlyAction = READ_GUARD_ONLY_ACTIONS.has(ctx.action);
         if (isGuardOnlyAction) {
             await this.ensureGuardPluginsLoaded();
-            if (!this.services.has(ctx.action) && !this.fullPluginsLoaded) {
+            if (!this.hasService(ctx.action) && !this.fullPluginsLoaded) {
                 await this.ensurePluginsLoaded();
             }
         } else if (!this.fullPluginsLoaded) {
             await this.ensurePluginsLoaded();
+        }
+        if (this.lazyPlugins.size > 0) {
+            await this.ensureActionPluginsMaterialized(ctx);
         }
         if (!ctx.engine) {
             ctx.engine = this;

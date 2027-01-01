@@ -2,7 +2,8 @@ import type { Site } from '../types';
 import { renderTemplate, sweepTemplateVariables } from './template';
 import { DEFAULT_DEV_HOST, buildAbsoluteUrl, buildCanonicalUrl, buildContentVariantUrl, resolveEffectiveDomain } from '../core/url';
 import { resolveSiteBrandInfo, resolveSitePublicName } from '../core/dal/site-fast.dal';
-import { t, formatSafeLocaleDate, buildLocalizedRoutePath, parseUtcDate } from '../core/i18n';
+import { t, formatSafeLocaleDate } from '../core/visitor-i18n';
+import { buildLocalizedRoutePath, parseUtcDate } from '../core/locale-utils';
 import { parseJson, countReadableWords, extractPlainSummary, estimateReadingMinutes, isForbiddenProtoKey, resolveMostRestrictiveRobots } from '../core/utils';
 import { escapeHtmlText, sanitizeSafeUrlRaw, safeJsonStringify } from '../../shared/safe-html';
 

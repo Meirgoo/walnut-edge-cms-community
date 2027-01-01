@@ -83,7 +83,20 @@ export async function findWebhookDispatchLogs(
             WHERE site_id = ?
             ORDER BY created_at DESC
             LIMIT ?
-        `).bind(siteId, limit).all<any>();
+        `).bind(siteId, limit).all<{
+            id: string;
+            site_id: string;
+            form_id?: string | null;
+            target_url: string;
+            platform?: string | null;
+            status_code: number;
+            status?: string | null;
+            payload?: string | null;
+            response_body?: string | null;
+            error_message?: string | null;
+            client_ip?: string | null;
+            created_at: string;
+        }>();
         return results || [];
     } catch {
         return [];

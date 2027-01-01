@@ -6,6 +6,7 @@ import {
     buildUpsertThemeStatement,
     buildInsertThemeVersionStatement,
     buildUpdateThemeMetadataStatement,
+    buildUpdateThemeVersionSnapshotStatement,
     buildCreateThemeStatement,
     buildUpdateThemeInfoStatement,
     buildActivateThemeStatements,
@@ -48,9 +49,9 @@ import {
     makeThemeMeta,
     makeThemeUpsertBatch,
     mergeThemeComponentsThreeWay,
-    syncRepoAssetsToR2
+    syncRepoAssetsToR2,
+    markThemeSitesDirty
 } from "./theme-sync.helper";
-import { markThemeSitesDirty, registerThemeStudioServices } from './theme-studio.plugin';
 
 export {
     computeCodeHash,
@@ -106,9 +107,7 @@ export const themePlugin: WalnutPlugin = {
         [
             'THEME_IMPORT', 'THEME_CHUNK_INIT', 'THEME_CHUNK_ASSET', 'THEME_CHUNK_BLOCKS', 'THEME_CHUNK_FINISH',
             'THEME_REPO_IMPORT', 'THEME_UPDATE', 'THEME_ROLLBACK', 'THEME_ACTIVATE',
-            'THEME_DELETE', 'THEME_RESTORE', 'THEME_PURGE', 'TEMPLATE_DELETE', 'COMPONENT_DELETE',
-            'THEME_CREATE', 'THEME_FORK', 'THEME_UPDATE_METADATA', 'THEME_COMPONENT_CREATE', 'THEME_COMPONENT_UPDATE',
-            'THEME_COMPONENT_ACCEPT_UPSTREAM', 'THEME_COMPONENT_DISMISS_CONFLICT'
+            'THEME_DELETE', 'THEME_RESTORE', 'THEME_PURGE', 'TEMPLATE_DELETE', 'COMPONENT_DELETE'
         ].forEach(act => engine.tapBefore(act, assertAdminUser));
 
         engine.registerService<{ pkg: Record<string, any> }, { themeNodeId: string; versionId?: string; success: boolean }>(
@@ -384,9 +383,14 @@ export const themePlugin: WalnutPlugin = {
                     meta.schemas = upsertItems(meta.schemas || [], params.schemas, s => s.slug || s.type || '');
                 }
 
-                await ctx.dal.batch([
-                    buildUpdateThemeMetadataStatement(ctx.dal.db, theme.id, JSON.stringify(meta))
-                ]);
+                const nextMetaStr = JSON.stringify(meta);
+                const stmts: D1PreparedStatement[] = [
+                    buildUpdateThemeMetadataStatement(ctx.dal.db, theme.id, nextMetaStr)
+                ];
+                if ((theme as any).current_version_id) {
+                    stmts.push(buildUpdateThemeVersionSnapshotStatement(ctx.dal.db, String((theme as any).current_version_id), nextMetaStr));
+                }
+                await ctx.dal.batch(stmts);
             }
 
             return { count, success: true };
@@ -496,13 +500,17 @@ export const themePlugin: WalnutPlugin = {
             await syncRepoAssetsToR2(ctx.dal, themeSlug, repoData.assets, ctx.executionCtx);
 
             const metadataJson = JSON.stringify(themeMetadata);
-            const themeId = `theme_${themeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
-            const versionId = `ver_${themeId}_1`;
+            const themeId = existingSameSlug?.id || `theme_${themeSlug.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+            const existingVersions = existingSameSlug ? await findThemeVersions(ctx.dal.db, themeId) : [];
+            const nextVersionNumber = existingVersions.length > 0
+                ? Math.max(...existingVersions.map((v) => Number(v.version_number || 0))) + 1
+                : 1;
+            const versionId = `ver_${themeId}_v${nextVersionNumber}_${Date.now().toString(36)}`;
 
             const statements: D1PreparedStatement[] = makeThemeUpsertBatch(
                 ctx.dal.db,
                 { id: themeId, siteId, slug: themeSlug, name: themeTitle, author: manifest.author, version: versionTag, description: themeSummary, previewImage: manifest.preview_image || '', metadataJson, versionId },
-                { id: versionId, versionNumber: 1, versionTag, metadataSnapshot: metadataJson, commitMessage: `[Repo Import] Initial import from ${repoData.repoConfig.url}`, authorId }
+                { id: versionId, versionNumber: nextVersionNumber, versionTag, metadataSnapshot: metadataJson, commitMessage: `[Repo Import] ${existingSameSlug ? 'Overwrite' : 'Initial'} import from ${repoData.repoConfig.url}`, authorId }
             );
 
             if (ctx.data.activate) {
@@ -796,6 +804,21 @@ export const themePlugin: WalnutPlugin = {
                     throw new Error('CANNOT_DELETE_ACTIVE_THEME');
                 }
                 await ctx.dal.batch(buildPurgeThemeStatements(ctx.dal.db, themeId, ownerScope));
+                if (row.slug && ctx.dal.bucket && typeof (ctx.dal.bucket as any).list === 'function') {
+                    try {
+                        const prefix = `theme/${row.slug}/`;
+                        let cursor: string | undefined = undefined;
+                        for (let page = 0; page < 10; page++) {
+                            const listed: any = await (ctx.dal.bucket as any).list({ prefix, limit: 100, ...(cursor ? { cursor } : {}) });
+                            const keys = (listed?.objects || []).map((o: any) => String(o.key || '')).filter(Boolean);
+                            if (keys.length > 0) {
+                                await ctx.dal.bucket.delete(keys).catch(() => {});
+                            }
+                            if (!listed?.truncated || !listed?.cursor) break;
+                            cursor = listed.cursor;
+                        }
+                    } catch {}
+                }
                 return { success: true, themeId };
             }
         );
@@ -838,7 +861,5 @@ export const themePlugin: WalnutPlugin = {
                 );
             });
         }
-
-        registerThemeStudioServices(engine);
     }
 };

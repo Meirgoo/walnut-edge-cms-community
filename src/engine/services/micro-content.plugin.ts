@@ -27,7 +27,6 @@ import {
     extractEntityTaxonomyTerms,
     collectTaxonomyParamPurgePaths,
     assertExpectedVersionMatch,
-    compileMicroMarkdownHtml,
     syncWikiRelationsBatch,
     syncSavedEntityCacheAfterHook,
     pruneEmptyOptionalMetaFields,
@@ -36,6 +35,7 @@ import {
     SaveEntityPayload,
     SaveEntityResult
 } from './common.helper';
+import { compileMicroMarkdownHtml } from './entity-wiki-md.helper';
 
 export async function persistMicroWithVcs(
     ctx: HookContext<SaveEntityPayload, SaveEntityResult>

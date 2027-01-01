@@ -186,21 +186,27 @@ export function isSafeCoreWebhookUrl(rawUrl: string, selfHosts: string[] = []): 
     }
 }
 
-/** Perform optional DNS-over-HTTPS A/AAAA verification to block DNS rebinding into private/internal networks. */
+/** Perform DNS-over-HTTPS A/AAAA verification to block DNS rebinding into private/internal networks. */
 export async function verifySafeOutboundUrlWithDoH(
     rawUrl: string,
     selfHosts: string[] = [],
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = fetch,
+    opts?: { failClosedOnError?: boolean }
 ): Promise<boolean> {
     if (!isSafeCoreWebhookUrl(rawUrl, selfHosts)) return false;
     // Skip implicit DoH subrequests when tests replace globalThis.fetch with a non-native spy.
-    if (fetchImpl === globalThis.fetch) {
+    const isNativeFetch = (() => {
         try {
-            if (!/\[native code\]/.test(Function.prototype.toString.call(fetchImpl))) {
-                return true;
-            }
-        } catch {}
+            return /\[native code\]/.test(Function.prototype.toString.call(fetchImpl));
+        } catch {
+            return false;
+        }
+    })();
+    if (fetchImpl === globalThis.fetch && !isNativeFetch) {
+        return true;
     }
+    // Fail closed on DoH failure in production Workers runtime (no Node process), while keeping offline Node unit tests non-blocking unless explicitly requested.
+    const failClosed = opts?.failClosedOnError ?? (typeof (globalThis as any).process === 'undefined');
     try {
         const parsed = new URL(rawUrl);
         const h = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
@@ -213,8 +219,9 @@ export async function verifySafeOutboundUrlWithDoH(
                 ? AbortSignal.timeout(1200)
                 : undefined;
             const res = await fetchImpl(dohUrl, { headers: { Accept: 'application/dns-json' }, signal }).catch(() => null);
-            if (!res || !res.ok) return true;
+            if (!res || !res.ok) return !failClosed;
             const json = await res.json().catch(() => null) as { Answer?: Array<{ data?: string }> } | null;
+            if (!json) return !failClosed;
             for (const ans of (json?.Answer || [])) {
                 const ipCandidate = String(ans?.data || '').trim();
                 if (!ipCandidate) continue;
@@ -379,10 +386,23 @@ export const webhookCorePlugin: WalnutPlugin = {
     tier: 'community',
 
     setup(engine: IPluginEngine): void {
-        engine.registerService<any, any>('WEBHOOK_CONFIG_SAVE', async (ctx) => {
+        const guardScopedWebhookAdmin = async (ctx: HookContext<any, any>) => {
             assertAdminUser(ctx);
+            const requestedSiteId = ctx.data?.site_id || ctx.data?.siteId || ctx.siteId;
+            if (ctx.user?.global_role !== 'superadmin' && ctx.siteId && requestedSiteId && requestedSiteId !== ctx.siteId) {
+                denyCrossSite();
+            }
+            const siteId = await requireScopedSiteAdmin(ctx, requestedSiteId);
+            ctx.meta._resolvedWebhookSiteId = siteId;
+        };
+
+        engine.tapBefore('WEBHOOK_CONFIG_SAVE', guardScopedWebhookAdmin);
+        engine.tapBefore('WEBHOOK_CONFIG_DELETE', guardScopedWebhookAdmin);
+
+        engine.registerService<any, any>('WEBHOOK_CONFIG_SAVE', async (ctx) => {
             const data = ctx.data || {};
-            const siteId = await requireScopedSiteAdmin(ctx, data.site_id || data.siteId || ctx.siteId);
+            const siteId = (ctx.meta._resolvedWebhookSiteId as string | undefined)
+                || await requireScopedSiteAdmin(ctx, data.site_id || data.siteId || ctx.siteId);
             const name = String(data.name || '').trim();
             const formId = String(data.form_id || 'default').trim() || 'default';
             const rawUrl = String(data.form_webhook_url || data.url || '').trim();
@@ -460,10 +480,14 @@ export const webhookCorePlugin: WalnutPlugin = {
         });
 
         engine.registerService<{ id: string }, { success: boolean }>('WEBHOOK_CONFIG_DELETE', async (ctx) => {
-            assertAdminUser(ctx);
-            const siteId = await requireScopedSiteAdmin(ctx, (ctx.data as any)?.site_id || (ctx.data as any)?.siteId || ctx.siteId);
+            const siteId = (ctx.meta._resolvedWebhookSiteId as string | undefined)
+                || await requireScopedSiteAdmin(ctx, (ctx.data as any)?.site_id || (ctx.data as any)?.siteId || ctx.siteId);
             const id = String(ctx.data?.id || '').trim();
             if (!id) throw new Error('VALIDATION_FAILED');
+            const existingOwnerSite = await findWebhookSiteId(ctx.dal.db, id);
+            if (existingOwnerSite && existingOwnerSite !== siteId) {
+                denyCrossSite();
+            }
 
             await ctx.dal.batch([
                 buildDeleteWebhookStatement(ctx.dal.db, siteId, id)

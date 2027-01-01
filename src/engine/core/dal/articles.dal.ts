@@ -398,11 +398,20 @@ export async function saveArticleChunkInPlace(
     }
 
     if (chunkMode === 'append') {
-        const activeCheck = await db.prepare(`SELECT deleted_at FROM articles WHERE id = ? AND site_id = ? LIMIT 1`)
-            .bind(articleId, siteId)
-            .first<{ deleted_at?: string | null }>();
+        const [activeCheck, versionCheck] = await Promise.all([
+            db.prepare(`SELECT deleted_at, current_version_id FROM articles WHERE id = ? AND site_id = ? LIMIT 1`)
+                .bind(articleId, siteId)
+                .first<{ deleted_at?: string | null; current_version_id?: string | null }>(),
+            db.prepare(`SELECT id, commit_message FROM entity_versions WHERE id = ? AND entity_id = ? AND site_id = ? AND entity_type = 'article' LIMIT 1`)
+                .bind(versionId, articleId, siteId)
+                .first<{ id: string; commit_message?: string | null }>()
+        ]);
         if (activeCheck?.deleted_at) {
             throw new Error('CANNOT_EDIT_TRASHED_ENTITY');
+        }
+        // Only allow appending into an uncommitted staging version created by chunk init, never historical snapshots.
+        if (!versionCheck || versionCheck.commit_message !== 'Chunked save init' || activeCheck?.current_version_id === versionId) {
+            throw new Error('INVALID_CHUNK_STAGING_VERSION');
         }
         await buildAppendEntityVersionContentStatement(db, {
             siteId,

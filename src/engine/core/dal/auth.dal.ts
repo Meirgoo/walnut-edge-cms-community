@@ -1,5 +1,5 @@
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
-import type { User, SiteMember, SiteRole } from '../../types';
+import type { User, Site, SiteMember, SiteRole } from '../../types';
 import { attachInstanceMetaToSites } from './sites.dal';
 
 export function buildCreateUserStatement(
@@ -144,7 +144,7 @@ export async function hasOtherSiteMemberships(
 ): Promise<boolean> {
     const row = await db.prepare(
         `SELECT 1 FROM site_members WHERE user_id = ? AND site_id != ? LIMIT 1`
-    ).bind(userId, excludeSiteId).first<any>();
+    ).bind(userId, excludeSiteId).first<{ '1': number }>();
     return Boolean(row);
 }
 
@@ -179,14 +179,14 @@ export async function findUsersByEmailOrUsername(db: D1Database, email: string, 
     return results || [];
 }
 
-export async function findUserAdminSites(db: D1Database, userId: string): Promise<Array<{ id: string; name: string; primary_domain: string; default_locale?: string; theme_id?: string | null; license_key?: string | null; settings?: string | null; robots_txt?: string | null; status: string }>> {
+export async function findUserAdminSites(db: D1Database, userId: string): Promise<Site[]> {
     const { results } = await db.prepare(
         `SELECT s.*
          FROM sites s
          INNER JOIN site_members sm ON sm.site_id = s.id
          WHERE sm.user_id = ? AND sm.role = 'admin' AND s.status = 'active'
          ORDER BY s.created_at ASC`
-    ).bind(userId).all<any>();
+    ).bind(userId).all<Site>();
     return await attachInstanceMetaToSites(db, results || []);
 }
 

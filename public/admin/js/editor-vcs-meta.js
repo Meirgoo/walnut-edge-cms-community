@@ -359,6 +359,8 @@
                         progress: payload.progress,
                         publishedAt: payload.publishedAt,
                         translationGroupId: payload.translationGroupId,
+                        expectedVersionId: payload.expectedVersionId || undefined,
+                        commitMessage: payload.commitMessage || undefined,
                         metadata: payload.metadata
                     })
                 });
@@ -464,8 +466,10 @@
             status: statusVal,
             visibility: String(fd.get('visibility') || 'public').trim(),
             progress: String(fd.get('progress') || 'none'),
-            publishedAt: pubAtRaw || undefined,
+            publishedAt: pubAtRaw === '' ? null : pubAtRaw,
             translationGroupId: String(fd.get('translation_group_id') || '') || null,
+            expectedVersionId: String(fd.get('expected_version_id') || '').trim() || undefined,
+            commitMessage: String(fd.get('commit_message') || '').trim() || undefined,
             metadata: chunkMeta,
             contentRaw: rawContent
         };

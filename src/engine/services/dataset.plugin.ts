@@ -12,6 +12,7 @@ import {
     buildUpdateDatasetCollectionStatement,
     buildSoftDeleteDatasetCollectionStatement,
     buildSoftDeleteDatasetsByCollectionStatement,
+    buildSoftDeleteDatasetVersionsByCollectionStatement,
     buildUpdateDatasetStatement,
     buildInsertDatasetStatement,
     buildInsertDatasetVersionStatement,
@@ -23,8 +24,8 @@ import { buildInsertAuditLogStatement } from '../core/dal/audit.dal';
 import { findMaxEntityVersionNumberByType, findLatestEntityVersionByType, buildUpdateEntityVersionSnapshotStatement } from '../core/dal/versions.dal';
 import { buildSoftDeleteNodeStatements } from '../core/dal/trash.dal';
 import { invalidateSiteCache } from '../core/dal/cache-purge.dal';
-import { assertSiteAdmin, resolveActiveSiteId, assertExpectedVersionMatch, denyCrossSite, assertPresent, normalizeMetaForDiff, isJsonSemanticallyEqual } from './common.helper';
-import { registerDatasetSchemaServices } from './dataset-schemas';
+import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite, assertPresent } from './auth-guard.helper';
+import { assertExpectedVersionMatch, normalizeMetaForDiff, isJsonSemanticallyEqual } from './entity-utils.helper';
 
 export interface DatasetFieldSchema {
     key: string;
@@ -472,6 +473,7 @@ export const datasetPlugin: WalnutPlugin = {
 
             const ids = Array.isArray(ctx.data.ids) ? ctx.data.ids.filter(Boolean) : [];
             if (ids.length === 0) return { deletedIds: [], slugs: [], success: true };
+            if (ids.length > 50) throw new Error('BATCH_LIMIT_EXCEEDED');
 
             const stmts: D1PreparedStatement[] = [];
             const deletedIds: string[] = [];
@@ -484,7 +486,8 @@ export const datasetPlugin: WalnutPlugin = {
                 slugs.push(col.slug);
                 stmts.push(
                     buildSoftDeleteDatasetCollectionStatement(ctx.dal.db, siteId, col.id),
-                    buildSoftDeleteDatasetsByCollectionStatement(ctx.dal.db, siteId, col.id)
+                    buildSoftDeleteDatasetsByCollectionStatement(ctx.dal.db, siteId, col.id),
+                    buildSoftDeleteDatasetVersionsByCollectionStatement(ctx.dal.db, siteId, col.id)
                 );
             }
 
@@ -743,7 +746,5 @@ export const datasetPlugin: WalnutPlugin = {
                 });
             });
         }
-
-        registerDatasetSchemaServices(engine);
     }
 };

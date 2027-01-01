@@ -17,7 +17,12 @@ import { checkQueryRateLimit } from '../engine/core/dal/runtime-cache.dal';
 import { normalizeContentSlug, normalizeRoutePath } from '../shared/content-rules';
 import { normalizeContentVisibility } from '../engine/core/dal/content-common';
 import { createSubAppDispatcher } from '../shared/hono-subapp';
-import { checkSystemInstalledCached, initAdminPluginEngine } from './install-guard';
+import { checkSystemInstalledCached, initAdminPluginEngine, handleExternalHtmxShellRedirect } from './install-guard';
+import { getAdminRouteContext } from './routes/context';
+import { runAdminPipeline, resolveAdminErrorStatus } from './routes/pipeline';
+import { listSiteEcosystemTokens, MAX_ECOSYSTEM_TOKENS_PER_SITE } from '../engine/core/dal/tokens.dal';
+import { forwardExtProxy } from '../engine/ext-proxy';
+import { AdminLayout } from './layout';
 
 const adminApp = new Hono<AppHonoEnv>();
 
@@ -53,22 +58,8 @@ adminApp.use('*', async (c, next) => {
         c.set('host', sanitizeHostHeader(c.req.header('host') || new URL(c.req.url).host || DEFAULT_DEV_HOST));
     }
 
-    // Force full-page redirect when HTMX requests originate outside /admin (e.g. boosted public pages) to prevent injecting the admin shell into a public body.
-    if (c.req.header('HX-Request')) {
-        const hxCur = c.req.header('HX-Current-URL');
-        let isExternalHxUrl = false;
-        if (hxCur) {
-            try {
-                isExternalHxUrl = !new URL(hxCur, 'http://l').pathname.startsWith('/admin');
-            } catch {
-                isExternalHxUrl = true;
-            }
-        }
-        if (c.req.header('HX-Boosted') === 'true' || isExternalHxUrl) {
-            c.header('HX-Redirect', c.req.url);
-            return c.body(null, 200);
-        }
-    }
+    const externalHxRedirect = handleExternalHtmxShellRedirect(c);
+    if (externalHxRedirect) return externalHxRedirect;
 
     await loadAdminLocales(c.env, getAdminLocale(c));
     c.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
@@ -309,6 +300,13 @@ adminApp.use('*', async (c, next) => {
         }
         const host = c.get('host') || c.req.header('host') || DEFAULT_DEV_HOST;
 
+        if (path === '/admin/api/login') {
+            const loginOriginCheck = verifySameOriginRequest(c, host);
+            if (!loginOriginCheck.valid) {
+                return c.json({ error: loginOriginCheck.error, code: 'CSRF_BLOCKED' }, 403);
+            }
+        }
+
         if (isProtectedAdminMutation) {
             const originCheck = verifySameOriginRequest(c, host);
             if (!originCheck.valid) {
@@ -469,48 +467,43 @@ adminApp.post('/switch-site', async (c) => {
     return c.redirect('/admin');
 });
 
-const dispatchAuthRouter = createSubAppDispatcher(['/admin', '/'], async () => (await import('./routes/auth')).authRouter);
+const dispatchAuthRouter = createSubAppDispatcher(['/admin', '/'], async () => (await import('./routes/bundle-core')).authRouter);
 adminApp.get('/login', dispatchAuthRouter);
 adminApp.get('/auth/cf-access', dispatchAuthRouter);
 adminApp.get('/logout', dispatchAuthRouter);
 adminApp.post('/api/login', dispatchAuthRouter);
 adminApp.get('/api/session', dispatchAuthRouter);
 
-const dispatchDashboardRouter = createSubAppDispatcher(['/admin', '/'], async () => (await import('./routes/dashboard')).dashboardRouter);
+const dispatchDashboardRouter = createSubAppDispatcher(['/admin', '/'], async () => (await import('./routes/bundle-core')).dashboardRouter);
 adminApp.get('/', dispatchDashboardRouter);
 adminApp.post('/api/rebuild-dirty-routes', dispatchDashboardRouter);
 adminApp.get('/api/storage-usage', dispatchDashboardRouter);
 
-mountLazyAdminPrefix('/root', async () => (await import('./routes/root')).rootRouter);
-mountLazyAdminPrefix('/articles', async () => (await import('./routes/articles')).articlesRouter);
-mountLazyAdminPrefix('/pages', async () => (await import('./routes/pages')).pagesRouter);
-mountLazyAdminPrefix('/themes', async () => (await import('./routes/themes')).themesRouter);
-mountLazyAdminPrefix('/trash', async () => (await import('./routes/trash')).trashRouter);
-mountLazyAdminPrefix('/micros', async () => (await import('./routes/micros')).microsRouter);
-mountLazyAdminPrefix('/graph', async () => (await import('./routes/graph')).graphRouter);
-mountLazyAdminPrefix('/schemas', async () => (await import('./routes/schemas')).schemasRouter);
-mountLazyAdminPrefix('/audit', async () => (await import('./routes/audit')).auditRouter);
-mountLazyAdminPrefix('/tasks', async () => (await import('./routes/tasks')).tasksRouter);
-mountLazyAdminPrefix('/users', async () => (await import('./routes/users')).usersRouter);
-mountLazyAdminPrefix('/profile', async () => (await import('./routes/profile')).profileRouter);
-mountLazyAdminPrefix('/media', async () => (await import('./routes/media')).mediaRouter);
-mountLazyAdminPrefix('/datasets', async () => (await import('./routes/datasets')).datasetRouter);
-mountLazyAdminPrefix('/settings', async () => (await import('./routes/settings')).settingsRouter);
-mountLazyAdminPrefix('/sites', async () => (await import('./routes/settings')).sitesRouter);
+mountLazyAdminPrefix('/root', async () => (await import('./routes/bundle-ops')).rootRouter);
+mountLazyAdminPrefix('/articles', async () => (await import('./routes/bundle-content')).articlesRouter);
+mountLazyAdminPrefix('/pages', async () => (await import('./routes/bundle-content')).pagesRouter);
+mountLazyAdminPrefix('/themes', async () => (await import('./routes/bundle-settings')).themesRouter);
+mountLazyAdminPrefix('/trash', async () => (await import('./routes/bundle-content')).trashRouter);
+mountLazyAdminPrefix('/micros', async () => (await import('./routes/bundle-content')).microsRouter);
+mountLazyAdminPrefix('/graph', async () => (await import('./routes/bundle-data')).graphRouter);
+mountLazyAdminPrefix('/schemas', async () => (await import('./routes/bundle-data')).schemasRouter);
+mountLazyAdminPrefix('/audit', async () => (await import('./routes/bundle-ops')).auditRouter);
+mountLazyAdminPrefix('/tasks', async () => (await import('./routes/bundle-ops')).tasksRouter);
+mountLazyAdminPrefix('/users', async () => (await import('./routes/bundle-ops')).usersRouter);
+mountLazyAdminPrefix('/profile', async () => (await import('./routes/bundle-ops')).profileRouter);
+mountLazyAdminPrefix('/media', async () => (await import('./routes/bundle-data')).mediaRouter);
+mountLazyAdminPrefix('/datasets', async () => (await import('./routes/bundle-data')).datasetRouter);
+mountLazyAdminPrefix('/settings', async () => (await import('./routes/bundle-settings')).settingsRouter);
+mountLazyAdminPrefix('/sites', async () => (await import('./routes/bundle-settings')).sitesRouter);
 adminApp.get('/logs', (c) => c.redirect('/admin/audit?tab=logs', 302));
-mountLazyAdminPrefix('/webhooks', async () => (await import('./routes/webhooks')).webhooksRouter);
-mountLazyAdminPrefix('/api/upload', async () => (await import('./routes/upload')).uploadRouter);
+mountLazyAdminPrefix('/webhooks', async () => (await import('./routes/bundle-ops')).webhooksRouter);
+mountLazyAdminPrefix('/api/upload', async () => (await import('./routes/bundle-data')).uploadRouter);
 
 adminApp.get('/connect/:app', async (c) => {
     const appParam = (c.req.param('app') || 'grain').trim();
     if (appParam !== 'grain') {
         return c.notFound();
     }
-    const [{ getAdminRouteContext }, { AdminLayout }, { listSiteEcosystemTokens, MAX_ECOSYSTEM_TOKENS_PER_SITE }] = await Promise.all([
-        import('./routes/common'),
-        import('./layout'),
-        import('../engine/core/dal/tokens.dal')
-    ]);
     const ctx = await getAdminRouteContext(c);
     const i18n = getAdminI18nSlice(ctx.locale, 'connect');
     const tpl = await fetchAsset('/admin/pages/connect-epub.html');
@@ -555,7 +548,6 @@ adminApp.get('/connect/:app', async (c) => {
 });
 
 adminApp.get('/commercial-assets/:file', async (c) => {
-    const { getAdminRouteContext } = await import('./routes/common');
     const ctx = await getAdminRouteContext(c);
     const isCommercial = ctx.canUseFeature ? ctx.canUseFeature('cms:*') : false;
     if (!isCommercial) {
@@ -574,12 +566,11 @@ adminApp.get('/commercial-assets/:file', async (c) => {
 });
 
 adminApp.post('/api/save', async (c) => {
-    const { handleSaveEntity } = await import('./routes/common');
+    const { handleSaveEntity } = await import('./routes/bundle-content');
     return handleSaveEntity(c);
 });
 
 async function parseScopedAdminJsonRequest(c: Context<AppHonoEnv>) {
-    const { getAdminRouteContext } = await import('./routes/common');
     const ctx = await getAdminRouteContext(c);
     if (!ctx.isSuperAdmin && ctx.user?.site_role !== 'admin') {
         return { ok: false as const, response: c.json({ success: false, error: 'Forbidden' }, 403) };
@@ -610,7 +601,6 @@ adminApp.post('/api/preview-token', async (c) => {
     }
 
     const ttlSeconds = body.ttl_seconds !== undefined ? Number(body.ttl_seconds) : undefined;
-    const { runAdminPipeline, resolveAdminErrorStatus } = await import('./routes/common');
     try {
         const result = await runAdminPipeline(
             c,
@@ -712,7 +702,6 @@ const handleAdminExtProxy = async (c: any) => {
     if (!pluginEngine?.hasService('WORKER_BRIDGE_PROXY')) {
         return c.notFound();
     }
-    const { forwardExtProxy } = await import('../engine/ext-proxy');
     return await forwardExtProxy(c, pluginEngine, 'admin', '/admin/ext', c.get('siteId') || '');
 };
 

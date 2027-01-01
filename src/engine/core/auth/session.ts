@@ -156,7 +156,7 @@ function resolveAdminCsrfSubject(
     }
     const effectiveUser = user ?? c.get?.('user');
     if (effectiveUser?.id) {
-        const tv = Number((effectiveUser.metadata as any)?.token_version) || 1;
+        const tv = Number(effectiveUser.token_version ?? (effectiveUser.metadata as any)?.token_version) || 1;
         return `user:${effectiveUser.id}:tv${tv}`;
     }
     return null;
@@ -264,10 +264,10 @@ export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<Authen
         }
     }
 
-    // Local-only dev probe auth bypass; disabled when ENVIRONMENT is missing/production or host is non-local.
+    // Local-only dev probe auth bypass (header-only; never accept query params that leak into logs/referers).
     if (!userRecord) {
         const host = c.get('host') || c.req.header('host') || '';
-        const devAuthToken = c.req.header('X-Edge-Dev-Auth') || c.req.query('__edge_dev_auth');
+        const devAuthToken = c.req.header('X-Edge-Dev-Auth');
         if (isStrictLocalDevEnv(c.env, host) && devAuthToken === 'admin') {
             try {
                 userRecord = await findSessionUserWithRole(db, { identifier: 'admin' }, siteId);
@@ -283,6 +283,9 @@ export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<Authen
             ? 'admin'
             : (userRecord.site_role || undefined);
 
+    const parsedMeta = parseJson<Record<string, any>>(userRecord.user_pref_json, {});
+    const resolvedTokenVersion = Number((userRecord as any).token_version ?? parsedMeta.token_version) || 1;
+
     return {
         id: userRecord.id,
         email: userRecord.email,
@@ -290,7 +293,8 @@ export async function resolveCurrentUser(c: Context<AppHonoEnv>): Promise<Authen
         global_role: userRecord.global_role,
         site_role: siteRole,
         cf_access_sub: userRecord.cf_access_sub ?? null,
-        metadata: parseJson<Record<string, any>>(userRecord.user_pref_json, {}),
+        token_version: resolvedTokenVersion,
+        metadata: parsedMeta,
         auth_provider: authProvider,
     };
 }

@@ -3,7 +3,7 @@ import { getRequestDb } from './core/dal/d1-session';
 import { resolveSiteWithMemoryCache } from './core/dal/site-fast.dal';
 import { checkQueryRateLimit } from './core/dal/runtime-cache.dal';
 import { DEFAULT_DEV_HOST, sanitizeHostHeader } from './core/url';
-import { extractClientIp, isSiteAdminUser, parseJson } from './core/utils-core';
+import { extractClientIp, isSiteAdminUser, parseJson, verifySameOriginRequest } from './core/utils';
 
 export async function handlePublicExtProxy(
     c: any,
@@ -33,6 +33,13 @@ export async function handlePublicExtProxy(
         const user = c.get('user') || await import('./core/auth/session').then(m => m.resolveCurrentUser(c)).catch(() => null);
         if (!isSiteAdminUser(user)) {
             return c.text('Forbidden: Internal mode closes public extension proxy', 403);
+        }
+        const reqMethod = (c.req.method || 'GET').toUpperCase();
+        if (reqMethod !== 'GET' && reqMethod !== 'HEAD' && reqMethod !== 'OPTIONS') {
+            const originCheck = verifySameOriginRequest(c, host);
+            if (!originCheck.valid) {
+                return c.text(originCheck.error || 'Forbidden: Cross-origin request rejected', 403);
+            }
         }
     }
     if (siteSettings.ext_degrade_mode === true) {
@@ -68,8 +75,16 @@ export async function forwardExtProxy(
     const prefix = `${prefixBase}/${slug}`;
     const restPath = reqUrl.pathname.toLowerCase().startsWith(prefix) ? (reqUrl.pathname.slice(prefix.length) || '/') : '/';
     const forwardPath = `${restPath}${reqUrl.search || ''}`;
+    const STRIPPED_PROXY_REQ_HEADERS = new Set([
+        'cookie', 'authorization', 'proxy-authorization', 'x-api-key', 'cf-access-jwt-assertion',
+        'x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'forwarded'
+    ]);
     const headers: Record<string, string> = {};
-    c.req.raw.headers.forEach((v: string, k: string) => { headers[k] = v; });
+    c.req.raw.headers.forEach((v: string, k: string) => {
+        if (!STRIPPED_PROXY_REQ_HEADERS.has(k.toLowerCase())) {
+            headers[k] = v;
+        }
+    });
     const bodyText = (c.req.method !== 'GET' && c.req.method !== 'HEAD') ? await c.req.text() : '';
     if (bodyText && new TextEncoder().encode(bodyText).byteLength > 512 * 1024) {
         return c.text('Payload Too Large', 413);

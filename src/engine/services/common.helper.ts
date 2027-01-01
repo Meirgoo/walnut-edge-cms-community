@@ -1,7 +1,7 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import type { DAL } from '../dal';
 import { nanoId, normalizeEntitySlug } from '../kernel';
-import type { HookContext, MicroProgress, ArticleStatus, AuthenticatedUser } from '../types';
+import type { HookContext, ArticleStatus } from '../types';
 import { normalizeRoutePath } from '../core/dal/route-fallback.dal';
 import {
     normalizeAliasesList,
@@ -11,41 +11,32 @@ import {
     assertSiteRouteUnique,
     assertAliasRoutesAvailable
 } from '../core/dal/cache-index.dal';
-import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
 import {
     buildAllCatalogFeedPaths,
-    buildSiteFeedAndSystemPaths,
-    markSiteRoutesDirty,
     markRoutesDirtyByDependency,
     markDescendantRoutesDirty,
     markTranslationGroupPeersDirty,
-    purgeEdgeAndZoneCache,
     invalidateSiteCache
 } from '../core/dal/cache-purge.dal';
-import { CORE_SYSTEM_FEED_PATHS, RESERVED_SYSTEM_EXACT_SET } from '../core/dal/site-routes-fast.dal';
+import { CORE_SYSTEM_FEED_PATHS } from '../core/dal/site-routes-fast.dal';
 import {
     buildClearWikiRelationsStatement,
     findWikiTargetsBatch,
     buildInsertContentRelationStatement,
-    normalizeTranslationGroupKey,
     assertTranslationGroupConstraints,
-    shouldDetachIntoFreshTranslationGroup,
-    resolveAndValidateEntityTranslationGroupInDb,
-    resolveWikiLinkTargetsMap
+    resolveAndValidateEntityTranslationGroupInDb
 } from '../core/dal/relations.dal';
-import { invalidateSiteMemoryCache } from '../core/dal/sites.dal';
 import { normalizeContentVisibility, resolveNormalizedPublishState } from '../core/dal/content-common';
-import { findPageForVcs, findPageLookupTargetBySlug } from '../core/dal/pages.dal';
 import { findPublishedParameterizedPages } from '../core/dal/pages-route.dal';
-import { findActiveNodeIdBySlugInTable } from '../core/dal/content.dal';
+import { findPageForVcs, findPageLookupTargetBySlug } from '../core/dal/pages.dal';
 import { assertDatasetCollectionSlugFreeForRestore } from '../core/dal/datasets.dal';
-import { findPublishedTheme } from '../core/dal/themes.dal';
-import { syncCronNextWakeAt } from '../core/dal/cron-probe.dal';
-import { parseJson, isSiteAdminUser } from '../core/utils';
-import { assertLocaleSupportedForSite, buildLocalizedRoutePath, formatDateTimeLocalInZone, getUserTimezone, parseDateTimeLocalInZoneToUtcIso, isFutureUtcTimestamp, parseUtcDate } from '../core/i18n';
-import { normalizeContentSlug, normalizeTaxonomySlug, isParameterizedPageSlug, normalizeOptionalSortOrder, type SlugEntityKind } from '../../shared/content-rules';
 import { extractWikiSlugs } from '../render/md-core';
-import { processThemeMarkdownComponents } from '../render/markdown-parser';
+import { findActiveNodeIdBySlugInTable } from '../core/dal/content.dal';
+import { syncCronNextWakeAt } from '../core/dal/cron-probe.dal';
+import { notifyIndexNowUrls } from './indexnow.helper';
+import { parseJson } from '../core/utils-core';
+import { assertLocaleSupportedForSite, buildLocalizedRoutePath, formatDateTimeLocalInZone, getUserTimezone, parseDateTimeLocalInZoneToUtcIso, parseUtcDate } from '../core/i18n';
+import { normalizeTaxonomySlug, isParameterizedPageSlug } from '../../shared/content-rules';
 import {
     resolveActiveSiteId,
     assertAdminUser,
@@ -54,6 +45,21 @@ import {
     denyCrossSite,
     assertPresent
 } from './auth-guard.helper';
+import {
+    type SaveEntityPayload,
+    type SaveEntityResult,
+    isExplicitPublishedAtNull,
+    formatEntityRev,
+    assertExpectedVersionMatch,
+    preserveUntouchedCategoryMeta,
+    extractExplicitTranslationGroupInput,
+    pruneEmptyOptionalMetaFields,
+    extractEntityTaxonomyTerms,
+    sortJsonValue,
+    normalizeMetaForDiff,
+    resolveAndStripEntityCoverInput,
+    isJsonSemanticallyEqual
+} from './entity-utils.helper';
 export {
     resolveActiveSiteId,
     assertAdminUser,
@@ -61,72 +67,21 @@ export {
     requireScopedSiteAdmin,
     denyCrossSite,
     assertPresent,
-    normalizeEntitySlug
+    normalizeEntitySlug,
+    type SaveEntityPayload,
+    type SaveEntityResult,
+    isExplicitPublishedAtNull,
+    formatEntityRev,
+    assertExpectedVersionMatch,
+    preserveUntouchedCategoryMeta,
+    extractExplicitTranslationGroupInput,
+    pruneEmptyOptionalMetaFields,
+    extractEntityTaxonomyTerms,
+    sortJsonValue,
+    normalizeMetaForDiff,
+    resolveAndStripEntityCoverInput,
+    isJsonSemanticallyEqual
 };
-
-export interface SaveEntityPayload {
-    id?: string;
-    siteId?: string;
-    slug?: string;
-    type?: string;
-    locale?: string;
-    translationGroupId?: string | null;
-    progress?: MicroProgress;
-    visibility?: string;
-    status?: ArticleStatus;
-    title?: string;
-    summary?: string;
-    coverImageUrl?: string | null;
-    contentRaw?: string;
-    publishedAt?: string | null;
-    published_at?: string | null;
-    timezone?: string;
-    expectedVersionId?: string | null;
-    expected_version_id?: string | null;
-    expectedUpdatedAt?: string | null;
-    expected_updated_at?: string | null;
-    _rev?: string | null;
-    metadata?: Record<string, any>;
-    commitMessage?: string;
-    isEdit?: boolean;
-}
-
-export function isExplicitPublishedAtNull(data: any): boolean {
-    return data?.publishedAt === null || data?.published_at === null;
-}
-
-export function formatEntityRev(versionId?: string | null, updatedAt?: string | null): string {
-    return `${String(versionId || '').trim()}:${String(updatedAt || '').trim()}`;
-}
-
-export function assertExpectedVersionMatch(
-    existing: { current_version_id?: string | null; updated_at?: string | null } | null | undefined,
-    expectedVersionId?: unknown,
-    expectedUpdatedAtOrRev?: unknown
-): void {
-    const expVer = typeof expectedVersionId === 'string' ? expectedVersionId.trim() : '';
-    if (expVer && existing?.current_version_id && existing.current_version_id !== expVer) {
-        throw new Error('VERSION_CONFLICT: Content has been modified in another session, please reload before saving');
-    }
-    const expRevRaw = typeof expectedUpdatedAtOrRev === 'string' ? expectedUpdatedAtOrRev.trim() : '';
-    if (!expRevRaw || !existing) return;
-    const colonIdx = expRevRaw.indexOf(':');
-    const isCompositeRev = colonIdx > 0 && (expRevRaw.startsWith('ver_') || expRevRaw.startsWith('ds_ver_') || expRevRaw.includes('Z'));
-    if (isCompositeRev && colonIdx > 0) {
-        const revVer = expRevRaw.slice(0, colonIdx).trim();
-        const revUpdated = expRevRaw.slice(colonIdx + 1).trim();
-        if (revVer && existing.current_version_id && existing.current_version_id !== revVer) {
-            throw new Error('VERSION_CONFLICT: Content has been modified in another session, please reload before saving');
-        }
-        if (revUpdated && existing.updated_at && existing.updated_at !== revUpdated) {
-            throw new Error('VERSION_CONFLICT: Content metadata has been modified in another session, please reload before saving');
-        }
-        return;
-    }
-    if (existing.updated_at && existing.updated_at !== expRevRaw) {
-        throw new Error('VERSION_CONFLICT: Content has been modified in another session, please reload before saving');
-    }
-}
 
 export { normalizeAliasesList };
 
@@ -146,33 +101,6 @@ export function normalizePublishedAtInput(raw: unknown, existingVal?: string | n
 }
 
 export { resolveNormalizedPublishState };
-
-export function preserveUntouchedCategoryMeta(
-    data: any,
-    existingMetaObj: Record<string, any>,
-    targetMetaObj: Record<string, any>
-): void {
-    if (
-        data?.metadata?.category === undefined &&
-        (data as any)?.category === undefined &&
-        typeof existingMetaObj?.category === 'string' &&
-        existingMetaObj.category.trim() &&
-        existingMetaObj.category.trim() !== '/'
-    ) {
-        targetMetaObj.category = existingMetaObj.category.trim();
-    }
-}
-
-export function extractExplicitTranslationGroupInput(data: any, metaObj: Record<string, any>): {
-    hasExplicitTgField: boolean;
-    rawExplicitTg: unknown;
-} {
-    const hasExplicitTgField = data?.translationGroupId !== undefined;
-    const rawExplicitTg = data?.translationGroupId;
-    delete metaObj.translation_group;
-    delete metaObj.translation_group_id;
-    return { hasExplicitTgField, rawExplicitTg };
-}
 
 export function resolveEntityPersistPublishState(params: {
     data: any;
@@ -264,87 +192,6 @@ export function parseJsonContractEnvelope(params: {
     };
 }
 
-export interface SaveEntityResult {
-    id: string;
-    versionId: string;
-    versionNumber: number;
-    isEdit: boolean;
-    unchanged: boolean;
-    siteId: string;
-    slug: string;
-    title: string;
-    type: string;
-    locale: string;
-    status: ArticleStatus;
-    extraDirtyPaths?: string[];
-    extraPurgePaths?: string[];
-    oldTranslationGroupId?: string | null;
-    translationGroupId?: string | null;
-    isTemplate?: boolean;
-    publishedAt?: string | null;
-    visibility?: string;
-    metadata?: Record<string, any>;
-    updatedAt?: string;
-    rev?: string;
-    notices?: string[];
-}
-
-const OPTIONAL_EMPTY_META_KEYS = [
-    'source_url', 'og_image', 'canonical_url',
-    'robots', 'template_page_id',
-    'seo_title', 'seo_description', 'redirect_url', 'tags', 'keywords'
-] as const;
-
-export function pruneEmptyOptionalMetaFields(meta: Record<string, any>): void {
-    if (!meta || typeof meta !== 'object') return;
-    delete meta.folder;
-    delete meta.access_permission;
-    delete meta.scheduled_at;
-    delete meta.template_id;
-    delete meta.template_slug;
-    // cover_image_url lives solely in physical articles/pages columns; strip metadata duplicates on write.
-    delete meta.cover_image_url;
-    if (meta.category !== undefined) {
-        const cleanCat = String(meta.category || '').trim();
-        if (!cleanCat || cleanCat === '/') delete meta.category;
-        else meta.category = cleanCat;
-    }
-    if (meta.sort_order !== undefined) {
-        const cleanSortOrder = normalizeOptionalSortOrder(meta.sort_order);
-        if (cleanSortOrder === undefined) delete meta.sort_order;
-        else meta.sort_order = cleanSortOrder;
-    }
-    for (const optKey of OPTIONAL_EMPTY_META_KEYS) {
-        const val = meta[optKey];
-        if ((typeof val === 'string' && !val.trim()) || (Array.isArray(val) && val.length === 0)) {
-            delete meta[optKey];
-        }
-    }
-}
-
-/** Compile micro markdown consistently with active theme components and resolved wiki targets. */
-export async function compileMicroMarkdownHtml(
-    dal: DAL,
-    siteId: string,
-    contentRaw: string,
-    locale?: string | null,
-    defaultLocale?: string | null,
-    themeMetadata?: any
-): Promise<string> {
-    const resolvedThemeMeta = themeMetadata !== undefined
-        ? themeMetadata
-        : (await findPublishedTheme(dal.db, siteId).catch(() => null))?.metadata;
-    const wikiSlugs = extractWikiSlugs(contentRaw);
-    const targetPathMap = wikiSlugs.length > 0
-        ? await resolveWikiLinkTargetsMap(dal.db, siteId, wikiSlugs, locale || defaultLocale || 'zh-CN', defaultLocale || 'zh-CN')
-        : undefined;
-    return processThemeMarkdownComponents(contentRaw, resolvedThemeMeta, {
-        currentLocale: locale || defaultLocale || 'zh-CN',
-        defaultLocale: defaultLocale || 'zh-CN',
-        targetPathMap
-    });
-}
-
 export async function syncWikiRelationsBatch(
     dal: DAL,
     siteId: string,
@@ -357,7 +204,7 @@ export async function syncWikiRelationsBatch(
         buildClearWikiRelationsStatement(dal.db, sourceId)
     ]);
 
-    if (!content) return;
+    if (!content || !content.includes('[[')) return;
 
     const targetSlugs = extractWikiSlugs(content);
     if (targetSlugs.length === 0) return;
@@ -399,16 +246,6 @@ export async function resolveAndValidateEntityTranslationGroup(
     }
 ): Promise<string> {
     return resolveAndValidateEntityTranslationGroupInDb(dal.db, params);
-}
-
-export function extractEntityTaxonomyTerms(metaRaw: unknown): { tags: string[]; category: string } {
-    const meta = parseJson<Record<string, any>>(metaRaw, {});
-    const rawTags = Array.isArray(meta.tags)
-        ? meta.tags
-        : (typeof meta.tags === 'string' ? meta.tags.split(',') : []);
-    const tags = Array.from(new Set(rawTags.map((t: any) => normalizeTaxonomySlug(String(t ?? ''))).filter(Boolean)));
-    const category = meta.category ? normalizeTaxonomySlug(String(meta.category)) : '';
-    return { tags, category };
 }
 
 export async function collectTaxonomyParamPurgePaths(
@@ -563,6 +400,7 @@ export async function syncSavedEntityCacheAfterHook(
     if (normPath !== '/' && !isParamPage) {
         await compileAndSaveSiteRoute(db, site, '/', ctx.host, ctx.env);
     }
+    const { rebuildSiteSitemapRoute } = await import('../core/dal/sitemap.dal');
     await rebuildSiteSitemapRoute(db, site, ctx.host);
     const descendantPaths = (!isTemplate && !isParamPage && normPath !== '/')
         ? await markDescendantRoutesDirty(db, res.siteId, localizedSelfPath)
@@ -588,6 +426,21 @@ export async function syncSavedEntityCacheAfterHook(
         host: ctx.host,
         env: ctx.env
     });
+
+    if (!isTemplate && !isParamPage) {
+        const isLivePublic = res.status === 'published' && normalizedVis === 'public' && !isFutureScheduled;
+        if (isLivePublic) {
+            await notifyIndexNowUrls(site, [localizedSelfPath, ...extraPurge], {
+                host: ctx.host,
+                entityRobots: res.metadata?.robots || res.metadata?.meta_robots
+            });
+        } else if (res.isEdit) {
+            await notifyIndexNowUrls(site, [localizedSelfPath, ...extraPurge], {
+                host: ctx.host,
+                isRemoval: true
+            });
+        }
+    }
 }
 
 export function buildEntitySiteRouteSyncStatements(
@@ -718,58 +571,4 @@ export async function assertActiveSlugFreeForRestore(
             await assertAliasRoutesAvailable(db, node.site_id, aliases, node.id);
         }
     }
-}
-
-export function sortJsonValue(val: unknown): unknown {
-    if (Array.isArray(val)) return val.map(sortJsonValue);
-    if (val && typeof val === 'object') {
-        const sorted: Record<string, unknown> = {};
-        for (const k of Object.keys(val as Record<string, unknown>).sort()) {
-            const v = (val as Record<string, unknown>)[k];
-            if (v !== undefined) sorted[k] = sortJsonValue(v);
-        }
-        return sorted;
-    }
-    return val;
-}
-
-export function normalizeMetaForDiff(
-    meta: Record<string, any>,
-    shouldOmit?: (key: string, val: unknown) => boolean
-): string {
-    const out: Record<string, unknown> = {};
-    for (const [k, rawV] of Object.entries(meta || {})) {
-        if (rawV === undefined || rawV === null || rawV === '') continue;
-        if (k === 'robots' && rawV === 'index, follow') continue;
-        if (Array.isArray(rawV) && rawV.length === 0 && (k === 'aliases' || k === 'tags' || k === 'keywords')) continue;
-        if (shouldOmit && shouldOmit(k, rawV)) continue;
-        out[k] = sortJsonValue(rawV);
-    }
-    return JSON.stringify(sortJsonValue(out));
-}
-
-export function resolveAndStripEntityCoverInput(
-    data: SaveEntityPayload & Record<string, any>,
-    metaObj: Record<string, any>
-): { hasExplicitCoverInput: boolean; explicitCoverImageUrl: string | null } {
-    const meta = data.metadata && typeof data.metadata === 'object' ? data.metadata : undefined;
-    const hasExplicitCoverInput = data.coverImageUrl !== undefined
-        || data.cover_image_url !== undefined
-        || Boolean(meta && meta.cover_image_url !== undefined);
-    const rawCover = data.coverImageUrl ?? data.cover_image_url ?? meta?.cover_image_url ?? '';
-    if (metaObj && typeof metaObj === 'object' && 'cover_image_url' in metaObj) {
-        delete metaObj.cover_image_url;
-    }
-    return {
-        hasExplicitCoverInput,
-        explicitCoverImageUrl: String(rawCover || '').trim() || null
-    };
-}
-
-export function isJsonSemanticallyEqual(rawA: string, rawB: string): boolean {
-    if (rawA === rawB) return true;
-    const parsedA = parseJson<unknown>(rawA, null);
-    const parsedB = parseJson<unknown>(rawB, null);
-    if (parsedA === null || parsedB === null) return false;
-    return JSON.stringify(sortJsonValue(parsedA)) === JSON.stringify(sortJsonValue(parsedB));
 }

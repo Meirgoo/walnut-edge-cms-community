@@ -1,7 +1,7 @@
 <div id="media-explorer-root" class="p-4 sm:p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
         <div class="flex items-center space-x-3 min-w-0">
-            <h1 class="text-xl font-black text-[var(--admin-text)] tracking-tight truncate">{{media.title}}</h1>
+            <h1 class="text-xl font-semibold text-[var(--admin-text)] tracking-tight truncate">{{media.title}}</h1>
             <span id="media-filter-count" class="text-xs font-mono font-medium bg-[var(--admin-surface)] text-[var(--admin-text-muted)] px-2.5 py-0.5 rounded-full border border-[var(--admin-border)] shrink-0">
                 {{total_records_text}}
             </span>
@@ -127,7 +127,7 @@
 </div>
 
 <div id="media-detail-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-5xl w-full h-[90vh] sm:h-[80vh] flex flex-col md:flex-row overflow-hidden shadow-2xl border border-[var(--admin-border)]">
+    <div class="bg-[var(--admin-surface)] rounded-xl max-w-5xl w-full h-[90vh] sm:h-[80vh] flex flex-col md:flex-row overflow-hidden shadow-lg border border-[var(--admin-border)]">
         <div class="flex-1 min-h-[12rem] walnut-media-grid-bg flex items-center justify-center p-4 sm:p-6 relative overflow-hidden">
             <img id="modal-img-preview" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" class="hidden max-h-full max-w-full object-contain rounded-lg shadow-lg walnut-img-edge" />
             <div id="modal-doc-preview" class="hidden flex flex-col items-center justify-center text-[var(--admin-text-muted)] space-y-2">
@@ -217,7 +217,7 @@
                     <span class="material-symbols-outlined text-[16px]">save</span>
                     <span>{{btn_save_meta}}</span>
                 </button>
-                <a id="modal-direct-link" href="" target="_blank" class="block w-full text-center bg-stone-200 dark:bg-stone-800 hover:bg-stone-300 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 font-bold py-1.5 rounded-lg transition-colors duration-75 ease-out">
+                <a id="modal-direct-link" href="" target="_blank" class="block w-full text-center bg-[var(--admin-chrome)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium py-1.5 rounded-lg transition-colors duration-75 ease-out">
                     {{open_in_new_tab}}
                 </a>
                 <button type="button" id="modal-delete-btn" class="block w-full text-center bg-red-50 dark:bg-red-950 hover:bg-red-100 dark:hover:bg-red-900 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 font-bold py-1.5 rounded-lg transition-colors duration-75 ease-out cursor-pointer">
@@ -229,7 +229,7 @@
 </div>
 
 <div id="media-folder-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-[var(--admin-border)] space-y-4">
+    <div class="bg-[var(--admin-surface)] rounded-xl max-w-sm w-full p-5 shadow-lg border border-[var(--admin-border)] space-y-4">
         <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-2.5">
             <h3 id="media-folder-modal-title" class="text-sm font-bold text-[var(--admin-text)] flex items-center space-x-1.5">
                 <span class="material-symbols-outlined text-[18px] text-amber-500">folder</span>
@@ -254,7 +254,7 @@
 </div>
 
 <div id="media-move-folder-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-md w-full p-5 shadow-2xl border border-[var(--admin-border)] space-y-4">
+    <div class="bg-[var(--admin-surface)] rounded-xl max-w-md w-full p-5 shadow-lg border border-[var(--admin-border)] space-y-4">
         <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-2.5">
             <h3 class="text-sm font-bold text-[var(--admin-text)] flex items-center space-x-1.5">
                 <span class="material-symbols-outlined text-[18px] text-amber-500">drive_file_move</span>

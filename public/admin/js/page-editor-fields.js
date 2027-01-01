@@ -892,6 +892,7 @@
         inputEl.addEventListener('focus', function() { renderSuggestions(false); });
         inputEl.addEventListener('click', function() { renderSuggestions(false); });
         inputEl.addEventListener('keydown', function(ev) {
+            if (ev.isComposing || ev.keyCode === 229) return;
             if (menu.classList.contains('hidden') || flatItems.length === 0) return;
             if (ev.key === 'ArrowDown') {
                 ev.preventDefault();
@@ -914,10 +915,88 @@
         return wrapper;
     }
 
-    function createBlockFieldsBody(block, schema, onUpdate, _compName, fieldsSubset) {
+    function evaluateFieldVisibleWhen(rule, props) {
+        if (!rule) return true;
+        const p = props && typeof props === 'object' ? props : {};
+        const matchSingle = function(actual, expected) {
+            if (expected === '*') {
+                if (typeof actual === 'boolean') return actual === true;
+                if (Array.isArray(actual)) return actual.length > 0;
+                return actual !== undefined && actual !== null && String(actual).trim() !== '';
+            }
+            if (typeof expected === 'boolean') {
+                const boolActual = actual === true || actual === 'true' || actual === 1 || actual === '1';
+                return boolActual === expected;
+            }
+            if (Array.isArray(expected)) {
+                return expected.some(function(item) { return String(actual ?? '') === String(item); });
+            }
+            if (expected && typeof expected === 'object') {
+                if ('not' in expected) return !matchSingle(actual, expected.not);
+                if ('in' in expected) return matchSingle(actual, expected.in);
+                if ('eq' in expected) return matchSingle(actual, expected.eq);
+            }
+            return String(actual ?? '') === String(expected);
+        };
+
+        if (typeof rule === 'string') {
+            const trimmed = rule.trim();
+            if (!trimmed) return true;
+            const negated = trimmed.startsWith('!');
+            const expr = negated ? trimmed.slice(1).trim() : trimmed;
+            const colonIdx = expr.indexOf(':');
+            if (colonIdx === -1) {
+                const hit = matchSingle(p[expr], '*');
+                return negated ? !hit : hit;
+            }
+            const key = expr.slice(0, colonIdx).trim();
+            const rawVal = expr.slice(colonIdx + 1).trim();
+            let expected;
+            if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
+                expected = rawVal.slice(1, -1).split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+            } else if (rawVal === 'true') {
+                expected = true;
+            } else if (rawVal === 'false') {
+                expected = false;
+            } else {
+                expected = rawVal;
+            }
+            const hit = matchSingle(p[key], expected);
+            return negated ? !hit : hit;
+        }
+
+        if (typeof rule === 'object') {
+            return Object.keys(rule).every(function(k) {
+                return matchSingle(p[k], rule[k]);
+            });
+        }
+        return true;
+    }
+
+    function createBlockFieldsBody(block, schema, rawOnUpdate, _compName, fieldsSubset) {
         const body = document.createElement('div');
         body.className = 'grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-1';
         const blockProps = ensureBlockDefaultProps(block, schema);
+        const conditionalEntries = [];
+        const syncConditionalFields = function() {
+            conditionalEntries.forEach(function(entry) {
+                const visible = evaluateFieldVisibleWhen(entry.rule, block.props || blockProps);
+                const cl = entry.el && entry.el.classList;
+                if (!cl) return;
+                if (typeof cl.toggle === 'function') {
+                    cl.toggle('hidden', !visible);
+                } else if (visible && typeof cl.remove === 'function') {
+                    cl.remove('hidden');
+                } else if (!visible && typeof cl.add === 'function') {
+                    cl.add('hidden');
+                }
+            });
+        };
+        body.__syncConditionalFields = syncConditionalFields;
+        const onUpdate = function() {
+            syncConditionalFields();
+            if (typeof rawOnUpdate === 'function') rawOnUpdate();
+        };
 
         const fields = Array.isArray(fieldsSubset) ? fieldsSubset : (schema.fields || []);
         if (fields.length === 0) {
@@ -937,11 +1016,15 @@
 
             const fieldBox = document.createElement('div');
             fieldBox.className = ((widget === 'textarea' || widget === 'markdown') ? 'col-span-full ' : '') + 'space-y-1.5';
+            const visRule = field.visible_when !== undefined ? field.visible_when : field.visibility;
+            if (visRule !== undefined && visRule !== null && visRule !== '') {
+                conditionalEntries.push({ el: fieldBox, rule: visRule });
+            }
 
             const labelBox = document.createElement('div');
             labelBox.className = 'flex items-center justify-between';
             const label = document.createElement('label');
-            label.className = 'block text-xs font-bold text-[var(--admin-text)]';
+            label.className = 'block text-xs font-medium text-[var(--admin-text-muted)]';
             label.textContent = fieldLabel;
             labelBox.appendChild(label);
             if (widget === 'markdown') {
@@ -956,7 +1039,7 @@
             if (widget === 'markdown') {
                 const mdArea = document.createElement('textarea');
                 mdArea.rows = 8;
-                mdArea.className = 'w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg p-3 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)] resize-y leading-relaxed';
+                mdArea.className = 'walnut-quiet-input w-full rounded-lg p-3 text-xs font-mono text-[var(--admin-text)] outline-none resize-y leading-relaxed';
                 mdArea.placeholder = field.placeholder || '# Markdown...';
                 mdArea.value = typeof fieldVal === 'object' ? JSON.stringify(fieldVal) : String(fieldVal ?? '');
                 mdArea.oninput = function(e) {
@@ -972,7 +1055,7 @@
             } else if (widget === 'textarea') {
                 const textarea = document.createElement('textarea');
                 textarea.rows = 2;
-                textarea.className = 'w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg p-2.5 text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)] resize-y leading-relaxed';
+                textarea.className = 'walnut-quiet-input w-full rounded-lg p-2.5 text-xs text-[var(--admin-text)] outline-none resize-y leading-relaxed';
                 textarea.placeholder = field.placeholder || 'Enter text or @api:dataset:... / @api:micro:...';
                 textarea.value = typeof fieldVal === 'object' ? JSON.stringify(fieldVal) : String(fieldVal ?? '');
                 textarea.oninput = function(e) {
@@ -1018,7 +1101,7 @@
             } else if (widget === 'number') {
                 const numInput = document.createElement('input');
                 numInput.type = 'number';
-                numInput.className = 'w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-2.5 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]';
+                numInput.className = 'walnut-quiet-input w-full h-8 rounded-lg px-2.5 text-xs font-mono text-[var(--admin-text)] outline-none';
                 numInput.value = String(fieldVal !== undefined && fieldVal !== '' ? fieldVal : 0);
                 numInput.oninput = function(e) {
                     blockProps[fieldKey] = Number(e.target.value);
@@ -1375,7 +1458,7 @@
                 textInput.id = inputId;
                 textInput.type = 'text';
                 textInput.placeholder = field.placeholder || t('pages.logo_asset_ph');
-                textInput.className = 'flex-1 h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-2.5 text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)] font-mono';
+                textInput.className = 'walnut-quiet-input flex-1 h-8 rounded-lg px-2.5 text-xs text-[var(--admin-text)] outline-none font-mono';
                 textInput.value = String(fieldVal ?? '');
 
                 const previewImg = document.createElement('img');
@@ -1428,7 +1511,7 @@
                 const textInput = document.createElement('input');
                 textInput.type = 'text';
                 textInput.placeholder = field.placeholder || '';
-                textInput.className = 'w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-2.5 text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)] ' + (widget === 'url' ? 'font-mono' : '');
+                textInput.className = 'walnut-quiet-input w-full h-8 rounded-lg px-2.5 text-xs text-[var(--admin-text)] outline-none ' + (widget === 'url' ? 'font-mono' : '');
                 textInput.value = String(fieldVal ?? '');
                 const mapMount = document.createElement('div');
                 textInput.oninput = function(e) {
@@ -1456,6 +1539,7 @@
             body.appendChild(fieldBox);
         });
 
+        syncConditionalFields();
         return body;
     }
 
@@ -1488,7 +1572,8 @@
     window.__EDGE_RUNTIME__ = window.__EDGE_RUNTIME__ || {};
     window.__EDGE_RUNTIME__.pageEditorFields = {
         createBlockFieldsBody,
-        createBlockCustomJsPane
+        createBlockCustomJsPane,
+        evaluateFieldVisibleWhen
     };
     window.__WALNUT_API_SUGGEST__ = {
         extractApiTokenAtCaret,

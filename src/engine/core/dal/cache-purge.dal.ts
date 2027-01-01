@@ -2,15 +2,15 @@ import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types'
 import { invalidateSiteMemoryCache, findSiteById } from './sites.dal';
 import { invalidateQueryCache } from './runtime-cache.dal';
 import { isLocalHost } from '../url';
-import { SITE_LOCALE_CATALOG, getSiteSupportedLocales, getLocaleShortPrefix, normalizeLocaleCode } from '../i18n';
-import { parseJson } from '../utils';
+import { getSiteSupportedLocales, getLocaleShortPrefix, normalizeLocaleCode } from '../locale-utils';
+import { parseJson } from '../utils-core';
 import { getEdgeCache } from '../platform';
 import { clearAssetCache } from '../assets';
 import {
     normalizeRoutePath,
     buildSpecialRouteCacheRequest
 } from './route-fallback.dal';
-import { RESERVED_SYSTEM_EXACT_PATHS, EDITABLE_ERROR_ROUTE_PATHS } from '../../../shared/content-rules';
+import { SITE_LOCALE_RULES, RESERVED_SYSTEM_EXACT_PATHS, EDITABLE_ERROR_ROUTE_PATHS } from '../../../shared/route-path-utils';
 import {
     CORE_SYSTEM_FEED_PATHS,
     CORE_AGGREGATE_PATHS,
@@ -55,7 +55,7 @@ export function buildTouchSiteUpdatedAtStatement(
     return db.prepare(`UPDATE sites SET updated_at = ? WHERE id = ?`).bind(nowIso, siteId);
 }
 
-const FALLBACK_SPECIAL_LOCALES = Array.from(new Set(['default', ...SITE_LOCALE_CATALOG.map(c => c.code)]));
+const FALLBACK_SPECIAL_LOCALES = Array.from(new Set(['default', ...SITE_LOCALE_RULES.map(c => c.code)]));
 
 function deleteSpecialRouteCaches(
     edgeCache: Cache | null | undefined,
@@ -104,7 +104,7 @@ export async function mutateAndFlushRoutes(
 
 export function buildAllCatalogFeedPaths(): string[] {
     const paths = new Set<string>(['/feed.xml', '/feed.json', '/rss.xml']);
-    for (const meta of SITE_LOCALE_CATALOG) {
+    for (const meta of SITE_LOCALE_RULES) {
         for (const ext of ['feed.xml', 'feed.json', 'rss.xml']) {
             paths.add(`/${meta.prefix}/${ext}`);
             paths.add(`/${meta.code}/${ext}`);
@@ -221,6 +221,49 @@ export async function purgeEdgeAndZoneCache(
         edgeOrigins.push(assetOrigin);
     }
 
+    const cfEnv = opts.env || (globalThis as any).__CF_ENV__;
+    // Prefer per-site Zone credentials so multi-Zone tenants can override Worker-level defaults while same-Zone subdomains inherit them.
+    const zoneId = String(siteSettings.cf_zone_id || cfEnv?.CF_ZONE_ID || '').trim();
+    const rawApiToken = String(siteSettings.cf_api_token || cfEnv?.CF_API_TOKEN || '').trim();
+    const apiToken = rawApiToken.startsWith('enc:v1:')
+        ? await import('../crypto/vault').then(m => m.vaultDecrypt(rawApiToken, siteId, 'cf_api_token', cfEnv, db)).catch(() => '')
+        : rawApiToken;
+    const hasActiveZonePurge = Boolean(zoneId && apiToken && rawDomain && rawDomain !== '*' && !isLocalHost(rawDomain));
+
+    const purgeUrls: string[] = [];
+    for (const origin of Array.from(new Set(zoneOrigins))) {
+        for (const p of targetPaths) {
+            purgeUrls.push(`${origin}${p}`);
+        }
+    }
+
+    // Dispatch Cloudflare Zone Purge first so large local POP cache fanout can never exhaust the 50-subrequest budget before global purge runs.
+    if (hasActiveZonePurge) {
+        const purgeEndpoint = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/purge_cache`;
+        const reqHeaders = {
+            'Authorization': `Bearer ${apiToken}`,
+            'Content-Type': 'application/json'
+        };
+        if (opts.purgeEverything) {
+            await fetch(purgeEndpoint, {
+                method: 'POST',
+                headers: reqHeaders,
+                body: JSON.stringify({ purge_everything: true })
+            }).catch(() => {});
+        } else {
+            const zoneFiles = Array.from(new Set(purgeUrls.filter(u => !u.startsWith('http://localhost'))));
+            // Cloudflare purge_cache rejects payloads exceeding 30 URLs per request.
+            for (let i = 0; i < zoneFiles.length; i += 30) {
+                const chunk = zoneFiles.slice(i, i + 30);
+                await fetch(purgeEndpoint, {
+                    method: 'POST',
+                    headers: reqHeaders,
+                    body: JSON.stringify({ files: chunk })
+                }).catch(() => {});
+            }
+        }
+    }
+
     const deletePromises: Promise<boolean>[] = [];
     if (edgeCache) {
         let edgePaths = opts.purgeEverything ? Array.from(new Set([...targetPaths, '/robots.txt'])) : targetPaths;
@@ -247,12 +290,6 @@ export async function purgeEdgeAndZoneCache(
             }
         }
     }
-    const purgeUrls: string[] = [];
-    for (const origin of Array.from(new Set(zoneOrigins))) {
-        for (const p of targetPaths) {
-            purgeUrls.push(`${origin}${p}`);
-        }
-    }
     const specialLocales = [
         ...(site?.default_locale ? [site.default_locale] : []),
         ...(Array.isArray(siteSettings?.languages) ? siteSettings.languages.map((l: unknown) => String(l || '').trim()).filter(Boolean) : [])
@@ -266,39 +303,6 @@ export async function purgeEdgeAndZoneCache(
     }
     if (deletePromises.length > 0) {
         await Promise.allSettled(deletePromises);
-    }
-
-    const cfEnv = opts.env || (globalThis as any).__CF_ENV__;
-    const zoneId = cfEnv?.CF_ZONE_ID || siteSettings.cf_zone_id;
-    const rawApiToken = String(cfEnv?.CF_API_TOKEN || siteSettings.cf_api_token || '').trim();
-    const apiToken = rawApiToken.startsWith('enc:v1:')
-        ? await import('../crypto/vault').then(m => m.vaultDecrypt(rawApiToken, siteId, 'cf_api_token', cfEnv, db)).catch(() => '')
-        : rawApiToken;
-
-    if (zoneId && apiToken && rawDomain && rawDomain !== '*' && !isLocalHost(rawDomain)) {
-        const purgeEndpoint = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/purge_cache`;
-        const reqHeaders = {
-            'Authorization': `Bearer ${apiToken}`,
-            'Content-Type': 'application/json'
-        };
-        if (opts.purgeEverything) {
-            await fetch(purgeEndpoint, {
-                method: 'POST',
-                headers: reqHeaders,
-                body: JSON.stringify({ purge_everything: true })
-            }).catch(() => {});
-            return;
-        }
-        const zoneFiles = Array.from(new Set(purgeUrls.filter(u => !u.startsWith('http://localhost'))));
-        // Cloudflare purge_cache rejects payloads exceeding 30 URLs per request.
-        for (let i = 0; i < zoneFiles.length; i += 30) {
-            const chunk = zoneFiles.slice(i, i + 30);
-            await fetch(purgeEndpoint, {
-                method: 'POST',
-                headers: reqHeaders,
-                body: JSON.stringify({ files: chunk })
-            }).catch(() => {});
-        }
     }
 }
 
@@ -469,7 +473,9 @@ export async function invalidateSiteCache(
     const { siteId } = intent;
     if (intent.invalidateSiteMemory !== false) invalidateSiteMemoryCache(siteId);
     if (intent.invalidateQuery) invalidateQueryCache(siteId);
-    if (intent.invalidateAssetCache) clearAssetCache();
+    if (intent.invalidateAssetCache) {
+        clearAssetCache();
+    }
 
     const site = intent.siteOverride !== undefined
         ? intent.siteOverride

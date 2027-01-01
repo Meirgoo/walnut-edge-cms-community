@@ -1,10 +1,27 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import {
     buildUpsertThemeStatement,
-    buildInsertThemeVersionStatement
+    buildInsertThemeVersionStatement,
+    findSiteIdsUsingTheme
 } from '../core/dal/themes.dal';
+import { markSiteRoutesDirty } from '../core/dal/cache-purge.dal';
 import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite } from './auth-guard.helper';
 import { bytesToHex } from '../core/auth/crypto';
+
+export async function markThemeSitesDirty(
+    db: any,
+    themeId: string,
+    themeSlug?: string,
+    fallbackSiteId?: string,
+    opts?: { skipPurge?: boolean }
+): Promise<string[]> {
+    const siteIds = await findSiteIdsUsingTheme(db, themeId, themeSlug);
+    if (fallbackSiteId && !siteIds.includes(fallbackSiteId)) {
+        siteIds.push(fallbackSiteId);
+    }
+    await Promise.all(siteIds.map((sid) => markSiteRoutesDirty(db, sid, undefined, { skipPurge: opts?.skipPurge })));
+    return siteIds;
+}
 
 export function sanitizeSafeThemeSlug(raw?: string | null): string {
     const clean = String(raw || '').trim().toLowerCase();
@@ -168,6 +185,11 @@ export async function mergeThemeComponentsThreeWay(
     return { components: merged, conflictCount, upgradedCount, preservedCount };
 }
 
+const ALLOWED_THEME_ASSET_EXTENSIONS = new Set([
+    'css', 'js', 'mjs', 'json', 'svg', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'avif',
+    'woff', 'woff2', 'ttf', 'otf', 'ico', 'txt', 'map'
+]);
+
 export async function syncRepoAssetsToR2(dal: any, themeSlug: string, assets: any[], executionCtx: any) {
     const safeSlug = sanitizeSafeThemeSlug(themeSlug);
     const bucket = dal.bucket;
@@ -175,6 +197,11 @@ export async function syncRepoAssetsToR2(dal: any, themeSlug: string, assets: an
     if (!bucket || typeof bucket.put !== 'function') return;
     for (const asset of assets) {
         const cleanPath = sanitizeSafeThemeAssetRelPath(asset.file_path, true);
+        const dotIdx = cleanPath.lastIndexOf('.');
+        const ext = dotIdx >= 0 ? cleanPath.slice(dotIdx + 1).toLowerCase() : '';
+        if (!ext || !ALLOWED_THEME_ASSET_EXTENSIONS.has(ext)) {
+            throw new Error(`SECURITY_FORBIDDEN_THEME_ASSET: Disallowed extension [${ext || 'none'}]`);
+        }
         const r2Key = `theme/${safeSlug}/${cleanPath}`;
         const mime = asset.content_type || (cleanPath.endsWith('.css') ? 'text/css' : (cleanPath.endsWith('.js') ? 'application/javascript' : 'text/plain'));
         await bucket.put(r2Key, asset.content, { httpMetadata: { contentType: mime } });

@@ -42,7 +42,7 @@ import {
 } from '../core/dal/pages.dal';
 import { findEntityVersionById } from '../core/dal/versions.dal';
 import { findPublishedTheme } from '../core/dal/themes.dal';
-import { findInboundRelationSourcePaths } from '../core/dal/relations.dal';
+import { findInboundRelationSourcePaths, backfillBrokenWikiRelationTargets } from '../core/dal/relations.dal';
 import {
     resolveActiveSiteId,
     assertSiteAdmin,
@@ -470,9 +470,15 @@ export async function persistPageWithVcs(
                         ...cascade.stmts
                     ]);
                     invalidateSiteMemoryCache(siteId);
+                    const inboundDirtyPaths = (!isTemplatePage && (!isSlugUnchanged || !isStatusUnchanged || !isVisibilityUnchanged || !isTitleUnchanged))
+                        ? await findInboundRelationSourcePaths(dal.db, siteId, pageId, [existing.slug, existing.title, slug, title], siteDefaultLocale)
+                        : [];
+                    if (!isTemplatePage && status === 'published' && visibility === 'public') {
+                        await backfillBrokenWikiRelationTargets(dal.db, siteId, pageId, 'page', [slug, title]).catch(() => {});
+                    }
                     return makeResult(latestVer.id, latestVer.version_number, false, true, {
-                        extraDirtyPaths: cascade.dirtyPaths,
-                        extraPurgePaths: allPurgePaths,
+                        extraDirtyPaths: Array.from(new Set([...cascade.dirtyPaths, ...inboundDirtyPaths])),
+                        extraPurgePaths: Array.from(new Set([...allPurgePaths, ...inboundDirtyPaths])),
                         oldTranslationGroupId: oldTgId,
                         publishedAt: resolvedPublishedAt
                     });
@@ -518,10 +524,16 @@ export async function persistPageWithVcs(
                 ]);
                 invalidateSiteMemoryCache(siteId);
                 await syncWikiRelationsBatch(dal, siteId, pageId, 'page', collectStringsFromBlocks(parseJson(effectiveContentRaw, [])), locale);
+                const inboundDirtyPaths = (!isTemplatePage && (!isSlugUnchanged || !isStatusUnchanged || !isVisibilityUnchanged || !isTitleUnchanged))
+                    ? await findInboundRelationSourcePaths(dal.db, siteId, pageId, [existing.slug, existing.title, slug, title], siteDefaultLocale)
+                    : [];
+                if (!isTemplatePage && status === 'published' && visibility === 'public') {
+                    await backfillBrokenWikiRelationTargets(dal.db, siteId, pageId, 'page', [slug, title]).catch(() => {});
+                }
 
                 return makeResult(newVersionId, nextVersionNumber, false, true, {
-                    extraDirtyPaths: cascade.dirtyPaths,
-                    extraPurgePaths: allPurgePaths,
+                    extraDirtyPaths: Array.from(new Set([...cascade.dirtyPaths, ...inboundDirtyPaths])),
+                    extraPurgePaths: Array.from(new Set([...allPurgePaths, ...inboundDirtyPaths])),
                     oldTranslationGroupId: oldTgId,
                     publishedAt: resolvedPublishedAt
                 });
@@ -582,8 +594,18 @@ export async function persistPageWithVcs(
     ]);
     invalidateSiteMemoryCache(siteId);
     await syncWikiRelationsBatch(dal, siteId, pageId, 'page', collectStringsFromBlocks(parseJson(effectiveContentRaw, [])), locale);
+    const inboundDirtyPaths = !isTemplatePage
+        ? await findInboundRelationSourcePaths(dal.db, siteId, pageId, [slug, title], siteDefaultLocale)
+        : [];
+    if (!isTemplatePage && status === 'published' && visibility === 'public') {
+        await backfillBrokenWikiRelationTargets(dal.db, siteId, pageId, 'page', [slug, title]).catch(() => {});
+    }
 
-    return makeResult(newVersionId, 1, false, false, { publishedAt });
+    return makeResult(newVersionId, 1, false, false, {
+        extraDirtyPaths: inboundDirtyPaths,
+        extraPurgePaths: inboundDirtyPaths,
+        publishedAt
+    });
 }
 
 export interface CreatePageFromJsonPayload {

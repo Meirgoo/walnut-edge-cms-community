@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 import { fetchAsset } from '../../engine/core/assets';
 import { renderTemplate } from '../../engine/render/template';
-import { getAdminI18nSlice, formatSiteDateTime, formatDateTimeLocalInZone, t } from '../../engine/core/i18n';
+import { getAdminI18nSlice, formatSiteDateTime, formatDateTimeLocalInZone, normalizeLocaleCode, t } from '../../engine/core/i18n';
 import { getCommercialSnippet } from '../../engine/core/crypto/vault';
 import { normalizeContentVisibility, normalizePagination } from '../../engine/core/dal/content-common';
 import { escapeHtml, escapeHtmlAttr, escapeJsAttr, parseJson } from '../../engine/core/utils';
@@ -113,6 +113,21 @@ export function asciiSafeJson(obj: unknown): string {
     return JSON.stringify(obj).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
+export function validateNewPasswordPair(
+    formData: Record<string, any>,
+    locale: string
+): { ok: true; newPassword: string } | { ok: false; error: string } {
+    const newPassword = (formData.new_password as string || '').trim();
+    const confirmPassword = (formData.confirm_password as string || '').trim();
+    if (!newPassword || newPassword.length < 6) {
+        return { ok: false, error: t(locale, 'profile.password_min_length') };
+    }
+    if (newPassword !== confirmPassword) {
+        return { ok: false, error: t(locale, 'profile.passwords_mismatch') };
+    }
+    return { ok: true, newPassword };
+}
+
 export function renderStatusMessage(
     c: Context,
     message: string,
@@ -185,7 +200,37 @@ export function renderSharePreviewBtnHtml(
     titleAttr: string
 ): string {
     if (!isEdit || !entityId) return '';
-    return `<button type="button" id="${entityType}-share-preview-btn" data-entity-id="${escapeHtmlAttr(entityId)}" onclick="window.copyEntitySharePreviewUrl && window.copyEntitySharePreviewUrl('${entityType}', this.getAttribute('data-entity-id'))" class="h-8 bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] font-semibold text-xs px-2.5 rounded-lg border border-[var(--admin-border)] transition-colors duration-75 flex items-center space-x-1.5 cursor-pointer" title="${escapeHtmlAttr(titleAttr)}"><span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">link</span><span class="hidden xl:inline">${escapeHtml(label)}</span></button>`;
+    return `<button type="button" id="${entityType}-share-preview-btn" data-entity-id="${escapeHtmlAttr(entityId)}" onclick="window.copyEntitySharePreviewUrl && window.copyEntitySharePreviewUrl('${entityType}', this.getAttribute('data-entity-id'))" class="w-btn-ghost" title="${escapeHtmlAttr(titleAttr)}"><span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">link</span><span class="hidden xl:inline">${escapeHtml(label)}</span></button>`;
+}
+
+export function resolveNextMissingLocale(
+    supportedLocales: string[],
+    existingLocales: Array<string | undefined | null>
+): string {
+    if (!Array.isArray(supportedLocales) || supportedLocales.length <= 1) return '';
+    const existingSet = new Set(
+        existingLocales
+            .map(l => normalizeLocaleCode(String(l || '').trim()))
+            .filter(Boolean)
+    );
+    for (const code of supportedLocales) {
+        const norm = normalizeLocaleCode(code);
+        if (norm && !existingSet.has(norm)) return norm;
+    }
+    return '';
+}
+
+export function renderAddLocalePillHtml(opts: {
+    href: string;
+    label: string;
+    targetLocale?: string;
+    id?: string;
+    extraClass?: string;
+}): string {
+    const titleText = opts.targetLocale ? `${opts.label} (${opts.targetLocale})` : opts.label;
+    const idAttr = opts.id ? ` id="${escapeHtmlAttr(opts.id)}"` : '';
+    const cls = `list-pill-add-locale${opts.extraClass ? ` ${opts.extraClass}` : ''}`;
+    return `<a${idAttr} href="${escapeHtmlAttr(opts.href)}" class="${cls}" title="${escapeHtmlAttr(titleText)}" aria-label="${escapeHtmlAttr(titleText)}"><span class="material-symbols-outlined text-[13px] leading-none">add</span></a>`;
 }
 
 export function renderPastVersionsHtml(

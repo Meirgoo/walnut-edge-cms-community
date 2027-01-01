@@ -245,27 +245,28 @@ export async function getSchedulerHealth(
     }
 }
 
-// Mark timed-out one-off tasks as failed and re-queue recurring preset schedules so cron outages do not permanently kill them.
+// Mark timed-out one-off (or repeatedly timing-out) tasks as failed; re-queue recurring tasks once with a 5m backoff so transient CPU spikes do not permanently kill custom intervals.
 export async function recoverZombieRunningTasks(
     db: D1Database,
     zombieCutoffIso: string,
     reason = 'Execution timeout (suspected edge CPU limit)'
 ): Promise<number> {
     try {
-        const nowIso = new Date().toISOString();
+        const retryAtIso = new Date(Date.now() + 5 * 60_000).toISOString();
+        const isRecurringExpr = `COALESCE(schedule_type, '') = 'recurring' AND (COALESCE(cron_interval_minutes, 0) > 0 OR COALESCE(interval_preset, '') IN ('hourly', 'daily', 'weekly', 'monthly'))`;
         const [failRes, retryRes] = await db.batch([
             db.prepare(`
                 UPDATE scheduled_tasks
                 SET status = 'failed', last_result = ?
                 WHERE status = 'running' AND REPLACE(COALESCE(last_run_at, created_at), ' ', 'T') <= ?
-                  AND (schedule_type = 'once' OR interval_preset IS NULL OR interval_preset NOT IN ('hourly', 'daily', 'weekly', 'monthly'))
-            `).bind(reason, zombieCutoffIso),
+                  AND (NOT (${isRecurringExpr}) OR COALESCE(last_result, '') = ?)
+            `).bind(reason, zombieCutoffIso, reason),
             db.prepare(`
                 UPDATE scheduled_tasks
                 SET status = 'pending', next_run_at = ?, last_result = ?
                 WHERE status = 'running' AND REPLACE(COALESCE(last_run_at, created_at), ' ', 'T') <= ?
-                  AND schedule_type = 'recurring' AND interval_preset IN ('hourly', 'daily', 'weekly', 'monthly')
-            `).bind(nowIso, reason, zombieCutoffIso)
+                  AND (${isRecurringExpr}) AND COALESCE(last_result, '') != ?
+            `).bind(retryAtIso, reason, zombieCutoffIso, reason)
         ]);
         return (failRes.meta?.changes || 0) + (retryRes.meta?.changes || 0);
     } catch {

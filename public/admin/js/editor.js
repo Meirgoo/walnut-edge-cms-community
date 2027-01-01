@@ -40,20 +40,9 @@
             if (willOpen) {
                 sidebar.classList.remove('hidden');
                 sidebar.classList.add('mobile-inspector-open');
-                let backdrop = document.getElementById('mobile-drawer-backdrop');
-                if (!backdrop) {
-                    backdrop = document.createElement('div');
-                    backdrop.id = 'mobile-drawer-backdrop';
-                    backdrop.className = 'fixed inset-0 z-50 bg-black/25';
-                    backdrop.addEventListener('click', function() {
-                        if (window.closeMobileDrawers) window.closeMobileDrawers();
-                    });
+                if (typeof window.__walnutEnsureMobileDrawerBackdrop === 'function') {
+                    window.__walnutEnsureMobileDrawerBackdrop(sidebar.parentElement || document.body).classList.remove('hidden');
                 }
-                const targetParent = sidebar.parentElement || document.body;
-                if (backdrop.parentElement !== targetParent) {
-                    targetParent.appendChild(backdrop);
-                }
-                backdrop.classList.remove('hidden');
             }
             return;
         }
@@ -160,11 +149,10 @@
             sourcePane.classList.toggle('w-1/2', resolved === 'split');
         }
         if (sourceInner && sourceInner.classList) {
-            sourceInner.classList.toggle('max-w-4xl', resolved === 'edit');
+            sourceInner.classList.toggle('max-w-[52rem]', resolved === 'edit');
             sourceInner.classList.toggle('mx-auto', resolved === 'edit');
-            sourceInner.classList.toggle('px-8', resolved === 'edit');
-            sourceInner.classList.toggle('px-10', resolved === 'split');
-            sourceInner.classList.toggle('lg:px-12', resolved === 'split');
+            sourceInner.classList.toggle('md:px-10', resolved === 'edit');
+            sourceInner.classList.toggle('lg:px-10', resolved === 'split');
         }
         if (preview && preview.classList) {
             preview.classList.toggle('hidden', resolved !== 'split');
@@ -172,8 +160,8 @@
         document.querySelectorAll('#editor-view-toggle button[data-mode]').forEach(function(btn) {
             const isActive = btn.getAttribute('data-mode') === resolved;
             btn.className = isActive
-                ? 'h-full px-2.5 rounded-md text-[13px] font-semibold transition-colors cursor-pointer bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] flex items-center'
-                : 'h-full px-2.5 rounded-md text-[13px] font-semibold transition-colors cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] flex items-center';
+                ? 'h-full px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] flex items-center'
+                : 'h-full px-2 rounded-md text-xs font-medium transition-colors cursor-pointer text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] flex items-center';
         });
         if (resolved === 'split' && window.updatePreview) {
             window.updatePreview();
@@ -829,6 +817,8 @@
                 if (window.walnutShowSaveNotices && Array.isArray(data.notices)) {
                     window.walnutShowSaveNotices(data.notices);
                 }
+                const dirtyDot = document.getElementById('article-dirty-dot');
+                if (dirtyDot) dirtyDot.classList.add('hidden');
                 return { ok: true, slug: data.slug || data.rawSlug || slugVal };
             } else {
                 window.showToast(t('articles.save_rejected', { reason: data.error || '' }), 'error');
@@ -1598,6 +1588,25 @@
                     e.stopPropagation();
                 }
             }, true);
+        }
+
+        const titleInputEl = document.getElementById('article-title-input');
+        const topbarTitleEl = document.getElementById('editor-topbar-title');
+        const dirtyDotEl = document.getElementById('article-dirty-dot');
+        const markDirty = function() {
+            if (dirtyDotEl) dirtyDotEl.classList.remove('hidden');
+        };
+        if (titleInputEl && !titleInputEl.__walnutTitleSyncBound && typeof titleInputEl.addEventListener === 'function') {
+            titleInputEl.__walnutTitleSyncBound = '1';
+            titleInputEl.addEventListener('input', function() {
+                if (topbarTitleEl) topbarTitleEl.textContent = titleInputEl.value || '';
+                markDirty();
+            });
+        }
+        const editorCoreEl = document.getElementById('editor-core');
+        if (editorCoreEl && !editorCoreEl.__walnutDirtyBound && typeof editorCoreEl.addEventListener === 'function') {
+            editorCoreEl.__walnutDirtyBound = '1';
+            editorCoreEl.addEventListener('input', markDirty);
         }
 
         syncEditorBootstrapData();

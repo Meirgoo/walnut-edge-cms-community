@@ -5,7 +5,7 @@ import type {
     D1SessionBookmark,
     D1SessionConstraint
 } from '@cloudflare/workers-types';
-import { getCookieValue, getIsolateSingleton } from '../utils';
+import { getCookieValue, getIsolateSingleton } from '../utils-core';
 
 const RAW_D1_DB_SYM = Symbol.for('walnut.d1.rawDb');
 const D1_SESSION_FACADE_SYM = Symbol.for('walnut.d1.sessionFacade');
@@ -65,7 +65,7 @@ function wrapGuardedPreparedStatement(
         rawOp: () => Promise<T>,
         allowFallback: boolean
     ): Promise<T> => {
-        if (guard.broken && allowFallback) {
+        if (guard.broken) {
             return rawOp();
         }
         if (!guard.probed && allowFallback) {
@@ -298,8 +298,12 @@ export function createD1Session(
                 return s;
             });
             const unwrappedSessionStmts = statements.map((s) => ((s as any)?.[RAW_D1_STMT_SYM] as D1PreparedStatement | undefined) || s);
-            if (guard.broken && isAllReadOnly) {
-                return rawDb.batch<T>(unwrapRawDbStmts());
+            if (guard.broken) {
+                const res = await rawDb.batch<T>(unwrapRawDbStmts());
+                if (!isAllReadOnly) {
+                    clearRequestScopedReads(sessionDb);
+                }
+                return res;
             }
             if (!guard.probed && isAllReadOnly) {
                 try {
@@ -339,7 +343,7 @@ export function createD1Session(
     Object.defineProperty(sessionDb, D1_SESSION_FACADE_SYM, { value: true, enumerable: false });
     Object.defineProperty(sessionDb, RAW_D1_DB_SYM, { value: rawDb, enumerable: false });
     Object.defineProperty(sessionDb, D1_SESSION_META_SYM, {
-        value: { constraintOrBookmark, isPrimaryWritePath: constraintOrBookmark === 'first-primary' },
+        value: { constraintOrBookmark, isPrimaryWritePath: constraintOrBookmark === 'first-primary', session, guard },
         enumerable: false
     });
 
@@ -350,6 +354,88 @@ export function createD1Session(
         constraintOrBookmark,
         getBookmark: () => session.getBookmark()
     };
+}
+
+/**
+ * Execute a read-only SQL batch directly against the underlying D1 session without allocating
+ * intermediate per-statement facade closures on the cold visitor hot path.
+ */
+export async function runReadOnlySessionBatch<T = any>(
+    db: D1Database,
+    queries: Array<{ sql: string; params: unknown[] }>
+): Promise<Array<{ results?: T[] }>> {
+    const meta = (db as any)?.[D1_SESSION_META_SYM] as {
+        session?: D1DatabaseSession;
+        guard?: SessionGuardState;
+    } | undefined;
+    const rawDb = getRawD1Database(db) || db;
+    const buildStmts = (target: { prepare: (sql: string) => D1PreparedStatement }) =>
+        queries.map((q) => (q.params.length > 0 ? target.prepare(q.sql).bind(...q.params) : target.prepare(q.sql)));
+
+    if (meta?.session && meta.guard) {
+        if (meta.guard.broken) {
+            return rawDb.batch<T>(buildStmts(rawDb)) as Promise<Array<{ results?: T[] }>>;
+        }
+        const sessionStmts = buildStmts(meta.session);
+        if (!meta.guard.probed) {
+            try {
+                const res = await raceSessionProbe(meta.session.batch<T>(sessionStmts));
+                meta.guard.probed = true;
+                return res as Array<{ results?: T[] }>;
+            } catch (err: any) {
+                if (err && err.message === 'D1_SESSION_PROBE_TIMEOUT') {
+                    meta.guard.broken = true;
+                    meta.guard.probed = true;
+                    return rawDb.batch<T>(buildStmts(rawDb)) as Promise<Array<{ results?: T[] }>>;
+                }
+                throw err;
+            }
+        }
+        return meta.session.batch<T>(sessionStmts) as Promise<Array<{ results?: T[] }>>;
+    }
+    return db.batch<T>(buildStmts(db)) as Promise<Array<{ results?: T[] }>>;
+}
+
+/**
+ * Execute a cold read-only batch directly against `rawDb.withSession('first-unconstrained')`
+ * without instantiating the full request D1Session facade/Proxy when no bookmark header/cookie is present.
+ */
+export async function runDirectUnconstrainedBatch<T = any>(
+    rawOrFacade: D1Database,
+    queries: Array<{ sql: string; params: unknown[] }>
+): Promise<Array<{ results?: T[] }>> {
+    const rawDb = getRawD1Database(rawOrFacade) || rawOrFacade;
+    const buildStmts = (target: { prepare: (sql: string) => D1PreparedStatement }) =>
+        queries.map((q) => (q.params.length > 0 ? target.prepare(q.sql).bind(...q.params) : target.prepare(q.sql)));
+    if (typeof (rawDb as any).withSession !== 'function') {
+        return rawDb.batch<T>(buildStmts(rawDb)) as Promise<Array<{ results?: T[] }>>;
+    }
+    const guard = getSessionGuardState(rawDb as object);
+    if (guard.broken) {
+        return rawDb.batch<T>(buildStmts(rawDb)) as Promise<Array<{ results?: T[] }>>;
+    }
+    let session: D1DatabaseSession;
+    try {
+        session = rawDb.withSession('first-unconstrained');
+    } catch {
+        return rawDb.batch<T>(buildStmts(rawDb)) as Promise<Array<{ results?: T[] }>>;
+    }
+    const sessionStmts = buildStmts(session);
+    if (!guard.probed) {
+        try {
+            const res = await raceSessionProbe(session.batch<T>(sessionStmts));
+            guard.probed = true;
+            return res as Array<{ results?: T[] }>;
+        } catch (err: any) {
+            if (err && err.message === 'D1_SESSION_PROBE_TIMEOUT') {
+                guard.broken = true;
+                guard.probed = true;
+                return rawDb.batch<T>(buildStmts(rawDb)) as Promise<Array<{ results?: T[] }>>;
+            }
+            throw err;
+        }
+    }
+    return session.batch<T>(sessionStmts) as Promise<Array<{ results?: T[] }>>;
 }
 
 export function initRequestD1Session(

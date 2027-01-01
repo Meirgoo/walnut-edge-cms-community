@@ -3,7 +3,7 @@ import type { SchedulerHealthSummary } from '../../engine/core/dal/cron-probe.da
 import { renderTemplate } from '../../engine/render/template';
 import { formatSiteDateTime, formatHourBucketInZone, t } from '../../engine/core/i18n';
 import { escapeHtml, escapeHtmlAttr, escapeJsAttr } from '../../engine/core/utils';
-import { renderEmptyTableRow, mi } from '../routes/common';
+import { renderEmptyTableRow, mi } from '../routes/common-ui';
 
 export interface UserRow {
     id: string;

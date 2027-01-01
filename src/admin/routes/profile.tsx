@@ -10,7 +10,9 @@ import { setSessionCookie } from '../../engine/core/auth/session';
 import { isCFAccessBuildEnabled } from '../../engine/core/auth/cf-access-flag';
 import { isSecureContext } from '../../engine/core/url';
 import { UserProfilePage } from '../pages/UserProfile';
-import { getAdminRouteContext, runAdminPipeline, renderStatusMessage } from './common';
+import { getAdminRouteContext } from './context';
+import { runAdminPipeline } from './pipeline';
+import { renderStatusMessage, validateNewPasswordPair } from './common-ui';
 import { verifyRootAccess } from './root';
 
 export const profileRouter = new Hono<AppHonoEnv>();
@@ -57,16 +59,11 @@ profileRouter.post('/api/change-password', async (c) => {
 
     const authMode = (formData.auth_mode as string || 'password');
     const oldPassword = (formData.old_password as string || '').trim();
-    const newPassword = (formData.new_password as string || '').trim();
-    const confirmPassword = (formData.confirm_password as string || '').trim();
-
-    if (!newPassword || newPassword.length < 6) {
-        return renderStatusMessage(c, t(locale, 'profile.password_min_length'), 'error', 400);
+    const pwCheck = validateNewPasswordPair(formData, locale);
+    if (!pwCheck.ok) {
+        return renderStatusMessage(c, pwCheck.error, 'error', 400);
     }
-
-    if (newPassword !== confirmPassword) {
-        return renderStatusMessage(c, t(locale, 'profile.passwords_mismatch'), 'error', 400);
-    }
+    const newPassword = pwCheck.newPassword;
 
     if (authMode === 'cf_access') {
         const rootCheck = await verifyRootAccess(c);

@@ -1,7 +1,7 @@
 <div class="p-4 sm:p-6 md:p-8 overflow-y-auto h-full space-y-5 w-full">
     <div class="border-b border-[var(--admin-border)] pb-4 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 sm:gap-4">
         <div>
-            <h1 class="text-xl font-black text-[var(--admin-text)] tracking-tight">{{themes_title}}</h1>
+            <h1 class="text-xl font-semibold text-[var(--admin-text)] tracking-tight">{{themes_title}}</h1>
             <p class="text-xs text-[var(--admin-text-muted)] mt-1">{{themes_subtitle}}</p>
         </div>
 
@@ -83,7 +83,7 @@
 </div>
 
 <div id="export-schema-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) document.getElementById('export-schema-modal').classList.add('hidden')">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-xl w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[90vh]">
+    <div class="bg-[var(--admin-surface)] rounded-xl max-w-xl w-full shadow-lg border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[90vh]">
         <div class="px-5 py-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex justify-between items-center">
             <div class="flex items-center space-x-2">
                 <span class="material-symbols-outlined text-[var(--admin-accent-text)] text-[18px]">data_object</span>
@@ -115,7 +115,7 @@
 </div>
 
 <div id="theme-contract-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) window.closeThemeContractModal && window.closeThemeContractModal()">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-3xl w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[90vh]">
+    <div class="bg-[var(--admin-surface)] rounded-xl max-w-3xl w-full shadow-lg border border-[var(--admin-border)] overflow-hidden flex flex-col max-h-[90vh]">
         <div class="px-5 py-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex justify-between items-center shrink-0">
             <div class="flex items-center space-x-2">
                 <span class="material-symbols-outlined text-[var(--admin-accent-text)] text-[18px]">menu_book</span>
@@ -143,7 +143,7 @@
 </div>
 
 <div id="theme-versions-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) document.getElementById('theme-versions-modal').classList.add('hidden')">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-lg w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden max-h-[85vh] flex flex-col">
+    <div class="bg-[var(--admin-surface)] rounded-xl max-w-lg w-full shadow-lg border border-[var(--admin-border)] overflow-hidden max-h-[85vh] flex flex-col">
         <div class="px-5 py-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex justify-between items-center">
             <div>
                 <h3 class="text-sm font-bold text-[var(--admin-text)] flex items-center space-x-1.5">
@@ -163,7 +163,7 @@
 </div>
 
 <div id="component-contract-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this) window.closeComponentContractModal && window.closeComponentContractModal()">
-    <div class="bg-[var(--admin-surface)] rounded-2xl max-w-4xl w-full shadow-2xl border border-[var(--admin-border)] overflow-hidden max-h-[90vh] flex flex-col">
+    <div class="bg-[var(--admin-surface)] rounded-xl max-w-4xl w-full shadow-lg border border-[var(--admin-border)] overflow-hidden max-h-[90vh] flex flex-col">
         <div class="px-5 py-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex justify-between items-center shrink-0">
             <div>
                 <h3 class="text-sm font-bold text-[var(--admin-text)] flex items-center space-x-1.5">

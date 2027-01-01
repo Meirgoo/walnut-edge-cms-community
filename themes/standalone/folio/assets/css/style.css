@@ -1,3 +1,6 @@
+@layer walnut.base, walnut.theme, walnut.utils;
+
+@layer walnut.theme {
 :root {
   color-scheme: light dark;
   --folio-bg: #faf9f6;
@@ -10,8 +13,9 @@
   --folio-muted: #6b6b73;
   --folio-border: rgba(24, 24, 27, 0.1);
   --folio-border-subtle: rgba(24, 24, 27, 0.06);
+  --folio-media-outline: rgba(24, 24, 27, 0.1);
   --folio-accent: var(--edge-primary, #18181b);
-  --folio-on-accent: #faf9f6;
+  --folio-on-accent: var(--edge-on-primary, #faf9f6);
   --folio-shadow-card: 0 0 0 1px var(--folio-border), 0 1px 2px rgba(24, 24, 27, 0.04), 0 4px 12px -4px rgba(24, 24, 27, 0.06);
   --folio-shadow-lift: 0 0 0 1px var(--folio-border), 0 16px 32px -12px rgba(24, 24, 27, 0.14);
   --folio-radius-card: 1.125rem;
@@ -39,8 +43,9 @@ html.dark {
   --folio-muted: #9898a1;
   --folio-border: rgba(244, 244, 245, 0.12);
   --folio-border-subtle: rgba(244, 244, 245, 0.07);
+  --folio-media-outline: rgba(244, 244, 245, 0.12);
   --folio-accent: var(--edge-primary, #f4f4f5);
-  --folio-on-accent: #0c0c0d;
+  --folio-on-accent: var(--edge-on-primary, #0c0c0d);
   --folio-shadow-card: 0 0 0 1px var(--folio-border), 0 1px 3px rgba(0, 0, 0, 0.45);
   --folio-shadow-lift: 0 0 0 1px var(--folio-border), 0 18px 36px -14px rgba(0, 0, 0, 0.65);
 }
@@ -704,6 +709,121 @@ folio-archive[data-variant="ledger"] .folio-card-meta {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
+.folio-skip-link {
+  position: fixed;
+  top: 0.5rem;
+  inset-inline-start: 0.5rem;
+  z-index: 200;
+  padding: 0.5rem 1rem;
+  border-radius: 9999px;
+  background-color: var(--folio-accent);
+  color: var(--folio-on-accent);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-decoration: none;
+  translate: 0 calc(-100% - 1rem);
+  transition: translate 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.folio-skip-link:focus-visible {
+  translate: 0 0;
+  outline: 2px solid var(--folio-accent);
+  outline-offset: 2px;
+}
+
+main#main:focus {
+  outline: none;
+}
+
+:target {
+  scroll-margin-block-start: calc(var(--folio-header-height, 64px) + 1.5rem);
+}
+
+.folio-hero-media img,
+.folio-card-media,
+.folio-prose img {
+  outline: 1px solid var(--folio-media-outline);
+  outline-offset: -1px;
+}
+
+.folio-card-media:empty {
+  background-image: radial-gradient(circle, var(--folio-border) 1px, transparent 1.5px);
+  background-size: 14px 14px;
+}
+
+.folio-card:focus-visible,
+.folio-card:has(:focus-visible) {
+  outline: 2px solid var(--folio-accent);
+  outline-offset: 2px;
+}
+
+.folio-toc-nav a[aria-current="true"] {
+  color: var(--folio-text) !important;
+  font-weight: 600;
+}
+
+.folio-card-meta,
+.folio-meta-dl dd {
+  font-variant-numeric: tabular-nums;
+}
+
+pre,
+pre code {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+:not(pre) > code {
+  unicode-bidi: isolate;
+}
+
+.folio-copy-md-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.6rem;
+  border-radius: 9999px;
+  border: 1px solid var(--folio-border);
+  background: var(--folio-surface);
+  color: var(--folio-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-top: 0.5rem;
+}
+.folio-copy-md-btn:hover {
+  color: var(--folio-text);
+  border-color: var(--folio-accent);
+}
+
+.folio-logo-dark { display: none; }
+html.dark .folio-logo-light { display: none; }
+html.dark .folio-logo-dark { display: block; }
+
+.folio-article-feature {
+  margin: 0 0 1.75rem;
+  border-radius: var(--folio-radius-card);
+  overflow: hidden;
+  border: 1px solid var(--folio-border);
+}
+.folio-article-feature img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 32rem;
+  object-fit: cover;
+}
+folio-article[data-feature-width="hidden"] .folio-article-feature {
+  display: none;
+}
+.folio-prose a.internal {
+  text-decoration-style: dotted;
+  text-underline-offset: 0.2em;
+}
+.folio-prose a.internal.broken {
+  color: var(--folio-muted);
+  text-decoration-style: dashed;
+  opacity: 0.68;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -711,4 +831,5 @@ folio-archive[data-variant="ledger"] .folio-card-meta {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
 }

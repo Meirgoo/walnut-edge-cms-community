@@ -83,11 +83,12 @@ export function parseGitRepoUrl(rawUrl: string, defaultBranch = 'main'): ParsedR
     }
 
     let repoType: 'github' | 'gitlab' | 'gitea' | 'custom';
-    if (host === 'github.com' || host.endsWith('.github.com')) {
+    // Exact public host allowlist prevents prefix-spoofed domains (e.g. gitlab.attacker.com) from bypassing SSRF policy.
+    if (host === 'github.com') {
         repoType = 'github';
-    } else if (host === 'gitlab.com' || host.startsWith('gitlab.') || host.endsWith('.gitlab.com')) {
+    } else if (host === 'gitlab.com') {
         repoType = 'gitlab';
-    } else if (host === 'gitea.com' || host.startsWith('gitea.') || host.endsWith('.gitea.io')) {
+    } else if (host === 'gitea.com') {
         repoType = 'gitea';
     } else {
         repoType = 'custom';
@@ -129,7 +130,14 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
         }
     }
 
+    const MAX_REPO_FILES = 80;
+    const MAX_REPO_FILE_BYTES = 512 * 1024;
+    let fetchedFileCount = 0;
+    const makeFetchSignal = () => (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(10_000) : undefined);
+
     async function fetchFileFromRepo(filePath: string): Promise<string | null> {
+        if (fetchedFileCount >= MAX_REPO_FILES) return null;
+        fetchedFileCount++;
         const cleanPath = String(filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
         if (!cleanPath || /[\x00-\x1f\x7f]/.test(cleanPath)) return null;
         const segments = cleanPath.split('/').filter(Boolean);
@@ -137,24 +145,32 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
         const encodedPath = segments.map((s) => encodeURIComponent(s)).join('/');
         const encOwner = encodeURIComponent(owner);
         const encRepo = encodeURIComponent(repo);
+        const readBoundedText = async (res: Response): Promise<string | null> => {
+            if (!res.ok) return null;
+            const len = Number(res.headers?.get?.('content-length') || 0);
+            if (Number.isFinite(len) && len > MAX_REPO_FILE_BYTES) return null;
+            const txt = await res.text();
+            return txt.length > MAX_REPO_FILE_BYTES ? null : txt;
+        };
         try {
             if (repoType === 'gitlab') {
                 const projectId = encodeURIComponent(`${owner}/${repo}`);
                 const url = `https://${host}/api/v4/projects/${projectId}/repository/files/${encodeURIComponent(segments.join('/'))}/raw?ref=${encodeURIComponent(branch)}`;
-                const res = await fetchImpl(url, { headers, redirect: 'manual' });
-                return res.ok ? await res.text() : null;
+                const res = await fetchImpl(url, { headers, redirect: 'manual', signal: makeFetchSignal() });
+                return await readBoundedText(res);
             }
             if (repoType === 'gitea') {
                 const url = `https://${host}/api/v1/repos/${encOwner}/${encRepo}/raw/branch/${encodeURIComponent(branch)}/${encodedPath}`;
-                const res = await fetchImpl(url, { headers, redirect: 'manual' });
-                return res.ok ? await res.text() : null;
+                const res = await fetchImpl(url, { headers, redirect: 'manual', signal: makeFetchSignal() });
+                return await readBoundedText(res);
             }
             const url = `${githubApiOrigin}/repos/${encOwner}/${encRepo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
-            const res = await fetchImpl(url, { headers: { ...headers, Accept: 'application/vnd.github.v3+json' }, redirect: 'manual' });
+            const res = await fetchImpl(url, { headers: { ...headers, Accept: 'application/vnd.github.v3+json' }, redirect: 'manual', signal: makeFetchSignal() });
             if (!res.ok) return null;
             const data = await res.json() as any;
             if (data.content && data.encoding === 'base64') {
-                return atob(data.content.replace(/\s+/g, ''));
+                const decoded = atob(data.content.replace(/\s+/g, ''));
+                return decoded.length > MAX_REPO_FILE_BYTES ? null : decoded;
             }
             if (data.download_url) {
                 let dlUrlObj: URL;
@@ -168,8 +184,8 @@ export async function fetchRepoThemeData(options: FetchRepoOptions): Promise<Rep
                 }
                 const sameOriginAsApi = dlUrlObj.hostname.toLowerCase() === 'api.github.com';
                 const dlHeaders = sameOriginAsApi ? headers : { 'User-Agent': headers['User-Agent'] };
-                const rawRes = await fetchImpl(dlUrlObj.toString(), { headers: dlHeaders, redirect: 'manual' });
-                return rawRes.ok ? await rawRes.text() : null;
+                const rawRes = await fetchImpl(dlUrlObj.toString(), { headers: dlHeaders, redirect: 'manual', signal: makeFetchSignal() });
+                return await readBoundedText(rawRes);
             }
             return null;
         } catch {

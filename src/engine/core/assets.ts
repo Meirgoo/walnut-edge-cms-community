@@ -13,7 +13,19 @@ export function clearAssetCache(): void {
 }
 
 export async function fetchAsset(assetPath: string, env?: any, cacheVersion?: string | number): Promise<string> {
-    const cleanPath = assetPath.startsWith('/') ? assetPath : `/${assetPath}`;
+    if (!assetPath || assetPath.includes('\0') || assetPath.includes('\\')) {
+        return '';
+    }
+    let decodedPath = assetPath;
+    try {
+        decodedPath = decodeURIComponent(assetPath);
+    } catch {
+        return '';
+    }
+    if (decodedPath.includes('\0') || decodedPath.includes('\\') || decodedPath.split('/').some((seg) => seg === '..')) {
+        return '';
+    }
+    const cleanPath = decodedPath.startsWith('/') ? decodedPath : `/${decodedPath}`;
     const hasExplicitVersion = Boolean(cacheVersion !== undefined && cacheVersion !== null && String(cacheVersion).trim() !== '');
     const cacheKey = hasExplicitVersion ? `${cleanPath}?v=${String(cacheVersion)}` : cleanPath;
     const now = Date.now();
@@ -60,10 +72,10 @@ export async function fetchAsset(assetPath: string, env?: any, cacheVersion?: st
             const fs = await import('node:fs');
             // @ts-ignore
             const path = await import('node:path');
-            const localFile = isThemePath
-                ? path.join(proc.cwd(), 'themes', cleanPath.slice('/theme/'.length))
-                : path.join(proc.cwd(), 'public', cleanPath);
-            if (fs.existsSync(localFile)) {
+            const baseDir = path.resolve(proc.cwd(), isThemePath ? 'themes' : 'public');
+            const relSubPath = isThemePath ? cleanPath.slice('/theme/'.length) : cleanPath.replace(/^\/+/, '');
+            const localFile = path.resolve(baseDir, relSubPath);
+            if ((localFile === baseDir || localFile.startsWith(baseDir + path.sep)) && fs.existsSync(localFile)) {
                 content = fs.readFileSync(localFile, 'utf8');
             }
         } catch (_) {}

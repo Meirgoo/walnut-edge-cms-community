@@ -2,7 +2,7 @@
     <td class="px-4 py-2 text-center">
         <input type="checkbox" class="dataset-select-box w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]" data-id="{{id}}" data-count="{{item_count}}" data-name="{{collection_name}}" onchange="window.updateDatasetBatchState && window.updateDatasetBatchState()" />
     </td>
-    <td class="px-6 py-2 font-bold text-[var(--admin-text)] text-left">
+    <td class="px-6 py-2 font-semibold text-[var(--admin-text)] text-left">
         <div class="flex items-center space-x-2 min-w-0 max-w-[340px] xl:max-w-[460px]">
             <a href="/admin/datasets/collection/{{id}}" class="hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out truncate" title="{{collection_name}}">{{collection_name}}</a>
             <span class="text-[11px] font-mono font-normal text-[var(--admin-text-muted)] bg-[var(--admin-chrome)] px-1.5 py-0.5 rounded shrink-0">{{collection_slug}}</span>
@@ -29,18 +29,32 @@
     <td class="px-6 py-2 text-center text-xs text-[var(--admin-text-muted)] whitespace-nowrap tabular-nums" data-priority="secondary" title="{{updated_at_full}}">
         {{updated_at_formatted}}
     </td>
-    <td class="px-6 py-2 text-center space-x-2 whitespace-nowrap">
-        <a href="/admin/datasets/collection/{{id}}" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition">{{btn_manage_items}}</a>
-        <button type="button" data-id="{{id}}" onclick="window.exportSingleDatasetCollection && window.exportSingleDatasetCollection(this.getAttribute('data-id'))" class="text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] transition cursor-pointer">{{btn_export_json}}</button>
-        <button
-            type="button"
-            data-id="{{id}}"
-            data-name="{{collection_name}}"
-            onclick="window.deleteDatasetCollection && window.deleteDatasetCollection(this.getAttribute('data-id'), this.getAttribute('data-name'), {{item_count}})"
-            title="{{common.delete}}"
-            class="p-1 rounded-md list-action-trash cursor-pointer inline-flex items-center justify-center align-middle"
-        >
-            <span class="material-symbols-outlined text-[16px]">delete</span>
-        </button>
+    <td class="px-3 py-2 text-center whitespace-nowrap">
+        <walnut-row-menu class="inline-flex">
+            <button type="button" data-role="trigger" class="w-btn-icon !w-7 !h-7" aria-haspopup="menu" aria-expanded="false" title="{{btn_manage_items}}">
+                <span class="material-symbols-outlined text-[16px]">more_horiz</span>
+            </button>
+            <div data-role="menu" class="walnut-row-menu-popover hidden">
+                <a href="/admin/datasets/collection/{{id}}" class="walnut-row-menu-item">
+                    <span class="material-symbols-outlined">edit_note</span>
+                    <span>{{btn_manage_items}}</span>
+                </a>
+                <button type="button" data-id="{{id}}" onclick="window.exportSingleDatasetCollection && window.exportSingleDatasetCollection(this.getAttribute('data-id'))" class="walnut-row-menu-item">
+                    <span class="material-symbols-outlined">file_download</span>
+                    <span>{{btn_export_json}}</span>
+                </button>
+                <div class="walnut-row-menu-divider"></div>
+                <button
+                    type="button"
+                    data-id="{{id}}"
+                    data-name="{{collection_name}}"
+                    onclick="window.deleteDatasetCollection && window.deleteDatasetCollection(this.getAttribute('data-id'), this.getAttribute('data-name'), {{item_count}})"
+                    class="walnut-row-menu-item walnut-row-menu-item-danger"
+                >
+                    <span class="material-symbols-outlined">delete</span>
+                    <span>{{delete_label}}</span>
+                </button>
+            </div>
+        </walnut-row-menu>
     </td>
 </tr>

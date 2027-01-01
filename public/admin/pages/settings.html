@@ -1,13 +1,13 @@
 <div class="w-full h-full overflow-y-auto thin-scrollbar">
-    <div class="px-4 py-5 sm:px-6 md:px-10 md:py-8 w-full space-y-6">
-        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-2">
+    <div class="px-4 py-5 sm:px-6 md:px-10 md:py-8 w-full max-w-4xl mx-auto space-y-6">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-1">
             <div>
-                <h1 class="text-xl font-bold text-[var(--admin-text)] tracking-tight">{{settings_title}}</h1>
+                <h1 class="text-xl font-semibold text-[var(--admin-text)] tracking-tight">{{settings_title}}</h1>
                 <p class="text-xs text-[var(--admin-text-muted)] mt-1">{{settings_subtitle}}</p>
             </div>
-            <div class="flex flex-wrap items-center gap-2 sm:gap-3">
-                <div id="settings-msg" class="text-xs font-bold"></div>
-                <span id="settings-master-badge" class="{{master_badge_class}} text-[11px] font-semibold bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2.5 py-1 rounded-lg inline-flex items-center gap-1">
+            <div class="flex flex-wrap items-center gap-2">
+                <div id="settings-msg" class="text-xs font-semibold"></div>
+                <span id="settings-master-badge" class="{{master_badge_class}} text-[11px] font-medium bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] px-2.5 py-1 rounded-lg inline-flex items-center gap-1">
                     <span class="material-symbols-outlined text-[14px]">verified_user</span>
                     <span>{{badge_master_site}}</span>
                 </span>
@@ -18,12 +18,12 @@
                     data-domain="{{primary_domain}}"
                     data-cfa="{{is_cfa_enabled}}"
                     onclick="window.switchMasterSite && window.switchMasterSite(this)"
-                    class="{{switch_master_btn_class}} h-8 px-3 rounded-lg text-xs font-semibold border border-[var(--admin-border)] hover:border-[var(--admin-accent)] bg-[var(--admin-surface)] text-[var(--admin-text)] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                    class="{{switch_master_btn_class}} w-btn-ghost"
                 >
                     <span class="material-symbols-outlined text-[15px]">swap_horiz</span>
                     <span>{{btn_switch_master}}</span>
                 </button>
-                <span class="text-xs font-mono bg-[var(--admin-surface)] text-[var(--admin-text-muted)] px-3 py-1.5 rounded-lg border border-[var(--admin-border)]">
+                <span class="text-xs font-mono bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] px-2.5 py-1 rounded-lg border border-[var(--admin-border)]">
                     {{primary_domain}}
                 </span>
                 <button
@@ -43,7 +43,7 @@
                 type="button"
                 id="settings-tab-btn-basic"
                 onclick="window.switchSettingsTab && window.switchSettingsTab('basic')"
-                class="settings-tab-btn pb-3 text-xs font-semibold border-b-2 border-[var(--admin-accent)] text-[var(--admin-text)] whitespace-nowrap cursor-pointer transition-colors"
+                class="settings-tab-btn pb-2.5 text-xs font-semibold border-b-2 border-[var(--admin-accent)] text-[var(--admin-text)] whitespace-nowrap cursor-pointer transition-colors"
             >
                 {{tab_basic}}
             </button>
@@ -51,7 +51,7 @@
                 type="button"
                 id="settings-tab-btn-seo"
                 onclick="window.switchSettingsTab && window.switchSettingsTab('seo')"
-                class="settings-tab-btn pb-3 text-xs font-semibold border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] whitespace-nowrap cursor-pointer transition-colors"
+                class="settings-tab-btn pb-2.5 text-xs font-medium border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] whitespace-nowrap cursor-pointer transition-colors"
             >
                 {{tab_seo}}
             </button>
@@ -60,7 +60,7 @@
                 type="button"
                 id="settings-tab-btn-ecosystem"
                 onclick="window.switchSettingsTab && window.switchSettingsTab('ecosystem')"
-                class="settings-tab-btn pb-3 text-xs font-semibold border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] whitespace-nowrap cursor-pointer transition-colors {{ecosystem_tab_class}}"
+                class="settings-tab-btn pb-2.5 text-xs font-medium border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] whitespace-nowrap cursor-pointer transition-colors {{ecosystem_tab_class}}"
             >
                 {{tab_ecosystem}}
             </button>
@@ -68,241 +68,250 @@
                 type="button"
                 id="settings-tab-btn-backup"
                 onclick="window.switchSettingsTab && window.switchSettingsTab('backup')"
-                class="settings-tab-btn pb-3 text-xs font-semibold border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] whitespace-nowrap cursor-pointer transition-colors {{backup_tab_class}}"
+                class="settings-tab-btn pb-2.5 text-xs font-medium border-b-2 border-transparent text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] whitespace-nowrap cursor-pointer transition-colors {{backup_tab_class}}"
             >
                 {{tab_backup}}
             </button>
         </div>
 
-        <form id="site-settings-form" hx-post="/admin/settings/api/save" hx-target="#settings-msg" class="space-y-8">
+        <form id="site-settings-form" hx-post="/admin/settings/api/save" hx-target="#settings-msg" class="space-y-6">
             <input type="hidden" id="settings-site-id-input" name="site_id" value="{{site_id}}" />
 
-            <div id="settings-panel-basic" class="settings-tab-panel space-y-8">
+            <div id="settings-panel-basic" class="settings-tab-panel space-y-6">
                 {{{vault_guardrail_html}}}
-                <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-8 border-b border-[var(--admin-border)]">
-                    <div class="space-y-1">
-                        <div class="flex items-center space-x-2">
-                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">info</span>
-                            <h2 class="text-sm font-bold text-[var(--admin-text)]">{{sec_network}}</h2>
-                        </div>
-                        <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{sec_network_desc}}</p>
+
+                <section class="space-y-2.5">
+                    <div class="px-0.5">
+                        <h2 class="text-sm font-semibold text-[var(--admin-text)] flex items-center gap-1.5">
+                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[17px]">info</span>
+                            <span>{{sec_network}}</span>
+                        </h2>
+                        <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 leading-relaxed">{{sec_network_desc}}</p>
                     </div>
 
-                    <div class="lg:col-span-2 space-y-4">
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_name}} *</label>
-                                <input type="text" name="name" value="{{site_name}}" required placeholder="Walnut Site" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                            </div>
-                            <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_brand_name}}</label>
-                                <input type="text" name="brand_name" value="{{brand_name}}" placeholder="{{placeholder_brand_name}}" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_brand_name}}</span>
-                            </div>
-                        </div>
-
-                        <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_subtitle}}</label>
-                            <input type="text" name="subtitle" value="{{site_subtitle}}" placeholder="{{placeholder_subtitle}}" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                        </div>
-
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_domain}} *</label>
-                                <input type="text" name="primary_domain" value="{{primary_domain}}" required placeholder="example.com" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                            </div>
-                            <edge-select class="block relative" id="dropdown-box-locale" data-input-id="settings-locale-input" data-label-id="settings-locale-label" data-menu-id="dropdown-menu-locale">
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_locale}}</label>
-                                <input type="hidden" name="default_locale" id="settings-locale-input" value="{{default_locale}}" />
-                                <button
-                                    type="button"
-                                    data-role="trigger"
-                                    class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
-                                >
-                                    <span id="settings-locale-label">{{locale_display_label}}</span>
-                                    <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
-                                </button>
-                                <div id="dropdown-menu-locale" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs max-h-60 overflow-y-auto divide-y divide-[var(--admin-border)]">
-                                    {{{default_locale_options_html}}}
-                                </div>
-                            </edge-select>
-                        </div>
-
-                        <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_supported_locales}}</label>
-                            <input type="hidden" name="supported_locales" id="settings-supported-locales-input" value="{{supported_locales_csv}}" />
-                            <div id="settings-supported-locales-grid" class="flex flex-wrap gap-2">
-                                {{{supported_locales_checkboxes_html}}}
-                            </div>
-                            <span class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 block">{{tip_supported_locales}}</span>
-                        </div>
-
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_logo_url}}</label>
-                                <input type="text" name="logo_url" value="{{logo_url}}" placeholder="https://.../logo.png" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                            </div>
-                            <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_favicon_url}}</label>
-                                <input type="text" name="favicon_url" value="{{favicon_url}}" placeholder="https://.../favicon.ico" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                            </div>
-                        </div>
-
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <edge-select class="block relative" id="dropdown-box-timezone" data-input-id="settings-timezone-input" data-label-id="settings-timezone-label" data-menu-id="dropdown-menu-timezone">
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_timezone}}</label>
-                                <input type="hidden" name="timezone" id="settings-timezone-input" value="{{current_timezone}}" />
-                                <button
-                                    type="button"
-                                    data-role="trigger"
-                                    class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
-                                >
-                                    <span id="settings-timezone-label">{{timezone_display_label}}</span>
-                                    <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
-                                </button>
-                                <div id="dropdown-menu-timezone" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs max-h-60 overflow-y-auto divide-y divide-[var(--admin-border)]">
-                                    {{{timezone_options_html}}}
-                                </div>
-                            </edge-select>
-
-                            <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_copyright}}</label>
-                                <input type="text" name="copyright" value="{{copyright}}" placeholder="© 2026 Walnut Edge CMS. All rights reserved." class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                            </div>
-                        </div>
-
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <edge-select class="block relative" id="dropdown-box-site-mode" data-input-id="settings-site-mode-input" data-label-id="settings-site-mode-label" data-menu-id="dropdown-menu-site-mode">
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_site_mode}} *</label>
-                                <input type="hidden" name="site_mode" id="settings-site-mode-input" value="{{site_mode}}" />
-                                <button
-                                    type="button"
-                                    data-role="trigger"
-                                    class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
-                                >
-                                    <span id="settings-site-mode-label">{{site_mode_label}}</span>
-                                    <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
-                                </button>
-                                <div id="dropdown-menu-site-mode" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs divide-y divide-[var(--admin-border)]">
-                                    <div data-value="standard" data-label="{{mode_standard}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{mode_standard}}</div>
-                                    <div data-value="internal" data-label="{{mode_internal}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{mode_internal}}</div>
-                                </div>
-                            </edge-select>
-
-                            <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_sitemap_domain}}</label>
-                                <input type="text" name="sitemap_domain" value="{{sitemap_domain}}" placeholder="sitemap.example.com" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_sitemap_domain}}</span>
-                            </div>
-                        </div>
-
-                        <div id="internal-mode-config-panel" class="{{internal_panel_class}} rounded-lg border border-[var(--admin-accent-border)] bg-[var(--admin-accent-soft)] p-4 space-y-4">
-                            <div>
-                                <h3 class="text-xs font-bold text-[var(--admin-text)]">{{internal_panel_title}}</h3>
-                                <p class="text-[11px] text-[var(--admin-text-muted)] mt-0.5">{{internal_panel_desc}}</p>
-                            </div>
-
+                    <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)]">
+                        <div class="p-4 sm:p-5 space-y-4">
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <edge-select class="block relative" id="dropdown-box-internal-status" data-input-id="settings-internal-status-input" data-label-id="settings-internal-status-label" data-menu-id="dropdown-menu-internal-status">
-                                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_internal_status}}</label>
-                                    <input type="hidden" name="internal_status" id="settings-internal-status-input" value="{{internal_status}}" />
+                                <div>
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_name}} *</label>
+                                    <input type="text" name="name" value="{{site_name}}" required placeholder="Walnut Site" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_brand_name}}</label>
+                                    <input type="text" name="brand_name" value="{{brand_name}}" placeholder="{{placeholder_brand_name}}" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                    <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_brand_name}}</span>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_subtitle}}</label>
+                                <input type="text" name="subtitle" value="{{site_subtitle}}" placeholder="{{placeholder_subtitle}}" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                            </div>
+                        </div>
+
+                        <div class="p-4 sm:p-5 space-y-4">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_domain}} *</label>
+                                    <input type="text" name="primary_domain" value="{{primary_domain}}" required placeholder="example.com" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                </div>
+                                <edge-select class="block relative" id="dropdown-box-locale" data-input-id="settings-locale-input" data-label-id="settings-locale-label" data-menu-id="dropdown-menu-locale">
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_locale}}</label>
+                                    <input type="hidden" name="default_locale" id="settings-locale-input" value="{{default_locale}}" />
                                     <button
                                         type="button"
                                         data-role="trigger"
-                                        class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
+                                        class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
                                     >
-                                        <span id="settings-internal-status-label">{{internal_status_label}}</span>
+                                        <span id="settings-locale-label">{{locale_display_label}}</span>
                                         <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
                                     </button>
-                                    <div id="dropdown-menu-internal-status" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs divide-y divide-[var(--admin-border)]">
-                                        <div data-value="503" data-label="{{internal_status_503}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{internal_status_503}}</div>
-                                        <div data-value="404" data-label="{{internal_status_404}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{internal_status_404}}</div>
-                                        <div data-value="302" data-label="{{internal_status_302}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{internal_status_302}}</div>
-                                        <div data-value="301" data-label="{{internal_status_301}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)] flex items-center justify-between gap-2"><span>{{internal_status_301}}</span><span class="px-1.5 py-0.5 rounded bg-red-500/15 text-red-600 dark:text-red-400 font-mono text-[10px] font-bold shrink-0">{{badge_301_permanent}}</span></div>
+                                    <div id="dropdown-menu-locale" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs max-h-60 overflow-y-auto">
+                                        {{{default_locale_options_html}}}
                                     </div>
                                 </edge-select>
+                            </div>
 
-                                <div id="internal-redirect-group" class="{{internal_redirect_class}}">
-                                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_internal_redirect_url}}</label>
-                                    <input type="text" name="internal_redirect_url" value="{{internal_redirect_url}}" placeholder="https://example.com" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                                    <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_internal_redirect_url}}</span>
+                            <div>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_supported_locales}}</label>
+                                <input type="hidden" name="supported_locales" id="settings-supported-locales-input" value="{{supported_locales_csv}}" />
+                                <div id="settings-supported-locales-grid" class="flex flex-wrap gap-2">
+                                    {{{supported_locales_checkboxes_html}}}
+                                </div>
+                                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 block">{{tip_supported_locales}}</span>
+                            </div>
+                        </div>
+
+                        <div class="p-4 sm:p-5 space-y-4">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_logo_url}}</label>
+                                    <input type="text" name="logo_url" value="{{logo_url}}" placeholder="https://.../logo.png" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_favicon_url}}</label>
+                                    <input type="text" name="favicon_url" value="{{favicon_url}}" placeholder="https://.../favicon.ico" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
                                 </div>
                             </div>
 
-                            <div id="internal-status-301-warning" class="{{internal_301_warning_class}} px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] font-medium text-amber-800 dark:text-amber-300 leading-relaxed">{{tip_internal_301_warning}}</div>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <edge-select class="block relative" id="dropdown-box-timezone" data-input-id="settings-timezone-input" data-label-id="settings-timezone-label" data-menu-id="dropdown-menu-timezone">
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_timezone}}</label>
+                                    <input type="hidden" name="timezone" id="settings-timezone-input" value="{{current_timezone}}" />
+                                    <button
+                                        type="button"
+                                        data-role="trigger"
+                                        class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
+                                    >
+                                        <span id="settings-timezone-label">{{timezone_display_label}}</span>
+                                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                    </button>
+                                    <div id="dropdown-menu-timezone" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs max-h-60 overflow-y-auto">
+                                        {{{timezone_options_html}}}
+                                    </div>
+                                </edge-select>
 
-                            <div id="internal-page-group" class="{{internal_page_class}} space-y-3 pt-1">
                                 <div>
-                                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_internal_page_title}}</label>
-                                    <input type="text" name="internal_page_title" value="{{internal_page_title}}" placeholder="{{placeholder_internal_page_title}}" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_copyright}}</label>
+                                    <input type="text" name="copyright" value="{{copyright}}" placeholder="© 2026 Walnut Edge CMS. All rights reserved." class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
                                 </div>
+                            </div>
+                        </div>
+
+                        <div class="p-4 sm:p-5 space-y-4">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <edge-select class="block relative" id="dropdown-box-site-mode" data-input-id="settings-site-mode-input" data-label-id="settings-site-mode-label" data-menu-id="dropdown-menu-site-mode">
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_site_mode}} *</label>
+                                    <input type="hidden" name="site_mode" id="settings-site-mode-input" value="{{site_mode}}" />
+                                    <button
+                                        type="button"
+                                        data-role="trigger"
+                                        class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
+                                    >
+                                        <span id="settings-site-mode-label">{{site_mode_label}}</span>
+                                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                    </button>
+                                    <div id="dropdown-menu-site-mode" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                        <div data-value="standard" data-label="{{mode_standard}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{mode_standard}}</div>
+                                        <div data-value="internal" data-label="{{mode_internal}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{mode_internal}}</div>
+                                    </div>
+                                </edge-select>
+
                                 <div>
-                                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_internal_page_message}}</label>
-                                    <textarea name="internal_page_message" rows="2" placeholder="{{placeholder_internal_page_message}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg p-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none">{{internal_page_message}}</textarea>
-                                    <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_internal_custom_page}}</span>
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_sitemap_domain}}</label>
+                                    <input type="text" name="sitemap_domain" value="{{sitemap_domain}}" placeholder="sitemap.example.com" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                    <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_sitemap_domain}}</span>
+                                </div>
+                            </div>
+
+                            <div id="internal-mode-config-panel" class="{{internal_panel_class}} rounded-xl border border-[var(--admin-accent-border)] bg-[var(--admin-accent-soft)] p-4 space-y-4">
+                                <div>
+                                    <h3 class="text-xs font-semibold text-[var(--admin-text)]">{{internal_panel_title}}</h3>
+                                    <p class="text-[11px] text-[var(--admin-text-muted)] mt-0.5">{{internal_panel_desc}}</p>
+                                </div>
+
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <edge-select class="block relative" id="dropdown-box-internal-status" data-input-id="settings-internal-status-input" data-label-id="settings-internal-status-label" data-menu-id="dropdown-menu-internal-status">
+                                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_internal_status}}</label>
+                                        <input type="hidden" name="internal_status" id="settings-internal-status-input" value="{{internal_status}}" />
+                                        <button
+                                            type="button"
+                                            data-role="trigger"
+                                            class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
+                                        >
+                                            <span id="settings-internal-status-label">{{internal_status_label}}</span>
+                                            <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                        </button>
+                                        <div id="dropdown-menu-internal-status" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                            <div data-value="503" data-label="{{internal_status_503}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{internal_status_503}}</div>
+                                            <div data-value="404" data-label="{{internal_status_404}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{internal_status_404}}</div>
+                                            <div data-value="302" data-label="{{internal_status_302}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{internal_status_302}}</div>
+                                            <div data-value="301" data-label="{{internal_status_301}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)] flex items-center justify-between gap-2"><span>{{internal_status_301}}</span><span class="px-1.5 py-0.5 rounded bg-red-500/15 text-red-600 dark:text-red-400 font-mono text-[10px] font-semibold shrink-0">{{badge_301_permanent}}</span></div>
+                                        </div>
+                                    </edge-select>
+
+                                    <div id="internal-redirect-group" class="{{internal_redirect_class}}">
+                                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_internal_redirect_url}}</label>
+                                        <input type="text" name="internal_redirect_url" value="{{internal_redirect_url}}" placeholder="https://example.com" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                        <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_internal_redirect_url}}</span>
+                                    </div>
+                                </div>
+
+                                <div id="internal-status-301-warning" class="{{internal_301_warning_class}} px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] font-medium text-amber-800 dark:text-amber-300 leading-relaxed">{{tip_internal_301_warning}}</div>
+
+                                <div id="internal-page-group" class="{{internal_page_class}} space-y-3 pt-1">
+                                    <div>
+                                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_internal_page_title}}</label>
+                                        <input type="text" name="internal_page_title" value="{{internal_page_title}}" placeholder="{{placeholder_internal_page_title}}" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_internal_page_message}}</label>
+                                        <textarea name="internal_page_message" rows="2" placeholder="{{placeholder_internal_page_message}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg p-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none">{{internal_page_message}}</textarea>
+                                        <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_internal_custom_page}}</span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
                     </div>
                 </section>
 
-                <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-4">
-                    <div class="space-y-1">
-                        <div class="flex items-center space-x-2">
-                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">palette</span>
-                            <h2 class="text-sm font-bold text-[var(--admin-text)]">{{sec_appearance}}</h2>
-                        </div>
-                        <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{sec_appearance_desc}}</p>
+                <section class="space-y-2.5">
+                    <div class="px-0.5">
+                        <h2 class="text-sm font-semibold text-[var(--admin-text)] flex items-center gap-1.5">
+                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[17px]">palette</span>
+                            <span>{{sec_appearance}}</span>
+                        </h2>
+                        <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 leading-relaxed">{{sec_appearance_desc}}</p>
                     </div>
 
-                    <div class="lg:col-span-2 space-y-4">
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)]">
+                        <div class="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
                             <edge-select class="block relative" id="dropdown-box-theme-mode" data-input-id="settings-theme-mode-input" data-label-id="settings-theme-mode-label" data-menu-id="dropdown-menu-theme-mode">
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_theme_mode}}</label>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_theme_mode}}</label>
                                 <input type="hidden" name="theme_mode" id="settings-theme-mode-input" value="{{current_theme_mode}}" />
                                 <button
                                     type="button"
                                     data-role="trigger"
-                                    class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
+                                    class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
                                 >
                                     <span id="settings-theme-mode-label">{{theme_mode_label}}</span>
                                     <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
                                 </button>
-                                <div id="dropdown-menu-theme-mode" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs divide-y divide-[var(--admin-border)]">
-                                    <div data-value="system" data-label="{{theme_system}}" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer text-[var(--admin-text)]">{{theme_system}}</div>
-                                    <div data-value="dark" data-label="{{theme_dark}}" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer text-[var(--admin-text)]">{{theme_dark}}</div>
-                                    <div data-value="light" data-label="{{theme_light}}" class="px-3 py-2 hover:bg-[var(--admin-surface-hover)] cursor-pointer text-[var(--admin-text)]">{{theme_light}}</div>
+                                <div id="dropdown-menu-theme-mode" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                    <div data-value="system" data-label="{{theme_system}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{theme_system}}</div>
+                                    <div data-value="dark" data-label="{{theme_dark}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{theme_dark}}</div>
+                                    <div data-value="light" data-label="{{theme_light}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{theme_light}}</div>
                                 </div>
                             </edge-select>
 
                             <edge-select class="block relative" id="dropdown-box-default-article-template" data-input-id="settings-default-tpl-input" data-label-id="settings-default-tpl-label" data-menu-id="dropdown-menu-default-article-template">
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_default_article_template}}</label>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_default_article_template}}</label>
                                 <input type="hidden" name="default_template_page_id" id="settings-default-tpl-input" value="{{default_template_page_id}}" />
                                 <button
                                     type="button"
                                     data-role="trigger"
-                                    class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
+                                    class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer"
                                 >
                                     <span id="settings-default-tpl-label" class="truncate">{{default_template_display_label}}</span>
                                     <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
                                 </button>
-                                <div id="dropdown-menu-default-article-template" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs max-h-60 overflow-y-auto divide-y divide-[var(--admin-border)]">
+                                <div id="dropdown-menu-default-article-template" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs max-h-60 overflow-y-auto">
                                     {{{default_template_options_html}}}
                                 </div>
                                 <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_default_article_template}}</span>
                             </edge-select>
                         </div>
 
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div class="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_primary_color}}</label>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_primary_color}}</label>
                                 <edge-color-picker class="block space-y-2" data-input-id="primary-color-input" data-swatch-id="primary-color-swatch">
                                     <div class="flex items-center space-x-2">
                                         <button
                                             type="button"
                                             id="primary-color-swatch"
                                             data-role="swatch"
-                                            class="w-8 h-8 rounded-lg shadow-sm border border-[var(--admin-border)] shrink-0 transition-transform hover:scale-105 cursor-pointer flex items-center justify-center text-white/80"
+                                            class="w-8 h-8 rounded-lg border border-[var(--admin-border)] shrink-0 transition-transform hover:scale-105 cursor-pointer flex items-center justify-center text-white/80"
                                             style="background-color: {{current_primary_color_swatch}};"
                                             title="{{tip_brand_color_btn}}"
                                         >
@@ -315,12 +324,12 @@
                                             data-role="hex-input"
                                             value="{{current_primary_color}}"
                                             placeholder="#2563eb"
-                                            class="flex-1 h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono font-semibold text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none"
+                                            class="flex-1 h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono font-medium text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none"
                                         />
                                         <button
                                             type="button"
                                             data-role="trigger"
-                                            class="h-8 px-3 rounded-lg text-xs font-medium bg-[var(--admin-surface)] hover:bg-[var(--admin-chrome)] text-[var(--admin-text)] border border-[var(--admin-border)] transition cursor-pointer shrink-0"
+                                            class="w-btn-chrome shrink-0"
                                         >
                                             {{btn_open_color_picker}}
                                         </button>
@@ -330,14 +339,14 @@
                             </div>
 
                             <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_primary_color_dark}}</label>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_primary_color_dark}}</label>
                                 <edge-color-picker class="block space-y-2" data-input-id="primary-color-dark-input" data-swatch-id="primary-color-dark-swatch">
                                     <div class="flex items-center space-x-2">
                                         <button
                                             type="button"
                                             id="primary-color-dark-swatch"
                                             data-role="swatch"
-                                            class="w-8 h-8 rounded-lg shadow-sm border border-[var(--admin-border)] shrink-0 transition-transform hover:scale-105 cursor-pointer flex items-center justify-center text-white/80"
+                                            class="w-8 h-8 rounded-lg border border-[var(--admin-border)] shrink-0 transition-transform hover:scale-105 cursor-pointer flex items-center justify-center text-white/80"
                                             style="background-color: {{current_primary_color_dark_swatch}};"
                                             title="{{tip_brand_color_btn}}"
                                         >
@@ -350,12 +359,12 @@
                                             data-role="hex-input"
                                             value="{{current_primary_color_dark}}"
                                             placeholder="{{current_primary_color_swatch}}"
-                                            class="flex-1 h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono font-semibold text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none"
+                                            class="flex-1 h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono font-medium text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none"
                                         />
                                         <button
                                             type="button"
                                             data-role="trigger"
-                                            class="h-8 px-3 rounded-lg text-xs font-medium bg-[var(--admin-surface)] hover:bg-[var(--admin-chrome)] text-[var(--admin-text)] border border-[var(--admin-border)] transition cursor-pointer shrink-0"
+                                            class="w-btn-chrome shrink-0"
                                         >
                                             {{btn_open_color_picker}}
                                         </button>
@@ -365,220 +374,344 @@
                             </div>
                         </div>
 
-                        <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_footer_links}}</label>
-                            <textarea name="footer_links" placeholder="{{placeholder_footer_links}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] h-24 resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed">{{footer_links}}</textarea>
+                        <div class="p-4 sm:p-5">
+                            <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_footer_links}}</label>
+                            <textarea name="footer_links" placeholder="{{placeholder_footer_links}}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] h-24 resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed">{{footer_links}}</textarea>
                             <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_footer_links}}</span>
                         </div>
                     </div>
                 </section>
 
-                <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pt-8 border-t border-[var(--admin-border)] pb-4">
-                    <div class="space-y-1">
-                        <div class="flex items-center space-x-2">
-                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">sync</span>
-                            <h2 class="text-sm font-bold text-[var(--admin-text)]">{{sec_route_recompile}}</h2>
+                <section class="space-y-2.5">
+                    <div class="px-0.5 flex flex-wrap items-baseline justify-between gap-2">
+                        <div>
+                            <h2 class="text-sm font-semibold text-[var(--admin-text)] flex items-center gap-1.5">
+                                <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[17px]">sync</span>
+                                <span>{{sec_route_recompile}}</span>
+                            </h2>
+                            <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 leading-relaxed">{{sec_route_recompile_desc}}</p>
                         </div>
-                        <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{sec_route_recompile_desc}}</p>
-                        <div class="pt-1">
-                            <span id="settings-dirty-stats" class="text-[11px] font-mono text-[var(--admin-text-muted)]">{{dirty_stats_label}}</span>
-                        </div>
+                        <span id="settings-dirty-stats" class="text-[11px] font-mono text-[var(--admin-text-muted)] tabular-nums">{{dirty_stats_label}}</span>
                     </div>
 
-                    <div class="lg:col-span-2 space-y-3">
-                        <div class="p-3.5 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)]">
+                    <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)]">
+                        <div class="p-4 sm:px-5">
                             <input type="hidden" name="route_source_of_truth_present" value="1" />
                             <label class="flex items-start gap-2.5 cursor-pointer select-none">
                                 <input type="checkbox" name="route_source_of_truth" id="settings-route-sot-cb" value="1" {{route_source_of_truth_checked}} class="mt-0.5 rounded border-[var(--admin-border)] accent-[var(--admin-accent)]" />
                                 <div class="space-y-0.5">
-                                    <div class="text-xs font-semibold text-[var(--admin-text)]">{{field_route_source_of_truth}}</div>
+                                    <div class="text-xs font-medium text-[var(--admin-text)]">{{field_route_source_of_truth}}</div>
                                     <div class="text-[11px] text-[var(--admin-text-muted)] leading-relaxed">{{tip_route_source_of_truth}}</div>
                                 </div>
                             </label>
                         </div>
-                        <div class="p-3.5 rounded-lg border border-[var(--admin-border)] bg-[var(--admin-surface)]">
+
+                        <div class="p-4 sm:px-5">
                             <input type="hidden" name="force_https_present" value="1" />
                             <label class="flex items-start gap-2.5 cursor-pointer select-none">
                                 <input type="checkbox" name="force_https" id="settings-force-https-cb" value="1" {{force_https_checked}} class="mt-0.5 rounded border-[var(--admin-border)] accent-[var(--admin-accent)]" />
                                 <div class="space-y-0.5">
-                                    <div class="text-xs font-semibold text-[var(--admin-text)]">{{field_force_https}}</div>
+                                    <div class="text-xs font-medium text-[var(--admin-text)]">{{field_force_https}}</div>
                                     <div class="text-[11px] text-[var(--admin-text-muted)] leading-relaxed">{{tip_force_https}}</div>
                                 </div>
                             </label>
                         </div>
-                        <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5" for="settings-dirty-paths-input">{{field_dirty_paths}}</label>
-                            <textarea id="settings-dirty-paths-input" name="dirty_paths" rows="2" placeholder="{{placeholder_dirty_paths}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed"></textarea>
-                            <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_dirty_paths}}</span>
+
+                        <div class="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div class="space-y-1.5">
+                                <edge-select class="block relative" id="dropdown-box-edge-swr-ttl" data-input-id="settings-edge-swr-ttl-input" data-label-id="settings-edge-swr-ttl-label" data-menu-id="dropdown-menu-edge-swr-ttl">
+                                    <label class="block text-xs font-medium text-[var(--admin-text)] mb-1.5">{{field_edge_swr_ttl}}</label>
+                                    <input type="hidden" name="edge_swr_ttl_seconds" id="settings-edge-swr-ttl-input" value="{{edge_swr_ttl_seconds}}" />
+                                    <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                        <span id="settings-edge-swr-ttl-label" class="truncate">{{edge_swr_ttl_label}}</span>
+                                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                    </button>
+                                    <div id="dropdown-menu-edge-swr-ttl" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                        <div data-value="0" data-label="{{edge_swr_auto}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_swr_auto}}</div>
+                                        <div data-value="300" data-label="{{edge_swr_5m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_swr_5m}}</div>
+                                        <div data-value="900" data-label="{{edge_swr_15m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_swr_15m}}</div>
+                                        <div data-value="1800" data-label="{{edge_swr_30m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_swr_30m}}</div>
+                                        <div data-value="3600" data-label="{{edge_swr_1h}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_swr_1h}}</div>
+                                        <div data-value="21600" data-label="{{edge_swr_6h}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_swr_6h}}</div>
+                                    </div>
+                                </edge-select>
+                                <div class="text-[11px] text-[var(--admin-text-muted)] leading-relaxed">{{tip_edge_swr_ttl}}</div>
+                            </div>
+
+                            <div class="space-y-1.5">
+                                <edge-select class="block relative" id="dropdown-box-edge-zero-d1-ttl" data-input-id="settings-edge-zero-d1-ttl-input" data-label-id="settings-edge-zero-d1-ttl-label" data-menu-id="dropdown-menu-edge-zero-d1-ttl">
+                                    <label class="block text-xs font-medium text-[var(--admin-text)] mb-1.5">{{field_edge_zero_d1_ttl}}</label>
+                                    <input type="hidden" name="edge_zero_d1_ttl_seconds" id="settings-edge-zero-d1-ttl-input" value="{{edge_zero_d1_ttl_seconds}}" />
+                                    <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                        <span id="settings-edge-zero-d1-ttl-label" class="truncate">{{edge_zero_d1_ttl_label}}</span>
+                                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                    </button>
+                                    <div id="dropdown-menu-edge-zero-d1-ttl" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                        <div data-value="0" data-label="{{edge_zero_d1_off}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_zero_d1_off}}</div>
+                                        <div data-value="60" data-label="{{edge_zero_d1_1m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_zero_d1_1m}}</div>
+                                        <div data-value="300" data-label="{{edge_zero_d1_5m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_zero_d1_5m}}</div>
+                                        <div data-value="900" data-label="{{edge_zero_d1_15m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_zero_d1_15m}}</div>
+                                        <div data-value="1800" data-label="{{edge_zero_d1_30m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_zero_d1_30m}}</div>
+                                        <div data-value="3600" data-label="{{edge_zero_d1_60m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{edge_zero_d1_60m}}</div>
+                                    </div>
+                                </edge-select>
+                                <div class="text-[11px] text-[var(--admin-text-muted)] leading-relaxed">{{tip_edge_zero_d1_ttl}}</div>
+                            </div>
+
+                            <div class="space-y-1.5">
+                                <edge-select class="block relative" id="dropdown-box-cdn-s-maxage" data-input-id="settings-cdn-s-maxage-input" data-label-id="settings-cdn-s-maxage-label" data-menu-id="dropdown-menu-cdn-s-maxage">
+                                    <label class="block text-xs font-medium text-[var(--admin-text)] mb-1.5">{{field_cdn_s_maxage}}</label>
+                                    <input type="hidden" name="cdn_s_maxage_seconds" id="settings-cdn-s-maxage-input" value="{{cdn_s_maxage_seconds}}" />
+                                    <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                        <span id="settings-cdn-s-maxage-label" class="truncate">{{cdn_s_maxage_label}}</span>
+                                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                    </button>
+                                    <div id="dropdown-menu-cdn-s-maxage" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                        <div data-value="0" data-label="{{cdn_s_maxage_off}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{cdn_s_maxage_off}}</div>
+                                        <div data-value="60" data-label="{{cdn_s_maxage_1m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{cdn_s_maxage_1m}}</div>
+                                        <div data-value="300" data-label="{{cdn_s_maxage_5m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{cdn_s_maxage_5m}}</div>
+                                        <div data-value="900" data-label="{{cdn_s_maxage_15m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{cdn_s_maxage_15m}}</div>
+                                        <div data-value="1800" data-label="{{cdn_s_maxage_30m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{cdn_s_maxage_30m}}</div>
+                                        <div data-value="3600" data-label="{{cdn_s_maxage_60m}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{cdn_s_maxage_60m}}</div>
+                                    </div>
+                                </edge-select>
+                                <div class="text-[11px] text-[var(--admin-text-muted)] leading-relaxed">{{tip_cdn_s_maxage}}</div>
+                            </div>
                         </div>
-                        <div class="flex items-center gap-3">
-                            <button
-                                type="button"
-                                id="btn-mark-routes-dirty"
-                                hx-post="/admin/settings/api/mark-dirty"
-                                hx-include="#settings-site-id-input,#settings-dirty-paths-input"
-                                hx-target="#settings-dirty-feedback"
-                                class="h-8 px-3.5 rounded-lg text-xs font-semibold bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] hover:border-[var(--admin-accent)] transition-colors cursor-pointer inline-flex items-center gap-1.5"
-                            >
-                                <span class="material-symbols-outlined text-[15px]">refresh</span>
-                                <span>{{btn_mark_routes_dirty}}</span>
-                            </button>
-                            <div id="settings-dirty-feedback" class="text-xs font-bold"></div>
+
+                        <div class="p-4 sm:p-5 space-y-3">
+                            <div>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5" for="settings-dirty-paths-input">{{field_dirty_paths}}</label>
+                                <textarea id="settings-dirty-paths-input" name="dirty_paths" rows="2" placeholder="{{placeholder_dirty_paths}}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed"></textarea>
+                                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_dirty_paths}}</span>
+                            </div>
+                            <div class="flex items-center gap-3">
+                                <button
+                                    type="button"
+                                    id="btn-mark-routes-dirty"
+                                    hx-post="/admin/settings/api/mark-dirty"
+                                    hx-include="#settings-site-id-input,#settings-dirty-paths-input"
+                                    hx-target="#settings-dirty-feedback"
+                                    class="w-btn-chrome gap-1.5"
+                                >
+                                    <span class="material-symbols-outlined text-[15px]">refresh</span>
+                                    <span>{{btn_mark_routes_dirty}}</span>
+                                </button>
+                                <div id="settings-dirty-feedback" class="text-xs font-semibold"></div>
+                            </div>
                         </div>
                     </div>
                 </section>
             </div>
 
-            <div id="settings-panel-seo" class="settings-tab-panel hidden space-y-8">
-                <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-8 border-b border-[var(--admin-border)]">
-                    <div class="space-y-1">
-                        <div class="flex items-center space-x-2">
-                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">travel_explore</span>
-                            <h2 class="text-sm font-bold text-[var(--admin-text)]">{{sec_seo}}</h2>
-                        </div>
-                        <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{sec_seo_desc}}</p>
+            <div id="settings-panel-seo" class="settings-tab-panel hidden space-y-6">
+                <section class="space-y-2.5">
+                    <div class="px-0.5">
+                        <h2 class="text-sm font-semibold text-[var(--admin-text)] flex items-center gap-1.5">
+                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[17px]">travel_explore</span>
+                            <span>{{sec_seo}}</span>
+                        </h2>
+                        <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 leading-relaxed">{{sec_seo_desc}}</p>
                     </div>
 
-                    <div class="lg:col-span-2 space-y-4">
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_title_template}}</label>
-                                <input type="text" name="title_template" value="{{title_template}}" placeholder="%s - Walnut Edge CMS" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_title_template}}</span>
-                            </div>
-                            <edge-select class="block relative" id="dropdown-box-robots" data-input-id="settings-robots-input" data-label-id="settings-robots-label" data-menu-id="dropdown-menu-robots">
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_robots_strategy}}</label>
-                                <input type="hidden" name="robots_control" id="settings-robots-input" value="{{current_robots}}" />
-                                <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
-                                    <span id="settings-robots-label">{{robots_label}}</span>
-                                    <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
-                                </button>
-                                <div id="dropdown-menu-robots" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs divide-y divide-[var(--admin-border)]">
-                                    <div data-value="index, follow" data-label="{{robots_index_follow}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{robots_index_follow}}</div>
-                                    <div data-value="noindex, follow" data-label="{{robots_noindex_follow}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{robots_noindex_follow}}</div>
-                                    <div data-value="noindex, nofollow" data-label="{{robots_noindex_nofollow}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{robots_noindex_nofollow}}</div>
+                    <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)]">
+                        <div class="p-4 sm:p-5 space-y-4">
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_title_template}}</label>
+                                    <input type="text" name="title_template" value="{{title_template}}" placeholder="%s - Walnut Edge CMS" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                    <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_title_template}}</span>
                                 </div>
-                            </edge-select>
-                        </div>
-
-                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <edge-select class="block relative" id="dropdown-box-canonical-redirect-status" data-input-id="settings-canonical-redirect-status-input" data-label-id="settings-canonical-redirect-status-label" data-menu-id="dropdown-menu-canonical-redirect-status">
-                                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_canonical_redirect_status}}</label>
-                                    <input type="hidden" name="canonical_redirect_status" id="settings-canonical-redirect-status-input" value="{{canonical_redirect_status}}" />
-                                    <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
-                                        <span id="settings-canonical-redirect-status-label">{{canonical_redirect_status_label}}</span>
+                                <edge-select class="block relative" id="dropdown-box-robots" data-input-id="settings-robots-input" data-label-id="settings-robots-label" data-menu-id="dropdown-menu-robots">
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_robots_strategy}}</label>
+                                    <input type="hidden" name="robots_control" id="settings-robots-input" value="{{current_robots}}" />
+                                    <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                        <span id="settings-robots-label">{{robots_label}}</span>
                                         <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
                                     </button>
-                                    <div id="dropdown-menu-canonical-redirect-status" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs divide-y divide-[var(--admin-border)]">
-                                        <div data-value="302" data-label="{{canonical_redirect_302}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{canonical_redirect_302}}</div>
-                                        <div data-value="301" data-label="{{canonical_redirect_301}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)] flex items-center justify-between gap-2"><span>{{canonical_redirect_301}}</span><span class="px-1.5 py-0.5 rounded bg-red-500/15 text-red-600 dark:text-red-400 font-mono text-[10px] font-bold shrink-0">{{badge_301_permanent}}</span></div>
+                                    <div id="dropdown-menu-robots" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                        <div data-value="index, follow" data-label="{{robots_index_follow}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{robots_index_follow}}</div>
+                                        <div data-value="noindex, follow" data-label="{{robots_noindex_follow}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{robots_noindex_follow}}</div>
+                                        <div data-value="noindex, nofollow" data-label="{{robots_noindex_nofollow}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{robots_noindex_nofollow}}</div>
                                     </div>
                                 </edge-select>
-                                <div class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 space-y-0.5 leading-relaxed">
-                                    <div>{{tip_canonical_redirect_line1}}</div>
-                                    <div>{{tip_canonical_redirect_line2}}</div>
+                            </div>
+
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <edge-select class="block relative" id="dropdown-box-canonical-redirect-status" data-input-id="settings-canonical-redirect-status-input" data-label-id="settings-canonical-redirect-status-label" data-menu-id="dropdown-menu-canonical-redirect-status">
+                                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_canonical_redirect_status}}</label>
+                                        <input type="hidden" name="canonical_redirect_status" id="settings-canonical-redirect-status-input" value="{{canonical_redirect_status}}" />
+                                        <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                            <span id="settings-canonical-redirect-status-label">{{canonical_redirect_status_label}}</span>
+                                            <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                        </button>
+                                        <div id="dropdown-menu-canonical-redirect-status" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                            <div data-value="302" data-label="{{canonical_redirect_302}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{canonical_redirect_302}}</div>
+                                            <div data-value="301" data-label="{{canonical_redirect_301}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)] flex items-center justify-between gap-2"><span>{{canonical_redirect_301}}</span><span class="px-1.5 py-0.5 rounded bg-red-500/15 text-red-600 dark:text-red-400 font-mono text-[10px] font-semibold shrink-0">{{badge_301_permanent}}</span></div>
+                                        </div>
+                                    </edge-select>
+                                    <div class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 space-y-0.5 leading-relaxed">
+                                        <div>{{tip_canonical_redirect_line1}}</div>
+                                        <div>{{tip_canonical_redirect_line2}}</div>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <edge-select class="block relative" id="dropdown-box-seo-changefreq" data-input-id="settings-seo-changefreq-input" data-label-id="settings-seo-changefreq-label" data-menu-id="dropdown-menu-seo-changefreq">
+                                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_seo_changefreq}}</label>
+                                        <input type="hidden" name="seo_changefreq" id="settings-seo-changefreq-input" value="{{current_seo_changefreq}}" />
+                                        <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                            <span id="settings-seo-changefreq-label">{{seo_changefreq_label}}</span>
+                                            <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                        </button>
+                                        <div id="dropdown-menu-seo-changefreq" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs max-h-60 overflow-y-auto">
+                                            <div data-value="weekly" data-label="{{changefreq_weekly}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{changefreq_weekly}}</div>
+                                            <div data-value="daily" data-label="{{changefreq_daily}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{changefreq_daily}}</div>
+                                            <div data-value="hourly" data-label="{{changefreq_hourly}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{changefreq_hourly}}</div>
+                                            <div data-value="always" data-label="{{changefreq_always}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{changefreq_always}}</div>
+                                            <div data-value="monthly" data-label="{{changefreq_monthly}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{changefreq_monthly}}</div>
+                                            <div data-value="yearly" data-label="{{changefreq_yearly}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{changefreq_yearly}}</div>
+                                            <div data-value="never" data-label="{{changefreq_never}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{changefreq_never}}</div>
+                                        </div>
+                                    </edge-select>
+                                    <span class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 block">{{tip_seo_changefreq}}</span>
                                 </div>
                             </div>
 
-                            <div>
-                                <edge-select class="block relative" id="dropdown-box-seo-changefreq" data-input-id="settings-seo-changefreq-input" data-label-id="settings-seo-changefreq-label" data-menu-id="dropdown-menu-seo-changefreq">
-                                    <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_seo_changefreq}}</label>
-                                    <input type="hidden" name="seo_changefreq" id="settings-seo-changefreq-input" value="{{current_seo_changefreq}}" />
-                                    <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
-                                        <span id="settings-seo-changefreq-label">{{seo_changefreq_label}}</span>
-                                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
-                                    </button>
-                                    <div id="dropdown-menu-seo-changefreq" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs max-h-60 overflow-y-auto divide-y divide-[var(--admin-border)]">
-                                        <div data-value="weekly" data-label="{{changefreq_weekly}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{changefreq_weekly}}</div>
-                                        <div data-value="daily" data-label="{{changefreq_daily}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{changefreq_daily}}</div>
-                                        <div data-value="hourly" data-label="{{changefreq_hourly}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{changefreq_hourly}}</div>
-                                        <div data-value="always" data-label="{{changefreq_always}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{changefreq_always}}</div>
-                                        <div data-value="monthly" data-label="{{changefreq_monthly}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{changefreq_monthly}}</div>
-                                        <div data-value="yearly" data-label="{{changefreq_yearly}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{changefreq_yearly}}</div>
-                                        <div data-value="never" data-label="{{changefreq_never}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{changefreq_never}}</div>
-                                    </div>
-                                </edge-select>
-                                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 block">{{tip_seo_changefreq}}</span>
+                            <div id="canonical-redirect-301-warning" class="{{canonical_301_warning_class}} px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] font-medium text-amber-800 dark:text-amber-300 leading-relaxed">{{tip_canonical_redirect_301_warning}}</div>
+
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <edge-select class="block relative" id="dropdown-box-seo-feed-mode" data-input-id="settings-seo-feed-mode-input" data-label-id="settings-seo-feed-mode-label" data-menu-id="dropdown-menu-seo-feed-mode">
+                                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_seo_feed_mode}}</label>
+                                        <input type="hidden" name="seo_feed_mode" id="settings-seo-feed-mode-input" value="{{current_seo_feed_mode}}" />
+                                        <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                            <span id="settings-seo-feed-mode-label">{{seo_feed_mode_label}}</span>
+                                            <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                        </button>
+                                        <div id="dropdown-menu-seo-feed-mode" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                            <div data-value="full" data-label="{{feed_mode_full}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{feed_mode_full}}</div>
+                                            <div data-value="summary" data-label="{{feed_mode_summary}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{feed_mode_summary}}</div>
+                                        </div>
+                                    </edge-select>
+                                    <span class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 block">{{tip_seo_feed_mode}}</span>
+                                </div>
+
+                                <div>
+                                    <edge-select class="block relative" id="dropdown-box-seo-feed-limit" data-input-id="settings-seo-feed-limit-input" data-label-id="settings-seo-feed-limit-label" data-menu-id="dropdown-menu-seo-feed-limit">
+                                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_seo_feed_limit}}</label>
+                                        <input type="hidden" name="seo_feed_limit" id="settings-seo-feed-limit-input" value="{{current_seo_feed_limit}}" />
+                                        <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                            <span id="settings-seo-feed-limit-label">{{seo_feed_limit_label}}</span>
+                                            <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                        </button>
+                                        <div id="dropdown-menu-seo-feed-limit" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                            <div data-value="10" data-label="{{feed_limit_10}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{feed_limit_10}}</div>
+                                            <div data-value="20" data-label="{{feed_limit_20}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{feed_limit_20}}</div>
+                                            <div data-value="50" data-label="{{feed_limit_50}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{feed_limit_50}}</div>
+                                        </div>
+                                    </edge-select>
+                                    <span class="text-[11px] text-[var(--admin-text-muted)] mt-1.5 block">{{tip_seo_feed_limit}}</span>
+                                </div>
                             </div>
                         </div>
-                        <div id="canonical-redirect-301-warning" class="{{canonical_301_warning_class}} px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] font-medium text-amber-800 dark:text-amber-300 leading-relaxed">{{tip_canonical_redirect_301_warning}}</div>
 
-                        <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_desc}}</label>
-                            <textarea name="description" placeholder="..." class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs text-[var(--admin-text)] h-20 resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed">{{description}}</textarea>
+                        <div class="p-4 sm:p-5 space-y-4">
+                            <div>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_desc}}</label>
+                                <textarea name="description" placeholder="..." class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs text-[var(--admin-text)] h-20 resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed">{{description}}</textarea>
+                            </div>
+
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_seo_keywords}}</label>
+                                    <input type="text" name="seo_keywords" value="{{seo_keywords}}" placeholder="{{placeholder_seo_keywords}}" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                    <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_seo_keywords}}</span>
+                                </div>
+
+                                <div>
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_og_image}}</label>
+                                    <input type="text" name="og_image" value="{{og_image}}" placeholder="https://.../og-cover.png" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                    <label class="flex items-center space-x-2 mt-2 cursor-pointer select-none">
+                                        <input type="hidden" name="og_use_first_image_present" value="1" />
+                                        <input type="checkbox" name="og_use_first_image" value="1" {{og_use_first_image_checked}} class="rounded border-[var(--admin-border)] accent-[var(--admin-accent)]" />
+                                        <span class="text-xs font-medium text-[var(--admin-text-muted)]">{{field_og_use_first_image}}</span>
+                                    </label>
+                                </div>
+                            </div>
                         </div>
 
-                        <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_seo_keywords}}</label>
-                            <input type="text" name="seo_keywords" value="{{seo_keywords}}" placeholder="{{placeholder_seo_keywords}}" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                            <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_seo_keywords}}</span>
-                        </div>
-
-                        <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_og_image}}</label>
-                            <input type="text" name="og_image" value="{{og_image}}" placeholder="https://.../og-cover.png" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                            <label class="flex items-center space-x-2 mt-2 cursor-pointer select-none">
-                                <input type="hidden" name="og_use_first_image_present" value="1" />
-                                <input type="checkbox" name="og_use_first_image" value="1" {{og_use_first_image_checked}} class="rounded border-[var(--admin-border)] accent-[var(--admin-accent)]" />
-                                <span class="text-xs font-medium text-[var(--admin-text-muted)]">{{field_og_use_first_image}}</span>
-                            </label>
-                        </div>
-
-                        <div>
+                        <div class="p-4 sm:p-5">
                             <div class="flex items-center justify-between mb-1.5">
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)]">{{field_robots_txt}}</label>
-                                <button type="button" onclick="window.restoreDefaultRobotsTxt && window.restoreDefaultRobotsTxt()" class="text-[11px] font-semibold text-[var(--admin-accent-text)] hover:underline cursor-pointer">{{btn_restore_robots_default}}</button>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)]">{{field_robots_txt}}</label>
+                                <button type="button" onclick="window.restoreDefaultRobotsTxt && window.restoreDefaultRobotsTxt()" class="text-[11px] font-medium text-[var(--admin-accent-text)] hover:underline cursor-pointer">{{btn_restore_robots_default}}</button>
                             </div>
-                            <textarea id="settings-robots-txt-input" name="robots_txt" placeholder="{{robots_txt_placeholder}}" class="w-full bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] h-28 resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed">{{robots_txt}}</textarea>
+                            <textarea id="settings-robots-txt-input" name="robots_txt" placeholder="{{robots_txt_placeholder}}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] h-28 resize-none focus:border-[var(--admin-accent)] outline-none leading-relaxed">{{robots_txt}}</textarea>
                             <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_robots_txt}} · {{robots_default_hint}}</span>
                         </div>
                     </div>
                 </section>
 
-                <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-4">
-                    <div class="space-y-1">
-                        <div class="flex items-center space-x-2">
-                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">analytics</span>
-                            <h2 class="text-sm font-bold text-[var(--admin-text)]">{{sec_scripts}}</h2>
-                        </div>
-                        <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{sec_scripts_desc}}</p>
+                <section class="space-y-2.5">
+                    <div class="px-0.5">
+                        <h2 class="text-sm font-semibold text-[var(--admin-text)] flex items-center gap-1.5">
+                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[17px]">analytics</span>
+                            <span>{{sec_scripts}}</span>
+                        </h2>
+                        <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 leading-relaxed">{{sec_scripts_desc}}</p>
                     </div>
 
-                    <div class="lg:col-span-2 space-y-4">
-                        <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_ga}}</label>
-                            <input type="text" name="google_analytics_id" value="{{google_analytics_id}}" placeholder="G-XXXXXXXXXX / UA-XXXXXXXXX" class="w-full max-w-md h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                            <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_ga}}</span>
-                        </div>
-
-                        <div>
-                            <label class="block text-xs font-semibold text-[var(--admin-text-muted)] mb-1.5">{{field_google_site_verification}}</label>
-                            <input type="text" name="google_site_verification" value="{{google_site_verification}}" placeholder="verification-token" class="w-full max-w-md h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
-                            <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_google_site_verification}}</span>
-                        </div>
-
-                        <div class="space-y-1.5">
-                            <div class="flex items-center justify-between gap-2">
-                                <label class="block text-xs font-semibold text-[var(--admin-text-muted)]">{{field_form_inbox_mode}}</label>
-                                <a href="/admin/webhooks/inbox" class="text-[11px] font-semibold text-[var(--admin-accent-text)] hover:underline inline-flex items-center gap-1">
-                                    <span class="material-symbols-outlined text-[14px]">inbox</span>
-                                    <span>{{btn_open_form_inbox}}</span>
-                                </a>
+                    <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)]">
+                        <div class="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_ga}}</label>
+                                <input type="text" name="google_analytics_id" value="{{google_analytics_id}}" placeholder="G-XXXXXXXXXX / UA-XXXXXXXXX" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_ga}}</span>
                             </div>
-                            <edge-select class="block relative max-w-md" id="dropdown-box-form-inbox" data-input-id="settings-form-inbox-input" data-label-id="settings-form-inbox-label" data-menu-id="dropdown-menu-form-inbox">
-                                <input type="hidden" name="form_inbox_mode" id="settings-form-inbox-input" value="{{current_form_inbox_mode}}" />
-                                <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
-                                    <span id="settings-form-inbox-label">{{form_inbox_mode_label}}</span>
-                                    <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
-                                </button>
-                                <div id="dropdown-menu-form-inbox" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-2xl py-1 z-30 text-xs divide-y divide-[var(--admin-border)]">
-                                    <div data-value="fallback" data-label="{{form_inbox_fallback}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{form_inbox_fallback}}</div>
-                                    <div data-value="always" data-label="{{form_inbox_always}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{form_inbox_always}}</div>
-                                    <div data-value="off" data-label="{{form_inbox_off}}" class="px-3 py-2 hover:bg-[var(--admin-chrome)] cursor-pointer text-[var(--admin-text)]">{{form_inbox_off}}</div>
+
+                            <div>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_google_site_verification}}</label>
+                                <input type="text" name="google_site_verification" value="{{google_site_verification}}" placeholder="verification-token" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_google_site_verification}}</span>
+                            </div>
+                        </div>
+
+                        <div class="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1.5">{{field_seo_indexnow_key}}</label>
+                                <div class="flex items-center gap-2">
+                                    <input id="settings-indexnow-key-input" type="text" name="seo_indexnow_key" value="{{seo_indexnow_key}}" placeholder="32-char hex key" pattern="[A-Za-z0-9\-]{8,128}" class="flex-1 min-w-0 h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-mono text-[var(--admin-text)] focus:border-[var(--admin-accent)] outline-none" />
+                                    <button type="button" onclick="window.generateIndexNowKey && window.generateIndexNowKey()" class="w-btn-chrome shrink-0 gap-1">
+                                        <span class="material-symbols-outlined text-[15px]">refresh</span>
+                                        <span>{{btn_generate_indexnow_key}}</span>
+                                    </button>
                                 </div>
-                            </edge-select>
-                            <span class="text-[11px] text-[var(--admin-text-muted)] block">{{tip_form_inbox_mode}}</span>
+                                <span class="text-[11px] text-[var(--admin-text-muted)] mt-1 block">{{tip_seo_indexnow_key}}</span>
+                            </div>
+
+                            <div class="space-y-1.5">
+                                <div class="flex items-center justify-between gap-2">
+                                    <label class="block text-xs font-medium text-[var(--admin-text-muted)]">{{field_form_inbox_mode}}</label>
+                                    <a href="/admin/webhooks/inbox" class="text-[11px] font-medium text-[var(--admin-accent-text)] hover:underline inline-flex items-center gap-1">
+                                        <span class="material-symbols-outlined text-[14px]">inbox</span>
+                                        <span>{{btn_open_form_inbox}}</span>
+                                    </a>
+                                </div>
+                                <edge-select class="block relative" id="dropdown-box-form-inbox" data-input-id="settings-form-inbox-input" data-label-id="settings-form-inbox-label" data-menu-id="dropdown-menu-form-inbox">
+                                    <input type="hidden" name="form_inbox_mode" id="settings-form-inbox-input" value="{{current_form_inbox_mode}}" />
+                                    <button type="button" data-role="trigger" class="w-full h-8 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 text-xs font-medium text-[var(--admin-text)] outline-none flex items-center justify-between text-left cursor-pointer">
+                                        <span id="settings-form-inbox-label">{{form_inbox_mode_label}}</span>
+                                        <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] shrink-0 ml-1">expand_more</span>
+                                    </button>
+                                    <div id="dropdown-menu-form-inbox" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg py-1 z-30 text-xs">
+                                        <div data-value="fallback" data-label="{{form_inbox_fallback}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{form_inbox_fallback}}</div>
+                                        <div data-value="always" data-label="{{form_inbox_always}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{form_inbox_always}}</div>
+                                        <div data-value="off" data-label="{{form_inbox_off}}" class="px-3 py-2 hover:bg-[var(--admin-hover)] cursor-pointer text-[var(--admin-text)]">{{form_inbox_off}}</div>
+                                    </div>
+                                </edge-select>
+                                <span class="text-[11px] text-[var(--admin-text-muted)] block">{{tip_form_inbox_mode}}</span>
+                            </div>
                         </div>
 
                         {{{slot_commercial_edge_services}}}
@@ -589,38 +722,38 @@
             {{{slot_settings_commercial_tab_panel}}}
         </form>
 
-        <div id="settings-panel-ecosystem" class="settings-tab-panel hidden space-y-8">
-            <section class="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-8 border-b border-[var(--admin-border)]">
-                <div class="space-y-1">
-                    <div class="flex items-center space-x-2">
-                        <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">menu_book</span>
-                        <h2 class="text-sm font-bold text-[var(--admin-text)]">{{settings.eco_connect_title}}</h2>
+        <div id="settings-panel-ecosystem" class="settings-tab-panel hidden space-y-6">
+            <section class="space-y-2.5">
+                <div class="px-0.5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-sm font-semibold text-[var(--admin-text)] flex items-center gap-1.5">
+                            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[17px]">menu_book</span>
+                            <span>{{settings.eco_connect_title}}</span>
+                        </h2>
+                        <p class="text-xs text-[var(--admin-text-muted)] mt-0.5 leading-relaxed">{{settings.eco_connect_desc}}</p>
                     </div>
-                    <p class="text-xs text-[var(--admin-text-muted)] leading-relaxed">{{settings.eco_connect_desc}}</p>
+                    <a href="/admin/connect/grain" class="h-8 px-3.5 rounded-lg text-[13px] font-semibold bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] shadow-sm transition inline-flex items-center space-x-1.5 shrink-0">
+                        <span class="material-symbols-outlined text-[15px]">link</span>
+                        <span>{{settings.eco_connect_btn}}</span>
+                    </a>
                 </div>
 
-                <div class="lg:col-span-2 space-y-4">
-                    <div class="flex items-center justify-end">
-                        <a href="/admin/connect/grain" class="h-8 px-3.5 rounded-lg text-[13px] font-semibold bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] shadow-sm transition inline-flex items-center space-x-1.5 shrink-0">
-                            <span class="material-symbols-outlined text-[15px]">link</span>
-                            <span>{{settings.eco_connect_btn}}</span>
-                        </a>
-                    </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs font-mono">
-                        <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3.5 py-2.5">
+                <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)]">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[var(--admin-border)] text-xs font-mono">
+                        <div class="px-4 py-3 sm:px-5">
                             <div class="text-[10px] text-[var(--admin-text-muted)] mb-0.5">{{settings.eco_connect_header_label}}</div>
                             <div class="text-[var(--admin-text)] select-all">X-Edge-Ecosystem-App: grain</div>
                         </div>
-                        <div class="bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg px-3.5 py-2.5">
+                        <div class="px-4 py-3 sm:px-5">
                             <div class="text-[10px] text-[var(--admin-text-muted)] mb-0.5">{{settings.eco_connect_endpoint_label}}</div>
                             <div class="text-[var(--admin-text)] select-all">POST /api/ecosystem/sync</div>
                         </div>
                     </div>
 
-                    <div class="space-y-2.5 pt-2">
+                    <div class="p-4 sm:p-5 space-y-2.5">
                         <div class="flex items-center justify-between gap-2">
-                            <span class="text-xs font-semibold text-[var(--admin-text-muted)]">{{settings.eco_tokens_title}}</span>
-                            <span id="settings-eco-token-quota" class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text-muted)]">{{ecosystem_token_quota_label}}</span>
+                            <span class="text-xs font-medium text-[var(--admin-text-muted)]">{{settings.eco_tokens_title}}</span>
+                            <span id="settings-eco-token-quota" class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[var(--admin-chrome)] border border-[var(--admin-border)] text-[var(--admin-text-muted)]">{{ecosystem_token_quota_label}}</span>
                         </div>
                         <div id="settings-ecosystem-tokens-list" class="space-y-2">
                             {{{ecosystem_tokens_html}}}
@@ -632,7 +765,7 @@
             {{{slot_commercial_api_tokens_card}}}
         </div>
 
-        <div id="settings-panel-backup" class="settings-tab-panel hidden space-y-8">
+        <div id="settings-panel-backup" class="settings-tab-panel hidden space-y-6">
             {{{slot_commercial_snapshot_clone_card}}}
         </div>
     </div>

@@ -33,7 +33,7 @@ export function scanThemeSecurityCode(content: string, mode: ThemeCodeScanMode =
         : (mode === 'js' ? decodeJsObfuscations(base) : base);
     const dangerousPatterns = [
         { pattern: /(?:^|[^\w$.])eval\s*\(|\(\s*0\s*,\s*eval\s*\)|(?:window|self|globalThis)\s*(?:\?\.)?\s*\.\s*eval\b/i, name: 'eval()' },
-        { pattern: /(?:^|[^\w$.])Function\s*\(|(?:\?\.\s*constructor|\.constructor)\s*(?:\?\.\s*constructor|\.constructor)|Reflect\s*\.\s*construct\s*\(\s*Function/i, name: 'Function()' },
+        { pattern: /(?:^|[^\w$.])Function\s*\(|(?:\?\.\s*constructor|\.constructor)\s*(?:\?\.\s*constructor|\.constructor)|Reflect\s*\.\s*construct\s*\(\s*Function/, name: 'Function()' },
         { pattern: /\b(?:setTimeout|setInterval|setImmediate)\s*\(\s*['"`]/i, name: 'string-eval timer' },
         { pattern: /\bdocument\s*(?:\?\.)?\s*\.\s*(?:cookie|domain)\b/i, name: 'document.cookie/domain' },
         { pattern: /\bdocument\s*(?:\?\.)?\s*\.\s*write(?:ln)?\s*\(/i, name: 'document.write()' },
@@ -42,7 +42,7 @@ export function scanThemeSecurityCode(content: string, mode: ThemeCodeScanMode =
         { pattern: /(?:\?\.\s*)?\[\s*['"`](?:eval|Function|constructor|cookie|innerHTML|outerHTML|__proto__|prototype)['"`]\s*\]/i, name: 'computed dangerous property access' },
         ...(mode === 'js' ? [{ pattern: /\b(?:window|self|globalThis|document)\s*(?:\?\.)?\s*\[/i, name: 'computed global property access' }] : []),
         { pattern: /\b(?:import|importScripts)\s*\(/i, name: 'dynamic import()/importScripts()' },
-        { pattern: /\bnavigator\.(?:sendBeacon|credentials|clipboard)\b/i, name: 'navigator exfiltration/credential API' },
+        { pattern: /\bnavigator\.(?:sendBeacon|credentials)\b|\bnavigator\.clipboard\s*(?:\?\.)?\s*(?:\.\s*read(?:Text)?\b|\[\s*['"`]read)/i, name: 'navigator exfiltration/credential API' },
         { pattern: /\b(?:window\.parent|window\.top|self\.parent)\b/i, name: 'window.parent/top' },
         { pattern: /\b__proto__\b|\b(?:Object|Reflect)\.setPrototypeOf\b/i, name: 'prototype pollution' },
         { pattern: /javascript\s*:/i, name: 'javascript: pseudo-protocol' },

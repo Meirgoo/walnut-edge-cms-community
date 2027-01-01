@@ -6,34 +6,22 @@ import {
     buildUpdateThemeInfoStatement,
     buildUpdateThemeMetadataStatement,
     findThemeById,
-    findSiteIdsUsingTheme,
     checkThemeSlugExists
 } from '../core/dal/themes.dal';
-import { markSiteRoutesDirty, purgeEdgeAndZoneCache } from '../core/dal/cache-purge.dal';
+import { purgeEdgeAndZoneCache } from '../core/dal/cache-purge.dal';
+import { assertAdminUser } from './auth-guard.helper';
 import {
     computeCodeHash,
     clearConflict,
     resetComp,
     resolveThemeSiteId,
-    assertThemeOwnershipForMutation
+    assertThemeOwnershipForMutation,
+    markThemeSitesDirty
 } from './theme-sync.helper';
 import { assertThemeSafe, assertThemeManifestSafe } from './theme-repo';
-import { normalizeContentSlug } from '../../shared/content-rules';
+import { normalizeContentSlug } from '../../shared/route-path-utils';
 
-export async function markThemeSitesDirty(
-    db: any,
-    themeId: string,
-    themeSlug?: string,
-    fallbackSiteId?: string,
-    opts?: { skipPurge?: boolean }
-): Promise<string[]> {
-    const siteIds = await findSiteIdsUsingTheme(db, themeId, themeSlug);
-    if (fallbackSiteId && !siteIds.includes(fallbackSiteId)) {
-        siteIds.push(fallbackSiteId);
-    }
-    await Promise.all(siteIds.map((sid) => markSiteRoutesDirty(db, sid, undefined, { skipPurge: opts?.skipPurge })));
-    return siteIds;
-}
+export { markThemeSitesDirty };
 
 async function assertThemeSlugAvailable(db: any, siteId: string, slug: string): Promise<void> {
     const exists = await checkThemeSlugExists(db, siteId, slug);
@@ -101,6 +89,12 @@ async function mutateThemeComponent(
 }
 
 export function registerThemeStudioServices(engine: IPluginEngine): void {
+    [
+        'THEME_CREATE', 'THEME_FORK', 'THEME_UPDATE_METADATA',
+        'THEME_COMPONENT_CREATE', 'THEME_COMPONENT_UPDATE',
+        'THEME_COMPONENT_ACCEPT_UPSTREAM', 'THEME_COMPONENT_DISMISS_CONFLICT'
+    ].forEach((act) => engine.tapBefore(act, assertAdminUser));
+
     engine.tapBefore('THEME_CREATE', (ctx) => {
         if (!ctx.data?.name || !ctx.data?.slug) throw new Error('THEME_FIELDS_REQUIRED');
     });
@@ -269,7 +263,11 @@ export function registerThemeStudioServices(engine: IPluginEngine): void {
                 : ((ctx.data as any).slot ? [String((ctx.data as any).slot)] : ['main']);
             const allowCustomJs = (ctx.data as any).allow_custom_js === true;
             const defaultProps = { ...((ctx.data as any).default_props || {}) };
-            if (!allowCustomJs) delete defaultProps.custom_js;
+            if (!allowCustomJs) {
+                delete defaultProps.custom_js;
+            } else if (typeof defaultProps.custom_js === 'string' && defaultProps.custom_js.trim()) {
+                assertThemeSafe(defaultProps.custom_js, `Component [${key}] custom_js`, 'js');
+            }
             const newComp = {
                 slug: key,
                 type: key,

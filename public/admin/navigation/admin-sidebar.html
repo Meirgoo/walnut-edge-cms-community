@@ -5,13 +5,13 @@
     data-user-tz="{{user_timezone}}"
     data-user-has-tz="{{user_has_explicit_tz}}"
 >
-    <div class="h-14 flex items-center justify-between px-3.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] shrink-0 sidebar-header-box relative z-10 overflow-hidden">
+    <div class="h-14 flex items-center justify-between px-3.5 bg-[var(--admin-chrome)] shrink-0 sidebar-header-box relative z-10 overflow-hidden">
         <div class="flex items-center space-x-1.5 overflow-hidden sidebar-text whitespace-nowrap">
             {{{brand_logo_html}}}
-            <span class="text-sm font-black text-[var(--admin-text)] tracking-wider uppercase truncate">{{sidebar_brand_title}}<span class="text-[var(--admin-accent)]">.</span></span>
+            <span class="text-sm font-semibold text-[var(--admin-text)] tracking-tight truncate">{{sidebar_brand_title}}<span class="text-[var(--admin-accent)]">.</span></span>
         </div>
 
-        <a href="/admin" class="sidebar-collapsed-only hidden w-8 h-8 rounded-lg bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] text-[var(--admin-accent-text)] font-black text-xs items-center justify-center shrink-0" title="{{sidebar_brand_title}}">
+        <a href="/admin" class="sidebar-collapsed-only hidden w-8 h-8 rounded-lg bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] text-[var(--admin-accent-text)] font-semibold text-xs items-center justify-center shrink-0" title="{{sidebar_brand_title}}">
             {{{collapsed_brand_html}}}
         </a>
 
@@ -19,7 +19,7 @@
             type="button"
             id="sidebar-toggle-btn"
             onclick="window.toggleAdminSidebar()"
-            class="hidden md:flex w-8 h-8 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out cursor-pointer items-center justify-center shrink-0"
+            class="hidden md:flex w-7 h-7 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out cursor-pointer items-center justify-center shrink-0"
             title="{{toggle_collapse}}"
         >
             <span class="material-symbols-outlined text-[18px]">menu_open</span>
@@ -29,23 +29,34 @@
             type="button"
             id="mobile-sidebar-close-btn"
             onclick="window.closeMobileDrawers && window.closeMobileDrawers()"
-            class="md:hidden w-8 h-8 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out cursor-pointer flex items-center justify-center shrink-0"
+            class="md:hidden w-7 h-7 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out cursor-pointer flex items-center justify-center shrink-0"
             title="{{toggle_collapse}}"
         >
             <span class="material-symbols-outlined text-[18px]">close</span>
         </button>
     </div>
 
-    <div class="px-3 py-2 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] sidebar-expanded-only shrink-0">
+    <div class="px-2.5 pb-2.5 space-y-1.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] sidebar-expanded-only shrink-0">
         {{{active_site_block}}}
+        <button
+            type="button"
+            id="sidebar-quick-action-btn"
+            class="w-full h-8 px-2.5 rounded-lg bg-transparent hover:bg-[var(--admin-hover)] border border-[var(--admin-border)] text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] flex items-center justify-between transition-colors duration-75 cursor-pointer"
+        >
+            <span class="flex items-center space-x-1.5 min-w-0">
+                <span class="material-symbols-outlined text-[15px] text-[var(--admin-text-muted)] shrink-0">bolt</span>
+                <span class="truncate">{{quick_actions.fab_title}}</span>
+            </span>
+            <kbd id="sidebar-quick-action-kbd" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text-muted)] shrink-0">Alt+K</kbd>
+        </button>
     </div>
 
-    <div class="sidebar-collapsed-only hidden py-1.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex-col items-center justify-center gap-1.5 shrink-0">
+    <div class="sidebar-collapsed-only hidden py-2 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex-col items-center justify-center gap-1.5 shrink-0">
         <button
             type="button"
             id="collapsed-site-switcher-btn"
             onclick="window.toggleSiteDropdown && window.toggleSiteDropdown(this, true, event)"
-            class="w-8 h-8 rounded-lg bg-[var(--admin-surface)] border border-[var(--admin-border)] hover:border-[var(--admin-accent)] flex items-center justify-center font-bold text-xs text-[var(--admin-accent-text)] cursor-pointer transition-colors duration-75"
+            class="w-8 h-8 rounded-lg bg-[var(--admin-surface)] border border-[var(--admin-border)] hover:border-[var(--admin-accent)] flex items-center justify-center font-semibold text-xs text-[var(--admin-accent-text)] cursor-pointer transition-colors duration-75"
             title="{{active_site_name}}"
         >
             {{active_site_initial}}
@@ -53,115 +64,101 @@
         <button
             type="button"
             id="sidebar-quick-action-collapsed-btn"
-            class="w-8 h-8 rounded-lg bg-[var(--admin-surface)] border border-[var(--admin-border)] text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out flex items-center justify-center cursor-pointer"
+            class="w-8 h-8 rounded-lg bg-transparent border border-[var(--admin-border)] text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out flex items-center justify-center cursor-pointer"
             title="{{quick_actions.fab_title}} (Alt+K)"
         >
             <span class="material-symbols-outlined text-[17px]">bolt</span>
         </button>
     </div>
 
-    <div class="px-2.5 pt-2 pb-1 sidebar-expanded-only shrink-0">
-        <button
-            type="button"
-            id="sidebar-quick-action-btn"
-            class="w-full h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-xs font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] flex items-center justify-between transition-colors duration-75 cursor-pointer"
-        >
-            <span class="flex items-center space-x-1.5 min-w-0">
-                <span class="material-symbols-outlined text-[15px] text-[var(--admin-text-muted)] shrink-0">bolt</span>
-                <span class="truncate">{{quick_actions.fab_title}}</span>
-            </span>
-            <kbd id="sidebar-quick-action-kbd" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--admin-chrome)] border border-[var(--admin-border)] text-[var(--admin-text-muted)] shrink-0">Alt+K</kbd>
-        </button>
-    </div>
-
-    <div class="flex-1 overflow-y-auto px-2 py-2 flex flex-col justify-between overflow-x-hidden thin-scrollbar">
+    <div class="flex-1 overflow-y-auto px-2 py-2.5 flex flex-col justify-between overflow-x-hidden thin-scrollbar">
         <nav class="space-y-0.5">
             <a
                 href="/admin"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap mb-3"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap mb-3"
                 title="{{dashboard}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">dashboard</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">dashboard</span>
                 <span class="sidebar-text truncate">{{dashboard}}</span>
             </a>
 
-            <div class="text-[10px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider px-2.5 mb-1 sidebar-text whitespace-nowrap">
+            <div class="text-[11px] font-medium text-[var(--admin-text-muted)]/80 px-2.5 mb-1 sidebar-text whitespace-nowrap">
                 {{content_section}}
             </div>
-            
+
             <a
                 href="/admin/articles"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
                 title="{{articles}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">edit_note</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">edit_note</span>
                 <span class="sidebar-text truncate">{{articles}}</span>
             </a>
 
             <a
                 href="/admin/pages"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
                 title="{{pages}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">web</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">web</span>
                 <span class="sidebar-text truncate">{{pages}}</span>
             </a>
 
             <a
                 href="/admin/micros"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
                 title="{{micros}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">lightbulb</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">lightbulb</span>
                 <span class="sidebar-text truncate">{{micros}}</span>
             </a>
 
             <a
                 href="/admin/media"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
                 title="{{media}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">photo_library</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">photo_library</span>
                 <span class="sidebar-text truncate">{{media}}</span>
             </a>
 
             <a
                 href="/admin/datasets"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
                 title="{{datasets}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">dataset</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">dataset</span>
                 <span class="sidebar-text truncate">{{datasets}}</span>
             </a>
 
-            <div class="!mt-4 pt-1 mb-1 px-2.5 text-[10px] font-bold uppercase tracking-wider text-[var(--admin-text-muted)] sidebar-text whitespace-nowrap">
+            <div class="!mt-4 pt-1 mb-1 px-2.5 text-[11px] font-medium text-[var(--admin-text-muted)]/80 sidebar-text whitespace-nowrap">
                 {{group_system}}
             </div>
 
             <a
                 href="/admin/themes"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
                 title="{{themes}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">palette</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">palette</span>
                 <span class="sidebar-text truncate">{{themes}}</span>
             </a>
 
             <a
                 href="/admin/graph"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap {{topology_nav_class}}"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap {{topology_nav_class}}"
                 title="{{wiki}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">account_tree</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">account_tree</span>
                 <span class="sidebar-text truncate">{{wiki}}</span>
             </a>
 
             <a
                 href="/admin/audit"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap {{audit_nav_class}}"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap {{audit_nav_class}}"
                 title="{{audit}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">policy</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">policy</span>
                 <span class="sidebar-text truncate">{{audit}}</span>
             </a>
 
@@ -172,27 +169,67 @@
             {{{support_link_html}}}
             <a
                 href="/admin/profile"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
                 title="{{user_settings}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">manage_accounts</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">manage_accounts</span>
                 <span class="sidebar-text truncate">{{user_settings}}</span>
             </a>
 
             <a
                 href="/admin/settings"
-                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
+                class="sidebar-item flex items-center px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out group whitespace-nowrap"
                 title="{{settings}}"
             >
-                <span class="icon material-symbols-outlined text-[19px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] transition-colors duration-75 ease-out shrink-0">settings</span>
+                <span class="icon material-symbols-outlined text-[18px] mr-2.5 text-[var(--admin-text-muted)] group-hover:text-[var(--admin-text)] transition-colors duration-75 ease-out shrink-0">settings</span>
                 <span class="sidebar-text truncate">{{settings}}</span>
             </a>
         </div>
     </div>
 
     <div class="border-t border-[var(--admin-border)] bg-[var(--admin-chrome)] shrink-0 relative">
-        <div class="py-2 px-2 space-y-2 sidebar-footer-expanded">
-            <div class="flex items-center justify-between gap-2 px-1 text-[11px] text-[var(--admin-text-muted)]">
+        <div class="py-2 px-2.5 space-y-1.5 sidebar-footer-expanded">
+            <div class="h-8 flex items-center justify-between gap-1.5">
+                <a href="/admin/profile" class="flex items-center gap-2 overflow-hidden min-w-0 hover:text-[var(--admin-accent-text)] group transition-colors duration-75 ease-out" title="{{user_email}} • {{user_settings}}">
+                    <span class="w-6 h-6 rounded-md bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] font-semibold text-[11px] inline-flex items-center justify-center shrink-0">{{user_initial}}</span>
+                    <span class="text-xs font-medium text-[var(--admin-text)] group-hover:text-[var(--admin-accent-text)] truncate">
+                        {{username}}
+                    </span>
+                </a>
+
+                <div class="flex items-center gap-0.5 shrink-0">
+                    <a
+                        href="{{preview_site_url}}"
+                        target="_blank"
+                        class="w-7 h-7 rounded-md text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out flex items-center justify-center shrink-0 cursor-pointer"
+                        title="{{preview_site}}"
+                    >
+                        <span class="material-symbols-outlined text-[16px]">open_in_new</span>
+                    </a>
+
+                    <button
+                        type="button"
+                        id="sidebar-theme-toggle-btn"
+                        onclick="window.toggleAdminThemeMode && window.toggleAdminThemeMode()"
+                        class="w-7 h-7 rounded-md text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out flex items-center justify-center cursor-pointer"
+                        title="{{theme_toggle_title}}"
+                    >
+                        <span id="sidebar-theme-icon" class="theme-icon-light material-symbols-outlined text-[16px]">light_mode</span>
+                        <span class="theme-icon-dark material-symbols-outlined text-[16px]">dark_mode</span>
+                        <span class="theme-icon-system material-symbols-outlined text-[16px]">brightness_auto</span>
+                    </button>
+
+                    <a
+                        href="/admin/logout"
+                        class="w-7 h-7 rounded-md text-[var(--admin-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out flex items-center justify-center shrink-0 cursor-pointer"
+                        title="{{logout}}"
+                    >
+                        <span class="material-symbols-outlined text-[16px]">logout</span>
+                    </a>
+                </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 px-0.5 text-[10px] text-[var(--admin-text-muted)]/85">
                 <span class="inline-flex items-center gap-1 font-mono leading-none whitespace-nowrap truncate">
                     <span id="sidebar-tz-offset">{{user_tz_offset}}</span>
                     <span>·</span>
@@ -201,57 +238,17 @@
 
                 <edge-select
                     onchange="window.switchAdminLocale && window.switchAdminLocale(this.value)"
-                    class="edge-select-compact h-6 shrink-0 inline-flex items-center font-mono font-medium bg-transparent hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-[11px] leading-none rounded px-1.5 outline-none cursor-pointer transition-colors duration-75 whitespace-nowrap"
+                    class="edge-select-compact h-5 shrink-0 inline-flex items-center font-mono font-medium bg-transparent hover:bg-[var(--admin-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-[10px] leading-none rounded px-1.5 outline-none cursor-pointer transition-colors duration-75 whitespace-nowrap"
                 >
                     {{{sidebar_locale_options_html}}}
                 </edge-select>
             </div>
-
-            <div class="h-8 flex items-center justify-between gap-2 px-1 pt-0.5">
-                <a href="/admin/profile" class="flex items-center space-x-1.5 overflow-hidden mr-1 hover:text-[var(--admin-accent-text)] group transition-colors duration-75 ease-out" title="{{user_email}} • {{user_settings}}">
-                    <span class="material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] group-hover:text-[var(--admin-accent-text)] shrink-0">person</span>
-                    <span class="text-xs font-bold text-[var(--admin-text)] group-hover:text-[var(--admin-accent-text)] truncate">
-                        {{username}}
-                    </span>
-                </a>
-
-                <div class="flex items-center space-x-0.5 shrink-0">
-                    <a
-                        href="{{preview_site_url}}"
-                        target="_blank"
-                        class="w-7 h-7 rounded text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out flex items-center justify-center shrink-0 cursor-pointer"
-                        title="{{preview_site}}"
-                    >
-                        <span class="material-symbols-outlined text-[17px]">open_in_new</span>
-                    </a>
-
-                    <button
-                        type="button"
-                        id="sidebar-theme-toggle-btn"
-                        onclick="window.toggleAdminThemeMode && window.toggleAdminThemeMode()"
-                        class="w-7 h-7 rounded text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out flex items-center justify-center cursor-pointer"
-                        title="{{theme_toggle_title}}"
-                    >
-                        <span id="sidebar-theme-icon" class="theme-icon-light material-symbols-outlined text-[17px]">light_mode</span>
-                        <span class="theme-icon-dark material-symbols-outlined text-[17px]">dark_mode</span>
-                        <span class="theme-icon-system material-symbols-outlined text-[17px]">brightness_auto</span>
-                    </button>
-
-                    <a
-                        href="/admin/logout"
-                        class="w-7 h-7 rounded text-[var(--admin-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out flex items-center justify-center shrink-0 cursor-pointer"
-                        title="{{logout}}"
-                    >
-                        <span class="material-symbols-outlined text-[17px]">logout</span>
-                    </a>
-                </div>
-            </div>
         </div>
 
-        <div class="hidden sidebar-footer-collapsed border-t border-[var(--admin-border)]">
+        <div class="hidden sidebar-footer-collapsed">
             <a
                 href="/admin/profile"
-                class="w-8 h-8 rounded-full bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] text-[var(--admin-accent-text)] font-bold text-xs flex items-center justify-center hover:opacity-85 transition-opacity duration-75"
+                class="w-8 h-8 rounded-lg bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] text-[var(--admin-accent-text)] font-semibold text-xs flex items-center justify-center hover:opacity-85 transition-opacity duration-75"
                 title="{{username}} • {{user_settings}}"
             >
                 {{user_initial}}
@@ -259,19 +256,19 @@
             <button
                 type="button"
                 onclick="window.toggleAdminThemeMode && window.toggleAdminThemeMode()"
-                class="w-9 h-9 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out flex items-center justify-center cursor-pointer"
+                class="w-8 h-8 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out flex items-center justify-center cursor-pointer"
                 title="{{theme_toggle_title}}"
             >
-                <span class="theme-icon-light material-symbols-outlined text-[20px]">light_mode</span>
-                <span class="theme-icon-dark material-symbols-outlined text-[20px]">dark_mode</span>
-                <span class="theme-icon-system material-symbols-outlined text-[20px]">brightness_auto</span>
+                <span class="theme-icon-light material-symbols-outlined text-[18px]">light_mode</span>
+                <span class="theme-icon-dark material-symbols-outlined text-[18px]">dark_mode</span>
+                <span class="theme-icon-system material-symbols-outlined text-[18px]">brightness_auto</span>
             </button>
             <a
                 href="/admin/logout"
-                class="w-9 h-9 rounded-lg text-[var(--admin-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 ease-out flex items-center justify-center cursor-pointer"
+                class="w-8 h-8 rounded-lg text-[var(--admin-text-muted)] hover:text-red-600 dark:hover:text-red-400 hover:bg-[var(--admin-hover)] transition-colors duration-75 ease-out flex items-center justify-center cursor-pointer"
                 title="{{logout}}"
             >
-                <span class="material-symbols-outlined text-[20px]">logout</span>
+                <span class="material-symbols-outlined text-[18px]">logout</span>
             </a>
         </div>
     </div>

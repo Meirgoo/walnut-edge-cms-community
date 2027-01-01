@@ -28,9 +28,26 @@
             ? (document.body.dataset.activeSiteId || '')
             : '';
     }
+    function isSameOriginAdminOrApiUrl(urlStr) {
+        const raw = String(urlStr || '').trim();
+        if (!raw) return false;
+        if (raw.startsWith('/') && !raw.startsWith('//')) {
+            return raw.startsWith('/admin') || raw.startsWith('/api/');
+        }
+        try {
+            const baseHref = (typeof window !== 'undefined' && window.location && (window.location.origin || window.location.href)) || '';
+            if (!baseHref || typeof URL !== 'function') return false;
+            const base = new URL(baseHref);
+            const parsed = new URL(raw, base);
+            return parsed.origin === base.origin
+                && (parsed.pathname.startsWith('/admin') || parsed.pathname.startsWith('/api/'));
+        } catch {
+            return false;
+        }
+    }
     function shouldAttachLockedSiteHeader(urlStr) {
         if (!getLockedSiteId()) return false;
-        return !String(urlStr || '').includes('/admin/switch-site');
+        return isSameOriginAdminOrApiUrl(urlStr) && !String(urlStr || '').includes('/admin/switch-site');
     }
 
     if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
@@ -39,7 +56,7 @@
             const opts = init ? Object.assign({}, init) : {};
             const reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
             const method = (opts.method || (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')).toUpperCase();
-            if (method !== 'GET' && method !== 'HEAD') {
+            if (method !== 'GET' && method !== 'HEAD' && isSameOriginAdminOrApiUrl(reqUrl)) {
                 opts.headers = opts.headers || {};
                 const csrfToken = getAdminCsrfToken();
                 const attachSiteHeader = shouldAttachLockedSiteHeader(reqUrl);
@@ -575,5 +592,135 @@
 
     if (!customElements.get('edge-select')) {
         customElements.define('edge-select', WalnutSelect);
+    }
+
+    let activeRowMenu = null;
+    let rowMenuGlobalBound = false;
+
+    function closeActiveRowMenu() {
+        if (activeRowMenu) activeRowMenu.close();
+    }
+
+    function bindRowMenuGlobals() {
+        if (rowMenuGlobalBound) return;
+        rowMenuGlobalBound = true;
+        document.addEventListener('click', function(e) {
+            if (!activeRowMenu) return;
+            const target = e.target;
+            if (activeRowMenu.contains(target)) return;
+            if (activeRowMenu._menuEl && activeRowMenu._menuEl.contains(target)) return;
+            activeRowMenu.close();
+        });
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') closeActiveRowMenu();
+        });
+        window.addEventListener('resize', closeActiveRowMenu);
+        window.addEventListener('scroll', function(e) {
+            if (activeRowMenu && activeRowMenu._menuEl && activeRowMenu._menuEl.contains(e.target)) return;
+            closeActiveRowMenu();
+        }, true);
+        document.addEventListener('htmx:beforeSwap', closeActiveRowMenu);
+    }
+
+    class WalnutRowMenu extends HTMLElement {
+        connectedCallback() {
+            if (this._bound) return;
+            this._bound = true;
+            this._isOpen = false;
+            this._triggerEl = this.querySelector('[data-role="trigger"]');
+            this._menuEl = this.querySelector('[data-role="menu"]');
+            if (!this._triggerEl || !this._menuEl) return;
+
+            this._menuEl.setAttribute('role', 'menu');
+            bindRowMenuGlobals();
+
+            this._onTriggerClick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (this._isOpen) {
+                    this.close();
+                } else {
+                    this.open();
+                }
+            };
+            this._onMenuClick = (e) => {
+                const actionEl = e.target && e.target.closest ? e.target.closest('a, button') : null;
+                if (actionEl) {
+                    // Defer close to microtask/next tick so HTMX & inline onclick run while element is live.
+                    setTimeout(() => this.close(), 0);
+                }
+            };
+
+            this._triggerEl.addEventListener('click', this._onTriggerClick);
+            this._menuEl.addEventListener('click', this._onMenuClick);
+        }
+
+        disconnectedCallback() {
+            if (this._isOpen) {
+                this.close();
+            }
+            if (this._menuEl && this._menuEl.parentElement === document.body) {
+                this._menuEl.remove();
+            }
+        }
+
+        open() {
+            if (!this._triggerEl || !this._menuEl) return;
+            if (activeRowMenu && activeRowMenu !== this) {
+                activeRowMenu.close();
+            }
+            this._isOpen = true;
+            activeRowMenu = this;
+            this._triggerEl.setAttribute('aria-expanded', 'true');
+
+            // Portal to document.body so .walnut-table-tray horizontal scroll containers never clip the popover.
+            if (this._menuEl.parentElement !== document.body) {
+                document.body.appendChild(this._menuEl);
+            }
+            this._menuEl.classList.remove('hidden');
+            this._menuEl.style.position = 'fixed';
+            this._menuEl.style.zIndex = '9999';
+            this._menuEl.style.visibility = 'hidden';
+
+            const rect = this._triggerEl.getBoundingClientRect();
+            const menuW = Math.max(this._menuEl.offsetWidth || 152, 152);
+            const menuH = this._menuEl.offsetHeight || 120;
+            const spaceBelow = window.innerHeight - rect.bottom - 8;
+            const openUp = spaceBelow < menuH && rect.top > menuH + 8;
+
+            const left = Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8));
+            const top = openUp
+                ? Math.max(8, rect.top - menuH - 4)
+                : Math.min(window.innerHeight - menuH - 8, rect.bottom + 4);
+
+            this._menuEl.style.left = Math.round(left) + 'px';
+            this._menuEl.style.top = Math.round(top) + 'px';
+            this._menuEl.style.visibility = '';
+        }
+
+        close() {
+            if (activeRowMenu === this) {
+                activeRowMenu = null;
+            }
+            this._isOpen = false;
+            if (this._triggerEl) {
+                this._triggerEl.setAttribute('aria-expanded', 'false');
+            }
+            if (this._menuEl) {
+                this._menuEl.classList.add('hidden');
+                this._menuEl.style.position = '';
+                this._menuEl.style.left = '';
+                this._menuEl.style.top = '';
+                this._menuEl.style.zIndex = '';
+                this._menuEl.style.visibility = '';
+                if (this.isConnected && this._menuEl.parentElement !== this) {
+                    this.appendChild(this._menuEl);
+                }
+            }
+        }
+    }
+
+    if (!customElements.get('walnut-row-menu')) {
+        customElements.define('walnut-row-menu', WalnutRowMenu);
     }
 })();

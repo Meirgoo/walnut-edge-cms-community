@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { getSystemMetaValue, ensureSystemMetaValue } from '../dal/sites.dal';
+import { getSystemMetaValue, ensureSystemMetaValue } from '../dal/site-fast.dal';
+import { getRawD1Database } from '../dal/d1-session';
 import { createSingleFlightState, runSingleFlightValue, type SingleFlightState } from '../utils';
 import { bytesToBase64, base64ToBytes, decodeBase64UrlBytes, decodeBase64UrlText } from './base64';
 
@@ -7,6 +8,7 @@ export { bytesToBase64, base64ToBytes, decodeBase64UrlBytes, decodeBase64UrlText
 
 const OBFUSCATION_FACTOR = 'walnut-cms-hkdf-core-salt-v2.2-fixed-factor';
 const subKeyCache = new Map<string, CryptoKey>();
+const systemSaltCacheByDb = new WeakMap<object, SingleFlightState<string>>();
 
 export type SubKeyPurpose = 'session' | 'vault' | 'webhook' | 'preview';
 export type VaultKeyMode = 'env_session_secret' | 'db_system_salt' | 'dev_fallback' | 'unavailable';
@@ -48,9 +50,22 @@ export async function getRootSecret(env?: Record<string, any>, db?: D1Database):
     }
     if (db) {
         try {
-            const existingSalt = await getSystemMetaValue(db, 'system_salt');
-            if (existingSalt) return existingSalt;
-            return await ensureSystemMetaValue(db, 'system_salt', crypto.randomUUID());
+            const dbKey = (getRawD1Database(db) || db) as object;
+            let state = systemSaltCacheByDb.get(dbKey);
+            if (!state) {
+                state = createSingleFlightState<string>();
+                systemSaltCacheByDb.set(dbKey, state);
+            }
+            const salt = await runSingleFlightValue(
+                state,
+                async () => {
+                    const existingSalt = await getSystemMetaValue(db, 'system_salt');
+                    if (existingSalt) return existingSalt;
+                    return await ensureSystemMetaValue(db, 'system_salt', crypto.randomUUID());
+                },
+                { ttlMs: 600_000 }
+            );
+            if (salt) return salt;
         } catch {}
     }
     if (env?.ENVIRONMENT === 'development' || env?.ENVIRONMENT === 'test') {
@@ -375,8 +390,9 @@ export async function unlockCommercialVfs(
         ? encryptedBundle.trim()
         : '';
     if (!bundleEnc) {
-        const commercialMod = await import('./commercial-bundle.enc');
-        bundleEnc = commercialMod.COMMERCIAL_BUNDLE_ENC;
+        bundleEnc = (typeof __BUILD_EDITION__ !== 'undefined' && __BUILD_EDITION__ === 'community')
+            ? ''
+            : (await import('./commercial-bundle.enc')).COMMERCIAL_BUNDLE_ENC;
     }
 
     if (!bundleEnc || !bundleEnc.includes('.')) {
@@ -401,13 +417,14 @@ export async function unlockCommercialVfs(
         const unlocked = await runSingleFlightValue(state, async () => {
             let cekStr = typeof verifiedCek === 'string' && verifiedCek.trim() ? verifiedCek.trim() : '';
             if (!cekStr) {
-                const keyMod = await import('./license-keys');
-                const spkiB64 = resolveLicensePublicKeyByKid(
-                    kid,
-                    publicKeySpkiB64,
-                    keyMod.LICENSE_PUBLIC_KEYS,
-                    keyMod.LICENSE_PUBLIC_KEY_SPKI
-                );
+                const spkiB64 = (typeof __BUILD_EDITION__ !== 'undefined' && __BUILD_EDITION__ === 'community')
+                    ? null
+                    : await import('./license-keys').then((keyMod) => resolveLicensePublicKeyByKid(
+                        kid,
+                        publicKeySpkiB64,
+                        keyMod.LICENSE_PUBLIC_KEYS,
+                        keyMod.LICENSE_PUBLIC_KEY_SPKI
+                    ));
                 if (!spkiB64) return null;
 
                 const isValid = await verifyEcdsaP384Signature(spkiB64, signatureB64, signingInput);
@@ -456,7 +473,7 @@ export async function unlockCommercialVfs(
                 return null;
             }
             return parsedVfs;
-        }, { reclaimMs: 15_000, ttlMs: 3_600_000, bypassCache: !state.value });
+        }, { reclaimMs: 15_000, ttlMs: 3_600_000, bypassCache: state.hasValue && !state.value });
         if (!unlocked) {
             vfsCacheByFingerprint.delete(fingerprint);
         }

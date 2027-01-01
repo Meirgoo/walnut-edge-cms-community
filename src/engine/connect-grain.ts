@@ -1,6 +1,9 @@
 import { checkQueryRateLimitWithRetry } from './core/dal/runtime-cache.dal';
 import { resolveSiteWithMemoryCache } from './core/dal/site-fast.dal';
 import { getRequestDb } from './core/dal/d1-session';
+import { loadAdminLocales, t } from './core/i18n';
+import { fetchAsset } from './core/assets';
+import { renderTemplate } from './render/template';
 import { ENGINE_CORE_VERSION } from './version';
 import { DEFAULT_DEV_HOST, sanitizeHostHeader, isSecureContext } from './core/url';
 import { extractClientIp } from './core/utils-core';
@@ -58,7 +61,6 @@ export async function handleConnectGrain(c: any): Promise<Response> {
     const resolvedLocale = langQuery === 'en-US' || langQuery === 'zh-CN'
         ? langQuery
         : (/^en\b/i.test(acceptLang) ? 'en-US' : (/^zh\b/i.test(acceptLang) ? 'zh-CN' : (site?.default_locale || 'zh-CN')));
-    const { loadAdminLocales, t } = await import('./core/i18n');
     await loadAdminLocales(c.env, resolvedLocale);
 
     const rawVersion = Number.parseInt((c.req.query('v') || '1').trim(), 10);
@@ -86,10 +88,6 @@ export async function handleConnectGrain(c: any): Promise<Response> {
         ? `intent://connect/callback?${qs}#Intent;scheme=grain;package=net.meirgoo.reader;end`
         : '';
 
-    const [{ fetchAsset }, { renderTemplate }] = await Promise.all([
-        import('./core/assets'),
-        import('./render/template')
-    ]);
     const tpl = await fetchAsset('/shared/connect-grain.html', c.env);
     const siteName = site?.name || 'Walnut Edge CMS';
     const html = renderTemplate(tpl, {

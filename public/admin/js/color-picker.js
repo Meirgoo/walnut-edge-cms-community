@@ -9,28 +9,37 @@
     class WalnutColorPicker extends HTMLElement {
         connectedCallback() {
             if (this._initialized) return;
-            this._initialized = true;
-            this._hexInput = this.querySelector('input[type="text"], input[data-role="hex-input"], input');
-            this._swatch = this.querySelector('[data-role="swatch"], .color-swatch');
-            this._trigger = this.querySelector('[data-role="trigger"]');
-            const initial = this.getAttribute('value') !== null
-                ? this.getAttribute('value')
-                : (this._hexInput ? this._hexInput.value : '');
-            this.value = initial;
-            if (this._hexInput) {
-                this._hexInput.addEventListener('input', () => {
-                    if (this._swatch) {
-                        this._swatch.style.backgroundColor = this._hexInput.value.trim() || '#2563eb';
-                    }
-                });
-            }
-            const openModal = () => {
-                if (typeof window.openWebColorPickerModal === 'function' && this._hexInput && this._hexInput.id) {
-                    window.openWebColorPickerModal(this._hexInput.id, this._swatch ? this._swatch.id : '');
+            // Defer child queries by one microtask when streaming HTML parser fires connectedCallback before children exist.
+            const init = () => {
+                if (this._initialized || !this.isConnected) return;
+                this._initialized = true;
+                this._hexInput = this.querySelector('input[type="text"], input[data-role="hex-input"], input');
+                this._swatch = this.querySelector('[data-role="swatch"], .color-swatch');
+                this._trigger = this.querySelector('[data-role="trigger"]');
+                const initial = this.getAttribute('value') !== null
+                    ? this.getAttribute('value')
+                    : (this._hexInput ? this._hexInput.value : '');
+                this.value = initial;
+                if (this._hexInput) {
+                    this._hexInput.addEventListener('input', () => {
+                        if (this._swatch) {
+                            this._swatch.style.backgroundColor = this._hexInput.value.trim() || '#2563eb';
+                        }
+                    });
                 }
+                const openModal = () => {
+                    if (typeof window.openWebColorPickerModal === 'function' && this._hexInput && this._hexInput.id) {
+                        window.openWebColorPickerModal(this._hexInput.id, this._swatch ? this._swatch.id : '');
+                    }
+                };
+                if (this._trigger) this._trigger.addEventListener('click', openModal);
+                if (this._swatch) this._swatch.addEventListener('click', openModal);
             };
-            if (this._trigger) this._trigger.addEventListener('click', openModal);
-            if (this._swatch) this._swatch.addEventListener('click', openModal);
+            if (this.querySelector('input')) {
+                init();
+            } else {
+                queueMicrotask(init);
+            }
         }
 
         get value() {

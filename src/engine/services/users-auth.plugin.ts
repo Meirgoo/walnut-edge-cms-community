@@ -102,7 +102,10 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
                 if (byUsername && byUsername.id !== byEmail.id) {
                     throw new Error('USER_IDENTITY_CONFLICT');
                 }
-                // Idempotently bind existing users to the site without altering their global role or password across tenants.
+                if (ctx.user?.global_role !== 'superadmin') {
+                    throw new Error('EMAIL_ALREADY_EXISTS');
+                }
+                // Superadmin idempotently binds existing users to the site without altering their global role or password across tenants.
                 await ctx.dal.batch([
                     buildUpsertSiteMemberRoleStatement(
                         ctx.dal.db,
@@ -342,7 +345,7 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
                 const user = await findUserForAuth(ctx.dal.db, identifier);
 
                 if (!user || !user.password_hash) {
-                    return { success: false, error: 'USER_NOT_FOUND_OR_NO_PASSWORD' };
+                    return { success: false, error: 'INVALID_CREDENTIALS' };
                 }
 
                 const isValid = await verifyPassword(ctx.data.passwordPlain, user.password_hash);
@@ -414,6 +417,9 @@ export function registerUsersAuthServices(engine: IPluginEngine): void {
                     const targetMemberRole = await findSiteMemberRole(ctx.dal.db, targetSiteId, targetUserId);
                     if (!targetMemberRole) {
                         throw new Error('FORBIDDEN_CROSS_SITE_USER_ACCESS');
+                    }
+                    if (await hasOtherSiteMemberships(ctx.dal.db, targetUserId, targetSiteId)) {
+                        throw new Error('FORBIDDEN_CROSS_SITE_USER_MUTATION');
                     }
                 }
             } else {

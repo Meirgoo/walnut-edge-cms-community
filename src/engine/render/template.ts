@@ -1,4 +1,5 @@
-import { formatSafeLocaleDate, buildLocalizedRoutePath, resolveGlobalLocaleValue } from '../core/i18n';
+import { formatSafeLocaleDate, resolveGlobalLocaleValue } from '../core/visitor-i18n';
+import { buildLocalizedRoutePath } from '../core/locale-utils';
 import { fetchAsset } from '../core/assets';
 import { ENGINE_CORE_VERSION } from '../version';
 import { rewriteStaticAssetVersions, COMMERCIAL_BUNDLE_VERSION } from '../../shared/asset-versions';

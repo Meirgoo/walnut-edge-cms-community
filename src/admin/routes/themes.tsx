@@ -11,15 +11,10 @@ import { normalizeContentSlug } from '../../shared/content-rules';
 import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { scanThemeSecurityCode } from '../../shared/theme-security';
 import { ThemesListPage } from '../pages/ThemesList';
-import { AdminLayout } from '../layout';
-import {
-    getAdminRouteContext,
-    renderStatusBadge,
-    runAdminPipeline,
-    parseJson,
-    resolveAdminErrorStatus,
-    asciiSafeJson
-} from './common';
+import { parseJson } from '../../engine/core/utils-core';
+import { getAdminRouteContext } from './context';
+import { runAdminPipeline, resolveAdminErrorStatus } from './pipeline';
+import { renderStatusBadge, asciiSafeJson } from './common-ui';
 
 export const themesRouter = new Hono<AppHonoEnv>();
 
@@ -129,12 +124,16 @@ themesRouter.post('/api/chunk/asset', (c) => handleChunkApi(c, async () => {
         let textToScan = body.content;
         if (body.is_base64) {
             try {
-                textToScan = atob(String(body.content || ''));
+                const bin = atob(String(body.content || ''));
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                textToScan = new TextDecoder('utf-8').decode(bytes);
             } catch {
                 throw { message: 'INVALID_BASE64_CONTENT', status: 400 };
             }
         }
-        const scan = scanThemeSecurityCode(textToScan);
+        const scanMode = /\.(js|mjs)$/i.test(cleanPath) ? 'js' : 'html';
+        const scan = scanThemeSecurityCode(textToScan, scanMode);
         if (!scan.safe) throw { message: 'UNSAFE_ASSET_CODE', status: 403 };
     }
     await runAdminPipeline(c, 'THEME_CHUNK_ASSET', { siteId, themeSlug: themeId, relPath: cleanPath, content: body.content, isBase64: body.is_base64, contentType: body.content_type }, siteId);
@@ -249,7 +248,7 @@ themesRouter.post('/api/repo-import', async (c) => {
         c.header('HX-Refresh', 'true');
         return c.json(result);
     } catch (e: any) {
-        return c.json({ error: e.message || t(locale, 'themes.import_failed', { reason: 'Error' }) }, 400);
+        return c.json({ error: e.message || t(locale, 'themes.import_failed', { reason: 'Error' }) }, resolveAdminErrorStatus(e));
     }
 });
 

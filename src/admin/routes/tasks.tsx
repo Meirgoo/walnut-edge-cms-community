@@ -3,7 +3,9 @@ import type { AppHonoEnv, ScheduledTask, TaskType } from '../../engine/types';
 import { findTasksBySite } from '../../engine/core/dal/tasks.dal';
 import { getSchedulerHealth } from '../../engine/core/dal/cron-probe.dal';
 import { getAdminLocale, getAdminI18nSlice, getUserTimezone, parseDateTimeLocalInZoneToUtcIso } from '../../engine/core/i18n';
-import { getAdminRouteContext, runAdminPipeline, renderStatusMessage, resolveAdminErrorStatus, asciiSafeJson } from './common';
+import { getAdminRouteContext } from './context';
+import { runAdminPipeline, resolveAdminErrorStatus } from './pipeline';
+import { renderStatusMessage, asciiSafeJson } from './common-ui';
 import { TasksListPage } from '../pages/TasksList';
 import { resolveRecommendedTaskSchedule } from '../../shared/task-schedules';
 
@@ -51,7 +53,7 @@ tasksRouter.post('/api/save', async (c) => {
     if (submittedSiteId && sessionSiteId && submittedSiteId !== sessionSiteId && !c.get('isSuperAdmin')) {
         return renderStatusMessage(c, 'FORBIDDEN_CROSS_SITE_ACCESS', 'error', 403);
     }
-    const siteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (submittedSiteId || undefined);
+    const siteId = c.get('isSuperAdmin') ? (submittedSiteId || undefined) : (sessionSiteId || undefined);
     const taskType = (formData.task_type as TaskType) || 'publish_node';
     const recSchedule = resolveRecommendedTaskSchedule(taskType);
     const scheduleType = ((formData.schedule_type as string) === 'once' ? 'once' : 'recurring') as 'once' | 'recurring';
@@ -63,7 +65,19 @@ tasksRouter.post('/api/save', async (c) => {
         : recSchedule.cronIntervalMinutes;
     const rawRunAt = ((formData.next_run_at as string) || '').trim();
     const userTz = getUserTimezone(c.get('user'), c.get('site'));
-    const nextRunAt = rawRunAt ? (parseDateTimeLocalInZoneToUtcIso(rawRunAt, userTz) || new Date(rawRunAt).toISOString()) : undefined;
+    let nextRunAt: string | undefined;
+    if (rawRunAt) {
+        const parsedTz = parseDateTimeLocalInZoneToUtcIso(rawRunAt, userTz);
+        if (parsedTz) {
+            nextRunAt = parsedTz;
+        } else {
+            const parsedDate = new Date(rawRunAt);
+            if (Number.isNaN(parsedDate.getTime())) {
+                return renderStatusMessage(c, 'INVALID_NEXT_RUN_AT', 'error', 400);
+            }
+            nextRunAt = parsedDate.toISOString();
+        }
+    }
     const effectiveSiteId = siteId || c.get('siteId') || undefined;
 
     const payload: Record<string, any> = {};

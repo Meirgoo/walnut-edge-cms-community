@@ -12,42 +12,42 @@
             modal.id = 'og-card-generator-modal';
             modal.className = 'hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4';
             modal.innerHTML = `
-                <div class="bg-white dark:bg-stone-800 rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-stone-200 dark:border-stone-700 space-y-4 max-h-[90vh] overflow-y-auto">
-                    <div class="flex justify-between items-center border-b border-stone-100 dark:border-stone-700 pb-3">
+                <div class="bg-[var(--admin-surface)] rounded-xl max-w-2xl w-full p-6 shadow-lg border border-[var(--admin-border)] space-y-4 max-h-[90vh] overflow-y-auto">
+                    <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-3">
                         <div class="flex items-center space-x-2">
-                            <span class="material-symbols-outlined text-amber-600 text-[22px]">palette</span>
-                            <h3 class="font-black text-sm text-stone-900 dark:text-white uppercase tracking-wider">${t('editor.og_modal_title')}</h3>
+                            <span class="material-symbols-outlined text-[var(--admin-accent-text)] text-[22px]">palette</span>
+                            <h3 class="font-semibold text-sm text-[var(--admin-text)]">${t('editor.og_modal_title')}</h3>
                         </div>
-                        <button type="button" onclick="window.closeOgCardModal()" class="p-1 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer">
+                        <button type="button" onclick="window.closeOgCardModal()" class="p-1 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-hover)] cursor-pointer">
                             <span class="material-symbols-outlined text-[20px]">close</span>
                         </button>
                     </div>
 
-                    <div class="rounded-2xl overflow-hidden border border-stone-200 dark:border-stone-700 bg-stone-900 shadow-inner flex items-center justify-center">
+                    <div class="rounded-xl overflow-hidden border border-[var(--admin-border)] bg-stone-900 shadow-inner flex items-center justify-center">
                         <canvas id="og-preview-canvas" width="1200" height="630" class="w-full h-auto max-h-64 object-contain"></canvas>
                     </div>
 
                     <div class="space-y-3 text-xs">
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                             <div>
-                                <label class="block font-bold text-stone-700 dark:text-stone-300 mb-1">${t('editor.og_field_title')}</label>
-                                <input type="text" id="og-modal-title" class="w-full bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-bold text-stone-900 dark:text-white outline-none focus:border-amber-500" />
+                                <label class="block font-medium text-[var(--admin-text-muted)] mb-1">${t('editor.og_field_title')}</label>
+                                <input type="text" id="og-modal-title" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-medium text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
                             </div>
                             <div>
-                                <label class="block font-bold text-stone-700 dark:text-stone-300 mb-1">${t('editor.og_field_site')}</label>
-                                <input type="text" id="og-modal-site" value="WALNUT EDGE CMS" class="w-full bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-900 dark:text-white outline-none focus:border-amber-500" />
+                                <label class="block font-medium text-[var(--admin-text-muted)] mb-1">${t('editor.og_field_site')}</label>
+                                <input type="text" id="og-modal-site" value="WALNUT EDGE CMS" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
                             </div>
                         </div>
 
                         <div>
-                            <label class="block font-bold text-stone-700 dark:text-stone-300 mb-1">${t('editor.og_field_desc')}</label>
-                            <textarea id="og-modal-desc" rows="2" class="w-full bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl p-2.5 text-xs text-stone-800 dark:text-stone-100 outline-none focus:border-amber-500 resize-none leading-relaxed"></textarea>
+                            <label class="block font-medium text-[var(--admin-text-muted)] mb-1">${t('editor.og_field_desc')}</label>
+                            <textarea id="og-modal-desc" rows="2" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg p-2.5 text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)] resize-none leading-relaxed"></textarea>
                         </div>
 
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                             <div>
-                                <label class="block font-bold text-stone-700 dark:text-stone-300 mb-1">${t('editor.og_field_theme')}</label>
-                                <edge-select id="og-modal-theme" class="w-full bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs text-stone-800 dark:text-stone-100 outline-none focus:border-amber-500">
+                                <label class="block font-medium text-[var(--admin-text-muted)] mb-1">${t('editor.og_field_theme')}</label>
+                                <edge-select id="og-modal-theme" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]">
                                     <option value="dark_slate">${t('editor.og_theme_dark_slate')}</option>
                                     <option value="emerald_glow">${t('editor.og_theme_emerald_glow')}</option>
                                     <option value="indigo_modern">${t('editor.og_theme_indigo_modern')}</option>
@@ -56,18 +56,18 @@
                                 </edge-select>
                             </div>
                             <div id="og-custom-bg-box" class="hidden">
-                                <label class="block font-bold text-stone-700 dark:text-stone-300 mb-1">${t('editor.og_field_custom_bg')}</label>
+                                <label class="block font-medium text-[var(--admin-text-muted)] mb-1">${t('editor.og_field_custom_bg')}</label>
                                 <div class="flex space-x-1">
-                                    <input type="text" id="og-modal-bg-url" placeholder="https://.../bg.jpg" class="flex-1 bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono outline-none focus:border-amber-500" />
-                                    <button type="button" onclick="window.openMediaPickerForOgBg()" class="bg-stone-200 dark:bg-stone-700 hover:bg-stone-300 text-stone-700 dark:text-white px-2.5 rounded-xl font-bold text-xs shrink-0 cursor-pointer">${t('editor.btn_pick_media')}</button>
+                                    <input type="text" id="og-modal-bg-url" placeholder="https://.../bg.jpg" class="flex-1 bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
+                                    <button type="button" onclick="window.openMediaPickerForOgBg()" class="bg-[var(--admin-chrome)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] px-2.5 rounded-lg font-medium text-xs shrink-0 cursor-pointer">${t('editor.btn_pick_media')}</button>
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    <div class="flex items-center justify-end space-x-3 pt-3 border-t border-stone-100 dark:border-stone-700">
-                        <button type="button" onclick="window.closeOgCardModal()" class="px-4 py-2 text-xs font-bold text-stone-500 hover:text-stone-700 dark:hover:text-white cursor-pointer">${t('common.cancel')}</button>
-                        <button type="button" id="og-generate-upload-btn" onclick="window.generateAndUploadOgCard()" class="bg-[#B45309] hover:bg-[#92400E] text-white px-5 py-2 rounded-xl text-xs font-black shadow-md transition flex items-center space-x-1 cursor-pointer">
+                    <div class="flex items-center justify-end space-x-3 pt-3 border-t border-[var(--admin-border)]">
+                        <button type="button" onclick="window.closeOgCardModal()" class="w-btn-ghost">${t('common.cancel')}</button>
+                        <button type="button" id="og-generate-upload-btn" onclick="window.generateAndUploadOgCard()" class="h-8 bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-4 rounded-lg text-xs font-semibold shadow-sm transition flex items-center space-x-1 cursor-pointer">
                             <span class="material-symbols-outlined text-[16px]">cloud_upload</span>
                             <span>${t('editor.og_btn_generate_upload')}</span>
                         </button>
@@ -83,11 +83,11 @@
             picker.id = 'media-picker-standalone-modal';
             picker.className = 'hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4';
             picker.innerHTML = `
-                <div class="bg-[var(--admin-surface)] rounded-2xl max-w-3xl w-full p-5 shadow-2xl border border-[var(--admin-border)] space-y-3 max-h-[85vh] flex flex-col">
+                <div class="bg-[var(--admin-surface)] rounded-xl max-w-3xl w-full p-5 shadow-lg border border-[var(--admin-border)] space-y-3 max-h-[85vh] flex flex-col">
                     <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-3 shrink-0">
                         <div class="flex items-center space-x-2">
-                            <span class="material-symbols-outlined text-amber-600 text-[20px]">perm_media</span>
-                            <h3 class="font-black text-sm text-[var(--admin-text)]">${t('editor.media_picker_title')}</h3>
+                            <span class="material-symbols-outlined text-[var(--admin-accent-text)] text-[20px]">perm_media</span>
+                            <h3 class="font-semibold text-sm text-[var(--admin-text)]">${t('editor.media_picker_title')}</h3>
                         </div>
                         <button type="button" onclick="document.getElementById('media-picker-standalone-modal')?.classList.add('hidden')" class="p-1 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer">
                             <span class="material-symbols-outlined text-[20px]">close</span>

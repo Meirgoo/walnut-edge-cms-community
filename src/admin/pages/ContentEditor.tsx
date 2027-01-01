@@ -10,7 +10,7 @@ import { isFeatureEnabled, ENGINE_CORE_VERSION } from '../../engine/kernel';
 import { getCommercialSnippet } from '../../engine/core/crypto/vault';
 import { normalizeContentVisibility } from '../../engine/core/dal/content-common';
 import { localizeThemeMdComponentsForAdmin, buildLocalizedMdComponentContractItems } from '../../engine/core/dal/themes.dal';
-import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, renderNewSchemaModalHtml, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, renderSchemaFieldsHtml, formatDatetimeLocalInput } from '../routes/common';
+import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, renderNewSchemaModalHtml, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, renderSchemaFieldsHtml, formatDatetimeLocalInput, resolveNextMissingLocale, renderAddLocalePillHtml } from '../routes/common-ui';
 
 export interface WikiRelationNode {
     id: string;
@@ -191,6 +191,17 @@ export const ContentEditorPage = async (props: {
     });
 
     const peerTranslationsHtml = peerTranslations.length > 0 ? `<div class="space-y-1 pt-1"><div class="text-[10px] text-[var(--admin-text-muted)] font-bold uppercase tracking-wider">${i18n.editor.related_languages}</div><div class="space-y-1">${peerTranslations.map(p => `<a href="/admin/articles/edit/${encodeURIComponent(p.id)}" class="flex items-center justify-between p-1.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] border border-[var(--admin-border)] text-[11px] text-[var(--admin-text)] transition"><span class="truncate">${escapeHtmlAttr(p.title)}</span><span class="font-mono text-[10px] bg-[var(--admin-accent-soft)] text-[var(--admin-accent-text)] px-1 rounded ml-1 shrink-0">${escapeHtmlAttr(p.locale)}</span></a>`).join('')}</div></div>` : '';
+    const nextMissingArticleLocale = (!isMicro && props.isEdit && node.id)
+        ? resolveNextMissingLocale(siteSupportedLocales, [currentLocale, ...peerTranslations.map(p => p.locale)])
+        : '';
+    const addArticleTranslationPillHtml = (!isMicro && props.isEdit && node.id)
+        ? renderAddLocalePillHtml({
+            id: 'btn-add-article-translation',
+            href: `/admin/articles/new/article?source_id=${encodeURIComponent(node.id)}${translationGroupId ? `&translation_group_id=${encodeURIComponent(translationGroupId)}` : ''}${nextMissingArticleLocale ? `&locale=${encodeURIComponent(nextMissingArticleLocale)}` : ''}`,
+            label: i18n.editor.btn_add_translation,
+            targetLocale: nextMissingArticleLocale || undefined
+        })
+        : '';
 
     const backlinksListHtml = backlinks.length === 0
         ? `<span class="text-stone-400 text-[11px]">${i18n.editor.no_backlinks}</span>`
@@ -325,6 +336,7 @@ export const ContentEditorPage = async (props: {
             trans_group_display_value: transGroupDisplayValue,
             leave_trans_group_class: transGroupDisplayValue ? '' : 'hidden',
             trans_groups_options_html: transGroupsOptionsHtml,
+            add_translation_pill_html: addArticleTranslationPillHtml,
             peer_translations_html: peerTranslationsHtml,
             outgoing_count_tag: i18n.t('editor.outgoing_count_tag', { count: 0 }),
             backlinks_count_tag: i18n.t('editor.backlinks_count_tag', { count: backlinks.length }),
@@ -405,7 +417,7 @@ export const ContentEditorPage = async (props: {
         : renderSharePreviewBtnHtml('article', node.id, props.isEdit, sharePreviewLabel, sharePreviewLabel);
     const previewTopBtnHtml = isMicro
         ? ''
-        : `<button type="button" id="article-preview-top-btn" onclick="window.previewArticleInMemory && window.previewArticleInMemory()" class="h-8 bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] font-semibold text-[13px] px-2.5 md:px-3 rounded-lg border border-[var(--admin-border)] transition-colors duration-75 flex items-center space-x-1.5 cursor-pointer" title="${previewLabel}"><span class="material-symbols-outlined text-[16px]">visibility</span><span class="hidden sm:inline">${previewLabel}</span></button>`;
+        : `<button type="button" id="article-preview-top-btn" onclick="window.previewArticleInMemory && window.previewArticleInMemory()" class="w-btn-ghost" title="${previewLabel}"><span class="material-symbols-outlined text-[15px]">visibility</span><span class="hidden sm:inline">${previewLabel}</span></button>`;
 
     const pageHtml = renderTemplate(contentEditorTemplate, {
         back_href: backHref,

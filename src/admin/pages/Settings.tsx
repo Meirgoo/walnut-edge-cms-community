@@ -104,9 +104,54 @@ export const SettingsPage = async (props: {
     const currentCanonicalRedirectStatus = Number(routing.canonical_redirect_status) === 301 ? 301 : 302;
     const currentRouteSourceOfTruth = routing.route_source_of_truth !== false;
     const currentForceHttps = routing.force_https !== false;
+    const allowedSwrTtls = new Set(['0', '300', '900', '1800', '3600', '21600']);
+    const rawEdgeSwrTtl = String(routing.edge_swr_ttl_seconds ?? 0);
+    const currentEdgeSwrTtl = allowedSwrTtls.has(rawEdgeSwrTtl) ? rawEdgeSwrTtl : '0';
+    const edgeSwrTtlLabels: Record<string, string> = {
+        '0': i18n.edge_swr_auto,
+        '300': i18n.edge_swr_5m,
+        '900': i18n.edge_swr_15m,
+        '1800': i18n.edge_swr_30m,
+        '3600': i18n.edge_swr_1h,
+        '21600': i18n.edge_swr_6h
+    };
+    const allowedZeroD1Ttls = new Set(['0', '60', '300', '900', '1800', '3600']);
+    const rawEdgeZeroD1Ttl = String(routing.edge_zero_d1_ttl_seconds ?? 60);
+    const currentEdgeZeroD1Ttl = allowedZeroD1Ttls.has(rawEdgeZeroD1Ttl) ? rawEdgeZeroD1Ttl : '60';
+    const edgeZeroD1TtlLabels: Record<string, string> = {
+        '0': i18n.edge_zero_d1_off,
+        '60': i18n.edge_zero_d1_1m,
+        '300': i18n.edge_zero_d1_5m,
+        '900': i18n.edge_zero_d1_15m,
+        '1800': i18n.edge_zero_d1_30m,
+        '3600': i18n.edge_zero_d1_60m
+    };
+    const rawCdnSMaxAge = String(routing.cdn_s_maxage_seconds ?? 60);
+    const currentCdnSMaxAge = allowedZeroD1Ttls.has(rawCdnSMaxAge) ? rawCdnSMaxAge : '60';
+    const cdnSMaxAgeLabels: Record<string, string> = {
+        '0': i18n.cdn_s_maxage_off,
+        '60': i18n.cdn_s_maxage_1m,
+        '300': i18n.cdn_s_maxage_5m,
+        '900': i18n.cdn_s_maxage_15m,
+        '1800': i18n.cdn_s_maxage_30m,
+        '3600': i18n.cdn_s_maxage_60m
+    };
     const currentThemeMode = themeCfg.theme_mode || appearance.theme_mode || 'system';
     const currentRobots = seo.robots || 'index, follow';
     const currentSeoChangefreq = normalizeSitemapChangefreq(seo.changefreq, 'weekly');
+    const currentSeoFeedMode = seo.feed_mode === 'summary' ? 'summary' : 'full';
+    const seoFeedModeLabels: Record<string, string> = {
+        full: i18n.feed_mode_full,
+        summary: i18n.feed_mode_summary
+    };
+    const allowedFeedLimits = new Set(['10', '20', '50']);
+    const rawSeoFeedLimit = String(seo.feed_limit ?? 20);
+    const currentSeoFeedLimit = allowedFeedLimits.has(rawSeoFeedLimit) ? rawSeoFeedLimit : '20';
+    const seoFeedLimitLabels: Record<string, string> = {
+        '10': i18n.feed_limit_10,
+        '20': i18n.feed_limit_20,
+        '50': i18n.feed_limit_50
+    };
 
     const siteModeLabels: Record<string, string> = {
         standard: i18n.mode_standard,
@@ -372,6 +417,16 @@ export const SettingsPage = async (props: {
         canonical_301_warning_class: currentCanonicalRedirectStatus === 301 ? '' : 'hidden',
         route_source_of_truth_checked: currentRouteSourceOfTruth ? 'checked' : '',
         force_https_checked: currentForceHttps ? 'checked' : '',
+        edge_swr_ttl_seconds: currentEdgeSwrTtl,
+        edge_swr_ttl_label: edgeSwrTtlLabels[currentEdgeSwrTtl] || edgeSwrTtlLabels['0'],
+        edge_zero_d1_ttl_seconds: currentEdgeZeroD1Ttl,
+        edge_zero_d1_ttl_label: edgeZeroD1TtlLabels[currentEdgeZeroD1Ttl] || edgeZeroD1TtlLabels['60'],
+        cdn_s_maxage_seconds: currentCdnSMaxAge,
+        cdn_s_maxage_label: cdnSMaxAgeLabels[currentCdnSMaxAge] || cdnSMaxAgeLabels['60'],
+        current_seo_feed_mode: currentSeoFeedMode,
+        seo_feed_mode_label: seoFeedModeLabels[currentSeoFeedMode] || seoFeedModeLabels.full,
+        current_seo_feed_limit: currentSeoFeedLimit,
+        seo_feed_limit_label: seoFeedLimitLabels[currentSeoFeedLimit] || seoFeedLimitLabels['20'],
         sitemap_domain: seo.sitemap_domain || site.primary_domain || '',
         title_template: settings.title_template || '',
         current_robots: currentRobots,
@@ -400,6 +455,7 @@ export const SettingsPage = async (props: {
         footer_links: appearance.footer_links || '',
         google_analytics_id: seo.ga_id || '',
         google_site_verification: seo.google_site_verification || '',
+        seo_indexnow_key: seo.indexnow_key || '',
         current_form_inbox_mode: currentFormInboxMode,
         form_inbox_mode_label: formInboxLabels[currentFormInboxMode] || formInboxLabels.fallback,
         cf_zone_id: String(settings.cf_zone_id || ''),

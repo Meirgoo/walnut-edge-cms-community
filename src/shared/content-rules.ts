@@ -10,9 +10,12 @@ import {
     resolveLocaleFromPathSegment,
     normalizeContentVisibility,
     isRestrictedAccess,
+    normalizePageSlugSegment,
+    normalizeContentSlug,
     type SiteLocaleRule,
     type ParameterizedPageMatch,
-    type ContentVisibility
+    type ContentVisibility,
+    type SlugEntityKind
 } from './route-path-utils';
 
 export {
@@ -27,12 +30,13 @@ export {
     resolveLocaleFromPathSegment,
     normalizeContentVisibility,
     isRestrictedAccess,
+    normalizePageSlugSegment,
+    normalizeContentSlug,
     type SiteLocaleRule,
     type ParameterizedPageMatch,
-    type ContentVisibility
+    type ContentVisibility,
+    type SlugEntityKind
 };
-
-export type SlugEntityKind = 'article' | 'page' | 'micro' | 'theme' | 'dataset';
 
 export const RESERVED_WIKI_PREFIXES: ReadonlySet<string> = new Set(['article', 'page', 'micro']);
 
@@ -485,19 +489,6 @@ export function extractApiProtocolReferences(text: string): StaticParsedApiQuery
 
 export const ALLOWED_PAGE_PARAM_NAMES: ReadonlySet<string> = new Set(['tag', 'category']);
 
-function normalizePageSlugSegment(raw: string): string {
-    const trimmed = String(raw || '').trim();
-    if (!trimmed) return '';
-    if (trimmed.startsWith(':')) {
-        const key = trimmed.slice(1).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-        return key ? `:${key}` : ':';
-    }
-    if (trimmed.includes(':')) {
-        return trimmed.toLowerCase().replace(/\s+/g, '-');
-    }
-    return normalizeSlugSegment(trimmed);
-}
-
 export function extractPageSlugParams(slugOrPath?: string | null): string[] {
     const raw = String(slugOrPath || '').trim().split('?')[0].split('#')[0];
     const segments = raw.split('/').map((s) => s.trim()).filter(Boolean);
@@ -547,41 +538,6 @@ export function validatePageSlugParams(slugOrPath?: string | null, pageType = 's
         return { ok: false, errorCode: 'MULTIPLE_PAGE_PARAMS_FORBIDDEN', params: paramNames };
     }
     return { ok: true, params: paramNames, paramKey: paramNames[0] as 'tag' | 'category' };
-}
-
-export function normalizeContentSlug(
-    rawInput: string | undefined | null,
-    kind: SlugEntityKind = 'article',
-    fallbackSlug = ''
-): string {
-    const trimmed = String(rawInput || '')
-        .trim()
-        .split('?')[0]
-        .split('#')[0]
-        .replace(/\\+/g, '/');
-
-    if (kind === 'page' && (trimmed === '/' || trimmed.replace(/\/+/g, '/') === '/' || trimmed.toLowerCase() === 'index')) {
-        return '/';
-    }
-
-    if (kind === 'page') {
-        const segments = trimmed
-            .split('/')
-            .map(normalizePageSlugSegment)
-            .filter(Boolean);
-        return segments.length > 0 ? segments.join('/') : fallbackSlug;
-    }
-
-    if (kind === 'article') {
-        const segments = trimmed
-            .split('/')
-            .map(normalizeSlugSegment)
-            .filter(Boolean);
-        return segments.length > 0 ? segments.join('/') : fallbackSlug;
-    }
-
-    const single = normalizeSlugSegment(trimmed);
-    return single || fallbackSlug;
 }
 
 export function buildReservedLocaleRouteMap(extraLocaleCodes?: readonly string[]): Record<string, string> {

@@ -7,7 +7,8 @@ import { getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone, getSiteS
 import { parseJson, safeJsonStringify } from '../../engine/core/utils';
 import { ENGINE_CORE_VERSION } from '../../engine/kernel';
 import { buildLocalizedMdComponentContractItems } from '../../engine/core/dal/themes.dal';
-import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderCategoryChips, renderTrashBadgeHtml, renderContentTransferModalHtml, escapeHtmlAttr, renderAdminPaginationHtml } from '../routes/common';
+import { escapeHtmlAttr } from '../../shared/safe-html';
+import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderCategoryChips, renderTrashBadgeHtml, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common-ui';
 
 export interface MicroRow {
     id: string;
@@ -109,7 +110,8 @@ export const MicroListPage = async (props: {
                 btn_convert_to_article: i18n.btn_convert_to_article,
                 edit: i18n.edit,
                 confirm_delete: i18n.confirm_delete,
-                delete: i18n.delete
+                delete: i18n.delete,
+                btn_move_to_trash: i18n.btn_move_to_trash || i18n.delete
             });
         }).join('');
 

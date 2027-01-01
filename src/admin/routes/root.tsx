@@ -8,7 +8,8 @@ import { getAdminLocale, t } from '../../engine/core/i18n';
 import { hashPassword } from '../../engine/core/auth/crypto';
 import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { setSessionCookie } from '../../engine/core/auth/session';
-import { runAdminPipeline, renderStatusMessage } from './common';
+import { runAdminPipeline } from './pipeline';
+import { renderStatusMessage, validateNewPasswordPair } from './common-ui';
 
 export async function verifyRootAccess(c: Context<AppHonoEnv>): Promise<{ allowed: boolean; code?: string; error?: string }> {
     const user = c.get('user');
@@ -191,30 +192,6 @@ rootRouter.delete('/tokens/:id', async (c) => {
     }
 });
 
-rootRouter.post('/webhooks/save', async (c) => {
-    const locale = getAdminLocale(c);
-    try {
-        const body = await c.req.json();
-        const siteId = c.get('siteId') || body.site_id || '';
-        const result = await runAdminPipeline(c, 'WEBHOOK_CONFIG_SAVE', { ...body, site_id: siteId }, siteId);
-        return c.json({ success: true, data: result });
-    } catch (e: any) {
-        return c.json({ success: false, error: e?.message || t(locale, 'webhooks.save_failed') }, 400);
-    }
-});
-
-rootRouter.delete('/webhooks/:id', async (c) => {
-    const locale = getAdminLocale(c);
-    try {
-        const id = c.req.param('id');
-        const siteId = c.get('siteId') || '';
-        await runAdminPipeline(c, 'WEBHOOK_CONFIG_DELETE', { id, siteId }, siteId);
-        return c.json({ success: true });
-    } catch (e: any) {
-        return c.json({ success: false, error: e?.message || t(locale, 'webhooks.delete_failed') }, 400);
-    }
-});
-
 rootRouter.post('/sites/clone', async (c) => {
     const siteId = c.get('siteId') || '';
     const locale = getAdminLocale(c);
@@ -291,15 +268,11 @@ rootRouter.post('/profile/change-password', async (c) => {
     if (!isCFAccessBuildEnabled() || currentUser.auth_provider !== 'cf_access') {
         return renderStatusMessage(c, t(locale, 'profile.cf_access_only_superadmin'), 'error', 403);
     }
-    const newPassword = (formData.new_password as string || '').trim();
-    const confirmPassword = (formData.confirm_password as string || '').trim();
-    if (!newPassword || newPassword.length < 6) {
-        return renderStatusMessage(c, t(locale, 'profile.password_min_length'), 'error', 400);
+    const pwCheck = validateNewPasswordPair(formData, locale);
+    if (!pwCheck.ok) {
+        return renderStatusMessage(c, pwCheck.error, 'error', 400);
     }
-    if (newPassword !== confirmPassword) {
-        return renderStatusMessage(c, t(locale, 'profile.passwords_mismatch'), 'error', 400);
-    }
-    const newPasswordHash = await hashPassword(newPassword);
+    const newPasswordHash = await hashPassword(pwCheck.newPassword);
     try {
         await runAdminPipeline<{ userId: string; newPasswordHash: string }, { success: boolean }>(
             c, 'USER_PASSWORD_CHANGE', { userId: currentUser.id, newPasswordHash }
@@ -308,10 +281,5 @@ rootRouter.post('/profile/change-password', async (c) => {
     } catch (e: any) {
         return renderStatusMessage(c, e?.message || t(locale, 'common.error'), 'error', 400);
     }
-    const i18n = getAdminI18nSliceSafe(locale);
-    return renderStatusMessage(c, i18n, 'success');
+    return renderStatusMessage(c, t(locale, 'profile.password_update_success'), 'success');
 });
-
-function getAdminI18nSliceSafe(locale: string): string {
-    return t(locale, 'profile.password_update_success');
-}

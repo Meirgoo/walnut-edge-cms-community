@@ -5,9 +5,9 @@ import { parseJson } from '../core/utils';
 import { findPublishedTheme, buildUpdateThemeMetadataStatement } from '../core/dal/themes.dal';
 import { findSiteById, buildUpdateSiteSettingsOnlyStatement, invalidateSiteMemoryCache } from '../core/dal/sites.dal';
 import { extractSchemaFields, countActiveSchemaDependents } from '../core/dal/datasets.dal';
-import { markSiteRoutesDirty, purgeEdgeAndZoneCache } from '../core/dal/cache-purge.dal';
+import { markRoutesDirtyByDependency, purgeEdgeAndZoneCache } from '../core/dal/cache-purge.dal';
 import { invalidateQueryCache } from '../core/dal/runtime-cache.dal';
-import { assertSiteAdmin, resolveActiveSiteId } from './auth-guard.helper';
+import { assertSiteAdmin, resolveActiveSiteId, denyCrossSite } from './auth-guard.helper';
 
 async function loadSiteSchemaContext(db: D1Database, siteId: string) {
     const [site, theme] = await Promise.all([findSiteById(db, siteId), findPublishedTheme(db, siteId)]);
@@ -59,14 +59,9 @@ export function registerDatasetSchemaServices(engine: IPluginEngine): void {
             schema: { fields: validFields }
         });
         siteSettings.custom_schemas = customSchemas;
-
-        await ctx.dal.batch([
+        await commitSchemaMutation(ctx, siteId, [
             buildUpdateSiteSettingsOnlyStatement(ctx.dal.db, siteId, JSON.stringify(siteSettings))
         ]);
-        invalidateSiteMemoryCache(siteId);
-        invalidateQueryCache(siteId);
-        await markSiteRoutesDirty(ctx.dal.db, siteId, undefined, { skipPurge: true });
-        ctx.meta._schemaPurgeSiteId = siteId;
 
         return { id: schemaId, slug, success: true };
     });
@@ -136,14 +131,9 @@ export function registerDatasetSchemaServices(engine: IPluginEngine): void {
             });
         }
         siteSettings.custom_schemas = customSchemas;
-
-        await ctx.dal.batch([
+        await commitSchemaMutation(ctx, siteId, [
             buildUpdateSiteSettingsOnlyStatement(ctx.dal.db, siteId, JSON.stringify(siteSettings))
         ]);
-        invalidateSiteMemoryCache(siteId);
-        invalidateQueryCache(siteId);
-        await markSiteRoutesDirty(ctx.dal.db, siteId, undefined, { skipPurge: true });
-        ctx.meta._schemaPurgeSiteId = siteId;
 
         return { slug, addedCount: toAppend.length, fields: mergedFields, success: true };
     });
@@ -187,29 +177,41 @@ export function registerDatasetSchemaServices(engine: IPluginEngine): void {
                 }
             }
 
-            // Clean up any legacy custom schemas previously stored inside theme metadata.
+            // Clean up any legacy custom schemas previously stored inside theme metadata only if caller owns the theme.
             if (theme && themeTarget && (themeTarget.is_custom || themeTarget.source === 'custom')) {
-                themeMeta.schemas = themeSchemas.filter((s: any) => !matchTarget(s));
-                batchStmts.push(buildUpdateThemeMetadataStatement(ctx.dal.db, theme.id, JSON.stringify(themeMeta)));
+                if (ctx.user?.global_role === 'superadmin' || (theme.site_id && theme.site_id === siteId)) {
+                    themeMeta.schemas = themeSchemas.filter((s: any) => !matchTarget(s));
+                    batchStmts.push(buildUpdateThemeMetadataStatement(ctx.dal.db, theme.id, JSON.stringify(themeMeta)));
+                } else {
+                    denyCrossSite();
+                }
             }
 
             if (batchStmts.length > 0) {
-                await ctx.dal.batch(batchStmts);
-                invalidateSiteMemoryCache(siteId);
-                invalidateQueryCache(siteId);
-                await markSiteRoutesDirty(ctx.dal.db, siteId, undefined, { skipPurge: true });
-                ctx.meta._schemaPurgeSiteId = siteId;
+                await commitSchemaMutation(ctx, siteId, batchStmts);
             }
 
             return { success: true };
         }
     );
 
+    async function commitSchemaMutation(ctx: any, siteId: string, stmts: D1PreparedStatement[]): Promise<void> {
+        await ctx.dal.batch(stmts);
+        invalidateSiteMemoryCache(siteId);
+        invalidateQueryCache(siteId);
+        const dirtyPaths = await markRoutesDirtyByDependency(ctx.dal.db, siteId, ['dataset:*'], [], { skipPurge: true });
+        ctx.meta._schemaPurgeSiteId = siteId;
+        ctx.meta._schemaPurgePaths = dirtyPaths;
+    }
+
     for (const schemaAct of ['SCHEMA_CREATE', 'SCHEMA_APPEND_FIELDS', 'SCHEMA_DELETE'] as const) {
         engine.tapAfter(schemaAct, async (ctx) => {
             const sId = ctx.meta?._schemaPurgeSiteId as string | undefined;
             if (!sId) return;
-            await purgeEdgeAndZoneCache(ctx.dal.db, sId, ['/'], { purgeEverything: true, env: ctx.env });
+            const paths = Array.isArray(ctx.meta?._schemaPurgePaths) && ctx.meta._schemaPurgePaths.length > 0
+                ? ctx.meta._schemaPurgePaths
+                : ['/'];
+            await purgeEdgeAndZoneCache(ctx.dal.db, sId, paths, { env: ctx.env });
         });
     }
 }

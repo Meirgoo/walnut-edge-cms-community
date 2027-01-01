@@ -6,7 +6,7 @@ import { renderTemplate } from '../../engine/render/template';
 import { fetchAsset } from '../../engine/core/assets';
 import { getAdminI18nSlice, getUserTimezone } from '../../engine/core/i18n';
 import { extractSchemaFields } from '../../engine/core/dal/datasets.dal';
-import { renderPastVersionsHtml, renderNewSchemaModalHtml, renderSchemaFieldsHtml } from '../routes/common';
+import { renderPastVersionsHtml, renderNewSchemaModalHtml, renderSchemaFieldsHtml } from '../routes/common-ui';
 
 export const DatasetEditorPage = async (props: {
     dataset?: Dataset;

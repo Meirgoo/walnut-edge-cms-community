@@ -3,10 +3,11 @@ import type { AppHonoEnv } from '../../engine/types';
 import { findArticlesListBundle, findNewArticleEditorDependencies } from '../../engine/core/dal/articles.dal';
 import { findContentEntityById } from '../../engine/core/dal/content-read.dal';
 import { getContentEditorInitData } from '../../engine/core/dal/dashboard.dal';
-import { getAdminLocale, getUserTimezone, t } from '../../engine/core/i18n';
+import { getAdminLocale, getUserTimezone, getSiteSupportedLocales, normalizeLocaleCode, t } from '../../engine/core/i18n';
 import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { ArtifactListPage, ArticleRow } from '../pages/ArtifactList';
 import { ContentEditorPage } from '../pages/ContentEditor';
+import { resolveAdminErrorStatus } from './pipeline';
 import {
     getAdminRouteContext,
     parseNodeMetadata,
@@ -92,17 +93,60 @@ articlesRouter.get('/', async (c) => {
 
 articlesRouter.get('/new/:type', async (c) => {
     const ctx = await getAdminRouteContext(c);
-    const type = c.req.param('type');
+    const type = c.req.param('type') || 'article';
+    const sourceId = c.req.query('source_id') || '';
+    const tgId = c.req.query('translation_group_id') || '';
+    const requestedLocale = c.req.query('locale') || '';
 
-    const deps = await findNewArticleEditorDependencies(ctx.db, ctx.activeSiteId);
+    const [deps, sourceNode] = await Promise.all([
+        findNewArticleEditorDependencies(ctx.db, ctx.activeSiteId),
+        (type === 'article' && sourceId)
+            ? findContentEntityById(ctx.db, sourceId, 'article', ctx.activeSiteId)
+            : Promise.resolve(null)
+    ]);
     const themeMeta = deps.themeMeta || {};
+    const siteDefaultLocale = normalizeLocaleCode(ctx.activeSite?.default_locale || 'zh-CN') || 'zh-CN';
+    const supportedLocales = getSiteSupportedLocales(ctx.activeSite);
+    const srcMeta = sourceNode ? parseNodeMetadata(sourceNode.metadata) : {};
+    const effectiveTgId = (tgId || (sourceNode ? String((sourceNode as any).translation_group_id || '').trim() : '')).trim();
+    const peerTranslations = effectiveTgId
+        ? (deps.siteNodes || [])
+            .filter(n => n.type === 'article' && n.translation_group_id === effectiveTgId)
+            .map(n => ({ id: n.id, title: n.title, slug: n.slug, locale: n.locale || siteDefaultLocale }))
+        : (sourceNode
+            ? [{ id: sourceNode.id, title: sourceNode.title, slug: sourceNode.slug, locale: sourceNode.locale || siteDefaultLocale }]
+            : []);
+
+    const takenLocales = new Set(peerTranslations.map(p => normalizeLocaleCode(p.locale)));
+    if (sourceNode?.locale) takenLocales.add(normalizeLocaleCode(sourceNode.locale));
+    const fallbackLocale = supportedLocales.find(code => !takenLocales.has(normalizeLocaleCode(code)))
+        || (sourceNode ? (normalizeLocaleCode(sourceNode.locale) === 'zh-CN' ? 'en-US' : 'zh-CN') : siteDefaultLocale);
+    const targetLocale = requestedLocale ? (normalizeLocaleCode(requestedLocale) || fallbackLocale) : fallbackLocale;
+
+    const initialMeta: Record<string, any> = {};
+    if (srcMeta.template_page_id) initialMeta.template_page_id = srcMeta.template_page_id;
+    if (srcMeta.category) initialMeta.category = srcMeta.category;
+    if (Array.isArray(srcMeta.tags) && srcMeta.tags.length > 0) initialMeta.tags = srcMeta.tags;
+    if (srcMeta.schema_type) initialMeta.schema_type = srcMeta.schema_type;
+
+    const initialNode: Record<string, any> = {
+        type: type as any,
+        ...(sourceNode || effectiveTgId ? {
+            locale: targetLocale,
+            ...(sourceNode?.slug ? { slug: sourceNode.slug } : {}),
+            ...(sourceNode?.progress ? { progress: sourceNode.progress } : {}),
+            ...(sourceNode?.cover_image_url ? { cover_image_url: sourceNode.cover_image_url } : {}),
+            ...(effectiveTgId ? { translation_group_id: effectiveTgId } : {}),
+            metadata: JSON.stringify(initialMeta)
+        } : {})
+    };
 
     return c.html(
         <ContentEditorPage
-            type={type || 'article'}
-            node={{ type: (type as any) || 'article' }}
+            type={type}
+            node={initialNode}
             isEdit={false}
-            peerTranslations={[]}
+            peerTranslations={peerTranslations}
             mdComponents={themeMeta.md_components || {}}
             themeLocales={themeMeta.locales}
             {...deps}
@@ -146,7 +190,7 @@ articlesRouter.delete('/api/version/:id', async (c) => {
         await runAdminPipeline(c, 'VERSION_DELETE', { id: entityId, versionId });
         return c.body(null, 200);
     } catch (err: any) {
-        return c.json({ success: false, error: err?.message || 'Delete failed' }, 400);
+        return c.json({ success: false, error: err?.message || 'Delete failed' }, resolveAdminErrorStatus(err));
     }
 });
 
@@ -182,14 +226,16 @@ articlesRouter.post('/api/save-chunk', async (c) => {
             locale: body.locale,
             status: body.status,
             visibility: body.visibility,
-            publishedAt: body.publishedAt || body.published_at,
+            publishedAt: body.publishedAt !== undefined ? body.publishedAt : body.published_at,
             timezone: getUserTimezone(c.get('user'), c.get('site')),
             progress: body.progress,
             translationGroupId: body.translationGroupId,
+            expectedVersionId: body.expectedVersionId ?? body.expected_version_id,
+            commitMessage: body.commitMessage ?? body.commit_message,
             metadata: body.metadata
         });
         return c.json({ success: true, ...res });
     } catch (err: any) {
-        return c.json({ success: false, error: err?.message || 'Chunk save failed' }, 400);
+        return c.json({ success: false, error: err?.message || 'Chunk save failed' }, resolveAdminErrorStatus(err) as any);
     }
 });

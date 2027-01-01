@@ -3,7 +3,7 @@
   "slug": "folio",
   "name": "Folio Editorial & Portfolio",
   "author": "Walnut Community",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "建筑感导轨边框、同心圆角封面卡与三栏编辑排版风格的外部独立主题包。",
   "preview_image": "assets/preview.svg",
   "tokens": {
@@ -16,10 +16,12 @@
   "layout_file": "templates/layout.html",
   "global_assets": {
     "styles": ["assets/css/style.css"],
+    "print_styles": ["assets/css/print.css"],
     "scripts": ["assets/js/main.js"]
   },
   "locales": {
     "zh-CN": {
+      "skip_to_content": "跳至正文",
       "outline_title": "本文目录",
       "backlinks_title": "反向双链",
       "published_label": "发布日期",
@@ -31,6 +33,7 @@
       "fallback_notice": "当前语言暂无译文，正在展示可用原文"
     },
     "en-US": {
+      "skip_to_content": "Skip to content",
       "outline_title": "On This Page",
       "backlinks_title": "Backlinks",
       "published_label": "Published",
@@ -68,6 +71,7 @@
         },
         { "key": "title", "label": "站点标题", "type": "text", "default": "" },
         { "key": "logo_url", "label": "Logo 图标", "type": "image", "default": "/theme/folio/assets/logo.svg" },
+        { "key": "logo_url_dark", "label": "暗色模式 Logo", "type": "image", "default": "", "visible_when": "logo_url:*" },
         {
           "key": "nav_links",
           "label": "导航菜单",
@@ -93,7 +97,7 @@
           { "text": "Projects", "url": "/projects" }
         ]
       },
-      "template_html": "<folio-header data-variant=\"{{#if variant}}{{variant}}{{else}}bar{{/if}}\"><div class=\"folio-nav-bar\"><a href=\"{{#if site.home_url}}{{site.home_url}}{{else}}/{{/if}}\" class=\"folio-brand\">{{#if logo_url}}<img src=\"{{logo_url}}\" alt=\"{{site.name}}\" />{{/if}}<span>{{#if title}}{{title}}{{else}}{{site.name}}{{/if}}</span></a><nav class=\"folio-nav-links\">{{#each nav_links}}<a href=\"{{url}}\">{{text}}</a>{{/each}}</nav><div class=\"folio-nav-actions\">{{#if translations}}{{#each translations}}<a href=\"{{url}}\" class=\"folio-label\" style=\"text-decoration:none;padding:0.2rem 0.45rem\">{{locale}}</a>{{/each}}{{/if}}<button type=\"button\" class=\"folio-icon-btn folio-dark-toggle\" aria-label=\"Toggle theme\"><span class=\"material-symbols-outlined\" style=\"font-size:16px\">contrast</span></button><button type=\"button\" class=\"folio-icon-btn folio-menu-trigger\" aria-label=\"Menu\"><span class=\"material-symbols-outlined\" style=\"font-size:16px\">menu</span></button></div></div><div class=\"folio-drawer-backdrop\"><div class=\"folio-drawer-panel\"><div style=\"display:flex;justify-content:space-between;align-items:center\"><strong>{{#if title}}{{title}}{{else}}{{site.name}}{{/if}}</strong><button type=\"button\" class=\"folio-icon-btn folio-drawer-close\" aria-label=\"Close\">✕</button></div><nav>{{#each nav_links}}<a href=\"{{url}}\">{{text}}</a>{{/each}}</nav></div></div></folio-header>"
+      "template_html": "<folio-header data-variant=\"{{#if variant}}{{variant}}{{else}}bar{{/if}}\"><div class=\"folio-nav-bar\"><a href=\"{{#if site.home_url}}{{site.home_url}}{{else}}/{{/if}}\" class=\"folio-brand\">{{#if logo_url}}{{#if logo_url_dark}}<img src=\"{{logo_url}}\" alt=\"{{site.name}}\" class=\"folio-logo-light\" /><img src=\"{{logo_url_dark}}\" alt=\"{{site.name}}\" class=\"folio-logo-dark\" />{{else}}<img src=\"{{logo_url}}\" alt=\"{{site.name}}\" />{{/if}}{{/if}}<span>{{#if title}}{{title}}{{else}}{{site.name}}{{/if}}</span></a><nav class=\"folio-nav-links\">{{#each nav_links}}<a href=\"{{url}}\">{{text}}</a>{{/each}}</nav><div class=\"folio-nav-actions\">{{#if translations}}{{#each translations}}<a href=\"{{url}}\" class=\"folio-label\" style=\"text-decoration:none;padding:0.2rem 0.45rem\">{{locale}}</a>{{/each}}{{/if}}<button type=\"button\" class=\"folio-icon-btn folio-dark-toggle\" aria-label=\"Toggle theme\"><span class=\"material-symbols-outlined\" style=\"font-size:16px\">contrast</span></button><button type=\"button\" class=\"folio-icon-btn folio-menu-trigger\" aria-label=\"Menu\"><span class=\"material-symbols-outlined\" style=\"font-size:16px\">menu</span></button></div></div><div class=\"folio-drawer-backdrop\"><div class=\"folio-drawer-panel\"><div style=\"display:flex;justify-content:space-between;align-items:center\"><strong>{{#if title}}{{title}}{{else}}{{site.name}}{{/if}}</strong><button type=\"button\" class=\"folio-icon-btn folio-drawer-close\" aria-label=\"Close\">✕</button></div><nav>{{#each nav_links}}<a href=\"{{url}}\">{{text}}</a>{{/each}}</nav></div></div></folio-header>"
     },
     {
       "slug": "folio-hero",
@@ -110,7 +114,7 @@
         { "key": "cover_image", "label": "配图", "type": "image", "default": "" }
       ],
       "default_props": {},
-      "template_html": "<folio-hero class=\"folio-hero\" data-has-media=\"{{#if cover_image}}1{{else}}0{{/if}}\"><div style=\"display:flex;flex-direction:column;gap:1.1rem\">{{#if eyebrow}}<span class=\"folio-label\">{{eyebrow}}</span>{{/if}}{{#if headline}}<h1>{{headline}}</h1>{{/if}}{{#if subtitle}}<p class=\"folio-hero-sub\">{{subtitle}}</p>{{/if}}{{#if cta_text}}<div><a href=\"{{cta_url}}\" class=\"folio-btn folio-btn--solid\">{{cta_text}} &rarr;</a></div>{{/if}}</div>{{#if cover_image}}<div class=\"folio-hero-media\"><img src=\"{{cover_image}}\" alt=\"{{headline}}\" /></div>{{/if}}</folio-hero>"
+      "template_html": "<folio-hero class=\"folio-hero\" data-has-media=\"{{#if cover_image}}1{{else}}0{{/if}}\"><div style=\"display:flex;flex-direction:column;gap:1.1rem\">{{#if eyebrow}}<span class=\"folio-label\">{{eyebrow}}</span>{{/if}}{{#if headline}}<h1>{{headline}}</h1>{{/if}}{{#if subtitle}}<p class=\"folio-hero-sub\">{{subtitle}}</p>{{/if}}{{#if cta_text}}<div><a href=\"{{cta_url}}\" class=\"folio-btn folio-btn--solid\">{{cta_text}} &rarr;</a></div>{{/if}}</div>{{#if cover_image}}<div class=\"folio-hero-media\"><img src=\"{{cover_image}}\" alt=\"{{headline}}\" fetchpriority=\"high\" decoding=\"async\" /></div>{{/if}}</folio-hero>"
     },
     {
       "slug": "folio-archive",
@@ -150,7 +154,7 @@
         }
       ],
       "default_props": { "variant": "editorial", "items": [] },
-      "template_html": "<folio-archive data-variant=\"{{#if variant}}{{variant}}{{else}}editorial{{/if}}\">{{#if title}}<div class=\"folio-section-head\"><h2>{{title}}</h2></div>{{/if}}<div class=\"folio-grid-cards\">{{#each items}}<a href=\"{{#if url}}{{url}}{{else}}/{{slug}}{{/if}}\" class=\"folio-card\" data-entity-id=\"{{id}}\">{{#if cover_image}}<span class=\"folio-card-media\"><img src=\"{{cover_image}}\" alt=\"{{title}}\" loading=\"lazy\" /></span>{{/if}}<span class=\"folio-card-body\">{{#if category}}<span class=\"folio-label\">{{category}}</span>{{/if}}<h3 class=\"folio-card-title\">{{title}}</h3>{{#if summary}}<p class=\"folio-card-desc\">{{summary}}</p>{{/if}}<span class=\"folio-card-meta\">{{#if published_date}}<time>{{published_date}}</time>{{/if}}<span data-edge-slot=\"item-meta\"></span></span></span></a>{{/each}}</div></folio-archive>"
+      "template_html": "<folio-archive data-variant=\"{{#if variant}}{{variant}}{{else}}editorial{{/if}}\">{{#if title}}<div class=\"folio-section-head\"><h2>{{title}}</h2></div>{{/if}}<div class=\"folio-grid-cards\">{{#each items}}<a href=\"{{#if url}}{{url}}{{else}}/{{slug}}{{/if}}\" class=\"folio-card\" data-entity-id=\"{{id}}\">{{#if cover_image}}<span class=\"folio-card-media\"><img src=\"{{cover_image}}\" alt=\"{{title}}\" loading=\"lazy\" decoding=\"async\" /></span>{{/if}}<span class=\"folio-card-body\">{{#if category}}<span class=\"folio-label\">{{category}}</span>{{/if}}<h3 class=\"folio-card-title\">{{title}}</h3>{{#if summary}}<p class=\"folio-card-desc\">{{summary}}</p>{{/if}}<span class=\"folio-card-meta\">{{#if published_date}}<time>{{published_date}}</time>{{/if}}<span data-edge-slot=\"item-meta\"></span></span></span></a>{{/each}}</div></folio-archive>"
     },
     {
       "slug": "folio-article",
@@ -159,10 +163,23 @@
       "icon": "article",
       "slots": ["main"],
       "ui_schema": [
+        {
+          "key": "feature_image_width",
+          "label": "头图版幅",
+          "group": "style",
+          "type": "select",
+          "widget": "select",
+          "options": [
+            { "label": "Default (正文同宽)", "value": "default" },
+            { "label": "Wide (宽幅)", "value": "wide" },
+            { "label": "Hidden (隐藏)", "value": "hidden" }
+          ],
+          "default": "default"
+        },
         { "key": "show_tags", "label": "显示标签", "group": "style", "type": "boolean", "widget": "switch", "default": true }
       ],
-      "default_props": { "show_tags": true },
-      "template_html": "<folio-article><article class=\"folio-article-wrap\"><aside class=\"folio-article-aside\"><dl class=\"folio-meta-dl\">{{#if page.published_date}}<div><dt>{{#if i18n.published_label}}{{i18n.published_label}}{{else}}Published{{/if}}</dt><dd>{{page.published_date}}</dd></div>{{/if}}{{#if page.category}}<div><dt>{{#if i18n.category_label}}{{i18n.category_label}}{{else}}Category{{/if}}</dt><dd>{{page.category}}</dd></div>{{/if}}{{#if page.reading_time}}<div><dt>{{#if i18n.read_time_label}}{{i18n.read_time_label}}{{else}}Reading{{/if}}</dt><dd>{{page.reading_time}} {{i18n.reading_unit}}</dd></div>{{/if}}{{#if page.author}}<div><dt>{{#if i18n.author_label}}{{i18n.author_label}}{{else}}Author{{/if}}</dt><dd>{{page.author}}</dd></div>{{/if}}</dl></aside><div style=\"min-width:0\">{{#if page.translation_fallback}}<div class=\"folio-sheet folio-sheet--sunken\" style=\"padding:0.75rem 1rem;border-radius:0.75rem;margin-bottom:1.25rem;font-size:0.8125rem\">{{#if i18n.fallback_notice}}{{i18n.fallback_notice}}{{else}}Showing available source language.{{/if}}</div>{{/if}}<h1 style=\"margin:0 0 1rem;font-size:clamp(1.75rem,3.4vw,2.65rem);line-height:1.12;letter-spacing:-0.03em\">{{#if page.title}}{{page.title}}{{else}}{{title}}{{/if}}</h1>{{#if show_tags}}{{#if page.tags}}<div style=\"display:flex;flex-wrap:wrap;gap:0.4rem;margin-bottom:1.5rem\">{{#each page.tags}}<span class=\"folio-label\" style=\"padding:0.2rem 0.5rem;border-radius:0.4rem;background:var(--folio-sunken)\">#{{this}}</span>{{/each}}</div>{{/if}}{{/if}}<div class=\"folio-prose\">{{{content_html}}}</div></div></article></folio-article>"
+      "default_props": { "show_tags": true, "feature_image_width": "default" },
+      "template_html": "<folio-article data-feature-width=\"{{#if feature_image_width}}{{feature_image_width}}{{else}}default{{/if}}\"><article class=\"folio-article-wrap\"><aside class=\"folio-article-aside\"><dl class=\"folio-meta-dl\">{{#if page.published_date}}<div><dt>{{#if i18n.published_label}}{{i18n.published_label}}{{else}}Published{{/if}}</dt><dd>{{page.published_date}}</dd></div>{{/if}}{{#if page.category}}<div><dt>{{#if i18n.category_label}}{{i18n.category_label}}{{else}}Category{{/if}}</dt><dd>{{page.category}}</dd></div>{{/if}}{{#if page.reading_time}}<div><dt>{{#if i18n.read_time_label}}{{i18n.read_time_label}}{{else}}Reading{{/if}}</dt><dd>{{page.reading_time}} {{i18n.reading_unit}}</dd></div>{{/if}}{{#if page.author}}<div><dt>{{#if i18n.author_label}}{{i18n.author_label}}{{else}}Author{{/if}}</dt><dd>{{page.author}}</dd></div>{{/if}}</dl></aside><div style=\"min-width:0\">{{#if page.translation_fallback}}<div class=\"folio-sheet folio-sheet--sunken\" style=\"padding:0.75rem 1rem;border-radius:0.75rem;margin-bottom:1.25rem;font-size:0.8125rem\">{{#if i18n.fallback_notice}}{{i18n.fallback_notice}}{{else}}Showing available source language.{{/if}}</div>{{/if}}<h1 style=\"margin:0 0 1rem;font-size:clamp(1.75rem,3.4vw,2.65rem);line-height:1.12;letter-spacing:-0.03em\">{{#if page.title}}{{page.title}}{{else}}{{title}}{{/if}}</h1>{{#if show_tags}}{{#if page.tags}}<div style=\"display:flex;flex-wrap:wrap;gap:0.4rem;margin-bottom:1.5rem\">{{#each page.tags}}<span class=\"folio-label\" style=\"padding:0.2rem 0.5rem;border-radius:0.4rem;background:var(--folio-sunken)\">#{{this}}</span>{{/each}}</div>{{/if}}{{/if}}{{#if page.cover_image}}<figure class=\"folio-article-feature\"><img src=\"{{page.cover_image}}\" alt=\"{{#if page.title}}{{page.title}}{{else}}{{title}}{{/if}}\" fetchpriority=\"high\" decoding=\"async\" /></figure>{{/if}}<div class=\"folio-prose\">{{{content_html}}}</div></div></article></folio-article>"
     },
     {
       "slug": "folio-toc",

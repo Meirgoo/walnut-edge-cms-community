@@ -394,6 +394,7 @@
             const MODIFIER_NAMES = ['ctrl', 'control', 'alt', 'option', 'shift', 'cmd', 'meta', 'command', 'super'];
 
             window.addEventListener('keydown', (e) => {
+                if (e.isComposing || e.keyCode === 229) return;
                 // Yield keydown events while the settings page shortcut recorder is active.
                 if (rt.recordingShortcut) return;
 
@@ -547,6 +548,7 @@
             });
 
             input?.addEventListener('keydown', (e) => {
+                if (e.isComposing || e.keyCode === 229) return;
                 const resultsContainer = document.getElementById('edge-palette-results');
                 const items = resultsContainer?.querySelectorAll('.edge-palette-item') || [];
 

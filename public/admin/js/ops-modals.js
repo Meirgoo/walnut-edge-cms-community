@@ -34,7 +34,16 @@
         if (activeTabEl && activeTabEl.hasAttribute('data-lazy-tab') && activeTabEl.dataset.loading !== '1') {
             activeTabEl.dataset.loading = '1';
             fetch('/admin/audit/tab/' + encodeURIComponent(tabId), { headers: { 'HX-Request': 'true' } })
-                .then(function(res) { return res.ok ? res.text() : ''; })
+                .then(function(res) {
+                    if (res.status === 401) {
+                        window.location.href = '/admin/login';
+                        return '';
+                    }
+                    if (!res.ok) {
+                        throw new Error('HTTP_' + res.status);
+                    }
+                    return res.text();
+                })
                 .then(function(html) {
                     if (html) {
                         activeTabEl.innerHTML = html;
@@ -47,7 +56,9 @@
                         }
                     }
                 })
-                .catch(function() {})
+                .catch(function() {
+                    if (window.showToast) window.showToast(t('common.error'), 'error');
+                })
                 .finally(function() { delete activeTabEl.dataset.loading; });
         }
     };

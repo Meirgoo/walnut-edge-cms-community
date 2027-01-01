@@ -7,7 +7,7 @@
                     type="button"
                     id="task-column-picker-btn"
                     onclick="window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('tasks-table', 'tasks')"
-                    class="h-8 bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] px-2.5 rounded-lg text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                    class="w-btn-ghost"
                     title="{{btn_columns}}"
                 >
                     <span class="material-symbols-outlined text-[16px]">view_column</span>
@@ -15,7 +15,7 @@
                 </button>
                 <div
                     id="column-picker-menu-tasks"
-                    class="hidden absolute right-0 top-full mt-1.5 w-48 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-2xl shadow-2xl p-3 z-50 text-xs space-y-2"
+                    class="hidden absolute right-0 top-full mt-1.5 w-48 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg p-3 z-50 text-xs space-y-2"
                 >
                     <div class="font-bold text-[var(--admin-text-muted)] text-[10px] uppercase tracking-wider pb-1 border-b border-[var(--admin-border)]">{{custom_columns}}</div>
                     <div class="space-y-1.5">
@@ -59,26 +59,27 @@
         <span>{{schedule_timing_notice}}</span>
     </div>
 
-    <div class="bg-[var(--admin-surface)] rounded-2xl border border-[var(--admin-border)] shadow-sm overflow-hidden flex-1 min-h-0 flex flex-col">
-        <div class="px-4 py-2.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between gap-3 shrink-0">
-            <div class="flex-1 max-w-sm flex items-center space-x-2 bg-[var(--admin-surface)] px-2.5 h-8 rounded-lg border border-[var(--admin-border)] focus-within:border-[var(--admin-accent)] transition">
-                <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[16px]">search</span>
-                <input
-                    type="text"
-                    id="tasks-search-input"
-                    placeholder="{{search_placeholder}}"
-                    oninput="window.filterTableRows('tasks-table', this.value, 'tasks-filter-count', 'tasks-empty-state')"
-                    class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
-                />
-            </div>
-            <div id="tasks-filter-count" class="text-xs font-mono font-medium text-[var(--admin-text-muted)] shrink-0 px-1">
-                {{total_records_text}}
-            </div>
+    <div class="flex items-center justify-between gap-3 shrink-0">
+        <div class="flex-1 max-w-sm flex items-center space-x-2 bg-[var(--admin-surface)] px-2.5 h-8 rounded-lg border border-[var(--admin-border)] focus-within:border-[var(--admin-accent)] transition">
+            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[16px]">search</span>
+            <input
+                type="text"
+                id="tasks-search-input"
+                placeholder="{{search_placeholder}}"
+                oninput="window.filterTableRows('tasks-table', this.value, 'tasks-filter-count', 'tasks-empty-state')"
+                class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
+            />
         </div>
-        <div class="walnut-table-tray overflow-x-auto flex-1">
+        <div id="tasks-filter-count" class="text-xs font-mono font-medium text-[var(--admin-text-muted)] shrink-0 px-1">
+            {{total_records_text}}
+        </div>
+    </div>
+
+    <div class="walnut-table-tray overflow-hidden flex-1 min-h-0 flex flex-col">
+        <div class="overflow-x-auto flex-1">
             <table id="tasks-table" class="walnut-data-table w-full text-center text-sm">
                 <thead>
-                <tr class="text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider whitespace-nowrap">
+                <tr class="text-xs font-medium text-[var(--admin-text-muted)] whitespace-nowrap">
                     <th class="px-6 py-3.5 text-left cursor-pointer select-none hover:text-[var(--admin-text)]" data-col="type" onclick="window.sortTableByColumn && window.sortTableByColumn('tasks-table', 0, 'string')">
                         <div class="flex items-center space-x-1">
                             <span>{{col_type}}</span>

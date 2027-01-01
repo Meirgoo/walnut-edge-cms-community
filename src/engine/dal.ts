@@ -8,7 +8,7 @@ import type {
     R2PutOptions,
     KVNamespace
 } from '@cloudflare/workers-types';
-import type { Site } from './types';
+import type { Site, IDAL, DALBindings, R2PutValue } from './types';
 import {
     findSiteById,
     findSiteByPrimaryDomain,
@@ -17,16 +17,13 @@ import {
 import { captureD1MetaSizeAfter, recordR2BackupSize } from './core/dal/storage.dal';
 import { createD1Session, isD1SessionDatabase } from './core/dal/d1-session';
 
-export type R2PutValue = Parameters<R2Bucket['put']>[1];
+export type { IDAL, DALBindings, R2PutValue };
 
-export interface DALBindings {
-    DB: D1Database;
-    BUCKET?: R2Bucket;
-    BUCKET_BACKUP?: R2Bucket;
-    KV?: KVNamespace;
+function normalizeR2Key(key: string): string {
+    return key.replace(/^\/+/, '');
 }
 
-export class DAL {
+export class DAL implements IDAL {
     public db: D1Database;
     public readonly bucket?: R2Bucket;
     public readonly backupBucket?: R2Bucket;
@@ -105,10 +102,6 @@ export class DAL {
         return await findFirstActiveSite(this.db);
     }
 
-    private normalizeR2Key(key: string): string {
-        return key.replace(/^\/+/, '');
-    }
-
     public async putBackupObject(
         key: string,
         value: R2PutValue,
@@ -118,7 +111,7 @@ export class DAL {
         if (!targetBucket) {
             throw new Error('[DAL]Neither BUCKET_BACKUP nor primary BUCKET binding is available.');
         }
-        const normKey = this.normalizeR2Key(key);
+        const normKey = normalizeR2Key(key);
         const putRes = await targetBucket.put(normKey, value, options);
         const sizeBytes = typeof putRes?.size === 'number'
             ? putRes.size
@@ -136,7 +129,7 @@ export class DAL {
         if (!targetBucket) {
             return null;
         }
-        return await (targetBucket as any).get(this.normalizeR2Key(key));
+        return await (targetBucket as any).get(normalizeR2Key(key));
     }
 
 }

@@ -9,8 +9,10 @@ import {
     findSiteRouteCandidatesByPaths,
     findSiteRouteByPath,
     buildCompiledSiteRoutePersistStatement,
-    buildDeleteSiteRouteByPathStatement
+    buildDeleteSiteRouteByPathStatement,
+    getSiteRouteCompileStats
 } from './site-routes-fast.dal';
+export { getSiteRouteCompileStats };
 import { resolveEffectiveDomain } from '../url';
 import { findSiteById, resolveSitePublicName } from './sites.dal';
 import { t, buildLocalizedRoutePath, normalizeLocaleCode, getLocaleShortPrefix, resolveLocaleFromPathSegment, isFutureUtcTimestamp } from '../i18n';
@@ -236,24 +238,6 @@ export async function findSiteRoutePathsBySite(
     }
 }
 
-export async function getSiteRouteCompileStats(
-    db: D1Database,
-    siteId: string
-): Promise<{ total: number; dirty: number }> {
-    try {
-        const row = await db.prepare(
-            `SELECT COUNT(*) as total, COALESCE(SUM(CASE WHEN is_dirty = 1 THEN 1 ELSE 0 END), 0) as dirty
-             FROM site_routes WHERE site_id = ? AND entity_type != 'fallback'`
-        ).bind(siteId).first<{ total: number; dirty: number | null }>();
-        return {
-            total: Number(row?.total || 0),
-            dirty: Number(row?.dirty || 0)
-        };
-    } catch {
-        return { total: 0, dirty: 0 };
-    }
-}
-
 export async function removeEntityFromSiteRoutes(
     db: D1Database,
     siteId: string,
@@ -399,7 +383,7 @@ export async function compileAndSaveSiteRoute(
     const hasExpectedPrefix = Boolean(expectedPrefix && (normPath === `/${expectedPrefix}` || normPath.startsWith(`/${expectedPrefix}/`)));
     const renderPath = hasExpectedPrefix ? (normPath.slice(expectedPrefix.length + 1) || '/') : normPath;
 
-    const { renderDynamicVisitorPage } = await import('../../render');
+    const { renderDynamicVisitorPage } = await import('../../render/dynamic-renderer');
     const renderResult = await renderDynamicVisitorPage(db, site, renderPath, targetHost, locale, undefined, false, undefined, {
         requestPath: normPath,
         hasExplicitLocalePrefix: hasExpectedPrefix,
@@ -554,8 +538,15 @@ export async function rebuildFullSiteCacheIndex(
         ? normalizeSitemapChangefreq(siteSettings.seo.changefreq)
         : undefined;
     const results = await fetchNodesForCacheIndexRebuild(db, siteId);
-    const existingRowsRes = await db.prepare(`SELECT * FROM site_routes WHERE site_id = ?`).bind(siteId).all<SiteRouteRow>();
-    const existingByPath = new Map<string, SiteRouteRow>();
+    // Omit rendered_html blob from index scan; SQL ON CONFLICT preserves existing HTML when is_dirty = 0 and rendered_html IS NULL.
+    const existingRowsRes = await db.prepare(`
+        SELECT id, site_id, path, entity_type, entity_id, locale, translation_group_id, title, version,
+               status_code, visibility, redirect_target, is_dirty, changefreq, priority, images_json, updated_at,
+               (rendered_html IS NOT NULL) AS has_html
+        FROM site_routes
+        WHERE site_id = ?
+    `).bind(siteId).all<SiteRouteRow & { has_html?: number }>();
+    const existingByPath = new Map<string, SiteRouteRow & { has_html?: number }>();
     for (const r of existingRowsRes.results || []) {
         existingByPath.set(r.path, r);
     }
@@ -604,7 +595,7 @@ export async function rebuildFullSiteCacheIndex(
         const keepCompiled = !isSensitive
             && existing
             && existing.is_dirty === 0
-            && existing.rendered_html
+            && Boolean(existing.has_html)
             && existing.entity_id === row.id
             && (existing.visibility || 'public') === effectiveRouteVis
             && (existing.status_code || 200) === statusCode
@@ -638,7 +629,7 @@ export async function rebuildFullSiteCacheIndex(
                     locale: nodeLocale,
                     translationGroupId: tgId,
                     title: targetTitle,
-                    renderedHtml: keepCompiled ? existing.rendered_html : null,
+                    renderedHtml: null,
                     statusCode,
                     visibility: effectiveRouteVis,
                     redirectTarget: targetRedirect,
@@ -753,7 +744,7 @@ export async function rebuildFullSiteCacheIndex(
 export async function recompileDirtySiteRoutes(
     db: D1Database,
     siteId: string,
-    limit = 25,
+    limit = 8,
     env?: any,
     opts?: { skipIfClean?: boolean }
 ): Promise<{ compiledCount: number; syncedCount: number; sitemapUpdated: boolean; skippedClean?: boolean }> {
@@ -815,7 +806,7 @@ export async function recompileDirtySiteRoutes(
     const syncedCount = Object.keys(index).length;
 
     const dirtyRoutesRes = await db.prepare(`
-        SELECT * FROM site_routes
+        SELECT path FROM site_routes
         WHERE site_id = ? AND (is_dirty = 1 OR rendered_html IS NULL)
           AND entity_type NOT IN ('redirect', 'sitemap', 'error', 'fallback')
           AND (visibility IS NULL OR visibility IN ('public', 'unlisted'))
@@ -823,7 +814,7 @@ export async function recompileDirtySiteRoutes(
           AND path NOT LIKE '%/feed.xml' AND path NOT LIKE '%/rss.xml' AND path NOT LIKE '%/feed.json'
         ORDER BY priority DESC, updated_at DESC
         LIMIT ?
-    `).bind(siteId, limit).all<SiteRouteRow>();
+    `).bind(siteId, limit).all<{ path: string }>();
 
     let compiledCount = 0;
     for (const route of dirtyRoutesRes.results || []) {

@@ -48,3 +48,22 @@ export function initAdminPluginEngine(c: Context<AppHonoEnv>) {
     c.set('pluginEngine', pluginEngine);
     return pluginEngine;
 }
+
+// Force full-page redirect when HTMX requests originate outside /admin (e.g. boosted public pages) to prevent injecting the admin shell into a public body.
+export function handleExternalHtmxShellRedirect(c: Context<AppHonoEnv>): Response | null {
+    if (!c.req.header('HX-Request')) return null;
+    const hxCur = c.req.header('HX-Current-URL');
+    let isExternalHxUrl = false;
+    if (hxCur) {
+        try {
+            isExternalHxUrl = !new URL(hxCur, 'http://l').pathname.startsWith('/admin');
+        } catch {
+            isExternalHxUrl = true;
+        }
+    }
+    if (c.req.header('HX-Boosted') === 'true' || isExternalHxUrl) {
+        c.header('HX-Redirect', c.req.url);
+        return c.body(null, 200);
+    }
+    return null;
+}

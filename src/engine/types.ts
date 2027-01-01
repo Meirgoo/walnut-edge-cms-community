@@ -1,7 +1,42 @@
 import type { Context } from 'hono';
-import type { D1Database, R2Bucket, KVNamespace, ExecutionContext } from '@cloudflare/workers-types';
-import type { DAL } from './dal';
+import type {
+    D1Database,
+    D1PreparedStatement,
+    D1Result,
+    R2Bucket,
+    R2Object,
+    R2ObjectBody,
+    R2PutOptions,
+    KVNamespace,
+    ExecutionContext
+} from '@cloudflare/workers-types';
 import type { PlatformAssets, PlatformCache } from './core/platform';
+
+export type R2PutValue = Parameters<R2Bucket['put']>[1];
+
+export interface DALBindings {
+    DB: D1Database;
+    BUCKET?: R2Bucket;
+    BUCKET_BACKUP?: R2Bucket;
+    KV?: KVNamespace;
+}
+
+export interface IDAL {
+    db: D1Database;
+    readonly bucket?: R2Bucket;
+    readonly backupBucket?: R2Bucket;
+    readonly kv?: KVNamespace;
+    stmt(sql: string, ...params: unknown[]): D1PreparedStatement;
+    queryFirst<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | null>;
+    queryAll<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
+    execute(sql: string, params?: unknown[]): Promise<D1Result<Record<string, unknown>>>;
+    batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
+    findSiteById(siteId: string): Promise<Site | null>;
+    findSiteByPrimaryDomain(domain: string): Promise<Site | null>;
+    findFirstActiveSite(): Promise<Site | null>;
+    putBackupObject(key: string, value: R2PutValue, options?: R2PutOptions): Promise<R2Object | null>;
+    getBackupObject(key: string): Promise<R2ObjectBody | null>;
+}
 
 export interface EngineStorageBindings {
     DB: D1Database;
@@ -38,6 +73,7 @@ export interface AuthenticatedUser {
     global_role: GlobalRole;
     site_role?: SiteRole;
     cf_access_sub?: string | null;
+    token_version?: number;
     metadata?: Record<string, any>;
     auth_provider: 'cf_access' | 'password' | 'session' | 'api_token';
     token_site_id?: string;
@@ -63,7 +99,7 @@ export interface AppContextVariables {
     cfAccessSub?: string;
     cfAccessTeam?: string;
     pluginEngine: IPluginEngine;
-    dal: DAL;
+    dal: IDAL;
     db?: D1Database;
     [key: string]: any;
 }
@@ -130,6 +166,9 @@ export interface SiteSettings {
         description?: string;
         sitemap_domain?: string;
         changefreq?: SitemapChangeFreq;
+        feed_mode?: 'full' | 'summary';
+        feed_limit?: 10 | 20 | 50;
+        indexnow_key?: string;
     };
     appearance?: {
         theme_mode?: 'system' | 'dark' | 'light';
@@ -144,6 +183,9 @@ export interface SiteSettings {
         canonical_redirect_status?: 302 | 301;
         route_source_of_truth?: boolean;
         force_https?: boolean;
+        edge_swr_ttl_seconds?: 0 | 300 | 900 | 1800 | 3600 | 21600;
+        edge_zero_d1_ttl_seconds?: 0 | 60 | 300 | 900 | 1800 | 3600;
+        cdn_s_maxage_seconds?: 0 | 60 | 300 | 900 | 1800 | 3600;
     };
     security?: {
         anti_hotlink_enabled?: boolean;
@@ -464,6 +506,7 @@ export interface ThemeManifest {
     color_schemes?: Array<'light' | 'dark'>;
     global_assets?: {
         styles?: string[];
+        print_styles?: string[];
         scripts?: string[];
     };
     layouts?: any[];
@@ -513,6 +556,9 @@ export const ThemeManifestZod = {
                 color_schemes: Array.from(new Set(rawSchemes.length > 0 ? rawSchemes : ['light', 'dark'])),
                 global_assets: {
                     styles: Array.isArray(obj.global_assets?.styles) ? obj.global_assets.styles : [],
+                    ...(Array.isArray(obj.global_assets?.print_styles) && obj.global_assets.print_styles.length > 0
+                        ? { print_styles: obj.global_assets.print_styles }
+                        : {}),
                     scripts: Array.isArray(obj.global_assets?.scripts) ? obj.global_assets.scripts : []
                 },
                 templates: Array.isArray(obj.templates) ? obj.templates : [],
@@ -646,7 +692,7 @@ export interface HookContext<TData = any, TResult = any> {
     result?: TResult;
     env: WalnutEnvBindings;
     executionCtx?: ExecutionContext;
-    dal: DAL;
+    dal: IDAL;
     user?: AuthenticatedUser | null;
     siteId?: string;
     clientIp: string;
@@ -663,7 +709,7 @@ export interface CreateHookContextOptions<TData = any> {
     c?: Context<AppHonoEnv>;
     env?: WalnutEnvBindings;
     executionCtx?: ExecutionContext;
-    dal?: DAL;
+    dal?: IDAL;
     user?: AuthenticatedUser | null;
     siteId?: string;
     clientIp?: string;
@@ -703,6 +749,25 @@ export interface QuickActionItem {
     [key: string]: any;
 }
 
+export interface LazyPluginDescriptor {
+    name: string;
+    tier?: 'community' | 'personal' | 'agency';
+    /** Actions this plugin hooks or serves; include '*' for global before/after hooks. */
+    actions?: readonly string[];
+    /** Service actions this plugin registers so hasService() works before loading the chunk. */
+    services?: readonly string[];
+    /** Scheduled task types this plugin registers via registerTaskHandler(). */
+    taskTypes?: readonly string[];
+    /** Quick actions declared by this plugin so getQuickActions() works before loading the chunk. */
+    quickActions?: readonly QuickActionItem[];
+    /** True when this plugin registers a firewall handler via setFirewallHandler(). */
+    hasFirewall?: boolean;
+    /** Optional predicate to skip materializing this plugin when the current context cannot match. */
+    shouldLoadForContext?: (ctx: HookContext<any, any>) => boolean;
+    /** Dynamic import loader returning the full WalnutPlugin implementation. */
+    load: () => Promise<WalnutPlugin>;
+}
+
 export interface IPluginEngine {
     tapBefore<TData = any>(action: ActionType, handler: BeforeHookHandler<TData>): this;
     registerService<TData = any, TResult = any>(action: ActionType, handler: ServiceHandler<TData, TResult>): this;
@@ -713,10 +778,12 @@ export interface IPluginEngine {
     checkFirewall?(ip: string, isWrite: boolean, reqUrl: URL, env: any, reqHeaders?: Headers): Promise<{ allowed: boolean; status?: number; reason?: string }>;
     registerPlugin(plugin: WalnutPlugin): this;
     registerPlugins(plugins: WalnutPlugin[]): this;
+    registerLazyPlugin?(descriptor: LazyPluginDescriptor): this;
     registerQuickAction(action: QuickActionItem): this;
     getQuickActions(licenseTier?: string): QuickActionItem[];
     hasCommercialPlugins(): boolean;
     ensurePluginsLoaded?(): Promise<void>;
+    ensureTaskHandlerLoaded?(taskType: string): Promise<void>;
 }
 
 export interface WalnutPlugin {
@@ -724,5 +791,6 @@ export interface WalnutPlugin {
     version?: string;
     tier?: 'community' | 'personal' | 'agency';
     description?: string;
+    lazy?: LazyPluginDescriptor;
     setup(engine: IPluginEngine): void | Promise<void>;
 }

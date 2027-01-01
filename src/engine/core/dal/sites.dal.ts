@@ -6,9 +6,11 @@ import {
     INSTANCE_LICENSE_META_KEY,
     INSTANCE_WHITELABEL_META_KEY,
     INSTANCE_OEM_SEAL_KEY,
+    INSTANCE_PRO_SCHEMA_VERSION_KEY,
     getMasterSiteIdCacheEntry,
     setMasterSiteIdCacheEntry,
     getSystemMetaValue,
+    ensureSystemMetaValue,
     loadInstanceCommercialMeta,
     resolveOemSealKey,
     peekLicenseOemFromKey,
@@ -31,7 +33,9 @@ export {
     INSTANCE_LICENSE_META_KEY,
     INSTANCE_WHITELABEL_META_KEY,
     INSTANCE_OEM_SEAL_KEY,
+    INSTANCE_PRO_SCHEMA_VERSION_KEY,
     getSystemMetaValue,
+    ensureSystemMetaValue,
     loadInstanceCommercialMeta,
     resolveOemSealKey,
     peekLicenseOemFromKey,
@@ -298,11 +302,6 @@ export function buildUpdateSiteSettingsOnlyStatement(
 
 export async function setSystemMetaValue(db: D1Database, key: string, value: string): Promise<void> {
     await db.prepare('INSERT OR REPLACE INTO system_meta (key, value) VALUES (?, ?)').bind(key, value).run();
-}
-
-export async function ensureSystemMetaValue(db: D1Database, key: string, fallbackValue: string): Promise<string> {
-    await db.prepare('INSERT OR IGNORE INTO system_meta (key, value) VALUES (?, ?)').bind(key, fallbackValue).run();
-    return (await getSystemMetaValue(db, key)) || fallbackValue;
 }
 
 export interface CoreWebhookRow {

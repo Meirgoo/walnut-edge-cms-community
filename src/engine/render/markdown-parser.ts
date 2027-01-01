@@ -20,7 +20,10 @@ export interface MarkdownWikiLinkOptions {
 
 export { escapeHtmlAttr, sanitizeUrlAttr, sanitizeSafeUrlRaw, safeJsonStringify };
 
+const WIKI_RESOLVED_TARGETS_SYMBOL = Symbol.for('walnut.wikiResolvedTargets');
+
 function buildServerRenderOptions(wikiOpts?: MarkdownWikiLinkOptions): MarkdownRenderOptions {
+    const resolvedSet = (wikiOpts?.targetPathMap as Record<symbol, unknown> | undefined)?.[WIKI_RESOLVED_TARGETS_SYMBOL] as Set<string> | undefined;
     return {
         skipJsonArray: true,
         externalLinkTarget: 'external',
@@ -31,16 +34,29 @@ function buildServerRenderOptions(wikiOpts?: MarkdownWikiLinkOptions): MarkdownR
         resolveWikiLink: (rawTarget: string) => {
             const cleanRaw = String(rawTarget || '').trim();
             const mapped = wikiOpts?.targetPathMap?.[cleanRaw];
-            if (mapped) return mapped;
-            const cleanSlug = cleanRaw.replace(/^\/+/, '');
-            if (wikiOpts?.currentLocale || wikiOpts?.defaultLocale) {
-                return buildLocalizedRoutePath(
-                    cleanSlug,
-                    wikiOpts.currentLocale || wikiOpts.defaultLocale || 'zh-CN',
-                    wikiOpts.defaultLocale || 'zh-CN'
-                );
+            let href: string;
+            if (mapped) {
+                href = mapped;
+            } else {
+                const cleanSlug = cleanRaw.replace(/^\/+/, '');
+                if (wikiOpts?.currentLocale || wikiOpts?.defaultLocale) {
+                    href = buildLocalizedRoutePath(
+                        cleanSlug,
+                        wikiOpts.currentLocale || wikiOpts.defaultLocale || 'zh-CN',
+                        wikiOpts.defaultLocale || 'zh-CN'
+                    );
+                } else {
+                    href = '/' + cleanSlug;
+                }
             }
-            return '/' + cleanSlug;
+            if (resolvedSet) {
+                return {
+                    href,
+                    internal: true,
+                    broken: !resolvedSet.has(cleanRaw)
+                };
+            }
+            return href;
         }
     };
 }

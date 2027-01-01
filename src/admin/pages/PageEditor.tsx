@@ -11,7 +11,7 @@ import { getCommercialSnippet } from '../../engine/core/crypto/vault';
 import { buildExistingPageRoutesSummary } from '../../engine/core/dal/pages.dal';
 import { normalizeContentVisibility } from '../../engine/core/dal/content-common';
 import { localizeThemeComponentsForAdmin } from '../../engine/core/dal/themes.dal';
-import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, serializePageContractContext, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, formatDatetimeLocalInput } from '../routes/common';
+import { renderPastVersionsHtml, buildVcsVersionsPayload, renderSharePreviewBtnHtml, serializePageContractContext, renderTranslationGroupOptionsHtml, resolveTranslationGroupDisplayValue, renderEditorAccessControlHtml, renderContentTransferModalHtml, formatDatetimeLocalInput, resolveNextMissingLocale, renderAddLocalePillHtml } from '../routes/common-ui';
 
 export const PageEditorPage = async (props: {
     node?: Page | Partial<Page> | any;
@@ -105,9 +105,17 @@ export const PageEditorPage = async (props: {
         : peerTranslations.map(p =>
             `<a href="/admin/pages/edit/${encodeURIComponent(p.id)}" class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-stone-50 dark:bg-stone-900 border border-stone-200/70 dark:border-stone-700 hover:border-amber-500 text-xs transition-colors duration-75"><span class="truncate font-semibold text-stone-800 dark:text-stone-200">${escapeHtmlAttr(p.title)}</span><span class="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950 text-amber-700 dark:text-amber-300 font-mono text-[10px] font-bold shrink-0 ml-2">${escapeHtmlAttr(p.locale)}</span></a>`
         ).join('');
-    const addTranslationUrl = translationGroupId
-        ? `/admin/pages/new?translation_group_id=${encodeURIComponent(translationGroupId)}&source_id=${encodeURIComponent(node.id || '')}`
-        : `/admin/pages/new?source_id=${encodeURIComponent(node.id || '')}`;
+    const nextMissingPageLocale = (props.isEdit && node.id && pageType !== 'redirect')
+        ? resolveNextMissingLocale(siteSupportedLocales, [pageLocale, ...peerTranslations.map(p => p.locale)])
+        : '';
+    const addTranslationUrl = `/admin/pages/new?${translationGroupId ? `translation_group_id=${encodeURIComponent(translationGroupId)}&` : ''}source_id=${encodeURIComponent(node.id || '')}${nextMissingPageLocale ? `&locale=${encodeURIComponent(nextMissingPageLocale)}` : ''}`;
+    const addPageTranslationPillHtml = (props.isEdit && node.id && pageType !== 'redirect')
+        ? renderAddLocalePillHtml({
+            href: addTranslationUrl,
+            label: i18n.editor.btn_add_translation,
+            targetLocale: nextMissingPageLocale || undefined
+        })
+        : '';
     // Show all published template pages and visually flag ones missing @slot:page_content instead of hiding them silently.
     const hasPageContentSlot = (p: any): boolean => {
         const blks = parseJson<any[]>(p.content_raw, []);
@@ -286,6 +294,7 @@ export const PageEditorPage = async (props: {
         leave_trans_group_class: transGroupDisplayValue ? '' : 'hidden',
         trans_groups_options_html: transGroupsOptionsHtml,
         peer_translations_html: peerTranslationsHtml,
+        add_translation_pill_html: addPageTranslationPillHtml,
         add_translation_url: addTranslationUrl,
         add_translation_btn_class: (props.isEdit && node.id) ? '' : 'hidden',
         theme_components_json: safeJsonStringify(enrichedThemeComponents),

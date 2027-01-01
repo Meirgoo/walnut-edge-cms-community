@@ -1,20 +1,20 @@
 <div id="pages-list-view" data-list-refresh-root class="p-4 sm:p-6 md:p-8 overflow-y-auto h-full flex flex-col min-h-0 space-y-4 w-full">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
         <div class="flex items-center space-x-3">
-            <h1 class="text-xl font-black text-[var(--admin-text)] tracking-tight">{{pages_title}}</h1>
-            <span id="pages-filter-count" data-total-label="{{total_records_text}}" class="text-xs font-mono font-medium bg-[var(--admin-surface)] text-[var(--admin-text-muted)] px-2.5 py-0.5 rounded-full border border-[var(--admin-border)]">
+            <h1 class="text-xl font-semibold text-[var(--admin-text)] tracking-tight">{{pages_title}}</h1>
+            <span id="pages-filter-count" data-total-label="{{total_records_text}}" class="text-xs font-mono font-medium bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] px-2.5 py-0.5 rounded-full border border-[var(--admin-border)]">
                 {{total_records_text}}
             </span>
         </div>
 
-        <div class="flex items-center flex-wrap gap-2">
+        <div class="flex items-center flex-wrap gap-1.5">
             {{{slot_bulk_landing_button}}}
 
             <button
                 type="button"
                 id="btn-open-page-transfer"
                 onclick="window.openContentTransferModal && window.openContentTransferModal('page', 'list', 'import')"
-                class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                class="w-btn-ghost"
             >
                 <span class="material-symbols-outlined text-[15px] text-[var(--admin-accent-text)]">auto_awesome</span>
                 <span>{{content_transfer.btn_entry}}</span>
@@ -22,7 +22,7 @@
 
             <a
                 href="/admin/trash?tab=page"
-                class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                class="w-btn-ghost"
             >
                 <span class="material-symbols-outlined text-[15px]">delete</span>
                 <span>{{btn_trash}}</span>
@@ -33,7 +33,7 @@
                 <button
                     type="button"
                     onclick="window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('pages-table', 'pages')"
-                    class="h-8 px-2.5 rounded-lg bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-xs font-medium border border-[var(--admin-border)] transition flex items-center space-x-1.5 cursor-pointer"
+                    class="w-btn-ghost"
                     title="{{btn_columns}}"
                 >
                     <span class="material-symbols-outlined text-[15px]">view_column</span>
@@ -75,47 +75,47 @@
         </div>
     </div>
 
-    <div class="bg-[var(--admin-surface)] rounded-2xl border border-[var(--admin-border)] shadow-sm overflow-hidden flex-1 min-h-0 flex flex-col">
-        <div class="px-4 py-2.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-            <div class="flex items-center space-x-2 bg-[var(--admin-surface)] px-2.5 h-8 rounded-lg border border-[var(--admin-border)] w-full sm:w-60 shrink-0 focus-within:border-[var(--admin-accent)] transition">
-                <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[16px]">search</span>
-                <input
-                    type="text"
-                    id="pages-search-input"
-                    placeholder="{{search_placeholder}}"
-                    oninput="window.filterTableRows('pages-table', this.value, 'pages-filter-count', 'pages-empty-state')"
-                    class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
-                />
-            </div>
+    <div class="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        <div class="flex items-center space-x-2 bg-[var(--admin-surface)] px-2.5 h-8 rounded-lg border border-[var(--admin-border)] w-full sm:w-64 shrink-0 focus-within:border-[var(--admin-accent)] transition">
+            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[16px]">search</span>
+            <input
+                type="text"
+                id="pages-search-input"
+                placeholder="{{search_placeholder}}"
+                oninput="window.filterTableRows('pages-table', this.value, 'pages-filter-count', 'pages-empty-state')"
+                class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
+            />
+        </div>
+    </div>
+
+    <div id="pages-batch-toolbar" class="hidden rounded-xl bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 transition-all">
+        <div class="flex items-center space-x-3">
+            <span id="pages-selected-badge" class="font-semibold font-mono text-[var(--admin-accent-text)]">{{selected_count_zero}}</span>
+            <button type="button" onclick="window.selectAllTableRows('pages-table')" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] underline cursor-pointer">{{btn_select_all}}</button>
+            <button type="button" onclick="window.deselectAllTableRows('pages-table')" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] underline cursor-pointer">{{btn_deselect_all}}</button>
         </div>
 
-        <div id="pages-batch-toolbar" class="hidden bg-[var(--admin-accent-soft)] border-b border-[var(--admin-accent-border)] px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 transition-all">
-            <div class="flex items-center space-x-3">
-                <span id="pages-selected-badge" class="font-semibold font-mono text-[var(--admin-accent-text)]">{{selected_count_zero}}</span>
-                <button type="button" onclick="window.selectAllTableRows('pages-table')" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] underline cursor-pointer">{{btn_select_all}}</button>
-                <button type="button" onclick="window.deselectAllTableRows('pages-table')" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] underline cursor-pointer">{{btn_deselect_all}}</button>
-            </div>
-
-            <div class="flex items-center space-x-2">
-                <button type="button" onclick="window.openContentTransferModal && window.openContentTransferModal('page', 'list', 'export')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
-                    <span class="material-symbols-outlined text-[14px]">file_download</span>
-                    <span>{{content_transfer.btn_export_selected}}</span>
-                </button>
-                <button type="button" onclick="window.batchReplacePrefix('pages-table', '/admin/pages/api/batch-replace-prefix')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
-                    <span class="material-symbols-outlined text-[14px]">find_replace</span>
-                    <span>{{batch_replace_prefix}}</span>
-                </button>
-                <button type="button" onclick="window.batchDeleteSelected('pages-table', '/admin/pages/api/batch-delete', '{{entity_name}}')" class="h-7 px-2.5 rounded-md bg-red-600 hover:bg-red-700 text-white font-medium flex items-center space-x-1 cursor-pointer transition">
-                    <span class="material-symbols-outlined text-[14px]">delete</span>
-                    <span>{{btn_move_to_trash}}</span>
-                </button>
-            </div>
+        <div class="flex items-center space-x-2">
+            <button type="button" onclick="window.openContentTransferModal && window.openContentTransferModal('page', 'list', 'export')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
+                <span class="material-symbols-outlined text-[14px]">file_download</span>
+                <span>{{content_transfer.btn_export_selected}}</span>
+            </button>
+            <button type="button" onclick="window.batchReplacePrefix('pages-table', '/admin/pages/api/batch-replace-prefix')" class="h-7 px-2.5 rounded-md bg-[var(--admin-surface)] hover:bg-[var(--admin-surface-hover)] text-[var(--admin-text)] border border-[var(--admin-border)] font-medium flex items-center space-x-1 cursor-pointer transition">
+                <span class="material-symbols-outlined text-[14px]">find_replace</span>
+                <span>{{batch_replace_prefix}}</span>
+            </button>
+            <button type="button" onclick="window.batchDeleteSelected('pages-table', '/admin/pages/api/batch-delete', '{{entity_name}}')" class="h-7 px-2.5 rounded-md bg-red-600 hover:bg-red-700 text-white font-medium flex items-center space-x-1 cursor-pointer transition">
+                <span class="material-symbols-outlined text-[14px]">delete</span>
+                <span>{{btn_move_to_trash}}</span>
+            </button>
         </div>
+    </div>
 
-        <div class="walnut-table-tray overflow-x-auto flex-1">
+    <div class="walnut-table-tray overflow-hidden flex-1 min-h-0 flex flex-col">
+        <div class="overflow-x-auto flex-1">
             <table id="pages-table" class="walnut-data-table w-full text-center">
                 <thead>
-                <tr class="text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider whitespace-nowrap">
+                <tr class="text-xs font-medium text-[var(--admin-text-muted)] whitespace-nowrap">
                     <th class="w-12 px-4 py-3.5 text-center whitespace-nowrap">
                         <input type="checkbox" onchange="window.toggleAllTableRows('pages-table', this.checked)" class="w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]" />
                     </th>
@@ -153,7 +153,7 @@
                             <span class="sort-icon material-symbols-outlined text-[15px] text-[var(--admin-text-muted)]">unfold_more</span>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center col-actions" data-col="actions">{{col_actions}}</th>
+                    <th class="w-14 px-3 py-3.5 text-center col-actions" data-col="actions">{{col_actions}}</th>
                 </tr>
                 </thead>
                 <tbody class="text-sm">

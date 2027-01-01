@@ -7,6 +7,10 @@ import { parseJson, escapeXml } from '../utils';
 import { isRestrictedAccess, normalizeContentVisibility, buildPublicAccessSqlPredicate, buildPageTypeNotInSqlPredicate, buildRobotsIndexableSqlPredicate } from './content-common';
 import { normalizeRoutePath } from './route-fallback.dal';
 import { buildUpsertSiteRouteStatement } from './site-routes-fast.dal';
+import { findPublishedTheme } from './themes-read.dal';
+import { resolveWikiLinkTargetsMap } from './relations-read.dal';
+import { extractWikiSlugs } from '../../render/md-core';
+import { processThemeMarkdownComponents, renderMarkdownToHtml } from '../../render/markdown-parser';
 
 export { rebuildSiteSitemapRoute, renderRichSitemapXml } from './sitemap.dal';
 
@@ -30,26 +34,46 @@ export async function rebuildSiteFeedRoute(
     const feedPath = routePath || buildLocalizedRoutePath(format === 'xml' ? '/feed.xml' : '/feed.json', feedLocale, defaultLocale);
     const feedUrl = buildAbsoluteUrl(feedPath, domain);
 
+    const siteSettingsObj = parseJson<Record<string, any>>(site.settings, {});
+    const feedMode: 'full' | 'summary' = siteSettingsObj?.seo?.feed_mode === 'summary' ? 'summary' : 'full';
+    const rawFeedLimit = Number(siteSettingsObj?.seo?.feed_limit ?? 20);
+    const feedLimit = ([10, 20, 50] as const).includes(rawFeedLimit as any) ? rawFeedLimit : 20;
+
     const localeCondition = isDefaultFeedLocale
         ? `(LOWER(REPLACE(COALESCE(a.locale, ''), '_', '-')) = LOWER(?) OR a.locale IS NULL)`
         : `LOWER(REPLACE(COALESCE(a.locale, ''), '_', '-')) = LOWER(?)`;
     const nowIso = new Date().toISOString();
-    const querySql = `
-        SELECT a.id, a.slug, a.title, a.summary, a.visibility, a.metadata, a.published_at, a.created_at, a.updated_at,
-               av.content_rendered, av.content_raw
-        FROM articles a
-        LEFT JOIN entity_versions av ON a.current_version_id = av.id AND av.entity_type = 'article'
-        WHERE a.site_id = ?
-          AND a.status = 'published'
-          AND ${buildPublicAccessSqlPredicate('a', true)}
-          AND (a.published_at IS NULL OR REPLACE(a.published_at, ' ', 'T') <= ?)
-          AND a.deleted_at IS NULL
-          AND ${buildRobotsIndexableSqlPredicate('a')}
-          AND ${localeCondition}
-        ORDER BY COALESCE(a.published_at, a.created_at) DESC, a.created_at DESC
-        LIMIT 20
-    `;
-    const { results } = await db.prepare(querySql).bind(site.id, nowIso, feedLocale).all<{
+    // Summary mode skips entity_versions join and Markdown parsing to keep cold RSS builds under ~5ms CPU.
+    const querySql = feedMode === 'summary'
+        ? `
+            SELECT a.id, a.slug, a.title, a.summary, a.visibility, a.metadata, a.published_at, a.created_at, a.updated_at
+            FROM articles a
+            WHERE a.site_id = ?
+              AND a.status = 'published'
+              AND ${buildPublicAccessSqlPredicate('a', true)}
+              AND (a.published_at IS NULL OR REPLACE(a.published_at, ' ', 'T') <= ?)
+              AND a.deleted_at IS NULL
+              AND ${buildRobotsIndexableSqlPredicate('a')}
+              AND ${localeCondition}
+            ORDER BY COALESCE(a.published_at, a.created_at) DESC, a.created_at DESC
+            LIMIT ?
+        `
+        : `
+            SELECT a.id, a.slug, a.title, a.summary, a.visibility, a.metadata, a.published_at, a.created_at, a.updated_at,
+                   av.content_rendered, av.content_raw
+            FROM articles a
+            LEFT JOIN entity_versions av ON a.current_version_id = av.id AND av.entity_type = 'article'
+            WHERE a.site_id = ?
+              AND a.status = 'published'
+              AND ${buildPublicAccessSqlPredicate('a', true)}
+              AND (a.published_at IS NULL OR REPLACE(a.published_at, ' ', 'T') <= ?)
+              AND a.deleted_at IS NULL
+              AND ${buildRobotsIndexableSqlPredicate('a')}
+              AND ${localeCondition}
+            ORDER BY COALESCE(a.published_at, a.created_at) DESC, a.created_at DESC
+            LIMIT ?
+        `;
+    const { results } = await db.prepare(querySql).bind(site.id, nowIso, feedLocale, feedLimit).all<{
         id: string;
         slug: string;
         title: string;
@@ -69,39 +93,40 @@ export async function rebuildSiteFeedRoute(
         if (isRestrictedAccess(it.visibility)) return false;
         return !String(meta.robots || meta.meta_robots || '').toLowerCase().includes('noindex');
     });
-    const unrenderedRawList = items.filter((it) => !it.content_rendered && it.content_raw);
     let renderedBodies: string[];
-    if (unrenderedRawList.length > 0) {
-        // Lazy-load Markdown renderer & theme metadata only when at least one feed item lacks pre-rendered HTML.
-        const [{ findPublishedTheme }, { resolveWikiTargetsForMarkdown }, { processThemeMarkdownComponents, renderMarkdownToHtml }] = await Promise.all([
-            import('./themes.dal'),
-            import('../../render/block-renderer'),
-            import('../../render/markdown-parser')
-        ]);
-        const combinedRawMd = unrenderedRawList.map((it) => it.content_raw as string).join('\n\n');
-        const [feedTheme, sharedWikiMap] = await Promise.all([
-            findPublishedTheme(db, site.id),
-            combinedRawMd ? resolveWikiTargetsForMarkdown(db, site.id, combinedRawMd, feedLocale, defaultLocale) : Promise.resolve({})
-        ]);
-        renderedBodies = items.map((it) => {
-            if (it.content_rendered) return it.content_rendered;
-            if (it.content_raw) {
-                return feedTheme?.metadata
-                    ? processThemeMarkdownComponents(it.content_raw, feedTheme.metadata, {
-                        currentLocale: feedLocale,
-                        defaultLocale,
-                        targetPathMap: sharedWikiMap
-                    })
-                    : renderMarkdownToHtml(it.content_raw, {
-                        currentLocale: feedLocale,
-                        defaultLocale,
-                        targetPathMap: sharedWikiMap
-                    });
-            }
-            return it.summary || '';
-        });
+    if (feedMode === 'summary') {
+        renderedBodies = items.map((it) => it.summary || '');
     } else {
-        renderedBodies = items.map((it) => it.content_rendered || it.summary || '');
+        const unrenderedRawList = items.filter((it) => !it.content_rendered && it.content_raw);
+        if (unrenderedRawList.length > 0) {
+            const combinedRawMd = unrenderedRawList.map((it) => it.content_raw as string).join('\n\n');
+            const wikiSlugs = combinedRawMd.includes('[[') ? extractWikiSlugs(combinedRawMd) : [];
+            const [feedTheme, sharedWikiMap] = await Promise.all([
+                findPublishedTheme(db, site.id),
+                wikiSlugs.length > 0
+                    ? resolveWikiLinkTargetsMap(db, site.id, wikiSlugs, feedLocale, defaultLocale).catch(() => ({}))
+                    : Promise.resolve({})
+            ]);
+            renderedBodies = items.map((it) => {
+                if (it.content_rendered) return it.content_rendered;
+                if (it.content_raw) {
+                    return feedTheme?.metadata
+                        ? processThemeMarkdownComponents(it.content_raw, feedTheme.metadata, {
+                            currentLocale: feedLocale,
+                            defaultLocale,
+                            targetPathMap: sharedWikiMap
+                        })
+                        : renderMarkdownToHtml(it.content_raw, {
+                            currentLocale: feedLocale,
+                            defaultLocale,
+                            targetPathMap: sharedWikiMap
+                        });
+                }
+                return it.summary || '';
+            });
+        } else {
+            renderedBodies = items.map((it) => it.content_rendered || it.summary || '');
+        }
     }
     let body = '';
     const publicSiteName = resolveSitePublicName(site);
@@ -117,28 +142,30 @@ export async function rebuildSiteFeedRoute(
                 url: buildAbsoluteUrl(buildLocalizedRoutePath(it.slug, feedLocale, defaultLocale), domain),
                 title: it.title || '',
                 summary: it.summary || '',
-                content_html: renderedBodies[idx] || '',
+                ...(feedMode === 'full' ? { content_html: renderedBodies[idx] || '' } : {}),
                 date_published: it.published_at || it.created_at || it.updated_at
             }))
         });
     } else {
         const rssItems = items.map((it, idx) => {
             const link = buildAbsoluteUrl(buildLocalizedRoutePath(it.slug, feedLocale, defaultLocale), domain);
-            const fullHtml = renderedBodies[idx] || '';
-            return [
+            const parts = [
                 '<item>',
                 `<title>${escapeXml(it.title)}</title>`,
                 `<link>${escapeXml(link)}</link>`,
                 `<guid isPermaLink="true">${escapeXml(link)}</guid>`,
                 `<pubDate>${(parseUtcDate(it.published_at || it.created_at || it.updated_at) || new Date()).toUTCString()}</pubDate>`,
-                `<description><![CDATA[${escapeCdata(it.summary || '')}]]></description>`,
-                `<content:encoded><![CDATA[${escapeCdata(fullHtml)}]]></content:encoded>`,
-                '</item>'
-            ].join('');
+                `<description><![CDATA[${escapeCdata(it.summary || '')}]]></description>`
+            ];
+            if (feedMode === 'full') {
+                parts.push(`<content:encoded><![CDATA[${escapeCdata(renderedBodies[idx] || '')}]]></content:encoded>`);
+            }
+            parts.push('</item>');
+            return parts.join('');
         }).join('');
-        const siteSettingsObj = parseJson<Record<string, any>>(site.settings, {});
         const siteDesc = String(siteSettingsObj?.seo?.description || '');
-        body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>${escapeXml(publicSiteName)}</title><link>${escapeXml(siteUrl)}</link><description>${escapeXml(siteDesc)}</description><language>${escapeXml(feedLocale)}</language><lastBuildDate>${new Date().toUTCString()}</lastBuildDate><atom:link href="${escapeXml(feedUrl)}" rel="self" type="application/rss+xml" />${rssItems}</channel></rss>`;
+        const contentNs = feedMode === 'full' ? ' xmlns:content="http://purl.org/rss/1.0/modules/content/"' : '';
+        body = `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"${contentNs}><channel><title>${escapeXml(publicSiteName)}</title><link>${escapeXml(siteUrl)}</link><description>${escapeXml(siteDesc)}</description><language>${escapeXml(feedLocale)}</language><lastBuildDate>${new Date().toUTCString()}</lastBuildDate><atom:link href="${escapeXml(feedUrl)}" rel="self" type="application/rss+xml" />${rssItems}</channel></rss>`;
     }
 
     if (persist) {
@@ -273,6 +300,8 @@ export interface SearchIndexItem {
     url: string;
     locale: string;
     published_at: string;
+    links?: string[];
+    headings?: string[];
 }
 
 export async function collectPublicSearchableNodes(
@@ -382,6 +411,74 @@ export async function rebuildSiteSearchIndexRoute(
     persist = true
 ): Promise<string> {
     const items = await collectPublicSearchableNodes(db, site, { limit: 2000 });
+    if (items.length > 0) {
+        const idToUrl = new Map<string, string>();
+        for (const it of items) {
+            if (it.id && it.url) idToUrl.set(it.id, it.url);
+        }
+        // Enrich /search-index.json with lightweight public outbound wiki-link URLs from content_relations.
+        try {
+            const relRes = await db.prepare(`
+                SELECT source_id, target_id
+                FROM content_relations
+                WHERE site_id = ? AND relation_type = 'wiki_link' AND target_id IS NOT NULL
+                LIMIT 5000
+            `).bind(site.id).all<{ source_id: string; target_id: string }>();
+            const linksBySource = new Map<string, Set<string>>();
+            for (const row of relRes.results || []) {
+                const targetUrl = idToUrl.get(row.target_id);
+                if (!targetUrl || !idToUrl.has(row.source_id)) continue;
+                let set = linksBySource.get(row.source_id);
+                if (!set) {
+                    set = new Set<string>();
+                    linksBySource.set(row.source_id, set);
+                }
+                set.add(targetUrl);
+            }
+            for (const it of items) {
+                const linked = linksBySource.get(it.id);
+                if (linked && linked.size > 0) {
+                    it.links = Array.from(linked);
+                }
+            }
+        } catch {}
+
+        // Optional H2 headings indexing (opt-in via seo.search_index_headings to keep large-site payloads compact).
+        const siteSettings = parseJson<Record<string, any>>(site.settings, {});
+        if (siteSettings?.seo?.search_index_headings === true) {
+            try {
+                const artItems = items.filter((it) => it.type === 'article');
+                const headingsById = new Map<string, string[]>();
+                for (let i = 0; i < artItems.length; i += 80) {
+                    const slice = artItems.slice(i, i + 80);
+                    const ph = slice.map(() => '?').join(', ');
+                    const verRes = await db.prepare(`
+                        SELECT a.id, ev.content_raw
+                        FROM articles a
+                        JOIN entity_versions ev ON a.current_version_id = ev.id AND ev.entity_type = 'article'
+                        WHERE a.site_id = ? AND a.id IN (${ph})
+                    `).bind(site.id, ...slice.map((s) => s.id)).all<{ id: string; content_raw: string | null }>();
+                    for (const row of verRes.results || []) {
+                        const raw = String(row.content_raw || '');
+                        if (!raw.includes('## ')) continue;
+                        const found: string[] = [];
+                        const re = /^##[ \t]+(.+?)[ \t]*#*$/gm;
+                        let m: RegExpExecArray | null;
+                        while ((m = re.exec(raw)) !== null && found.length < 12) {
+                            const h = m[1].replace(/[`*_~[\]]/g, '').trim();
+                            if (h) found.push(h.slice(0, 80));
+                        }
+                        if (found.length > 0) headingsById.set(row.id, found);
+                    }
+                }
+                for (const it of artItems) {
+                    const hs = headingsById.get(it.id);
+                    if (hs && hs.length > 0) it.headings = hs;
+                }
+            } catch {}
+        }
+    }
+
     const jsonStr = JSON.stringify({
         generated_at: new Date().toISOString(),
         site_id: site.id,

@@ -6,7 +6,7 @@
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
 
-[![Version](https://img.shields.io/badge/version-v1.0.0-brightgreen.svg)](https://github.com/Meirgoo/walnut-edge-cms-community/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.1-brightgreen.svg)](https://github.com/Meirgoo/walnut-edge-cms-community/releases)
 [![Runtime](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1%20%2B%20R2-F38020.svg)](https://workers.cloudflare.com/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](#开源协议)
 
@@ -14,9 +14,9 @@
 
 </div>
 
-> **正式发布 (`v1.0.0`)**：Walnut Edge CMS 社区版 `v1.0.0` 已发布（内核 `v1.0.0` / 数据库基线 `v1.0.0` / 官方 `Univers` 主题 `v1.0.0`）。
+> **正式发布 (`v1.0.1`)**：Walnut Edge CMS 社区版 `v1.0.1` 已发布（内核 `v1.0.1` / 数据库基线 `v1.0.0` + `0004` 追加索引迁移 / 官方 `Univers` 与 `Folio` 主题 `v1.0.1`，全部发行包均内置独立 `univers.zip` 与 `folio.zip` 供老站一键覆盖升级主题）。
 >
-> **升级提示（`beta.3` / `beta.4` → `v1.0.0`）**：`beta.3` 及 `beta.4` 存量实例可通过 `node deploy.mjs` 选择**增量升级**模式原地迁移（由 `deploy.mjs` 自动对表结构与索引执行幂等补齐，如 `articles.maturity -> progress`，并同步种子数据；仓库同时提供 `scripts/upgrade-beta4-to-v1.sql` 作为手动 SQL 备用方案）。
+> **升级提示（`v1.0.0` / `beta.3` / `beta.4` → `v1.0.1`）**：存量实例可通过 `node deploy.mjs` 选择**增量升级**模式原地升级（自动执行幂等 `0004_v1_1_indexes.sql` 索引与格式归一化迁移并保留原有密钥与路由）；如需升级已有站点的主题，在后台 **主题中心** 直接上传发行包内置的 `univers.zip` 或 `folio.zip` 覆盖即可。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./repo_static/preview_dark.png">
@@ -47,7 +47,7 @@
 
 ### 第一步：配置 Cloudflare Access *（仅 `cfa` 安全强化版需要；标准版可直接跳过）*
 
-> 默认社区标准发行包 `walnut-edge-cms-community-v1.0.0.tar.gz` 已内置开箱即用的一次性初始化密码流程，可直接跳至第二步部署；如需额外开启 Cloudflare Zero Trust 守卫（保护 `/admin/setup`、`/admin/auth/cf-access` 与 `/admin/root/*`），请在 [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) 下载 **`cfa`** 版本（`walnut-edge-cms-community-cfa-v1.0.0.tar.gz`）并先完成以下配置。
+> 默认社区标准发行包 `walnut-edge-cms-community-v1.0.1.tar.gz` 已内置开箱即用的一次性初始化密码流程，可直接跳至第二步部署；如需额外开启 Cloudflare Zero Trust 守卫（保护 `/admin/setup`、`/admin/auth/cf-access` 与 `/admin/root/*`），请在 [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) 下载 **`cfa`** 版本（`walnut-edge-cms-community-cfa-v1.0.1.tar.gz`）并先完成以下配置。
 
 1. 进入 **Cloudflare Zero Trust → 访问控制（Access controls）→ 应用程序（Applications）→ 添加应用程序（Add an application）→ 自托管（Self-hosted）**。
 2. 填写应用名称，在 **Public Hostname** 填入你的站点域名，并**仅保护**以下 3 个精确 **Path（路径）**（严禁直接封锁 `/admin/*`，否则会锁死 `/admin/login` 密码登录与触发后台 AJAX 跨域异常）：
@@ -62,7 +62,7 @@
 
 #### 方式一：使用发行包一键部署（推荐）
 
-前往 [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) 下载并解压 `walnut-edge-cms-community-v1.0.0.tar.gz`（如需 Cloudflare Zero Trust Access 则下载 `walnut-edge-cms-community-cfa-v1.0.0.tar.gz`），在根目录运行零依赖交互式部署向导：
+前往 [Releases](https://github.com/Meirgoo/walnut-edge-cms-community/releases) 下载并解压 `walnut-edge-cms-community-v1.0.1.tar.gz`（如需 Cloudflare Zero Trust Access 则下载 `walnut-edge-cms-community-cfa-v1.0.1.tar.gz`），在根目录运行零依赖交互式部署向导：
 
 ```bash
 node deploy.mjs          # 自动识别系统语言 (zh / en)

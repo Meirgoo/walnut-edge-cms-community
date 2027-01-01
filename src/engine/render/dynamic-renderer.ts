@@ -8,7 +8,7 @@ import { buildAbsoluteUrl, buildCanonicalUrl, resolveEffectiveDomain } from '../
 import { escapeHtml, sanitizeRedirectTarget, isSiteAdminUser } from '../core/utils';
 import { matchParameterizedPagePattern } from '../../shared/route-path-utils';
 import { buildLocalizedRoutePath, normalizeLocaleCode, getSiteSupportedLocales, parseUtcDate } from '../core/locale-utils';
-import { resolveThemeLocaleDict } from '../core/i18n';
+import { resolveThemeLocaleDict } from '../core/visitor-i18n';
 import {
     findPublishedEntityBySlug,
     findLatestActiveVersion,
@@ -16,19 +16,18 @@ import {
     findPublishedBreadcrumbAncestors
 } from '../core/dal/content-read.dal';
 import {
+    findPublishedParameterizedPages,
     findTranslatedTemplatePage,
     findPageLookupTargetBySlug,
     findPreferredArticleTemplatePage
-} from '../core/dal/pages.dal';
-import { findPublishedParameterizedPages } from '../core/dal/pages-route.dal';
-import { findPublishedThemeBundle } from '../core/dal/themes.dal';
+} from '../core/dal/pages-route.dal';
+import { findPublishedThemeBundle } from '../core/dal/themes-read.dal';
 import {
     getPeerTranslationLinks,
     getNodeBacklinks,
     getArticleNavigationAndRelated
-} from '../core/dal/relations.dal';
-import { findSiteRouteByPath } from '../core/dal/site-routes-fast.dal';
-import { findSiteMemberRole } from '../core/dal/auth.dal';
+} from '../core/dal/relations-read.dal';
+import { findSiteRouteForServe } from '../core/dal/site-routes-read.dal';
 import { isRestrictedAccess, normalizeContentVisibility } from '../core/dal/content-common';
 import {
     isPageContentPlaceholder,
@@ -46,10 +45,8 @@ import {
     escapeHtmlAttr,
     safeJsonStringify,
     sanitizeUrlAttr,
-    sanitizeSafeUrlRaw,
-    renderMarkdownToHtml,
-    processThemeMarkdownComponents
-} from './markdown-parser';
+    sanitizeSafeUrlRaw
+} from '../../shared/safe-html';
 import { resolveApiProtocolValue, inspectBlockApiRouteParams } from './api-protocol';
 
 export {
@@ -57,8 +54,6 @@ export {
     safeJsonStringify,
     sanitizeUrlAttr,
     sanitizeSafeUrlRaw,
-    renderMarkdownToHtml,
-    processThemeMarkdownComponents,
     resolveApiProtocolValue
 };
 import {
@@ -251,7 +246,7 @@ async function resolveVisitorNodeWithGates(
         let hit: any = null;
         let hitVer: any = null;
         try {
-            const routeRow = await findSiteRouteByPath(db, site.id, locLookup);
+            const routeRow = await findSiteRouteForServe(db, site.id, locLookup);
             if (routeRow && routeRow.entity_id && routeRow.entity_id !== 'home' && routeRow.entity_type !== 'fallback' && normalizeLocaleCode(routeRow.locale || siteDefaultLocale) === normalizeLocaleCode(locale || siteDefaultLocale)) {
                 hit = await findContentEntityById(db, routeRow.entity_id, routeRow.entity_type as any);
                 const pubTs = hit?.published_at ? (parseUtcDate(hit.published_at)?.getTime() ?? NaN) : NaN;
@@ -441,7 +436,7 @@ async function resolveVisitorNodeWithGates(
         } else if (vis === 'private' && !isPreview && !isTokenPreview) {
             const isAdmin = Boolean(
                 user && isSiteAdminUser(user)
-                && (user.global_role === 'superadmin' || (await findSiteMemberRole(db, site.id, user.id)) === 'admin')
+                && (user.global_role === 'superadmin' || (await (await import('../core/dal/auth.dal')).findSiteMemberRole(db, site.id, user.id)) === 'admin')
             );
             if (!isAdmin) {
                 return { earlyResult: { html: renderFallbackErrorHtml(403 as any, resolveSitePublicName(site), locale), status: 403, noCache: true, visibility: 'private', skipSiteRoutesPersist: true } };
@@ -819,7 +814,7 @@ export async function renderDynamicVisitorPage(
 
     const mdThemeMeta = { ...(themeMeta || {}), ...(site.settings || {}) };
     const renderedArticleHtml = isArticleLike
-        ? processThemeMarkdownComponents(rawArticleMarkdown, mdThemeMeta, {
+        ? (await import('./markdown-parser')).processThemeMarkdownComponents(rawArticleMarkdown, mdThemeMeta, {
             currentLocale: requestLocale,
             defaultLocale: siteDefaultLocale,
             targetPathMap: wikiTargetPathMap
@@ -919,6 +914,7 @@ export async function renderDynamicVisitorPage(
         nodeType,
         isArticleLike,
         backlinks: precomputedBacklinks,
+        hasPrecomputedArticleNav: Boolean(articleNavAndRelated),
         prevArticle: articleNavAndRelated ? articleNavAndRelated.prevArticle : undefined,
         nextArticle: articleNavAndRelated ? articleNavAndRelated.nextArticle : undefined,
         relatedArticles: articleNavAndRelated ? articleNavAndRelated.relatedArticles : undefined,
@@ -964,6 +960,12 @@ export async function renderDynamicVisitorPage(
     let hasScopedBlockJs = false;
     let globalIdx = 0;
 
+    // Prepare slot queues synchronously first so globalIdx and block ordering remain deterministic,
+    // then render all slots and blocks in a single parallel wave so sidebar/main @api: queries overlap.
+    const slotTaskSpecs: Array<{
+        slotName: string;
+        preparedBlocks: Array<{ block: any; blockId: string; compSlug: string; rawBlockProps: Record<string, any> }>;
+    }> = [];
     for (const slotName of allSlotNames) {
         const maxQuota = slotQuotas.get(slotName) ?? Infinity;
         const tplList = tplBySlot.get(slotName) || [];
@@ -985,42 +987,49 @@ export async function renderDynamicVisitorPage(
                 : (block.data && typeof block.data === 'object' ? block.data : {});
             preparedBlocks.push({ block, blockId, compSlug, rawBlockProps });
         }
+        slotTaskSpecs.push({ slotName, preparedBlocks });
+    }
 
-        // Render all blocks within a slot concurrently so multiple @api: queries don't stack sequentially.
-        const renderedItems = await Promise.all(
-            preparedBlocks.map(async ({ block, blockId, compSlug, rawBlockProps }) => {
-                if (isExtIslandPlaceholder(block)) {
-                    const extSlug = String(rawBlockProps.slug || '').trim().toLowerCase();
-                    const safeSrc = activeExtMap.has(extSlug) ? buildSafeExtIslandSrc(extSlug, rawBlockProps.path, rawBlockProps.params) : null;
-                    if (!safeSrc) return null;
-                    const extMode = String(rawBlockProps.mode || '').trim().toLowerCase() === 'mount' ? 'mount' : 'html';
-                    if (extMode === 'mount') {
-                        const parsedSrc = new URL(`https://ext.local${safeSrc}`);
-                        const mountPath = parsedSrc.pathname.slice(`/ext/${extSlug}`.length) || '/';
-                        const mountParams = parsedSrc.search ? parsedSrc.search.slice(1) : '';
+    const slotRenderResults = await Promise.all(
+        slotTaskSpecs.map(async ({ slotName, preparedBlocks }) => {
+            const renderedItems = await Promise.all(
+                preparedBlocks.map(async ({ block, blockId, compSlug, rawBlockProps }) => {
+                    if (isExtIslandPlaceholder(block)) {
+                        const extSlug = String(rawBlockProps.slug || '').trim().toLowerCase();
+                        const safeSrc = activeExtMap.has(extSlug) ? buildSafeExtIslandSrc(extSlug, rawBlockProps.path, rawBlockProps.params) : null;
+                        if (!safeSrc) return null;
+                        const extMode = String(rawBlockProps.mode || '').trim().toLowerCase() === 'mount' ? 'mount' : 'html';
+                        if (extMode === 'mount') {
+                            const parsedSrc = new URL(`https://ext.local${safeSrc}`);
+                            const mountPath = parsedSrc.pathname.slice(`/ext/${extSlug}`.length) || '/';
+                            const mountParams = parsedSrc.search ? parsedSrc.search.slice(1) : '';
+                            return {
+                                meta: { id: blockId, component: '@ext:island', slot: slotName, props: { slug: extSlug, mode: 'mount', path: mountPath, params: mountParams } },
+                                html: `<div class="edge-ext-island" data-edge-ext-slug="${escapeHtmlAttr(extSlug)}" data-edge-ext-path="${escapeHtmlAttr(mountPath)}" data-edge-ext-params="${escapeHtmlAttr(mountParams)}" data-edge-ext-mode="mount"></div>`,
+                                hasCustomJs: false
+                            };
+                        }
                         return {
-                            meta: { id: blockId, component: '@ext:island', slot: slotName, props: { slug: extSlug, mode: 'mount', path: mountPath, params: mountParams } },
-                            html: `<div class="edge-ext-island" data-edge-ext-slug="${escapeHtmlAttr(extSlug)}" data-edge-ext-path="${escapeHtmlAttr(mountPath)}" data-edge-ext-params="${escapeHtmlAttr(mountParams)}" data-edge-ext-mode="mount"></div>`,
+                            meta: { id: blockId, component: '@ext:island', slot: slotName, props: { slug: extSlug, mode: 'html', path: safeSrc } },
+                            html: `<div class="edge-ext-island" data-edge-ext-src="${escapeHtmlAttr(safeSrc)}" data-edge-ext-slug="${escapeHtmlAttr(extSlug)}" data-edge-ext-mode="html"></div>`,
                             hasCustomJs: false
                         };
                     }
+                    const { html: renderedHtml, hasCustomJs } = await renderBlockItem(block, blockId, componentMap, db, site.id, cleanSlug, precomputedArticleData, builtinContext, collectedDeps);
+                    if (!renderedHtml) return null;
+                    const { custom_js: _omitCustomJs, powered_by: _omitPb, translations: _omitTr, translations_json: _omitTrJson, ...publicBlockProps } = rawBlockProps;
                     return {
-                        meta: { id: blockId, component: '@ext:island', slot: slotName, props: { slug: extSlug, mode: 'html', path: safeSrc } },
-                        html: `<div class="edge-ext-island" data-edge-ext-src="${escapeHtmlAttr(safeSrc)}" data-edge-ext-slug="${escapeHtmlAttr(extSlug)}" data-edge-ext-mode="html"></div>`,
-                        hasCustomJs: false
+                        meta: { id: blockId, component: compSlug, slot: slotName, props: publicBlockProps },
+                        html: renderedHtml,
+                        hasCustomJs
                     };
-                }
-                const { html: renderedHtml, hasCustomJs } = await renderBlockItem(block, blockId, componentMap, db, site.id, cleanSlug, precomputedArticleData, builtinContext, collectedDeps);
-                if (!renderedHtml) return null;
-                const { custom_js: _omitCustomJs, powered_by: _omitPb, translations: _omitTr, translations_json: _omitTrJson, ...publicBlockProps } = rawBlockProps;
-                return {
-                    meta: { id: blockId, component: compSlug, slot: slotName, props: publicBlockProps },
-                    html: renderedHtml,
-                    hasCustomJs
-                };
-            })
-        );
+                })
+            );
+            return { slotName, renderedItems };
+        })
+    );
 
+    for (const { slotName, renderedItems } of slotRenderResults) {
         const slotHtmlParts: string[] = [];
         for (const item of renderedItems) {
             if (!item) continue;

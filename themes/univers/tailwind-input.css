@@ -1,0 +1,10 @@
+@layer walnut.base, walnut.theme, walnut.utils;
+
+@layer walnut.base {
+  @tailwind base;
+}
+
+@layer walnut.utils {
+  @tailwind components;
+  @tailwind utilities;
+}

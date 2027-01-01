@@ -3,17 +3,25 @@ import type { AppHonoEnv } from '../../engine/types';
 import { getTrashListData, normalizeTrashCategory } from '../../engine/core/dal/trash.dal';
 import { getAdminLocale, t } from '../../engine/core/i18n';
 import { TrashListPage } from '../pages/TrashList';
-import {
-    getAdminRouteContext,
-    renderStatusBadge,
-    parseEntityIds,
-    runAdminPipeline,
-    createDeleteRouteHandler,
-    resolveAdminErrorStatus,
-    asciiSafeJson
-} from './common';
+import { getAdminRouteContext } from './context';
+import { runAdminPipeline, resolveAdminErrorStatus } from './pipeline';
+import { renderStatusBadge, asciiSafeJson } from './common-ui';
 
 export const trashRouter = new Hono<AppHonoEnv>();
+
+async function renderTrashError(c: any, err: any) {
+    const locale = getAdminLocale(c);
+    if (c.req.header('HX-Request')) {
+        c.header('HX-Trigger', asciiSafeJson({ showToast: { message: String(err?.message || t(locale, 'common.error')), type: 'error' } }));
+    }
+    return c.html(await renderStatusBadge(err?.message || t(locale, 'common.error'), 'text-red-500'), resolveAdminErrorStatus(err));
+}
+
+function parseEntityIds(raw: unknown): string[] {
+    if (Array.isArray(raw)) return raw.map(v => String(v || '').trim()).filter(Boolean);
+    if (typeof raw === 'string') return raw.split(',').map(v => v.trim()).filter(Boolean);
+    return [];
+}
 
 trashRouter.get('/', async (c) => {
     const ctx = await getAdminRouteContext(c);
@@ -40,11 +48,7 @@ const handleRestore = (action: string, getPayload: (c: any) => any) => async (c:
         c.header('HX-Refresh', 'true');
         return c.body(null, 200);
     } catch (err: any) {
-        const locale = getAdminLocale(c);
-        if (c.req.header('HX-Request')) {
-            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: String(err?.message || t(locale, 'common.error')), type: 'error' } }));
-        }
-        return c.html(await renderStatusBadge(err.message, 'text-red-500'), resolveAdminErrorStatus(err));
+        return await renderTrashError(c, err);
     }
 };
 
@@ -80,7 +84,14 @@ function createTrashBatchHandler(action: 'CONTENT_BATCH_RESTORE' | 'CONTENT_BATC
 
 trashRouter.post('/api/batch-restore', createTrashBatchHandler('CONTENT_BATCH_RESTORE'));
 
-trashRouter.delete('/api/hard-delete/:id', createDeleteRouteHandler('CONTENT_PURGE'));
+trashRouter.delete('/api/hard-delete/:id', async (c) => {
+    try {
+        await runAdminPipeline(c, 'CONTENT_PURGE', { id: c.req.param('id') });
+        return c.body(null, 200);
+    } catch (err: any) {
+        return c.json({ success: false, error: err?.message || t(getAdminLocale(c), 'common.delete_failed') }, resolveAdminErrorStatus(err));
+    }
+});
 
 trashRouter.delete('/api/hard-delete-version/:versionId', async (c) => {
     try {
@@ -106,10 +117,6 @@ trashRouter.post('/api/empty', async (c) => {
         }
         return c.redirect(target);
     } catch (err: any) {
-        const locale = getAdminLocale(c);
-        if (c.req.header('HX-Request')) {
-            c.header('HX-Trigger', asciiSafeJson({ showToast: { message: String(err?.message || t(locale, 'common.error')), type: 'error' } }));
-        }
-        return c.html(await renderStatusBadge(err.message, 'text-red-500'), resolveAdminErrorStatus(err));
+        return await renderTrashError(c, err);
     }
 });

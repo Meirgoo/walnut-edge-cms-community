@@ -6,6 +6,23 @@ import {
     RESERVED_SYSTEM_EXACT_PATHS
 } from '../../../shared/route-path-utils';
 import { getCachedQueryResult, setCachedQueryResult } from './runtime-cache.dal';
+import {
+    SITE_ROUTE_SERVE_COLS,
+    getRecordedEdgeOrigins,
+    recordEdgeCacheOrigin,
+    findSiteRouteForServe,
+    type SitemapImageItem,
+    type SiteRouteRow
+} from './site-routes-read.dal';
+
+export {
+    SITE_ROUTE_SERVE_COLS,
+    getRecordedEdgeOrigins,
+    recordEdgeCacheOrigin,
+    findSiteRouteForServe,
+    type SitemapImageItem,
+    type SiteRouteRow
+};
 
 export const CORE_SYSTEM_FEED_PATHS: readonly string[] = ['/', '/sitemap.xml', '/search-index.json', '/feed.xml', '/feed.json', '/rss.xml', '/llm.txt', '/llms.txt'];
 export const CORE_AGGREGATE_PATHS: readonly string[] = CORE_SYSTEM_FEED_PATHS.slice(1);
@@ -18,34 +35,6 @@ export function isAggregateSystemRoutePath(routePath: string): boolean {
         return true;
     }
     return /^\/[a-zA-Z0-9_-]+\/(?:feed\.xml|feed\.json|rss\.xml)$/.test(norm);
-}
-
-const MAX_EDGE_ORIGIN_SITES = 200;
-const recentEdgeOriginsBySite = new Map<string, Set<string>>();
-
-export function getRecordedEdgeOrigins(siteId: string): Set<string> | undefined {
-    return recentEdgeOriginsBySite.get(siteId);
-}
-
-export function recordEdgeCacheOrigin(siteId: string, origin: string): boolean {
-    const cleanOrigin = String(origin || '').trim().replace(/\/+$/, '');
-    if (!siteId || !cleanOrigin || !/^https?:\/\//i.test(cleanOrigin)) return false;
-    let set = recentEdgeOriginsBySite.get(siteId);
-    if (!set) {
-        if (recentEdgeOriginsBySite.size >= MAX_EDGE_ORIGIN_SITES) {
-            const oldestKey = recentEdgeOriginsBySite.keys().next().value;
-            if (oldestKey !== undefined) recentEdgeOriginsBySite.delete(oldestKey);
-        }
-        set = new Set<string>();
-        recentEdgeOriginsBySite.set(siteId, set);
-    }
-    if (set.has(cleanOrigin)) return false;
-    if (set.size >= 16) {
-        const firstOrigin = set.values().next().value;
-        if (firstOrigin !== undefined) set.delete(firstOrigin);
-    }
-    set.add(cleanOrigin);
-    return true;
 }
 
 export async function persistEdgeOriginIfNeeded(db: D1Database, siteId: string, origin: string): Promise<void> {
@@ -66,35 +55,6 @@ export async function persistEdgeOriginIfNeeded(db: D1Database, siteId: string, 
         `INSERT INTO system_meta (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`
     ).bind(metaKey, JSON.stringify(next)).run();
-}
-
-export interface SitemapImageItem {
-    loc: string;
-    title?: string;
-    caption?: string;
-}
-
-export interface SiteRouteRow {
-    id: string;
-    site_id: string;
-    path: string;
-    entity_type: 'home' | 'article' | 'page' | 'redirect' | 'sitemap' | string;
-    entity_id: string | null;
-    locale: string;
-    translation_group_id: string | null;
-    title: string | null;
-    version: number;
-    rendered_html: string | null;
-    status_code: number;
-    visibility?: string | null;
-    redirect_target: string | null;
-    is_dirty: number;
-    changefreq: string | null;
-    priority: number | null;
-    images_json: string | null;
-    dependencies_json?: string | null;
-    created_at: string;
-    updated_at: string;
 }
 
 export interface UpsertSiteRouteInput {
@@ -129,9 +89,8 @@ export function buildDeleteSiteRouteByPathStatement(
 export function buildUpsertSiteRouteStatement(db: D1Database, input: UpsertSiteRouteInput): D1PreparedStatement {
     const normPath = normalizeRoutePath(input.path);
     const sanitizedSlug = normPath === '/' ? 'home' : normPath.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const pathHash = normPath.length > 40
-        ? `_${Array.from(normPath).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 0).toString(36)}`
-        : '';
+    // Always append a deterministic hash so short CJK or punctuation-only slugs never collide on primary key id.
+    const pathHash = `_${Array.from(normPath).reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 0).toString(36)}`;
     const routeId = input.id || `sr_${input.siteId}_${sanitizedSlug.slice(0, 40)}${pathHash}`;
     const imagesJson = input.images === undefined
         ? null
@@ -158,7 +117,8 @@ export function buildUpsertSiteRouteStatement(db: D1Database, input: UpsertSiteR
         ON CONFLICT(site_id, path) DO UPDATE SET
             entity_type = excluded.entity_type, entity_id = excluded.entity_id, locale = excluded.locale,
             translation_group_id = excluded.translation_group_id, title = excluded.title, version = site_routes.version + 1,
-            rendered_html = excluded.rendered_html, status_code = excluded.status_code, visibility = excluded.visibility,
+            rendered_html = CASE WHEN excluded.is_dirty = 0 AND excluded.rendered_html IS NULL THEN site_routes.rendered_html ELSE excluded.rendered_html END,
+            status_code = excluded.status_code, visibility = excluded.visibility,
             redirect_target = excluded.redirect_target,
             is_dirty = excluded.is_dirty, changefreq = excluded.changefreq, priority = excluded.priority,
             images_json = COALESCE(excluded.images_json, site_routes.images_json),
@@ -193,13 +153,31 @@ export async function findSiteRouteCandidatesByPaths(
             const slice = cleanPaths.slice(i, i + 80);
             const ph = slice.map(() => '?').join(', ');
             const { results } = await db.prepare(
-                `SELECT * FROM site_routes WHERE site_id = ? AND path IN (${ph})`
+                `SELECT ${SITE_ROUTE_SERVE_COLS} FROM site_routes WHERE site_id = ? AND path IN (${ph})`
             ).bind(siteId, ...slice).all<SiteRouteRow>();
             if (results?.length) out.push(...results);
         }
         return out;
     } catch {
         return out;
+    }
+}
+
+export async function getSiteRouteCompileStats(
+    db: D1Database,
+    siteId: string
+): Promise<{ total: number; dirty: number }> {
+    try {
+        const row = await db.prepare(
+            `SELECT COUNT(*) as total, COALESCE(SUM(CASE WHEN is_dirty = 1 THEN 1 ELSE 0 END), 0) as dirty
+             FROM site_routes WHERE site_id = ? AND entity_type != 'fallback'`
+        ).bind(siteId).first<{ total: number; dirty: number | null }>();
+        return {
+            total: Number(row?.total || 0),
+            dirty: Number(row?.dirty || 0)
+        };
+    } catch {
+        return { total: 0, dirty: 0 };
     }
 }
 

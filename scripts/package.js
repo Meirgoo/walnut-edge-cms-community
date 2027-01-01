@@ -17,6 +17,7 @@ export const SKIP_COPY_DIRS = new Set([
     'dist',
     'dist-community',
     'dist-pro',
+    'performance',
     'release',
     'release-artifacts',
     '.wrangler',
@@ -38,7 +39,14 @@ export function copyDirFiltered(srcDir, destDir, extraSkipDirs = new Set()) {
     fs.mkdirSync(destDir, { recursive: true });
     for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
         if (SKIP_COPY_DIRS.has(entry.name) || extraSkipDirs.has(entry.name)) continue;
-        if (SKIP_COPY_FILES.has(entry.name) || entry.name.startsWith('._')) continue;
+        if (
+            SKIP_COPY_FILES.has(entry.name)
+            || entry.name.startsWith('._')
+            || entry.name === '.dev.vars'
+            || entry.name.startsWith('.env')
+            || entry.name.endsWith('.pem')
+            || entry.name.endsWith('.enc')
+        ) continue;
         const srcPath = path.join(srcDir, entry.name);
         const destPath = path.join(destDir, entry.name);
         if (entry.isDirectory()) {
@@ -120,7 +128,7 @@ export function copyThemeAssetsFiltered(themesSrcDir, themesDestDir) {
         }
     };
     for (const slugEntry of fs.readdirSync(themesSrcDir, { withFileTypes: true })) {
-        if (!slugEntry.isDirectory() || slugEntry.name.startsWith('.')) continue;
+        if (!slugEntry.isDirectory() || slugEntry.name.startsWith('.') || slugEntry.name === 'standalone') continue;
         walk(path.join(themesSrcDir, slugEntry.name), path.join(themesSrcDir, slugEntry.name), path.join(themesDestDir, slugEntry.name));
     }
 }
@@ -364,10 +372,11 @@ export async function buildCommunityReleaseArtifacts(options = {}) {
     const extraPlugins = Array.isArray(options.esbuildPlugins) ? options.esbuildPlugins : [];
     fs.mkdirSync(artifactsDir, { recursive: true });
 
-    const themeZips = packThemeZipArtifacts(sourceDir, artifactsDir);
+    const themeZips = options.themeZips || packThemeZipArtifacts(sourceDir, artifactsDir);
     const communityExtraFiles = [
         'README.md',
         'README.zh-CN.md',
+        ...(themeZips.universZipPath ? [{ src: themeZips.universZipPath, destName: path.basename(themeZips.universZipPath) }] : []),
         ...(themeZips.folioZipPath ? [{ src: themeZips.folioZipPath, destName: path.basename(themeZips.folioZipPath) }] : [])
     ];
 
@@ -500,14 +509,14 @@ async function runCommunityPackageCli() {
 
     const rel = await buildCommunityReleaseArtifacts();
     const themeLines = [
-        ...(rel.universZipPath ? [`- \`${path.basename(rel.universZipPath)}\` (${rel.universZipKb} KB): 独立抽离的 Univers 主题可编辑/可导入包。`] : []),
-        ...(rel.folioZipPath ? [`- \`${path.basename(rel.folioZipPath)}\` (${rel.folioZipKb} KB): 独立极简参考主题包（已同步内置于社区版发行包根路径）。`] : [])
+        ...(rel.universZipPath ? [`- \`${path.basename(rel.universZipPath)}\` (${rel.universZipKb} KB): 独立 Univers 主题可覆盖升级包（已同步内置于各发行包根路径；全新安装仍自动通过 D1 迁移直写预置 Univers）。`] : []),
+        ...(rel.folioZipPath ? [`- \`${path.basename(rel.folioZipPath)}\` (${rel.folioZipKb} KB): 独立极简 Folio 主题可覆盖升级包（已同步内置于各发行包根路径）。`] : [])
     ];
     const releaseNotes = [
         '# Walnut Edge CMS Community Release Artifacts',
         '',
-        `- \`walnut-edge-cms-community-v${rel.version}.tar.gz\` (${rel.commTarKb} KB, Worker: ${rel.commStats.rawKb} KB): 纯免费标准社区版（开箱即用派生初始化密码与登录，无需配置 Cloudflare Access；含预置 Univers 主题与独立 \`folio.zip\` 主题包）。`,
-        `- \`walnut-edge-cms-community-cfa-v${rel.version}.tar.gz\` (${rel.commCfaTarKb} KB, Worker: ${rel.commCfaStats.rawKb} KB): 纯免费 CFA 安全强化版（在 \`/admin/setup\`、\`/admin/auth/cf-access\` 与 \`/admin/root/*\` 强制启用 Cloudflare Access Zero Trust 校验；含预置 Univers 主题与独立 \`folio.zip\` 主题包）。`,
+        `- \`walnut-edge-cms-community-v${rel.version}.tar.gz\` (${rel.commTarKb} KB, Worker: ${rel.commStats.rawKb} KB): 纯免费标准社区版（开箱即用派生初始化密码与登录，无需配置 Cloudflare Access；全新安装直写预置 Univers，并内置独立 \`univers.zip\` 与 \`folio.zip\` 供后续覆盖升级）。`,
+        `- \`walnut-edge-cms-community-cfa-v${rel.version}.tar.gz\` (${rel.commCfaTarKb} KB, Worker: ${rel.commCfaStats.rawKb} KB): 纯免费 CFA 安全强化版（在 \`/admin/setup\`、\`/admin/auth/cf-access\` 与 \`/admin/root/*\` 强制启用 Cloudflare Access Zero Trust 校验；全新安装直写预置 Univers，并内置独立 \`univers.zip\` 与 \`folio.zip\` 供后续覆盖升级）。`,
         ...themeLines,
         '',
         '## 快速部署 / Quick Deploy',

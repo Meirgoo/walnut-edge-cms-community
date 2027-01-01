@@ -1,7 +1,6 @@
 import type { IPluginEngine, HookContext } from '../types';
 import { nanoId } from '../kernel';
 import { buildLocalizedRoutePath, assertLocaleSupportedForSite, getUserTimezone } from '../core/i18n';
-import { renderMarkdownToHtml } from '../render/markdown-parser';
 import { normalizeRoutePath } from '../core/dal/route-fallback.dal';
 import {
     markTranslationGroupPeersDirty,
@@ -29,7 +28,8 @@ import { buildSoftDeleteVersionStatements, buildRestoreVersionStatements, buildH
 import { saveArticleChunkInPlace, findLatestArticleVersion } from '../core/dal/articles.dal';
 import { getSiteSettingsString, buildUpdateSiteSettingsOnlyStatement, invalidateSiteMemoryCache } from '../core/dal/sites.dal';
 import { invalidateQueryCache } from '../core/dal/runtime-cache.dal';
-import { requireScopedSiteAdmin, syncWikiRelationsBatch, resolveActiveSiteId, buildEntitySiteRouteSyncStatements, assertActiveSlugFreeForRestore, assertPresent, denyCrossSite, compileMicroMarkdownHtml, syncSavedEntityCacheAfterHook } from './common.helper';
+import { requireScopedSiteAdmin, syncWikiRelationsBatch, resolveActiveSiteId, buildEntitySiteRouteSyncStatements, assertActiveSlugFreeForRestore, assertPresent, denyCrossSite, syncSavedEntityCacheAfterHook } from './common.helper';
+import { compileMicroMarkdownHtml } from './entity-wiki-md.helper';
 import { parseJson } from '../core/utils';
 
 async function assertVersionMutableAndNotCurrent(

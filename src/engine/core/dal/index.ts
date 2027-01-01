@@ -13,6 +13,8 @@ export * from './cache-purge.dal';
 export * from './route-fallback.dal';
 export * from './site-feeds.dal';
 export * from './tasks.dal';
+export * from './tasks-schedule-exec.dal';
+export * from './topology-graph.dal';
 export * from './audit.dal';
 export * from './tokens.dal';
 export * from './storage.dal';

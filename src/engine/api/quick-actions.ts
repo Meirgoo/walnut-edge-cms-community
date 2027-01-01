@@ -95,7 +95,7 @@ quickActionsRouter.get('/state', async (c) => {
     const hasCfAccess = Boolean(((c.env as any)?.CF_ACCESS_TEAM_NAME && (c.env as any)?.CF_ACCESS_AUD && (c.req.header('cf-access-jwt-assertion') || c.req.header('Cf-Access-Jwt-Assertion')) && getCookieValue(cookieHeader, 'edge_no_auto_cfa') !== '1') || isLocalDevCFAccessBypassEnabled(c));
     const reqHost = c.get('host') || c.req.header('host') || '';
     const isLocalDevProbe = isStrictLocalDevEnv(c.env, reqHost);
-    const hasDevAuth = isLocalDevProbe && (c.req.header('X-Edge-Dev-Auth') === 'admin' || c.req.query('__edge_dev_auth') === 'admin');
+    const hasDevAuth = isLocalDevProbe && c.req.header('X-Edge-Dev-Auth') === 'admin';
     if (!hasSession && !hasCfAccess && !hasDevAuth) {
         return c.json({ authenticated: false });
     }
@@ -275,18 +275,26 @@ quickActionsRouter.post('/purge-cache', async (c) => {
     if (!siteId) {
         return c.json({ error: 'Forbidden' }, 403);
     }
-    const db = getRequestDb(c, 'first-primary');
+    const pluginEngine = c.get('pluginEngine');
     let compiledCount = 0;
-    if (db) {
+    if (pluginEngine) {
         try {
-            const [{ markSiteRoutesDirty }, { recompileDirtySiteRoutes }] = await Promise.all([
-                import('../core/dal/cache-purge.dal'),
-                import('../core/dal/cache-index.dal')
-            ]);
             const dirtyPaths = body.path && body.path !== 'all' ? [body.path] : undefined;
-            await markSiteRoutesDirty(db, siteId, dirtyPaths);
-            const res = await recompileDirtySiteRoutes(db, siteId, 30, getRequestEnv(c));
-            compiledCount = res.compiledCount || 0;
+            await pluginEngine.runPipeline(createHookContext({
+                action: 'SITE_ROUTES_MARK_DIRTY',
+                data: { siteId, paths: dirtyPaths },
+                c,
+                user,
+                siteId
+            }));
+            const res = await pluginEngine.runPipeline<{ siteId: string; limit: number }, { compiledCount?: number }>(createHookContext({
+                action: 'SITE_ROUTES_RECOMPILE',
+                data: { siteId, limit: 30 },
+                c,
+                user,
+                siteId
+            }));
+            compiledCount = res?.compiledCount || 0;
         } catch {
             // ignore non-fatal recompile errors
         }

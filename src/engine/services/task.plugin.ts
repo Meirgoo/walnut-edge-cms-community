@@ -12,6 +12,7 @@ import { buildLocalizedRoutePath } from '../core/locale-utils';
 import { resolveMediaVariantR2Key } from '../core/url';
 import { loadInstanceCommercialMeta } from '../core/dal/site-fast.dal';
 import { resolveMasterSiteId, findActiveSites } from '../core/dal/sites.dal';
+import { calibrateStorageUsage } from '../core/dal/storage.dal';
 import {
     findDueTasks,
     findTaskById,
@@ -25,13 +26,19 @@ import {
     buildTriggerTaskNowStatement,
     buildDeleteTaskStatement,
     buildPublishNodesByIdStatements,
-    executePublishDueArticles,
     hasUnindexedDuePublishedNodes,
     buildUnpublishNodesByIdStatements,
-    executeUnpublishDueContent,
     findExpiredDeletedMediaAssets,
     buildCleanupSoftDeletedEntitiesStatements
 } from '../core/dal/tasks.dal';
+import {
+    registerTaskHandler,
+    hasRegisteredTaskHandler,
+    getRegisteredTaskHandler,
+    type TaskHandlerContext,
+    type TaskHandlerResult,
+    type TaskHandlerFn
+} from './task-registry';
 import { syncCronNextWakeAt } from '../core/dal/cron-probe.dal';
 import {
     RECOMMENDED_TASK_SCHEDULES,
@@ -39,7 +46,15 @@ import {
     resolveDefaultIntervalForTaskType
 } from '../../shared/task-schedules';
 
-export { RECOMMENDED_TASK_SCHEDULES, normalizeTaskType, resolveDefaultIntervalForTaskType };
+export {
+    RECOMMENDED_TASK_SCHEDULES,
+    normalizeTaskType,
+    resolveDefaultIntervalForTaskType,
+    registerTaskHandler,
+    type TaskHandlerContext,
+    type TaskHandlerResult,
+    type TaskHandlerFn
+};
 
 const BACKOFF_ELIGIBLE_TASKS = new Set(['recompile_dirty_routes', 'cache_warmup', 'update_sitemap']);
 
@@ -97,35 +112,6 @@ function computeTaskBackoffSchedule(
         }
     };
     return { intervalMinutes: currentMinutes, nextPayloadJson: JSON.stringify(nextPayload), backoffResetOrAdjusted: true };
-}
-
-export interface TaskHandlerContext {
-    db: D1Database;
-    dal: DAL;
-    task: any;
-    payloadObj: Record<string, any>;
-    targetSiteId: string;
-    siteRow: any;
-    bindings: EngineStorageBindings & Record<string, any>;
-    executionCtx: ExecutionContext;
-    pluginEngine?: IPluginEngine;
-    buildSystemHookContext: <TData = any, TResult = any>(
-        action: string,
-        siteId: string,
-        data: TData,
-        licenseKey?: string | null
-    ) => any;
-}
-
-export type TaskHandlerResult = string | { details: string; didWork?: boolean };
-export type TaskHandlerFn = (ctx: TaskHandlerContext) => Promise<TaskHandlerResult>;
-
-const taskHandlerRegistry = new Map<string, TaskHandlerFn>();
-
-export function registerTaskHandler(taskType: string, handler: TaskHandlerFn): void {
-    if (taskType && typeof handler === 'function') {
-        taskHandlerRegistry.set(taskType, handler);
-    }
 }
 
 export function resolveIntervalMinutes(preset?: string | null, customMinutes = 5): number {
@@ -253,13 +239,14 @@ export class TaskPlugin {
                             siteOverride: siteRow,
                             env: bindings
                         });
-                        await recompileDirtySiteRoutes(db, targetSiteId, 15, bindings);
+                        await recompileDirtySiteRoutes(db, targetSiteId, 8, bindings);
                         if (siteRow) {
                             await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
                         }
                         executionDetails = `Scheduled publishing and precompilation succeeded for content [${payloadObj.title || targetEntityId}]`;
                     } else {
                         const nowStr = new Date().toISOString();
+                        const { executePublishDueArticles } = await import('../core/dal/tasks-schedule-exec.dal');
                         const changes = await executePublishDueArticles(db, targetSiteId, nowStr);
                         const hasUnindexed = changes > 0 || await hasUnindexedDuePublishedNodes(db, targetSiteId, nowStr);
                         if (hasUnindexed) {
@@ -276,7 +263,7 @@ export class TaskPlugin {
                                 siteOverride: siteRow,
                                 env: bindings
                             });
-                            await recompileDirtySiteRoutes(db, targetSiteId, 15, bindings);
+                            await recompileDirtySiteRoutes(db, targetSiteId, 8, bindings);
                             if (siteRow) {
                                 await rebuildSiteSitemapRoute(db, siteRow, siteRow.primary_domain);
                             }
@@ -320,6 +307,7 @@ export class TaskPlugin {
                         }
                         executionDetails = `Scheduled unpublish succeeded for content [${payloadObj.title || targetEntityId}]`;
                     } else {
+                        const { executeUnpublishDueContent } = await import('../core/dal/tasks-schedule-exec.dal');
                         const changes = await executeUnpublishDueContent(db, targetSiteId, new Date().toISOString(), bindings);
                         if (changes > 0 && siteRow) {
                             const { rebuildSiteSitemapRoute } = await import('../core/dal/sitemap.dal');
@@ -334,7 +322,8 @@ export class TaskPlugin {
                 case 'update_sitemap':
                 case 'recompile_dirty_routes': {
                     const { recompileDirtySiteRoutes } = await import('../core/dal/cache-index.dal');
-                    const res = await recompileDirtySiteRoutes(db, targetSiteId, 30, bindings, { skipIfClean: true });
+                    // Cap each Cron tick to 8 routes to flatten post-purge CPU spikes and drain across ticks.
+                    const res = await recompileDirtySiteRoutes(db, targetSiteId, 8, bindings, { skipIfClean: true });
                     didWork = !res.skippedClean;
                     executionDetails = res.skippedClean
                         ? 'Route, cache & sitemap refresh skipped: 0 dirty routes'
@@ -360,8 +349,8 @@ export class TaskPlugin {
                             if (mdVariant?.variantKey) keysToDelete.add(mdVariant.variantKey);
                         }
                         const keyList = Array.from(keysToDelete);
-                        for (let i = 0; i < keyList.length; i += 10) {
-                            await Promise.allSettled(keyList.slice(i, i + 10).map(k => bindings.BUCKET!.delete(k)));
+                        for (let i = 0; i < keyList.length; i += 100) {
+                            await bindings.BUCKET!.delete(keyList.slice(i, i + 100)).catch(() => {});
                         }
                     }
                     didWork = expiredMedia.length > 0 || deletedDbRows > 0;
@@ -371,16 +360,19 @@ export class TaskPlugin {
                     break;
                 }
                 case 'calibrate_storage_usage': {
-                    const { calibrateStorageUsage } = await import('../core/dal/storage.dal');
                     const summary = await calibrateStorageUsage(db, bindings.BUCKET, bindings.BUCKET_BACKUP);
                     executionDetails = `Storage calibrated: D1=${summary.d1SizeBytes}B, R2Primary=${summary.r2PrimaryBytes}B, R2Backup=${summary.r2BackupBytes}B`;
                     break;
                 }
                 default: {
-                    if (!taskHandlerRegistry.has(task.task_type) && pluginEngine?.ensurePluginsLoaded) {
-                        await pluginEngine.ensurePluginsLoaded();
+                    if (!hasRegisteredTaskHandler(task.task_type)) {
+                        if (pluginEngine?.ensureTaskHandlerLoaded) {
+                            await pluginEngine.ensureTaskHandlerLoaded(task.task_type);
+                        } else if (pluginEngine?.ensurePluginsLoaded) {
+                            await pluginEngine.ensurePluginsLoaded();
+                        }
                     }
-                    const registeredHandler = taskHandlerRegistry.get(task.task_type);
+                    const registeredHandler = getRegisteredTaskHandler(task.task_type);
                     if (registeredHandler) {
                         const handlerOut = await registeredHandler({
                             db,
@@ -547,13 +539,14 @@ export class TaskPlugin {
 
             // Directly advance due scheduled publish/unpublish nodes only when content schedules/unindexed rows exist.
             if (shouldCheckContent && Date.now() - cronStart <= 2000) {
+                const { executePublishDueArticles, executeUnpublishDueContent } = await import('../core/dal/tasks-schedule-exec.dal');
                 const activeSites = await findActiveSites(db);
                 for (const site of activeSites) {
                     if (Date.now() - cronStart > 2200) break;
                     try {
                         const [pubChanges, unpubChanges] = await Promise.all([
                             executePublishDueArticles(db, site.id, nowIso),
-                            executeUnpublishDueContent(db, site.id, nowIso)
+                            executeUnpublishDueContent(db, site.id, nowIso, bindings)
                         ]);
                         if (pubChanges > 0 || unpubChanges > 0 || await hasUnindexedDuePublishedNodes(db, site.id, nowIso)) {
                             const [{ invalidateSiteCache }, { recompileDirtySiteRoutes }, { rebuildSiteSitemapRoute }] = await Promise.all([
@@ -570,7 +563,7 @@ export class TaskPlugin {
                                 env: bindings,
                                 siteOverride: site
                             });
-                            await recompileDirtySiteRoutes(db, site.id, 15, bindings);
+                            await recompileDirtySiteRoutes(db, site.id, 8, bindings);
                             await rebuildSiteSitemapRoute(db, site, site.primary_domain);
                         }
                     } catch (siteCronErr) {

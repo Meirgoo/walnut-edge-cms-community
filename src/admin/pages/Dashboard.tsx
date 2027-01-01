@@ -120,7 +120,7 @@ export const DashboardPage = async (props: {
 
     const timelineItemsHtml = timelineSource.length === 0
         ? `<div class="py-8 text-center text-xs text-[var(--admin-text-muted)]">${i18n.no_timeline_records}</div>`
-        : `<div class="relative before:content-[''] before:absolute before:left-[3px] before:top-2 before:bottom-2 before:w-px before:bg-[var(--admin-border)]">${timelineRowsHtml}</div>`;
+        : `<div class="divide-y divide-[var(--admin-border)]">${timelineRowsHtml}</div>`;
 
     const allAlerts = props.actionAlerts || [];
     const tierConfigs: Array<{

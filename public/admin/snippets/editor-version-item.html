@@ -1,14 +1,15 @@
-<div id="version-card-{{id}}" class="p-3 rounded-xl bg-[var(--admin-chrome)] border border-[var(--admin-border)] text-xs space-y-1.5 hover:border-[var(--admin-accent-border)] transition">
-    <div class="flex justify-between items-center font-mono tabular-nums">
-        <span class="font-bold text-[var(--admin-text)]">{{version_tag}}</span>
-        <span class="text-[10px] text-[var(--admin-text-muted)]">{{created_at}}</span>
+<div id="version-card-{{id}}" class="walnut-vcs-node text-xs group">
+    <span class="walnut-vcs-dot" aria-hidden="true"></span>
+    <div class="flex items-center justify-between gap-2 font-mono tabular-nums">
+        <span class="font-semibold text-[11px] text-[var(--admin-text)]">{{version_tag}}</span>
+        <span class="text-[10px] text-[var(--admin-text-muted)] shrink-0">{{created_at}}</span>
     </div>
-    <div class="text-[var(--admin-text-muted)] truncate text-[11px]">{{commit_message}}</div>
-    <div class="flex justify-between items-center pt-1.5 border-t border-[var(--admin-border)]">
-        <button type="button" onclick="window.inspectVersionById('{{id}}', {{version_number}})" class="text-[var(--admin-text)] hover:underline font-bold text-[11px] cursor-pointer">{{btn_inspect}}</button>
-        <div class="flex items-center space-x-2">
-            <button type="button" onclick="window.rollbackToVersionById('{{id}}', {{version_number}})" class="text-[var(--admin-accent-text)] hover:underline font-bold text-[11px] cursor-pointer">{{btn_rollback}}</button>
-            <button type="button" onclick="window.deletePastVersion('{{id}}', {{version_number}})" class="text-red-500 hover:text-red-700 inline-flex items-center justify-center p-0.5 rounded transition cursor-pointer" title="{{delete_label}}"><span class="material-symbols-outlined text-[14px]">delete</span></button>
+    <div class="text-[var(--admin-text-muted)] truncate text-[11px] mt-0.5">{{commit_message}}</div>
+    <div class="flex items-center justify-between gap-2 mt-1.5">
+        <button type="button" onclick="window.inspectVersionById('{{id}}', {{version_number}})" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] font-medium text-[11px] cursor-pointer transition-colors">{{btn_inspect}}</button>
+        <div class="flex items-center gap-2">
+            <button type="button" onclick="window.rollbackToVersionById('{{id}}', {{version_number}})" class="text-[var(--admin-accent-text)] hover:underline font-medium text-[11px] cursor-pointer">{{btn_rollback}}</button>
+            <button type="button" onclick="window.deletePastVersion('{{id}}', {{version_number}})" class="text-[var(--admin-text-muted)] hover:text-red-600 dark:hover:text-red-400 inline-flex items-center justify-center p-0.5 rounded transition cursor-pointer" title="{{delete_label}}"><span class="material-symbols-outlined text-[14px]">delete</span></button>
         </div>
     </div>
 </div>

@@ -476,6 +476,7 @@
         }
 
         if (!currentBlocks || currentBlocks.length === 0) {
+            container.className = 'space-y-3';
             if (emptyTip) {
                 if (tplBlocks.length === 0) emptyTip.classList.remove('hidden');
                 else emptyTip.classList.add('hidden');
@@ -484,6 +485,7 @@
         }
 
         if (emptyTip) emptyTip.classList.add('hidden');
+        container.className = 'bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl divide-y divide-[var(--admin-border)] overflow-hidden';
 
         currentBlocks.forEach(function(block, index) {
             const compName = block.component || block.componentType || block.type || '';
@@ -493,24 +495,24 @@
             }
 
             if (compName === '@slot:page_content' || compName === 'slot:page_content') {
-                const slotCard = document.createElement('div');
-                slotCard.className = 'p-4 rounded-2xl bg-[var(--admin-accent-soft)] border-2 border-dashed border-[var(--admin-accent-border)] flex items-center justify-between';
-                slotCard.innerHTML = `
-                    <div class="flex items-center space-x-3">
-                        <span class="material-symbols-outlined text-[var(--admin-accent-text)]">dynamic_feed</span>
-                        <div>
-                            <div class="text-xs font-black text-[var(--admin-text)]">${t('pages.slot_page_content_title')}</div>
-                            <div class="text-[11px] text-[var(--admin-accent-text)]">${t('pages.slot_page_content_desc')}</div>
+                const slotRow = document.createElement('div');
+                slotRow.className = 'px-3.5 py-2.5 bg-[var(--admin-accent-soft)] flex items-center justify-between gap-3';
+                slotRow.innerHTML = `
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <span class="material-symbols-outlined text-[17px] text-[var(--admin-accent-text)] shrink-0">dynamic_feed</span>
+                        <div class="min-w-0">
+                            <div class="text-xs font-semibold text-[var(--admin-text)] truncate">${t('pages.slot_page_content_title')}</div>
+                            <div class="text-[11px] text-[var(--admin-accent-text)] truncate">${t('pages.slot_page_content_desc')}</div>
                         </div>
                     </div>
                 `;
                 const delSlotBtn = document.createElement('button');
                 delSlotBtn.type = 'button';
-                delSlotBtn.className = 'p-1.5 rounded-lg text-[var(--admin-text-muted)] hover:text-red-600 cursor-pointer';
+                delSlotBtn.className = 'w-btn-icon !w-7 !h-7 hover:text-red-600';
                 delSlotBtn.onclick = function() { window.deleteBlock(index); };
                 delSlotBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">delete</span>';
-                slotCard.appendChild(delSlotBtn);
-                container.appendChild(slotCard);
+                slotRow.appendChild(delSlotBtn);
+                container.appendChild(slotRow);
                 return;
             }
 
@@ -535,42 +537,40 @@
             card.dataset.blockIndex = String(index);
             if (isMissingComponent) card.setAttribute('data-invalid-component', compName);
             card.className = isMissingComponent
-                ? 'relative bg-red-50/40 dark:bg-red-950/20 rounded-xl border-2 border-red-400 dark:border-red-500/80 shadow-xs transition-colors duration-75'
+                ? 'relative bg-red-50/40 dark:bg-red-950/20 border-l-2 border-red-400 dark:border-red-500/80 transition-colors duration-75'
                 : (isSuspended
-                    ? 'relative bg-[var(--admin-accent-soft)] rounded-xl border-2 border-dashed border-[var(--admin-accent-border)] shadow-xs opacity-75 transition-colors duration-75'
-                    : 'relative bg-[var(--admin-surface)] rounded-xl border border-[var(--admin-border)] shadow-xs transition-colors duration-75 hover:border-[var(--admin-accent-border)]');
+                    ? 'relative bg-[var(--admin-accent-soft)]/60 border-l-2 border-[var(--admin-accent)] opacity-80 transition-colors duration-75'
+                    : 'relative bg-[var(--admin-surface)] transition-colors duration-75');
 
             if (isMissingComponent) {
                 const missingBanner = document.createElement('div');
-                missingBanner.className = 'rounded-t-xl px-3 py-1.5 bg-red-100/90 dark:bg-red-950/80 border-b border-red-300 dark:border-red-800 text-red-800 dark:text-red-200 text-[11px] font-bold flex items-center space-x-2';
+                missingBanner.className = 'px-3.5 py-1.5 bg-red-100/90 dark:bg-red-950/80 border-b border-red-300 dark:border-red-800 text-red-800 dark:text-red-200 text-[11px] font-medium flex items-center gap-2';
                 missingBanner.textContent = t('pages.comp_invalid_hint', { component: compName });
                 card.appendChild(missingBanner);
             } else if (isSuspended) {
                 const warnBanner = document.createElement('div');
-                warnBanner.className = 'rounded-t-xl px-3 py-1.5 bg-[var(--admin-accent-soft)] border-b border-[var(--admin-accent-border)] text-[var(--admin-accent-text)] text-[11px] font-bold flex items-center space-x-2';
+                warnBanner.className = 'px-3.5 py-1.5 bg-[var(--admin-accent-soft)] border-b border-[var(--admin-accent-border)] text-[var(--admin-accent-text)] text-[11px] font-medium flex items-center gap-2';
                 warnBanner.textContent = t('pages.slot_quota_suspended');
                 card.appendChild(warnBanner);
             }
 
             const header = document.createElement('div');
-            header.className = 'h-11 px-3 flex items-center justify-between gap-3 cursor-pointer select-none hover:bg-[var(--admin-surface-hover)] transition-colors duration-75' + (isExpanded ? ' border-b border-[var(--admin-border)]' : '');
+            header.className = 'h-11 px-3.5 flex items-center justify-between gap-2.5 cursor-pointer select-none hover:bg-[var(--admin-hover)] transition-colors duration-75' + (isExpanded ? ' border-b border-[var(--admin-border)] bg-[var(--admin-chrome)]/40' : '');
 
             const headerLeft = document.createElement('div');
-            headerLeft.className = 'flex items-center space-x-2.5 min-w-0 flex-1';
+            headerLeft.className = 'flex items-center gap-2.5 min-w-0 flex-1';
             const slotBadgeHtml = allowedSlots.length === 1
-                ? `<span class="text-[10px] font-mono text-[var(--admin-text-muted)] bg-[var(--admin-chrome)] border border-[var(--admin-border)] px-1.5 py-0.5 rounded shrink-0">${escapeHtmlText(targetSlot)}</span>`
+                ? `<span class="hidden sm:inline-block text-[10px] font-mono text-[var(--admin-text-muted)] bg-[var(--admin-chrome)] border border-[var(--admin-border)] px-1.5 py-0.5 rounded shrink-0">${escapeHtmlText(targetSlot)}</span>`
                 : '';
             const missingPillHtml = isMissingComponent
-                ? `<span class="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-700 text-[10px] font-bold shrink-0">${escapeHtmlText(t('pages.comp_invalid_badge'))}</span>`
+                ? `<span class="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-700 text-[10px] font-semibold shrink-0">${escapeHtmlText(t('pages.comp_invalid_badge'))}</span>`
                 : '';
 
             headerLeft.innerHTML = `
-                <div class="w-7 h-7 rounded-lg ${isMissingComponent ? 'bg-red-100 text-red-600 border-red-300 dark:bg-red-950/60 dark:text-red-400 dark:border-red-800' : 'bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] border-[var(--admin-border)]'} border flex items-center justify-center shrink-0">
-                    <span class="material-symbols-outlined text-[16px]">${escapeHtmlText(schema.icon || 'widgets')}</span>
-                </div>
-                <div class="flex items-center space-x-2 min-w-0 flex-1">
-                    <span class="font-bold text-xs ${isMissingComponent ? 'text-red-700 dark:text-red-300' : 'text-[var(--admin-text)]'} shrink-0">${escapeHtmlText(schema.title || compName)}</span>
-                    <span class="text-[11px] font-mono text-[var(--admin-text-muted)] shrink-0">(${escapeHtmlText(compName)})</span>
+                <span class="material-symbols-outlined text-[16px] shrink-0 ${isMissingComponent ? 'text-red-600 dark:text-red-400' : 'text-[var(--admin-text-muted)]'}">${escapeHtmlText(schema.icon || 'widgets')}</span>
+                <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                    <span class="font-semibold text-xs ${isMissingComponent ? 'text-red-700 dark:text-red-300' : 'text-[var(--admin-text)]'} shrink-0">${escapeHtmlText(schema.title || compName)}</span>
+                    <span class="hidden md:inline text-[11px] font-mono text-[var(--admin-text-muted)] shrink-0">${escapeHtmlText(compName)}</span>
                     ${missingPillHtml}
                     ${snippetText ? `<span class="text-xs text-[var(--admin-text-muted)] opacity-80 truncate min-w-0">· ${escapeHtmlText(snippetText)}</span>` : ''}
                 </div>
@@ -579,12 +579,12 @@
             header.appendChild(headerLeft);
 
             const headerRight = document.createElement('div');
-            headerRight.className = 'flex items-center space-x-1 shrink-0';
+            headerRight.className = 'flex items-center gap-1 shrink-0';
             headerRight.addEventListener('click', function(e) { e.stopPropagation(); });
 
             if (allowedSlots.length > 1) {
                 const slotCapsule = document.createElement('edge-select');
-                slotCapsule.className = 'edge-select-compact bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] rounded-full px-2 py-0.5 text-[11px] font-mono font-bold text-[var(--admin-accent-text)] cursor-pointer';
+                slotCapsule.className = 'edge-select-compact bg-[var(--admin-accent-soft)] border border-[var(--admin-accent-border)] rounded-full px-2 py-0.5 text-[11px] font-mono font-semibold text-[var(--admin-accent-text)] cursor-pointer';
                 allowedSlots.forEach(function(sOpt) {
                     const optEl = document.createElement('option');
                     optEl.setAttribute('value', sOpt);
@@ -600,28 +600,42 @@
                 headerRight.appendChild(slotCapsule);
             }
 
-            const upBtn = document.createElement('button');
-            upBtn.type = 'button';
-            upBtn.className = 'p-1 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 cursor-pointer ' + (index === 0 ? 'opacity-30 cursor-not-allowed' : '');
-            upBtn.disabled = index === 0;
-            upBtn.onclick = function() { window.moveBlock(index, -1); };
-            upBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">arrow_upward</span>';
-            headerRight.appendChild(upBtn);
+            const rowMenu = document.createElement('walnut-row-menu');
+            rowMenu.className = 'inline-flex';
+            const triggerBtn = document.createElement('button');
+            triggerBtn.type = 'button';
+            triggerBtn.setAttribute('data-role', 'trigger');
+            triggerBtn.setAttribute('aria-haspopup', 'menu');
+            triggerBtn.setAttribute('aria-expanded', 'false');
+            triggerBtn.className = 'w-btn-icon !w-7 !h-7';
+            triggerBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">more_horiz</span>';
 
-            const downBtn = document.createElement('button');
-            downBtn.type = 'button';
-            downBtn.className = 'p-1 rounded-lg text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] hover:bg-[var(--admin-surface-hover)] transition-colors duration-75 cursor-pointer ' + (index === currentBlocks.length - 1 ? 'opacity-30 cursor-not-allowed' : '');
-            downBtn.disabled = index === currentBlocks.length - 1;
-            downBtn.onclick = function() { window.moveBlock(index, 1); };
-            downBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">arrow_downward</span>';
-            headerRight.appendChild(downBtn);
+            const menuEl = document.createElement('div');
+            menuEl.setAttribute('data-role', 'menu');
+            menuEl.className = 'walnut-row-menu-popover hidden';
 
-            const delBtn = document.createElement('button');
-            delBtn.type = 'button';
-            delBtn.className = 'p-1 rounded-lg text-[var(--admin-text-muted)] hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors duration-75 cursor-pointer';
-            delBtn.onclick = function() { window.deleteBlock(index); };
-            delBtn.innerHTML = '<span class="material-symbols-outlined text-[16px]">delete</span>';
-            headerRight.appendChild(delBtn);
+            const addMenuItem = function(icon, label, onClick, opts) {
+                const o = opts || {};
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'walnut-row-menu-item' + (o.danger ? ' walnut-row-menu-item-danger' : '') + (o.disabled ? ' opacity-40 pointer-events-none' : '');
+                if (o.disabled) btn.disabled = true;
+                btn.innerHTML = '<span class="material-symbols-outlined">' + icon + '</span><span>' + escapeHtmlText(label) + '</span>';
+                btn.onclick = onClick;
+                menuEl.appendChild(btn);
+            };
+
+            addMenuItem('arrow_upward', t('pages.block_move_up'), function() { window.moveBlock(index, -1); }, { disabled: index === 0 });
+            addMenuItem('arrow_downward', t('pages.block_move_down'), function() { window.moveBlock(index, 1); }, { disabled: index === currentBlocks.length - 1 });
+            addMenuItem('content_copy', t('pages.block_duplicate'), function() { window.duplicateBlock(index); });
+            const divider = document.createElement('div');
+            divider.className = 'walnut-row-menu-divider';
+            menuEl.appendChild(divider);
+            addMenuItem('delete', t('common.delete'), function() { window.deleteBlock(index); }, { danger: true });
+
+            rowMenu.appendChild(triggerBtn);
+            rowMenu.appendChild(menuEl);
+            headerRight.appendChild(rowMenu);
 
             const chevronIcon = document.createElement('span');
             chevronIcon.className = 'material-symbols-outlined text-[16px] text-[var(--admin-text-muted)] transition-transform duration-150 ml-0.5 ' + (isExpanded ? 'rotate-180' : '');
@@ -645,6 +659,13 @@
                 const tabBar = document.createElement('div');
                 tabBar.className = 'flex flex-wrap items-center gap-1.5 pb-3 mb-3 border-b border-[var(--admin-border)]';
 
+                const syncAllTabVisibility = function() {
+                    tabEntries.forEach(function(entry) {
+                        if (entry.pane && typeof entry.pane.__syncConditionalFields === 'function') {
+                            entry.pane.__syncConditionalFields();
+                        }
+                    });
+                };
                 const tabEntries = tabDefs.map(function(tb) {
                     const btn = document.createElement('button');
                     btn.type = 'button';
@@ -656,12 +677,13 @@
                             : document.createElement('div');
                     } else {
                         pane = typeof getFieldsMod().createBlockFieldsBody === 'function'
-                            ? getFieldsMod().createBlockFieldsBody(block, schema, function() { syncBlocksToTextarea(); }, compName, tb.fields)
+                            ? getFieldsMod().createBlockFieldsBody(block, schema, function() { syncAllTabVisibility(); syncBlocksToTextarea(); }, compName, tb.fields)
                             : document.createElement('div');
                     }
                     tabBar.appendChild(btn);
                     return { key: tb.key, btn: btn, pane: pane };
                 });
+                syncAllTabVisibility();
 
                 const syncSubTabs = function(nextTab) {
                     blockActiveTabMap.set(block.id, nextTab);
@@ -699,12 +721,12 @@
                 if (nowOpen) {
                     expandedBlockIds.delete(block.id);
                     bodyWrap.classList.add('hidden');
-                    header.classList.remove('border-b', 'border-[var(--admin-border)]');
+                    header.classList.remove('border-b', 'border-[var(--admin-border)]', 'bg-[var(--admin-chrome)]/40');
                     chevronIcon.classList.remove('rotate-180');
                 } else {
                     expandedBlockIds.add(block.id);
                     bodyWrap.classList.remove('hidden');
-                    header.classList.add('border-b', 'border-[var(--admin-border)]');
+                    header.classList.add('border-b', 'border-[var(--admin-border)]', 'bg-[var(--admin-chrome)]/40');
                     chevronIcon.classList.add('rotate-180');
                 }
             });
@@ -764,12 +786,50 @@
         window.renderVisualBlocks();
     };
 
+    let lastDeletedBlockSnapshot = null;
+
+    window.duplicateBlock = function(index) {
+        const src = currentBlocks[index];
+        if (!src) return;
+        const clone = JSON.parse(JSON.stringify(src));
+        const compSlug = String(clone.component || 'block').replace(/[^a-z0-9]/gi, '_');
+        clone.id = 'blk_' + compSlug + '_' + Date.now().toString(36).slice(-4);
+        currentBlocks.splice(index + 1, 0, clone);
+        expandedBlockIds.add(clone.id);
+        syncBlocksToTextarea();
+        window.renderVisualBlocks();
+    };
+
+    window.undoDeleteBlock = function() {
+        if (!lastDeletedBlockSnapshot) return;
+        const snap = lastDeletedBlockSnapshot;
+        lastDeletedBlockSnapshot = null;
+        const insertAt = Math.max(0, Math.min(snap.index, currentBlocks.length));
+        currentBlocks.splice(insertAt, 0, snap.block);
+        if (snap.wasExpanded && snap.block && snap.block.id) {
+            expandedBlockIds.add(snap.block.id);
+        }
+        syncBlocksToTextarea();
+        window.renderVisualBlocks();
+    };
+
     window.deleteBlock = function(index) {
+        const removed = currentBlocks[index];
+        if (!removed) return;
+        lastDeletedBlockSnapshot = {
+            index: index,
+            block: JSON.parse(JSON.stringify(removed)),
+            wasExpanded: Boolean(removed.id && expandedBlockIds.has(removed.id))
+        };
         currentBlocks.splice(index, 1);
         syncBlocksToTextarea();
         window.renderVisualBlocks();
         if (window.showToast) {
-            window.showToast(t('pages.comp_deleted_toast'), 'info');
+            window.showToast(t('pages.comp_deleted_toast'), 'info', {
+                actionLabel: t('pages.block_undo'),
+                onAction: function() { window.undoDeleteBlock(); },
+                durationMs: 5000
+            });
         }
     };
 

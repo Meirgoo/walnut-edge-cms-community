@@ -141,11 +141,11 @@ export async function findContentEntityById(
     if (entityType && tableMap[entityType]) {
         const table = tableMap[entityType];
         const normType = entityType === 'redirect' ? 'page' : entityType;
-        const row = await db.prepare(`SELECT *, '${normType}' as type FROM ${table} WHERE id = ?${siteFilter} LIMIT 1`).bind(...bindArgs).first<any>();
+        const row = await db.prepare(`SELECT *, '${normType}' as type FROM ${table} WHERE id = ?${siteFilter} LIMIT 1`).bind(...bindArgs).first<Record<string, unknown>>();
         return row ? mapContentEntityRow(row, normType) : null;
     }
     for (const [table, type] of [['articles', 'article'], ['pages', 'page'], ['micros', 'micro'], ['datasets', 'dataset']] as const) {
-        const row = await db.prepare(`SELECT *, '${type}' as type FROM ${table} WHERE id = ?${siteFilter} LIMIT 1`).bind(...bindArgs).first<any>();
+        const row = await db.prepare(`SELECT *, '${type}' as type FROM ${table} WHERE id = ?${siteFilter} LIMIT 1`).bind(...bindArgs).first<Record<string, unknown>>();
         if (row) return mapContentEntityRow(row, type);
     }
     return null;
@@ -188,16 +188,16 @@ export async function findPublishedEntityBySlug(
         const bindArgs = includeDrafts
             ? [siteId, ...candidates]
             : [siteId, ...candidates, nowIso];
-        const { results } = await db.prepare(sql).bind(...bindArgs).all<any>();
+        const { results } = await db.prepare(sql).bind(...bindArgs).all<Record<string, unknown>>();
         const rows = results || [];
         if (rows.length === 0) continue;
         if (normTargetLocale) {
-            const exact = rows.find(r => normalizeLocaleCode(r.locale || '') === normTargetLocale);
+            const exact = rows.find(r => normalizeLocaleCode(String(r.locale || '')) === normTargetLocale);
             if (exact) return mapContentEntityRow(exact, type);
             if (strictLocale) continue;
         }
         if (normFallbackDefault) {
-            const defaultRow = rows.find(r => normalizeLocaleCode(r.locale || '') === normFallbackDefault);
+            const defaultRow = rows.find(r => normalizeLocaleCode(String(r.locale || '')) === normFallbackDefault);
             if (defaultRow) return mapContentEntityRow(defaultRow, type);
         }
         return mapContentEntityRow(rows[0], type);
@@ -339,13 +339,21 @@ export async function queryContentEntities(
 
     const hasTaxonomyFilter = Boolean(targetTagSlug || targetCategorySlug);
     if (hasTaxonomyFilter) {
-        // Prefilter token candidates in SQL, then match normalized taxonomy slugs in JS for exact totals & pagination across spacing/case variants.
+        // Two-step taxonomy query: filter & paginate lightweight metadata rows first, then load content_raw only for the returned page.
+        const lightCols = isAuthorizedUser
+            ? `t.*, '${itemType}' as type`
+            : isMicro
+                ? `t.id, t.site_id, t.slug, '${itemType}' as type, t.locale, t.status, t.visibility, t.title, t.content_raw, COALESCE(t.content_html, '') as content_html, t.progress, t.metadata, t.published_at, t.created_at, t.updated_at`
+                : (isPage
+                    ? `t.id, t.site_id, t.slug, '${itemType}' as type, t.locale, t.status, t.visibility, t.title, t.summary, t.cover_image_url, t.metadata, t.current_version_id, t.published_at, t.created_at, t.updated_at`
+                    : `t.id, t.site_id, t.slug, '${itemType}' as type, t.locale, t.status, t.visibility, t.title, t.summary, t.cover_image_url, t.progress, t.metadata, t.current_version_id, t.published_at, t.created_at, t.updated_at`);
         const { results } = await db.prepare(
-            `SELECT ${selectCols} FROM ${tableName} t ${joinClause} WHERE ${qualifiedWhere} ORDER BY ${orderBySql} LIMIT 2000`
-        ).bind(...bindVals).all<any>();
+            `SELECT ${lightCols} FROM ${tableName} t WHERE ${qualifiedWhere} ORDER BY ${orderBySql} LIMIT 2000`
+        ).bind(...bindVals).all<Record<string, unknown>>();
 
-        const matched: ContentEntity[] = [];
+        const matched: Array<{ mapped: ContentEntity; versionId: string | null }> = [];
         for (const r of (results || [])) {
+            const versionId = typeof r.current_version_id === 'string' && r.current_version_id ? r.current_version_id : null;
             const mapped = mapContentEntityRow(r, itemType) as any;
             if (!isAuthorizedUser) {
                 const normVis = normalizeContentVisibility(mapped.visibility);
@@ -354,6 +362,7 @@ export async function queryContentEntities(
                 }
                 delete mapped.curator_id;
                 delete mapped.deleted_at;
+                delete mapped.current_version_id;
             }
             const meta = (mapped.metadata && typeof mapped.metadata === 'object') ? mapped.metadata : {};
             if (targetCategorySlug) {
@@ -368,10 +377,30 @@ export async function queryContentEntities(
                     : (typeof rawTags === 'string' ? rawTags.split(',').map((s: string) => s.trim()).filter(Boolean) : []);
                 if (!tagList.some((tg) => normalizeTaxonomySlug(tg) === targetTagSlug)) continue;
             }
-            matched.push(mapped as ContentEntity);
+            matched.push({ mapped: mapped as ContentEntity, versionId });
         }
-        const paged = matched.slice(safeOffset, safeOffset + safeLimit);
-        return { items: paged, total: matched.length };
+        const pagedEntries = matched.slice(safeOffset, safeOffset + safeLimit);
+        if (!isMicro && pagedEntries.length > 0) {
+            const verIds = Array.from(new Set(pagedEntries.map((e) => e.versionId).filter((v): v is string => Boolean(v))));
+            if (verIds.length > 0) {
+                const vPh = verIds.map(() => '?').join(', ');
+                const { results: verRows } = await db.prepare(
+                    `SELECT id, content_raw FROM entity_versions WHERE id IN (${vPh}) AND entity_type = ?`
+                ).bind(...verIds, itemType).all<{ id: string; content_raw: string | null }>();
+                const contentByVerId = new Map<string, string>();
+                for (const vr of (verRows || [])) {
+                    contentByVerId.set(vr.id, vr.content_raw || '');
+                }
+                for (const entry of pagedEntries) {
+                    (entry.mapped as any).content_raw = entry.versionId ? (contentByVerId.get(entry.versionId) ?? '') : '';
+                }
+            } else {
+                for (const entry of pagedEntries) {
+                    (entry.mapped as any).content_raw = '';
+                }
+            }
+        }
+        return { items: pagedEntries.map((e) => e.mapped), total: matched.length };
     }
 
     const [countBatch, listBatch] = await db.batch([

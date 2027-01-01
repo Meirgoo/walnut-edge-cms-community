@@ -141,8 +141,8 @@ export const toThemeResourceEntity = (item: any, type: string, siteId: string, k
 
 export const findEntityForVcs = (db: D1Database, table: string, id: string, siteId?: string) =>
     siteId
-        ? db.prepare(`SELECT * FROM ${table} WHERE id = ? AND site_id = ? LIMIT 1`).bind(id, siteId).first<any>()
-        : db.prepare(`SELECT * FROM ${table} WHERE id = ? LIMIT 1`).bind(id).first<any>();
+        ? db.prepare(`SELECT * FROM ${table} WHERE id = ? AND site_id = ? LIMIT 1`).bind(id, siteId).first<Record<string, any>>()
+        : db.prepare(`SELECT * FROM ${table} WHERE id = ? LIMIT 1`).bind(id).first<Record<string, any>>();
 
 export const findLatestEntityVersion = (db: D1Database, entityType: VersionEntityType, id: string) =>
     findLatestEntityVersionByType(db, entityType, id);

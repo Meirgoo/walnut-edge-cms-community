@@ -1,14 +1,14 @@
-<div id="clone-template-page-modal" class="fixed inset-0 z-50 bg-stone-900/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
-    <div class="bg-white dark:bg-stone-900 w-full max-w-lg rounded-2xl border border-stone-200 dark:border-stone-800 shadow-2xl p-6 space-y-5 animate-in fade-in duration-150">
-        <div class="flex items-center justify-between pb-3 border-b border-stone-100 dark:border-stone-800">
-            <h3 class="text-base font-bold text-stone-900 dark:text-white flex items-center space-x-2">
-                <span class="material-symbols-outlined text-amber-500 text-[20px]">content_copy</span>
+<div id="clone-template-page-modal" class="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs hidden flex items-center justify-center p-4">
+    <div class="bg-[var(--admin-surface)] w-full max-w-lg rounded-xl border border-[var(--admin-border)] shadow-lg p-6 space-y-5 animate-in fade-in duration-150">
+        <div class="flex items-center justify-between pb-3 border-b border-[var(--admin-border)]">
+            <h3 class="text-base font-semibold text-[var(--admin-text)] flex items-center space-x-2">
+                <span class="material-symbols-outlined text-[var(--admin-accent-text)] text-[20px]">content_copy</span>
                 <span>{{themes.clone_page_title}}</span>
             </h3>
             <button
                 type="button"
                 onclick="window.closeCloneTemplatePageModal && window.closeCloneTemplatePageModal()"
-                class="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 p-1 rounded-lg cursor-pointer"
+                class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] p-1 rounded-lg hover:bg-[var(--admin-hover)] cursor-pointer"
             >
                 <span class="material-symbols-outlined text-[18px]">close</span>
             </button>
@@ -16,25 +16,25 @@
 
         <form id="clone-template-page-form" hx-post="/admin/themes/api/clone-template-page" class="space-y-4">
             <input type="hidden" id="clone-template-source-id" name="sourceTemplateId" value="" />
-            <div class="bg-stone-50 dark:bg-stone-800/60 p-3 rounded-xl border border-stone-200/60 dark:border-stone-700/60 text-xs">
-                <span class="text-stone-500">{{themes.clone_page_source}}:</span>
-                <span id="clone-template-source-label" class="font-bold text-stone-800 dark:text-stone-200 ml-1"></span>
+            <div class="bg-[var(--admin-chrome)] p-3 rounded-lg border border-[var(--admin-border)] text-xs">
+                <span class="text-[var(--admin-text-muted)]">{{themes.clone_page_source}}:</span>
+                <span id="clone-template-source-label" class="font-semibold text-[var(--admin-text)] ml-1"></span>
             </div>
 
             <div>
-                <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">{{themes.clone_page_field_title}} *</label>
+                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1">{{themes.clone_page_field_title}} *</label>
                 <input
                     type="text"
                     id="clone-template-title"
                     name="title"
                     required
                     placeholder="{{themes.clone_page_field_title_ph}}"
-                    class="w-full px-3.5 py-2 rounded-xl bg-stone-50 dark:bg-stone-800 border border-[var(--admin-border)] text-xs font-medium text-stone-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    class="w-full px-3.5 py-2 rounded-lg bg-[var(--admin-canvas)] border border-[var(--admin-border)] text-xs font-medium text-[var(--admin-text)] focus:outline-none focus:border-[var(--admin-accent)]"
                 />
             </div>
 
             <div>
-                <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">{{themes.clone_page_field_slug}} *</label>
+                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1">{{themes.clone_page_field_slug}} *</label>
                 <input
                     type="text"
                     id="clone-template-slug"
@@ -42,32 +42,32 @@
                     required
                     placeholder="{{themes.clone_page_field_slug_ph}}"
                     pattern="[a-z0-9_/-]+"
-                    class="w-full px-3.5 py-2 rounded-xl bg-stone-50 dark:bg-stone-800 border border-[var(--admin-border)] text-xs font-mono text-stone-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    class="w-full px-3.5 py-2 rounded-lg bg-[var(--admin-canvas)] border border-[var(--admin-border)] text-xs font-mono text-[var(--admin-text)] focus:outline-none focus:border-[var(--admin-accent)]"
                 />
             </div>
 
             <div>
-                <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">{{themes.clone_page_field_summary}}</label>
+                <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1">{{themes.clone_page_field_summary}}</label>
                 <textarea
                     id="clone-template-summary"
                     name="summary"
                     rows="2"
                     placeholder="{{themes.clone_page_field_summary_ph}}"
-                    class="w-full px-3.5 py-2 rounded-xl bg-stone-50 dark:bg-stone-800 border border-[var(--admin-border)] text-xs font-medium text-stone-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    class="w-full px-3.5 py-2 rounded-lg bg-[var(--admin-canvas)] border border-[var(--admin-border)] text-xs font-medium text-[var(--admin-text)] focus:outline-none focus:border-[var(--admin-accent)]"
                 ></textarea>
             </div>
 
-            <div class="pt-3 flex justify-end space-x-2 border-t border-stone-100 dark:border-stone-800">
+            <div class="pt-3 flex justify-end space-x-2 border-t border-[var(--admin-border)]">
                 <button
                     type="button"
                     onclick="window.closeCloneTemplatePageModal && window.closeCloneTemplatePageModal()"
-                    class="px-4 py-2 rounded-xl text-xs font-bold text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 transition cursor-pointer"
+                    class="w-btn-ghost"
                 >
                     {{common.cancel}}
                 </button>
                 <button
                     type="submit"
-                    class="bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
+                    class="h-8 bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-4 rounded-lg text-xs font-semibold shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
                 >
                     <span class="material-symbols-outlined text-[16px]">check</span>
                     <span>{{themes.clone_page_confirm}}</span>

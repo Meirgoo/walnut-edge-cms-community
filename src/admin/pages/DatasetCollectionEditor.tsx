@@ -7,7 +7,7 @@ import { getAdminI18nSlice } from '../../engine/core/i18n';
 import { parseJson, escapeHtmlAttr, safeJsonStringify } from '../../engine/core/utils';
 import { extractSchemaFields } from '../../engine/core/dal/datasets.dal';
 import { ENGINE_CORE_VERSION } from '../../engine/kernel';
-import { renderContentTransferModalHtml } from '../routes/common';
+import { renderContentTransferModalHtml } from '../routes/common-ui';
 
 export const DatasetCollectionEditorPage = async (props: {
     collection?: DatasetCollection;

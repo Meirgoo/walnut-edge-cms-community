@@ -1,7 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { ThemeComponentManifest } from '../types';
 import { renderTemplate } from './template';
-import { resolveWikiLinkTargetsMap } from '../core/dal/relations.dal';
+import { resolveWikiLinkTargetsMap } from '../core/dal/relations-read.dal';
 import {
     parseApiProtocolQuery,
     collectApiDepsFromQuery,
@@ -16,8 +16,6 @@ import {
 } from './api-protocol';
 import { isForbiddenRoutePrefixSegment, RESERVED_SYSTEM_EXACT_PATHS } from '../../shared/content-rules';
 import { escapeHtmlAttr, sanitizeSafeUrlRaw } from '../../shared/safe-html';
-import { processThemeMarkdownComponents } from './markdown-parser';
-import { extractWikiSlugs, sanitizeHtmlFragment, shieldCodeBeforeSyntaxScan } from './md-core';
 import { isForbiddenProtoKey } from '../core/utils';
 import { buildLocalizedRoutePath, normalizeLocaleCode, resolveLocaleFromPathSegment } from '../core/locale-utils';
 import {
@@ -43,6 +41,7 @@ export interface PrecomputedArticleData {
     nodeType?: string;
     isArticleLike?: boolean;
     backlinks?: Array<{ id?: string; title: string; slug: string; url: string; type?: string; progress?: string }>;
+    hasPrecomputedArticleNav?: boolean;
     prevArticle?: any;
     nextArticle?: any;
     relatedArticles?: any[];
@@ -66,6 +65,7 @@ export async function resolveWikiTargetsForMarkdown(
     siteDefaultLocale?: string
 ): Promise<Record<string, string> | undefined> {
     if (!rawMarkdown || !rawMarkdown.includes('[[')) return undefined;
+    const { extractWikiSlugs } = await import('./md-core');
     const rawMatches = extractWikiSlugs(rawMarkdown);
     if (rawMatches.length === 0) return undefined;
     const defaultLoc = siteDefaultLocale || 'zh-CN';
@@ -129,8 +129,9 @@ export function buildSafeExtIslandSrc(slug: string, rawPath: unknown, rawParams?
     return fullSrc;
 }
 
-// Prefix relative theme asset keys with /theme/{slug} while preserving absolute, data/blob, anchor, and template values.
+// Prefix relative theme asset keys with /theme/{slug} while preserving absolute, data/blob, anchor, template, and non-URL style/config keys.
 const ASSET_KEY_RE = /(logo|image|img|src|avatar|cover|banner|favicon|poster)/i;
+const NON_ASSET_SUFFIX_RE = /_(?:width|height|size|fit|alt|caption|style|mode|position|align|ratio|shape|radius|count|enabled|visible|show|hide)$/i;
 const NON_RELATIVE_RE = /^(\/|[a-z][a-z0-9+.-]*:|#|\{\{)/i;
 
 export function resolveThemeAssetUrl(value: string, base: string): string {
@@ -141,7 +142,7 @@ export function resolveThemeAssetUrl(value: string, base: string): string {
 
 function resolveThemeAssetProps(props: Record<string, any>, base: string): void {
     for (const [key, val] of Object.entries(props)) {
-        if (typeof val === 'string' && ASSET_KEY_RE.test(key)) {
+        if (typeof val === 'string' && ASSET_KEY_RE.test(key) && !NON_ASSET_SUFFIX_RE.test(key)) {
             props[key] = resolveThemeAssetUrl(val, base);
         } else if (Array.isArray(val)) {
             for (const item of val) {
@@ -325,6 +326,7 @@ export async function renderBlockItem(
         currentEntityTitle: precomputed.nodeTitle || builtinContext?.page?.title,
         currentEntityType: precomputed.nodeType,
         precomputedBacklinks: precomputed.backlinks,
+        hasPrecomputedArticleNav: precomputed.hasPrecomputedArticleNav,
         precomputedPrevArticle: precomputed.prevArticle,
         precomputedNextArticle: precomputed.nextArticle,
         precomputedRelatedArticles: precomputed.relatedArticles,
@@ -370,23 +372,24 @@ export async function renderBlockItem(
         return (safe.startsWith('/') && !safe.startsWith('//')) ? safe : sanitizeSafeUrlRaw(safe);
     };
 
-    const SSR_API_FAST_HAZARD_RE = /<\s*(?:script|iframe|object|embed|base|svg|foreignObject)\b|\bon[a-z]{2,}\s*=|javascript\s*:|data\s*:\s*(?:text\/html|image\/svg\+xml)/i;
-
     // Single shared sanitizer for both SSR @api bindings and static block props (plain text relies on template {{key}} default HTML escaping).
-    const sanitizeBlockScopeValue = (
+    // Lazily loads md-core sanitizer only when a raw HTML field actually contains '<' so pure archive pages skip parsing md-core (~24KB).
+    let lazySanitizeHtml: ((s: string) => string) | null = null;
+    const sanitizeBlockScopeValue = async (
         val: any,
         keyName = '',
         opts: { allowRawHtml?: boolean; fromApi?: boolean; extraUrlKeys?: Set<string> } = {}
-    ): any => {
+    ): Promise<any> => {
         if (val === null || val === undefined) return val;
         const { allowRawHtml = true, fromApi = false, extraUrlKeys } = opts;
         if (typeof val === 'string') {
             if (SSR_API_RAW_HTML_KEYS.has(keyName)) {
                 if (!allowRawHtml) return escapeHtmlAttr(val);
-                if (fromApi) {
-                    return SSR_API_FAST_HAZARD_RE.test(val) ? sanitizeHtmlFragment(val) : val;
+                if (!val.includes('<')) return val;
+                if (!lazySanitizeHtml) {
+                    lazySanitizeHtml = (await import('./md-core')).sanitizeHtmlFragment;
                 }
-                return sanitizeHtmlFragment(val);
+                return lazySanitizeHtml(val);
             }
             if (keyName === 'form_action' || keyName === 'action') return sanitizeFormAction(val);
             if (isBlockUrlKey(keyName) || Boolean(extraUrlKeys?.has(keyName))) {
@@ -395,13 +398,13 @@ export async function renderBlockItem(
             return val;
         }
         if (Array.isArray(val)) {
-            return val.map((item) => sanitizeBlockScopeValue(item, '', opts));
+            return await Promise.all(val.map((item) => sanitizeBlockScopeValue(item, '', opts)));
         }
         if (typeof val === 'object') {
             const safeObj: Record<string, any> = {};
             for (const [k, v] of Object.entries(val)) {
                 if (!isForbiddenProtoKey(k)) {
-                    safeObj[k] = sanitizeBlockScopeValue(v, k, {
+                    safeObj[k] = await sanitizeBlockScopeValue(v, k, {
                         ...opts,
                         // Never bypass raw HTML escaping inside untrusted metadata.* subtrees.
                         allowRawHtml: allowRawHtml && k !== 'metadata'
@@ -444,7 +447,7 @@ export async function renderBlockItem(
             return rawStr;
         }
         const budget = precomputed.inlineApiBudget || (precomputed.inlineApiBudget = { used: 0, max: 20 });
-        const shield = isMarkdownField ? shieldCodeBeforeSyntaxScan(rawStr) : null;
+        const shield = isMarkdownField ? (await import('./md-core')).shieldCodeBeforeSyntaxScan(rawStr) : null;
         const scanTarget = shield ? shield.masked : rawStr;
         const matches = findInlineApiMatches(scanTarget);
         if (matches.length === 0) {
@@ -535,12 +538,12 @@ export async function renderBlockItem(
                 if (topPropKey && markdownFieldKeys.has(topPropKey)) {
                     return typeof picked === 'string' ? picked : (picked ?? '');
                 }
-                return sanitizeBlockScopeValue(picked, parsed.pick, { allowRawHtml, fromApi: true });
+                return await sanitizeBlockScopeValue(picked, parsed.pick, { allowRawHtml, fromApi: true });
             }
             if (parsed.kind === 'dataset') {
                 hasDatasetApiBinding = true;
             }
-            return Array.isArray(list) ? list.map((item) => sanitizeBlockScopeValue(item, '', { allowRawHtml, fromApi: true })) : [];
+            return Array.isArray(list) ? await Promise.all(list.map((item) => sanitizeBlockScopeValue(item, '', { allowRawHtml, fromApi: true }))) : [];
         }
         if (Array.isArray(val)) {
             return await Promise.all(val.map((item) => resolvePropApiBindings(item, false)));
@@ -560,9 +563,16 @@ export async function renderBlockItem(
     };
 
     let mirroredListResult: any[] | null = null;
-    for (const [propKey, propVal] of Object.entries(mergedProps)) {
-        const isScalarPickTop = typeof propVal === 'string' && propVal.trim().startsWith('@api:') && Boolean(parseApiProtocolQuery(propVal, apiLocale, apiContext)?.pick);
-        const resolved = await resolvePropApiBindings(propVal, true, propKey);
+    const topPropEntries = Object.entries(mergedProps);
+    // Resolve all top-level @api: bindings on this block in parallel to avoid serial D1 waterfalls.
+    const resolvedTopEntries = await Promise.all(
+        topPropEntries.map(async ([propKey, propVal]) => {
+            const isScalarPickTop = typeof propVal === 'string' && propVal.trim().startsWith('@api:') && Boolean(parseApiProtocolQuery(propVal, apiLocale, apiContext)?.pick);
+            const resolved = await resolvePropApiBindings(propVal, true, propKey);
+            return { propKey, propVal, isScalarPickTop, resolved };
+        })
+    );
+    for (const { propKey, propVal, isScalarPickTop, resolved } of resolvedTopEntries) {
         mergedProps[propKey] = resolved;
         if (!isScalarPickTop && Array.isArray(resolved) && typeof propVal === 'string' && propVal.trim().startsWith('@api:') && propKey !== 'items' && mirroredListResult === null) {
             mirroredListResult = resolved;
@@ -595,12 +605,14 @@ export async function renderBlockItem(
     if (markdownFieldKeys.size > 0) {
         const mdLocale = precomputed.requestLocale || builtinContext?.page?.locale;
         const mdDefaultLocale = precomputed.siteDefaultLocale || builtinContext?.site?.default_locale || 'zh-CN';
+        let mdProcessor: typeof import('./markdown-parser').processThemeMarkdownComponents | null = null;
         for (const mdKey of markdownFieldKeys) {
             const rawVal = mergedProps[mdKey];
             if (typeof rawVal === 'string' && rawVal.trim()) {
+                if (!mdProcessor) mdProcessor = (await import('./markdown-parser')).processThemeMarkdownComponents;
                 const wikiMap = await resolveWikiTargetsForMarkdown(db, siteId, rawVal, mdLocale, mdDefaultLocale);
                 const preEsc = markdownPreEscaped.get(mdKey);
-                mergedProps[mdKey] = processThemeMarkdownComponents(rawVal, precomputed.markdownThemeMeta, {
+                mergedProps[mdKey] = mdProcessor(rawVal, precomputed.markdownThemeMeta, {
                     currentLocale: mdLocale,
                     defaultLocale: mdDefaultLocale,
                     targetPathMap: wikiMap,
@@ -643,7 +655,7 @@ export async function renderBlockItem(
         if (markdownFieldKeys.has(k) || apiResolvedTopKeys.has(k)) {
             sanitizedMergedProps[k] = v;
         } else {
-            sanitizedMergedProps[k] = sanitizeBlockScopeValue(v, k, { allowRawHtml: true, fromApi: false, extraUrlKeys: urlFieldKeys });
+            sanitizedMergedProps[k] = await sanitizeBlockScopeValue(v, k, { allowRawHtml: true, fromApi: false, extraUrlKeys: urlFieldKeys });
         }
     }
 

@@ -281,7 +281,15 @@ export async function queryPublicMediaAssets(
         WHERE ${whereSql}
         ORDER BY created_at DESC
         LIMIT ? OFFSET ?
-    `).bind(...bindVals, limit, offset).all<any>();
+    `).bind(...bindVals, limit, offset).all<{
+        id: string;
+        file_name: string;
+        file_size: number;
+        mime_type: string;
+        public_url: string;
+        metadata: string | null;
+        created_at: string;
+    }>();
 
     return (results || []).map((r) => {
         let metaObj: Record<string, any> = {};

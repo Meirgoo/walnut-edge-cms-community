@@ -8,7 +8,7 @@ import { resolveCurrentUser } from '../core/auth/session';
 import { createHookContext } from '../kernel';
 import { DEFAULT_DEV_HOST } from '../core/url';
 import { isSiteAdminUser, verifySameOriginRequest, parseJson, extractClientIp, getCookieValue } from '../core/utils';
-import { resolveApiReadAccess } from './public-queries';
+import { resolveApiReadAccess } from './access';
 
 export async function handleWebhookSubmit(c: Context<AppHonoEnv>) {
     try {
@@ -17,10 +17,35 @@ export async function handleWebhookSubmit(c: Context<AppHonoEnv>) {
         if (contentLen > maxFormBytes) {
             return c.json({ success: false, code: 'PAYLOAD_TOO_LARGE', error: 'Payload exceeds 512KB limit' }, 413);
         }
-        // Measure actual buffered bytes so Transfer-Encoding: chunked cannot bypass Content-Length.
-        const rawBuf = await c.req.arrayBuffer();
-        if (rawBuf.byteLength > maxFormBytes) {
-            return c.json({ success: false, code: 'PAYLOAD_TOO_LARGE', error: 'Payload exceeds 512KB limit' }, 413);
+        // Stream-read body with strict 512KB byte ceiling so chunked transfers cannot OOM the isolate.
+        let rawBuf: ArrayBuffer;
+        if (c.req.raw.body && typeof c.req.raw.body.getReader === 'function') {
+            const reader = c.req.raw.body.getReader();
+            const chunks: Uint8Array[] = [];
+            let totalBytes = 0;
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value) continue;
+                totalBytes += value.byteLength;
+                if (totalBytes > maxFormBytes) {
+                    await reader.cancel().catch(() => {});
+                    return c.json({ success: false, code: 'PAYLOAD_TOO_LARGE', error: 'Payload exceeds 512KB limit' }, 413);
+                }
+                chunks.push(value);
+            }
+            const merged = new Uint8Array(totalBytes);
+            let off = 0;
+            for (const ch of chunks) {
+                merged.set(ch, off);
+                off += ch.byteLength;
+            }
+            rawBuf = merged.buffer;
+        } else {
+            rawBuf = await c.req.arrayBuffer();
+            if (rawBuf.byteLength > maxFormBytes) {
+                return c.json({ success: false, code: 'PAYLOAD_TOO_LARGE', error: 'Payload exceeds 512KB limit' }, 413);
+            }
         }
         const contentType = (c.req.header('content-type') || '').toLowerCase();
         let rawPayload: Record<string, any> = {};
@@ -59,9 +84,11 @@ export async function handleWebhookSubmit(c: Context<AppHonoEnv>) {
         }
         const authHeader = c.req.header('authorization') || '';
         const hasBearer = authHeader.startsWith('Bearer ') || Boolean(c.req.header('x-api-key'));
+        let verifiedBearerOk = false;
         if (db && hasBearer) {
             const tokenCheck = await resolveApiReadAccess(c, db, siteId, false, 'forms:submit');
             if ('err' in tokenCheck) return tokenCheck.err;
+            verifiedBearerOk = true;
         }
         if (db) {
             const site = (resolvedSite && resolvedSite.id === siteId) ? resolvedSite : await findSiteById(db, siteId);
@@ -77,12 +104,8 @@ export async function handleWebhookSubmit(c: Context<AppHonoEnv>) {
                         return c.json({ success: false, code: 'CSRF_BLOCKED', error: originCheck.error || 'Forbidden' }, 403);
                     }
                 }
-                if (isInternal) {
-                    const accessRes = hasAdmin ? { allowApiOnly: true } : await resolveApiReadAccess(c, db, siteId, false, 'forms:submit');
-                    if ('err' in accessRes) return accessRes.err;
-                    if (!hasAdmin && !hasBearer) {
-                        return c.json({ success: false, code: 'INTERNAL_MODE_FORBIDDEN', error: 'Forbidden: Internal mode blocks unauthenticated form submissions' }, 403);
-                    }
+                if (isInternal && !hasAdmin && !verifiedBearerOk) {
+                    return c.json({ success: false, code: 'INTERNAL_MODE_FORBIDDEN', error: 'Forbidden: Internal mode blocks unauthenticated form submissions' }, 403);
                 }
             }
         }

@@ -70,7 +70,10 @@
         </edge-select>
 
         <div class="space-y-2 pt-3 border-t border-[var(--admin-border)]">
-            <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{trans_group_label}}</label>
+            <div class="flex items-center justify-between gap-2">
+                <label class="block font-bold text-[var(--admin-text)] text-[11px]">{{trans_group_label}}</label>
+                {{{add_translation_pill_html}}}
+            </div>
             <div id="article-tg-combobox-wrap" class="relative space-y-1.5">
                 <div class="flex items-center space-x-1.5">
                     <input
@@ -98,7 +101,7 @@
                     </button>
                 </div>
                 <div id="article-tg-invalid-hint" class="hidden text-[11px] text-red-500">{{editor.trans_group_key_invalid_hint}}</div>
-                <div id="dropdown-menu-article-tg" data-role="menu" class="hidden absolute left-0 right-0 top-8 mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs max-h-48 overflow-y-auto divide-y divide-[var(--admin-border)]">
+                <div id="dropdown-menu-article-tg" data-role="menu" class="hidden absolute left-0 right-0 top-8 mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs max-h-48 overflow-y-auto">
                     <div id="article-tg-create-row" class="hidden px-3 py-2 bg-[var(--admin-accent-soft)] hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs font-semibold text-[var(--admin-accent-text)] flex items-center gap-1.5" onclick="window.commitTransGroupCombobox && window.commitTransGroupCombobox()">
                         <span class="material-symbols-outlined text-[14px]">add</span>
                         <span>{{editor.trans_group_create_prefix}}</span>
@@ -168,7 +171,7 @@
                         <span class="material-symbols-outlined text-[16px]">expand_more</span>
                     </button>
                 </div>
-                <div id="dropdown-menu-category" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs max-h-48 overflow-y-auto divide-y divide-[var(--admin-border)]">
+                <div id="dropdown-menu-category" data-role="menu" class="hidden absolute left-0 right-0 top-full mt-1 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-lg shadow-xl py-1 z-50 text-xs max-h-48 overflow-y-auto">
                     <div id="category-create-row" class="hidden px-3 py-1.5 bg-[var(--admin-accent-soft)] hover:bg-[var(--admin-surface-hover)] cursor-pointer text-xs font-semibold text-[var(--admin-accent-text)] flex items-center gap-1.5" onclick="window.commitCategoryCombobox && window.commitCategoryCombobox()">
                         <span class="material-symbols-outlined text-[14px]">add</span>
                         <span id="category-create-label" class="truncate font-mono"></span>
@@ -463,7 +466,7 @@
                 <label class="font-bold text-[var(--admin-text)] text-[11px]">{{versions_title}}</label>
                 <span id="vcs-versions-count" class="text-[11px] font-mono text-[var(--admin-text-muted)] font-bold tabular-nums">{{versions_count}}</span>
             </div>
-            <div id="vcs-versions-list" class="space-y-2 max-h-64 overflow-y-auto pr-1">
+            <div id="vcs-versions-list" class="walnut-vcs-timeline space-y-1 max-h-64 overflow-y-auto pr-1">
                 {{{past_versions_html}}}
             </div>
         </div>

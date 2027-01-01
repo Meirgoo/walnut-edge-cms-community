@@ -35,13 +35,13 @@ import {
     resolveSiteThemeConfig,
     findSiteById
 } from '../core/dal/sites.dal';
-import { registerMediaServices, type UploadMediaActionParams, type BatchRenameItem } from './media.plugin';
+import type { UploadMediaActionParams, BatchRenameItem } from './media.plugin';
 import { requireScopedSiteAdmin, assertSiteAdmin } from './auth-guard.helper';
-import {
-    registerUsersAuthServices,
-    type CreateUserActionParams,
-    type EditUserActionParams,
-    type LoginContextResult
+import { INDEXNOW_KEY_RE, normalizeIndexNowKey } from './indexnow.helper';
+import type {
+    CreateUserActionParams,
+    EditUserActionParams,
+    LoginContextResult
 } from './users-auth.plugin';
 
 export type {
@@ -82,11 +82,17 @@ export interface UpdateSiteSettingsParams {
     canonicalRedirectStatus?: 302 | 301;
     routeSourceOfTruth?: boolean;
     forceHttps?: boolean;
+    edgeSwrTtlSeconds?: 0 | 300 | 900 | 1800 | 3600 | 21600;
+    edgeZeroD1TtlSeconds?: 0 | 60 | 300 | 900 | 1800 | 3600;
+    cdnSMaxAgeSeconds?: 0 | 60 | 300 | 900 | 1800 | 3600;
     sitemapDomain?: string;
     titleTemplate?: string;
     description?: string;
     seoKeywords?: string | string[];
     seoChangefreq?: string;
+    seoFeedMode?: 'full' | 'summary';
+    seoFeedLimit?: 10 | 20 | 50;
+    seoIndexNowKey?: string;
     ogImage?: string;
     robotsControl?: string;
     robotsTxt?: string;
@@ -376,6 +382,44 @@ export const SystemServicePlugin: WalnutPlugin = {
                 const forceHttps = params.forceHttps !== undefined
                     ? Boolean(params.forceHttps)
                     : prevForceHttps;
+                const allowedSwrTtls = [0, 300, 900, 1800, 3600, 21600] as const;
+                const rawEdgeSwrTtl = params.edgeSwrTtlSeconds !== undefined
+                    ? Number(params.edgeSwrTtlSeconds)
+                    : Number(existingSettings.routing?.edge_swr_ttl_seconds ?? 0);
+                const edgeSwrTtlSeconds = (allowedSwrTtls as readonly number[]).includes(rawEdgeSwrTtl)
+                    ? (rawEdgeSwrTtl as 0 | 300 | 900 | 1800 | 3600 | 21600)
+                    : 0;
+                const allowedZeroD1Ttls = [0, 60, 300, 900, 1800, 3600] as const;
+                const rawEdgeZeroD1Ttl = params.edgeZeroD1TtlSeconds !== undefined
+                    ? Number(params.edgeZeroD1TtlSeconds)
+                    : Number(existingSettings.routing?.edge_zero_d1_ttl_seconds ?? 60);
+                const edgeZeroD1TtlSeconds = (allowedZeroD1Ttls as readonly number[]).includes(rawEdgeZeroD1Ttl)
+                    ? (rawEdgeZeroD1Ttl as 0 | 60 | 300 | 900 | 1800 | 3600)
+                    : 60;
+                const rawCdnSMaxAge = params.cdnSMaxAgeSeconds !== undefined
+                    ? Number(params.cdnSMaxAgeSeconds)
+                    : Number(existingSettings.routing?.cdn_s_maxage_seconds ?? 60);
+                const cdnSMaxAgeSeconds = (allowedZeroD1Ttls as readonly number[]).includes(rawCdnSMaxAge)
+                    ? (rawCdnSMaxAge as 0 | 60 | 300 | 900 | 1800 | 3600)
+                    : 60;
+                const nextSeoFeedMode: 'full' | 'summary' = (params.seoFeedMode !== undefined
+                    ? params.seoFeedMode
+                    : existingSettings.seo?.feed_mode) === 'summary' ? 'summary' : 'full';
+                const rawSeoFeedLimit = params.seoFeedLimit !== undefined
+                    ? Number(params.seoFeedLimit)
+                    : Number(existingSettings.seo?.feed_limit ?? 20);
+                const nextSeoFeedLimit = ([10, 20, 50] as const).includes(rawSeoFeedLimit as any)
+                    ? (rawSeoFeedLimit as 10 | 20 | 50)
+                    : 20;
+                const prevIndexNowKey = normalizeIndexNowKey(existingSettings.seo?.indexnow_key);
+                let nextIndexNowKey = prevIndexNowKey;
+                if (params.seoIndexNowKey !== undefined) {
+                    const rawIdxKey = String(params.seoIndexNowKey || '').trim();
+                    if (rawIdxKey && !INDEXNOW_KEY_RE.test(rawIdxKey)) {
+                        throw new Error('INVALID_INDEXNOW_KEY');
+                    }
+                    nextIndexNowKey = rawIdxKey;
+                }
 
                 // Only persist incoming whitelabel fields globally when WhitelabelPlugin explicitly approved them (never in Community edition or unauthorized tiers).
                 const wlSaveApproved = Boolean(ctx.meta?._whitelabelSaveApproved);
@@ -494,8 +538,14 @@ export const SystemServicePlugin: WalnutPlugin = {
                     ga_id: params.googleAnalyticsId ?? existingSettings.seo?.ga_id ?? '',
                     robots: params.robotsControl || existingSettings.seo?.robots || 'index, follow',
                     sitemap_domain: params.sitemapDomain ?? existingSettings.seo?.sitemap_domain ?? '',
-                    changefreq: nextSeoChangefreq
+                    changefreq: nextSeoChangefreq,
+                    feed_mode: nextSeoFeedMode,
+                    feed_limit: nextSeoFeedLimit,
+                    ...(nextIndexNowKey ? { indexnow_key: nextIndexNowKey } : {})
                 };
+                if (!nextIndexNowKey) {
+                    delete nextSeoConfig.indexnow_key;
+                }
                 delete nextSeoConfig.footer_scripts;
                 delete nextSeoConfig.custom_header_html;
                 if (params.seoKeywords !== undefined) {
@@ -537,7 +587,10 @@ export const SystemServicePlugin: WalnutPlugin = {
                         maintenance_mode: isMaintenance,
                         canonical_redirect_status: canonicalRedirectStatus,
                         route_source_of_truth: routeSourceOfTruth,
-                        force_https: forceHttps
+                        force_https: forceHttps,
+                        edge_swr_ttl_seconds: edgeSwrTtlSeconds,
+                        edge_zero_d1_ttl_seconds: edgeZeroD1TtlSeconds,
+                        cdn_s_maxage_seconds: cdnSMaxAgeSeconds
                     },
                     quick_action_shortcut: params.quickActionShortcut !== undefined
                         ? params.quickActionShortcut
@@ -579,6 +632,76 @@ export const SystemServicePlugin: WalnutPlugin = {
                 }
                 await ctx.dal.batch(stmts);
 
+                const canonicalizeHtmlAffectingSiteSettings = (s: Record<string, any> | undefined | null) => {
+                    const base = (s && typeof s === 'object') ? { ...s } : {};
+                    delete base.cf_zone_id;
+                    delete base.cf_api_token;
+                    delete base.form_inbox_mode;
+                    delete base.quick_action_shortcut;
+                    const mode = (base.site_mode === 'internal' || base.site_mode === 'maintenance' || Number(base.routing?.maintenance_mode) === 1)
+                        ? 'internal'
+                        : 'standard';
+                    delete base.routing;
+                    const internal = base.internal && typeof base.internal === 'object' ? base.internal : {};
+                    const seoObj = base.seo && typeof base.seo === 'object' ? { ...base.seo } : {};
+                    delete seoObj.feed_mode;
+                    delete seoObj.feed_limit;
+                    delete seoObj.indexnow_key;
+                    const appearanceObj = base.appearance && typeof base.appearance === 'object' ? base.appearance : {};
+                    const norm: Record<string, any> = {
+                        ...base,
+                        subtitle: base.subtitle ?? '',
+                        copyright: base.copyright ?? '',
+                        timezone: base.timezone || 'UTC',
+                        logo_url: base.logo_url ?? '',
+                        favicon_url: base.favicon_url ?? '',
+                        site_mode: mode,
+                        internal: {
+                            status_code: Number(internal.status_code || 503),
+                            redirect_url: internal.redirect_url || '',
+                            title: internal.title || '',
+                            message: internal.message || ''
+                        },
+                        seo: {
+                            ...seoObj,
+                            description: seoObj.description ?? '',
+                            og_image: seoObj.og_image ?? '',
+                            og_use_first_image: Boolean(seoObj.og_use_first_image),
+                            google_site_verification: seoObj.google_site_verification ?? '',
+                            ga_id: seoObj.ga_id ?? '',
+                            robots: seoObj.robots || 'index, follow',
+                            sitemap_domain: seoObj.sitemap_domain ?? '',
+                            changefreq: normalizeSitemapChangefreq(seoObj.changefreq, 'weekly')
+                        },
+                        appearance: {
+                            ...appearanceObj,
+                            footer_links: appearanceObj.footer_links ?? ''
+                        }
+                    };
+                    return norm;
+                };
+                const prevHtmlSig = JSON.stringify({
+                    name: existingSite?.name || 'Default Site',
+                    primaryDomain: existingSite?.primary_domain || 'localhost',
+                    defaultLocale: prevDefaultLocale,
+                    themeMode: prevThemeCfg.theme_mode || 'system',
+                    primaryColor: sanitizeHexColor(prevThemeCfg.primary_color),
+                    primaryColorDark: sanitizeHexColor(prevThemeCfg.primary_color_dark),
+                    settings: canonicalizeHtmlAffectingSiteSettings(existingSettings)
+                });
+                const nextHtmlSig = JSON.stringify({
+                    name: params.name || existingSite?.name || 'Default Site',
+                    primaryDomain: params.primaryDomain || existingSite?.primary_domain || 'localhost',
+                    defaultLocale: nextDefaultLocale,
+                    themeMode: nextThemeMode,
+                    primaryColor: validPrimaryColor,
+                    primaryColorDark: validPrimaryColorDark,
+                    settings: canonicalizeHtmlAffectingSiteSettings(settingsObj)
+                });
+                const htmlAffectingChanged = hasGlobalInstanceMutation || prevHtmlSig !== nextHtmlSig;
+                const feedSettingsChanged = (existingSettings.seo?.feed_mode || 'full') !== nextSeoFeedMode
+                    || Number(existingSettings.seo?.feed_limit ?? 20) !== nextSeoFeedLimit;
+
                 if (isDefaultLocaleChanged || (!prevRouteSourceOfTruth && routeSourceOfTruth)) {
                     // Recompute localized routes and invalidate precompiled HTML when default locale shifts or Route SSoT is re-enabled.
                     const prevRoutePaths = await findSiteRoutePathsBySite(ctx.dal.db, siteId);
@@ -610,13 +733,15 @@ export const SystemServicePlugin: WalnutPlugin = {
                     const reqHostClean = ctx.host && ctx.host !== '*' ? ctx.host : '';
                     const requestOrigin = reqHostClean ? `${isLocalHost(reqHostClean) ? 'http' : 'https'}://${reqHostClean}` : undefined;
                     const updatedSite = isSeoChangefreqChanged ? await ctx.dal.findSiteById(siteId) : undefined;
+                    const extraKeyPurge = (prevIndexNowKey && prevIndexNowKey !== nextIndexNowKey) ? [`/${prevIndexNowKey}.txt`] : [];
+                    // Only mark precompiled HTML dirty when an HTML-affecting setting actually changed; pure cache/routing/policy updates only purge edge/CDN cache.
                     const finalPurgePaths = await invalidateSiteCache(ctx.dal.db, {
                         siteId,
                         invalidateSiteMemory: false,
                         invalidateQuery: true,
-                        markAllNonRedirectDirty: true,
-                        purgePaths: ['/robots.txt', ...(isSeoChangefreqChanged ? ['/sitemap.xml'] : [])],
-                        includeSystemFeeds: true,
+                        markAllNonRedirectDirty: htmlAffectingChanged,
+                        purgePaths: ['/robots.txt', ...(isSeoChangefreqChanged ? ['/sitemap.xml'] : []), ...extraKeyPurge],
+                        includeSystemFeeds: htmlAffectingChanged || feedSettingsChanged,
                         purgeEverything: true,
                         siteOverride: updatedSite,
                         requestOrigin,
@@ -760,8 +885,5 @@ export const SystemServicePlugin: WalnutPlugin = {
                 };
             }
         );
-
-        registerMediaServices(engine);
-        registerUsersAuthServices(engine);
     }
 };

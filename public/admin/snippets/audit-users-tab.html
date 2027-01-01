@@ -5,31 +5,31 @@
                 <button
                     type="button"
                     onclick="window.toggleColumnPickerMenu && window.toggleColumnPickerMenu('users-table', 'users')"
-                    class="bg-[var(--admin-surface)] hover:bg-stone-100 dark:hover:bg-stone-700 text-stone-700 dark:text-stone-200 px-3.5 py-2 rounded-xl text-xs font-bold border border-[var(--admin-border)] shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
+                    class="w-btn-ghost"
                 >
                     <span class="material-symbols-outlined text-[16px]">view_column</span>
                     <span>{{btn_columns}}</span>
                 </button>
                 <div
                     id="column-picker-menu-users"
-                    class="hidden absolute right-0 top-full mt-1.5 w-48 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-2xl shadow-2xl p-3 z-50 text-xs space-y-2"
+                    class="hidden absolute right-0 top-full mt-1.5 w-48 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg p-3 z-50 text-xs space-y-2"
                 >
-                    <div class="font-bold text-stone-400 text-[10px] uppercase tracking-wider pb-1 border-b border-stone-100 dark:border-stone-700">{{custom_columns}}</div>
+                    <div class="font-semibold text-[var(--admin-text-muted)] text-[10px] uppercase tracking-wider pb-1.5 border-b border-[var(--admin-border)]">{{custom_columns}}</div>
                     <div class="space-y-1.5">
-                        <label class="flex items-center space-x-2 text-stone-700 dark:text-stone-200 cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'email', this.checked, 'users')" class="col-toggle-email rounded text-amber-600 focus:ring-0" />
+                        <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
+                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'email', this.checked, 'users')" class="col-toggle-email rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_email}}</span>
                         </label>
-                        <label class="flex items-center space-x-2 text-stone-700 dark:text-stone-200 cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'global-role', this.checked, 'users')" class="col-toggle-global-role rounded text-amber-600 focus:ring-0" />
+                        <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
+                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'global-role', this.checked, 'users')" class="col-toggle-global-role rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_global_role}}</span>
                         </label>
-                        <label class="flex items-center space-x-2 text-stone-700 dark:text-stone-200 cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'site-role', this.checked, 'users')" class="col-toggle-site-role rounded text-amber-600 focus:ring-0" />
+                        <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
+                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'site-role', this.checked, 'users')" class="col-toggle-site-role rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{col_site_role}}</span>
                         </label>
-                        <label class="flex items-center space-x-2 text-stone-700 dark:text-stone-200 cursor-pointer">
-                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'created', this.checked, 'users')" class="col-toggle-created rounded text-amber-600 focus:ring-0" />
+                        <label class="flex items-center space-x-2 text-[var(--admin-text)] cursor-pointer">
+                            <input type="checkbox" checked onchange="window.toggleTableColumn && window.toggleTableColumn('users-table', 'created', this.checked, 'users')" class="col-toggle-created rounded accent-[var(--admin-accent)] focus:ring-0" />
                             <span>{{users.col_created_at}}</span>
                         </label>
                     </div>
@@ -62,59 +62,60 @@
         </div>
     </div>
 
-    <div class="bg-[var(--admin-surface)] rounded-xl border border-[var(--admin-border)] shadow-sm overflow-hidden flex-1 min-h-0 flex flex-col">
-        <div class="px-4 py-2.5 border-b border-[var(--admin-border)] bg-[var(--admin-chrome)] flex items-center justify-between gap-4">
-            <div class="flex-1 flex items-center space-x-2">
-                <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[18px]">search</span>
-                <input
-                    type="text"
-                    id="users-search-input"
-                    placeholder="{{search_placeholder}}"
-                    oninput="window.filterTableRows('users-table', this.value, 'users-filter-count', 'users-empty-state')"
-                    class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
-                />
-            </div>
-            <div id="users-filter-count" class="text-xs font-mono font-semibold text-[var(--admin-text-muted)] shrink-0">
-                {{total_records_text}}
-            </div>
+    <div class="flex items-center justify-between gap-3 shrink-0">
+        <div class="flex-1 max-w-sm flex items-center space-x-2 bg-[var(--admin-surface)] px-2.5 h-8 rounded-lg border border-[var(--admin-border)] focus-within:border-[var(--admin-accent)] transition">
+            <span class="material-symbols-outlined text-[var(--admin-text-muted)] text-[16px]">search</span>
+            <input
+                type="text"
+                id="users-search-input"
+                placeholder="{{search_placeholder}}"
+                oninput="window.filterTableRows('users-table', this.value, 'users-filter-count', 'users-empty-state')"
+                class="bg-transparent text-xs text-[var(--admin-text)] placeholder-[var(--admin-text-muted)] outline-none w-full font-medium"
+            />
         </div>
+        <div id="users-filter-count" class="text-xs font-mono font-medium text-[var(--admin-text-muted)] shrink-0 px-1">
+            {{total_records_text}}
+        </div>
+    </div>
+
+    <div class="walnut-table-tray overflow-hidden flex-1 min-h-0 flex flex-col">
         <div class="overflow-x-auto flex-1">
-            <table id="users-table" class="w-full text-center border-collapse">
+            <table id="users-table" class="walnut-data-table w-full text-center text-sm">
                 <thead>
-                <tr class="bg-[var(--admin-chrome)] border-b border-[var(--admin-border)] text-xs font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">
+                <tr class="text-xs font-medium text-[var(--admin-text-muted)] whitespace-nowrap">
                     <th class="w-12 px-4 py-3.5 text-center">
-                        <input type="checkbox" onchange="window.toggleAllTableRows('users-table', this.checked)" class="w-4 h-4 rounded border-stone-300 dark:border-stone-600 bg-[var(--admin-surface)] text-amber-600 focus:ring-amber-500 cursor-pointer accent-amber-600 dark:accent-amber-500" />
+                        <input type="checkbox" onchange="window.toggleAllTableRows('users-table', this.checked)" class="w-4 h-4 rounded border-[var(--admin-border)] bg-[var(--admin-surface)] text-[var(--admin-accent)] focus:ring-[var(--admin-accent)] cursor-pointer accent-[var(--admin-accent)]" />
                     </th>
-                    <th class="px-6 py-3.5 text-left cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="username" onclick="window.sortTableByColumn && window.sortTableByColumn('users-table', 1, 'string')">
+                    <th class="px-6 py-3.5 text-left cursor-pointer select-none hover:text-[var(--admin-text)]" data-col="username" onclick="window.sortTableByColumn && window.sortTableByColumn('users-table', 1, 'string')">
                         <div class="flex items-center space-x-1">
                             <span>{{col_username}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'username')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                            <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'username')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span class="sort-icon material-symbols-outlined text-[15px] text-[var(--admin-text-muted)]">unfold_more</span>
                         </div>
                     </th>
                     <th class="px-6 py-3.5 text-left user-col-email" data-col="email">
                         <div class="flex items-center space-x-1">
                             <span>{{col_email}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'email')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'email')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                         </div>
                     </th>
                     <th class="px-6 py-3.5 text-center user-col-global-role" data-col="global-role">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_global_role}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'global-role')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'global-role')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                         </div>
                     </th>
                     <th class="px-6 py-3.5 text-center user-col-site-role" data-col="site-role">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{col_site_role}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'site-role')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'site-role')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
                         </div>
                     </th>
-                    <th class="px-6 py-3.5 text-center user-col-created cursor-pointer select-none hover:text-stone-900 dark:hover:text-white" data-col="created" onclick="window.sortTableByColumn && window.sortTableByColumn('users-table', 5, 'date')">
+                    <th class="px-6 py-3.5 text-center user-col-created cursor-pointer select-none hover:text-[var(--admin-text)]" data-col="created" onclick="window.sortTableByColumn && window.sortTableByColumn('users-table', 5, 'date')">
                         <div class="flex items-center justify-center space-x-1">
                             <span>{{users.col_created_at}}</span>
-                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'created')" class="col-filter-btn p-0.5 rounded hover:bg-stone-200 dark:hover:bg-stone-700 text-stone-400 hover:text-stone-700 dark:hover:text-white transition cursor-pointer" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
-                            <span class="sort-icon material-symbols-outlined text-[15px] text-stone-400">unfold_more</span>
+                            <button type="button" onclick="event.stopPropagation(); window.toggleColumnHeaderFilter(event, 'users-table', 'created')" class="col-filter-btn admin-col-filter-btn transition" title="{{filter_this_column}}"><span class="material-symbols-outlined text-[13px]">filter_alt</span></button>
+                            <span class="sort-icon material-symbols-outlined text-[15px] text-[var(--admin-text-muted)]">unfold_more</span>
                         </div>
                     </th>
                     <th class="px-6 py-3.5 text-center user-col-actions" data-col="actions">{{col_actions}}</th>

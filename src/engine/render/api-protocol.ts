@@ -4,7 +4,8 @@ import { buildContentVariantUrl } from '../core/url';
 import { extractPlainSummary } from '../core/utils';
 import { queryContentEntities } from '../core/dal/content-read.dal';
 import { findSiteById } from '../core/dal/site-fast.dal';
-import { resolveWikiLinkTargetsMap, getNodeBacklinks, getArticleNavigationAndRelated } from '../core/dal/relations.dal';
+import { resolveWikiLinkTargetsMap, getNodeBacklinks, getArticleNavigationAndRelated } from '../core/dal/relations-read.dal';
+import { findPublishedThemeBundle } from '../core/dal/themes-read.dal';
 import {
     parseStaticApiProtocolQuery,
     collectApiDepsFromQuery,
@@ -22,6 +23,8 @@ export {
     extractApiProtocolReferences,
     findInlineApiMatches,
     isValidApiPickField,
+    findPublishedThemeBundle,
+    resolveWikiLinkTargetsMap,
     type StaticParsedApiQuery,
     type InlineApiMatch
 };
@@ -239,7 +242,7 @@ export async function queryAggregatedFeedWithCount(
     }
 
     if (datasetSchemas.length > 0) {
-        const { findSchemasBySite, queryDatasetsWithJson1Filter } = await import('../core/dal/datasets.dal');
+        const { findSchemasBySite, queryDatasetsWithJson1Filter } = await import('../core/dal/datasets-read.dal');
         const siteSchemas = await findSchemasBySite(db, siteId).catch(() => []);
         const apiOnlySchemaSet = excludeApiOnly
             ? new Set(siteSchemas.filter((s: any) => s.api_only).map((s: any) => s.slug))
@@ -299,13 +302,13 @@ export async function queryAggregatedFeedWithCount(
     // Defer Markdown compilation, theme lookup, and wiki link resolution until after merge/sort/slice.
     const needsCompile = sliced.filter((it) => (it.kind === 'article' || it.kind === 'micro') && !it.content_html && it.content_raw);
     if (needsCompile.length > 0) {
-        const [{ extractWikiSlugs }, { processThemeMarkdownComponents }, resolvedThemeMeta] = await Promise.all([
+        const [{ extractWikiSlugs }, { processThemeMarkdownComponents }] = await Promise.all([
             import('./md-core'),
-            import('./markdown-parser'),
-            themeMetaOverride !== undefined
-                ? Promise.resolve(themeMetaOverride)
-                : import('../core/dal/themes.dal').then((m) => m.findPublishedThemeBundle(db, siteId).then((b) => b.themeNode?.metadata).catch(() => undefined))
+            import('./markdown-parser')
         ]);
+        const resolvedThemeMeta = themeMetaOverride !== undefined
+            ? themeMetaOverride
+            : await findPublishedThemeBundle(db, siteId).then((b) => b.themeNode?.metadata).catch(() => undefined);
         const wikiSlugs = Array.from(new Set(needsCompile.flatMap((it) => extractWikiSlugs(String(it.content_raw || '')))));
         const wikiTargetMap = wikiSlugs.length > 0
             ? await resolveWikiLinkTargetsMap(db, siteId, wikiSlugs, resolvedLocale || siteDefaultLocale, siteDefaultLocale)
@@ -350,6 +353,7 @@ export interface ApiResolveContext {
     currentEntityTitle?: string;
     currentEntityType?: string;
     precomputedBacklinks?: any[];
+    hasPrecomputedArticleNav?: boolean;
     precomputedPrevArticle?: any;
     precomputedNextArticle?: any;
     precomputedRelatedArticles?: any[];
@@ -633,11 +637,9 @@ export async function resolveApiProtocolResult(
         let prevObj = context?.precomputedPrevArticle ?? null;
         let nextObj = context?.precomputedNextArticle ?? null;
         let relatedList = Array.isArray(context?.precomputedRelatedArticles) ? context!.precomputedRelatedArticles : [];
-        if (prevObj === undefined || (!prevObj && !nextObj && relatedList.length === 0 && context?.currentEntityId && context?.currentEntityType === 'article')) {
+        if (!context?.hasPrecomputedArticleNav && context?.currentEntityId && context?.currentEntityType === 'article') {
             const siteDefaultLocale = siteDefaultLocaleParam || (await findSiteById(db, siteId).catch(() => null))?.default_locale || 'zh-CN';
-            const navRes = context?.currentEntityId
-                ? await getArticleNavigationAndRelated(db, siteId, { id: context.currentEntityId, slug: context.currentEntitySlug, locale: pageLocale }, pageLocale, siteDefaultLocale, limit)
-                : { prevArticle: null, nextArticle: null, relatedArticles: [] };
+            const navRes = await getArticleNavigationAndRelated(db, siteId, { id: context.currentEntityId, slug: context.currentEntitySlug, locale: pageLocale }, pageLocale, siteDefaultLocale, limit);
             prevObj = navRes.prevArticle;
             nextObj = navRes.nextArticle;
             relatedList = navRes.relatedArticles;
@@ -669,7 +671,7 @@ export async function resolveApiProtocolResult(
     }
 
     if (kind === 'dataset') {
-        const { findSchemasBySite, queryDatasetsWithJson1Filter } = await import('../core/dal/datasets.dal');
+        const { findSchemasBySite, queryDatasetsWithJson1Filter } = await import('../core/dal/datasets-read.dal');
         const targetSlug = params.get('collection') || params.get('collection_slug') || params.get('schema') || params.get('schema_slug') || bareValue || undefined;
         const siteSchemas = await findSchemasBySite(db, siteId).catch(() => []);
         const apiOnlySchemaSet = new Set(siteSchemas.filter((s: any) => s.api_only).map((s: any) => s.slug));

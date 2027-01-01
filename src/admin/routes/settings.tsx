@@ -5,13 +5,17 @@ import { getAdminLocale, getAdminI18nSlice, t } from '../../engine/core/i18n';
 import { isFeatureEnabled } from '../../engine/kernel';
 import { resolveMasterSiteId, inspectSiteVaultSecurity } from '../../engine/core/dal/sites.dal';
 import { findArticleCapableTemplatePages } from '../../engine/core/dal/dashboard.dal';
-import { getSiteRouteCompileStats } from '../../engine/core/dal/cache-index.dal';
+import { getSiteRouteCompileStats } from '../../engine/core/dal/site-routes-fast.dal';
 import { listSiteEcosystemTokens, MAX_ECOSYSTEM_TOKENS_PER_SITE } from '../../engine/core/dal/tokens.dal';
 import { getRequestDb } from '../../engine/core/dal/d1-session';
 import { isSecureContext } from '../../engine/core/url';
 import { SettingsPage, renderEcosystemTokensListHtml } from '../pages/Settings';
 import { SiteWizardPage } from '../pages/SiteWizard';
-import { getAdminRouteContext, runAdminPipeline, renderStatusBadge, asciiSafeJson, escapeHtml, parseJson, hasCommercialFeature } from './common';
+import { escapeHtml, parseJson } from '../../engine/core/utils';
+import { hasCommercialFeature } from '../install-guard';
+import { getAdminRouteContext } from './context';
+import { runAdminPipeline } from './pipeline';
+import { renderStatusBadge, asciiSafeJson } from './common-ui';
 import { verifyRootAccess, hasAdminRootSession } from './root';
 
 const sitesRouter = new Hono<AppHonoEnv>();
@@ -151,7 +155,9 @@ settingsRouter.get('/', async (c) => {
     const reqDb = getRequestDb(c, 'first-primary') ?? c.env.DB;
     const [masterSiteId, articleTemplatePages, routeStats, hasRootAccess, vaultSecurity, ecosystemTokens] = await Promise.all([
         reqDb ? resolveMasterSiteId(reqDb) : Promise.resolve(''),
-        (reqDb && activeSite?.id) ? findArticleCapableTemplatePages(reqDb, activeSite.id) : Promise.resolve([]),
+        (reqDb && activeSite?.id)
+            ? findArticleCapableTemplatePages(reqDb, activeSite.id)
+            : Promise.resolve([]),
         (reqDb && activeSite?.id) ? getSiteRouteCompileStats(reqDb, activeSite.id) : Promise.resolve({ total: 0, dirty: 0 }),
         hasAdminRootSession(c),
         (reqDb && activeSite?.id) ? inspectSiteVaultSecurity(reqDb, c.env, activeSite.id) : Promise.resolve(undefined),
@@ -160,29 +166,16 @@ settingsRouter.get('/', async (c) => {
     return c.html(<SettingsPage site={activeSite} masterSiteId={masterSiteId} articleTemplatePages={articleTemplatePages} routeStats={routeStats} hasRootAccess={hasRootAccess} vaultSecurity={vaultSecurity} ecosystemTokens={ecosystemTokens} {...ctx} />);
 });
 
-settingsRouter.post('/api/save', async (c) => {
-    const f = await c.req.parseBody();
-    const locale = getAdminLocale(c);
+function parseSiteSaveFormPayload(f: Record<string, any>, targetSiteId: string, isSuperAdmin: boolean): Record<string, any> {
     const str = (key: string, def = '') => String(f[key] || def).trim();
-
-    const sessionSiteId = String(c.get('siteId') || '').trim();
-    const submittedSiteId = String(f.site_id || '').trim();
-    if (submittedSiteId && sessionSiteId && submittedSiteId !== sessionSiteId && !c.get('isSuperAdmin')) {
-        return c.html(await renderStatusBadge('FORBIDDEN_CROSS_SITE_ACCESS', 'text-red-600'), 403);
-    }
-    const targetSiteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (sessionSiteId || submittedSiteId);
     const p: Record<string, any> = { siteId: targetSiteId };
     const textKeys = ['name', 'brandName', 'subtitle', 'primaryDomain', 'logoUrl', 'faviconUrl', 'copyright', 'sitemapDomain', 'titleTemplate', 'description', 'seoKeywords', 'ogImage', 'robotsTxt', 'footerLinks', 'googleAnalyticsId', 'googleSiteVerification', 'licenseKey', 'formWebhookUrl', 'cfZoneId', 'cfApiToken'];
     for (const k of textKeys) {
         const formKey = k.replace(/[A-Z]/g, l => `_${l.toLowerCase()}`);
-        if (formKey in f) {
-            p[k] = str(formKey);
-        }
+        if (formKey in f) p[k] = str(formKey);
     }
-    if (f.clear_cf_api_token === '1' || f.clear_cf_api_token === 'true') {
-        p.clearCfApiToken = true;
-    }
-    if (!c.get('isSuperAdmin')) {
+    if (f.clear_cf_api_token === '1' || f.clear_cf_api_token === 'true') p.clearCfApiToken = true;
+    if (!isSuperAdmin) {
         if (f.clear_license === '1' || (typeof f.license_key === 'string' && f.license_key.trim())) {
             p.licenseKey = String(f.license_key || '').trim();
             if (f.clear_license === '1') p.clearLicense = true;
@@ -190,16 +183,12 @@ settingsRouter.post('/api/save', async (c) => {
             delete p.licenseKey;
         }
     } else if (!p.licenseKey && f.clear_license !== '1') {
-        if (!('license_key' in f)) {
-            delete p.licenseKey;
-        }
+        if (!('license_key' in f)) delete p.licenseKey;
     } else if (f.clear_license === '1') {
         p.clearLicense = true;
     }
     if ('default_locale' in f) p.defaultLocale = str('default_locale', 'zh-CN');
-    if ('supported_locales' in f) {
-        p.supportedLocales = f.supported_locales as any;
-    }
+    if ('supported_locales' in f) p.supportedLocales = f.supported_locales as any;
     if ('timezone' in f) p.timezone = str('timezone', 'UTC');
     if ('robots_control' in f) p.robotsControl = str('robots_control', 'index, follow');
     if ('seo_changefreq' in f) p.seoChangefreq = str('seo_changefreq');
@@ -207,12 +196,8 @@ settingsRouter.post('/api/save', async (c) => {
     if ('theme_mode' in f) p.themeMode = str('theme_mode', 'system');
     if ('primary_color' in f) p.primaryColor = str('primary_color');
     if ('primary_color_dark' in f) p.primaryColorDark = str('primary_color_dark');
-    if (f.maintenance_mode_present === '1' || 'maintenance_mode' in f) {
-        p.maintenanceMode = f.maintenance_mode === '1' ? 1 : 0;
-    }
-    if (f.og_use_first_image_present === '1' || 'og_use_first_image' in f) {
-        p.ogUseFirstImage = f.og_use_first_image === '1' || f.og_use_first_image === 'true';
-    }
+    if (f.maintenance_mode_present === '1' || 'maintenance_mode' in f) p.maintenanceMode = f.maintenance_mode === '1' ? 1 : 0;
+    if (f.og_use_first_image_present === '1' || 'og_use_first_image' in f) p.ogUseFirstImage = f.og_use_first_image === '1' || f.og_use_first_image === 'true';
     if ('site_mode' in f || 'maintenance_mode' in f || f.maintenance_mode_present === '1') {
         const rawMode = str('site_mode');
         p.siteMode = (rawMode === 'internal' || rawMode === 'maintenance' || p.maintenanceMode === 1) ? 'internal' : 'standard';
@@ -223,12 +208,26 @@ settingsRouter.post('/api/save', async (c) => {
     if ('internal_page_message' in f) p.internalPageMessage = str('internal_page_message');
     if ('canonical_redirect_status' in f) p.canonicalRedirectStatus = Number(f.canonical_redirect_status) === 301 ? 301 : 302;
     if ('form_inbox_mode' in f) p.formInboxMode = str('form_inbox_mode', 'fallback');
-    if (f.route_source_of_truth_present === '1' || 'route_source_of_truth' in f) {
-        p.routeSourceOfTruth = f.route_source_of_truth === '1' || f.route_source_of_truth === 'true';
+    if (f.route_source_of_truth_present === '1' || 'route_source_of_truth' in f) p.routeSourceOfTruth = f.route_source_of_truth === '1' || f.route_source_of_truth === 'true';
+    if (f.force_https_present === '1' || 'force_https' in f) p.forceHttps = f.force_https === '1' || f.force_https === 'true';
+    if ('edge_swr_ttl_seconds' in f) {
+        const parsedSwr = Number(f.edge_swr_ttl_seconds);
+        if ([0, 300, 900, 1800, 3600, 21600].includes(parsedSwr)) p.edgeSwrTtlSeconds = parsedSwr;
     }
-    if (f.force_https_present === '1' || 'force_https' in f) {
-        p.forceHttps = f.force_https === '1' || f.force_https === 'true';
+    if ('edge_zero_d1_ttl_seconds' in f) {
+        const parsedZeroD1 = Number(f.edge_zero_d1_ttl_seconds);
+        if ([0, 60, 300, 900, 1800, 3600].includes(parsedZeroD1)) p.edgeZeroD1TtlSeconds = parsedZeroD1;
     }
+    if ('cdn_s_maxage_seconds' in f) {
+        const parsedCdn = Number(f.cdn_s_maxage_seconds);
+        if ([0, 60, 300, 900, 1800, 3600].includes(parsedCdn)) p.cdnSMaxAgeSeconds = parsedCdn;
+    }
+    if ('seo_feed_mode' in f) p.seoFeedMode = str('seo_feed_mode') === 'summary' ? 'summary' : 'full';
+    if ('seo_feed_limit' in f) {
+        const parsedFeedLimit = Number(f.seo_feed_limit);
+        if ([10, 20, 50].includes(parsedFeedLimit)) p.seoFeedLimit = parsedFeedLimit;
+    }
+    if ('seo_indexnow_key' in f) p.seoIndexNowKey = str('seo_indexnow_key');
     const wlFormKeys = ['wl_brand_name', 'wl_system_title', 'wl_provider_name', 'wl_logo_url', 'wl_favicon_url', 'wl_login_banner_url', 'wl_support_url', 'wl_copyright', 'wl_hide_powered_by'];
     if (f.wl_whitelabel_present === '1' || wlFormKeys.some(k => k in f)) {
         const hidePoweredBy = f.wl_hide_powered_by === '1' || f.wl_hide_powered_by === 'true';
@@ -246,9 +245,20 @@ settingsRouter.post('/api/save', async (c) => {
             remove_powered_by: hidePoweredBy
         };
     }
-    if (f.verify_license_key) {
-        p.verify_license_key = str('verify_license_key');
+    if (f.verify_license_key) p.verify_license_key = str('verify_license_key');
+    return p;
+}
+
+settingsRouter.post('/api/save', async (c) => {
+    const f = await c.req.parseBody();
+    const locale = getAdminLocale(c);
+    const sessionSiteId = String(c.get('siteId') || '').trim();
+    const submittedSiteId = String(f.site_id || '').trim();
+    if (submittedSiteId && sessionSiteId && submittedSiteId !== sessionSiteId && !c.get('isSuperAdmin')) {
+        return c.html(await renderStatusBadge('FORBIDDEN_CROSS_SITE_ACCESS', 'text-red-600'), 403);
     }
+    const targetSiteId = (c.get('isSuperAdmin') && submittedSiteId) ? submittedSiteId : (sessionSiteId || submittedSiteId);
+    const p = parseSiteSaveFormPayload(f as Record<string, any>, targetSiteId, Boolean(c.get('isSuperAdmin')));
 
     try {
         await runAdminPipeline(c, 'SITE_UPDATE', p, p.siteId);

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { AppHonoEnv } from '../../engine/types';
 import { getAdminLocale, t } from '../../engine/core/i18n';
-import { runAdminPipeline } from './common';
+import { runAdminPipeline, resolveAdminErrorStatus } from './pipeline';
 
 export const schemasRouter = new Hono<AppHonoEnv>();
 
@@ -37,7 +37,7 @@ schemasRouter.post('/api/create', async (c) => {
 
         return c.json({ success: true, id: result.id, slug: result.slug });
     } catch (err: any) {
-        return c.json({ success: false, error: err.message }, 400);
+        return c.json({ success: false, error: err.message }, resolveAdminErrorStatus(err));
     }
 });
 
@@ -59,7 +59,7 @@ schemasRouter.post('/api/append-fields', async (c) => {
         );
         return c.json({ success: true, slug: result.slug, addedCount: result.addedCount, fields: result.fields });
     } catch (err: any) {
-        return c.json({ success: false, error: err?.message || t(locale, 'common.error') }, 400);
+        return c.json({ success: false, error: err?.message || t(locale, 'common.error') }, resolveAdminErrorStatus(err));
     }
 });
 

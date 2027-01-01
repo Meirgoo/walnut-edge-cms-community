@@ -342,8 +342,12 @@
             }
         });
 
+        let lastSessionProbeAt = 0;
         document.addEventListener('visibilitychange', function() {
             if (document.visibilityState === 'visible' && !getCurrentTabContext().isLoginPage) {
+                const now = Date.now();
+                if (now - lastSessionProbeAt < 30_000) return;
+                lastSessionProbeAt = now;
                 probeServerSession().then(function(probe) {
                     if (probe.authenticated === false) {
                         redirectToLogin('common.session_signed_out_other_tab');

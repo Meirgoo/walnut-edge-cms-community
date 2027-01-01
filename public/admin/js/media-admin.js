@@ -1048,7 +1048,8 @@
         } catch {}
 
         const uploadInput = document.getElementById('media-upload-input');
-        if (uploadInput) {
+        if (uploadInput && !uploadInput.dataset.mediaBound) {
+            uploadInput.dataset.mediaBound = '1';
             uploadInput.addEventListener('change', async function(e) {
                 await uploadFileListToCurrentFolder(e.target.files);
                 uploadInput.value = '';
@@ -1056,7 +1057,8 @@
         }
 
         const searchInput = document.getElementById('media-search-input');
-        if (searchInput) {
+        if (searchInput && !searchInput.dataset.mediaBound) {
+            searchInput.dataset.mediaBound = '1';
             searchInput.addEventListener('input', function() {
                 state.searchQuery = searchInput.value || '';
                 renderMediaExplorer();
@@ -1064,7 +1066,8 @@
         }
 
         const sortSelect = document.getElementById('media-sort-select');
-        if (sortSelect) {
+        if (sortSelect && !sortSelect.dataset.mediaBound) {
+            sortSelect.dataset.mediaBound = '1';
             sortSelect.addEventListener('change', function() {
                 state.sortBy = sortSelect.value || 'date_desc';
                 renderMediaExplorer();
@@ -1074,7 +1077,8 @@
         const folderSubmitBtn = document.getElementById('media-folder-modal-submit');
         if (folderSubmitBtn) folderSubmitBtn.onclick = submitMediaFolderModal;
         const folderNameInput = document.getElementById('media-folder-name-input');
-        if (folderNameInput) {
+        if (folderNameInput && !folderNameInput.dataset.mediaBound) {
+            folderNameInput.dataset.mediaBound = '1';
             folderNameInput.addEventListener('keydown', function(e) {
                 if (e.key === 'Enter') {
                     e.preventDefault();

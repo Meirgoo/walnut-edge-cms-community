@@ -22,7 +22,7 @@ export async function findContentEntitiesByIdsForExport(
     const rows = await queryChunkedRowsByIds<any>(ids, async (chunk, ph) => {
         const q = (t: string, type: string) => {
             const sql = `SELECT x.*, '${type}' as type, v.content_raw FROM ${t} x LEFT JOIN entity_versions v ON v.id = x.current_version_id AND v.entity_type = '${type}' WHERE x.id IN (${ph}) AND x.deleted_at IS NULL${siteId ? ' AND x.site_id = ?' : ''}`;
-            return db.prepare(sql).bind(...(siteId ? [...chunk, siteId] : chunk)).all<any>();
+            return db.prepare(sql).bind(...(siteId ? [...chunk, siteId] : chunk)).all<Record<string, unknown> & { type: string }>();
         };
         const [a, p, m] = await Promise.all([
             q('articles', 'article'),
@@ -65,7 +65,7 @@ export async function findNodeSiteAndSlug(
     ).bind(...u, ...u, ...u, ...u).first<{ site_id: string; slug: string; type: 'article' | 'page' | 'micro' | 'dataset'; deleted_at?: string | null }>();
 }
 
-export interface NodeFolderMoveRow {
+export interface ContentMetadataRow {
     id: string;
     site_id: string;
     slug: string;
@@ -80,14 +80,14 @@ export async function findNodeMetadataById(
     db: D1Database,
     nodeId: string,
     siteId?: string
-): Promise<NodeFolderMoveRow | null> {
+): Promise<ContentMetadataRow | null> {
     const s = siteId ? ' AND site_id = ?' : '';
     const u = siteId ? [nodeId, siteId] : [nodeId];
     return await db.prepare(`
         SELECT id, site_id, slug, locale, status, visibility, 'article' as type, metadata FROM articles WHERE id = ?${s}
         UNION ALL SELECT id, site_id, slug, locale, status, visibility, 'page' as type, metadata FROM pages WHERE id = ?${s}
         UNION ALL SELECT id, site_id, slug, locale, status, visibility, 'micro' as type, metadata FROM micros WHERE id = ?${s} LIMIT 1
-    `).bind(...u, ...u, ...u).first<NodeFolderMoveRow>();
+    `).bind(...u, ...u, ...u).first<ContentMetadataRow>();
 }
 
 export async function findLatestVersionIdsForNode(
@@ -136,10 +136,10 @@ export async function findRestoredNodeById(
         UNION ALL SELECT id, site_id, slug, status, visibility, NULL as translation_group_id, published_at, title, locale, metadata, current_version_id, deleted_at, 'micro' as type FROM micros WHERE id = ?${s}
         UNION ALL SELECT id, site_id, slug, status, 'public' as visibility, NULL as translation_group_id, NULL as published_at, title, NULL as locale, metadata, current_version_id, deleted_at, 'dataset' as type FROM datasets WHERE id = ?${s}
         LIMIT 1
-    `).bind(...u, ...u, ...u, ...u).first<any>();
+    `).bind(...u, ...u, ...u, ...u).first<Record<string, any>>();
 }
 
-export interface NodePrefixReplaceRow extends NodeFolderMoveRow {
+export interface NodePrefixReplaceRow extends ContentMetadataRow {
     title: string;
     translation_group_id?: string | null;
     published_at?: string | null;

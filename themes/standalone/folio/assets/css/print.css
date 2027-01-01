@@ -1,0 +1,50 @@
+/* Non-blocking print stylesheet (loaded via media="print") for clean light-mode editorial printing. */
+:root,
+html.dark {
+  color-scheme: light !important;
+  --folio-bg: #ffffff !important;
+  --folio-surface: #ffffff !important;
+  --folio-sunken: #f4f4f5 !important;
+  --folio-text: #111827 !important;
+  --folio-text-prose: #374151 !important;
+  --folio-muted: #6b7280 !important;
+  --folio-border: #d4d4d8 !important;
+  --folio-border-subtle: #e4e4e7 !important;
+}
+
+.folio-skip-link,
+.folio-slot-header,
+.folio-slot-subnav,
+.folio-rail-left,
+.folio-rail-right,
+.folio-slot-footer,
+.folio-copy-md-btn {
+  display: none !important;
+}
+
+.folio-frame,
+.folio-stage,
+.folio-shell-grid,
+.folio-main {
+  display: block !important;
+  border: 0 !important;
+  max-width: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+pre, blockquote, figure, table, img {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  box-shadow: none !important;
+}
+
+p, li {
+  orphans: 2;
+  widows: 2;
+}

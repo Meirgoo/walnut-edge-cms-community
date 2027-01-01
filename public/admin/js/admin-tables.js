@@ -168,24 +168,24 @@
         popover.id = 'col-filter-popover';
         popover.setAttribute('data-current-col', colName);
         popover.setAttribute('data-current-table', tableId);
-        popover.className = 'fixed z-50 bg-white dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-xl shadow-2xl p-2.5 space-y-2 text-xs w-60';
+        popover.className = 'fixed z-50 bg-[var(--admin-surface)] border border-[var(--admin-border)] rounded-xl shadow-lg p-2.5 space-y-2 text-xs w-60';
         popover.style.left = Math.min(window.innerWidth - 250, Math.max(10, rect.left - 80)) + 'px';
         popover.style.top = (rect.bottom + 6) + 'px';
 
         const optionsHtml = sortedValues.length === 0
             ? ''
-            : `<div id="col-filter-options" class="max-h-44 overflow-y-auto thin-scrollbar space-y-0.5 border-t border-b border-stone-100 dark:border-stone-700/70 py-1.5">
+            : `<div id="col-filter-options" class="max-h-44 overflow-y-auto thin-scrollbar space-y-0.5 border-t border-b border-[var(--admin-border)] py-1.5">
                 ${sortedValues.map(function(entry) {
                     const val = entry[0];
                     const cnt = entry[1];
                     const escVal = escHtml(val);
                     const checked = selectedSet.has(val) ? 'checked' : '';
-                    return `<label class="col-filter-opt flex items-center justify-between gap-2 px-1.5 py-1 rounded hover:bg-stone-50 dark:hover:bg-stone-700/60 cursor-pointer" data-val="${escVal}">
+                    return `<label class="col-filter-opt flex items-center justify-between gap-2 px-1.5 py-1 rounded-md hover:bg-[var(--admin-hover)] cursor-pointer" data-val="${escVal}">
                         <span class="flex items-center space-x-1.5 min-w-0">
-                            <input type="checkbox" class="col-filter-cb rounded text-amber-600 focus:ring-0 shrink-0" value="${escVal}" ${checked} />
-                            <span class="truncate text-[11px] text-stone-700 dark:text-stone-200" title="${escVal}">${escVal}</span>
+                            <input type="checkbox" class="col-filter-cb rounded accent-[var(--admin-accent)] focus:ring-0 shrink-0" value="${escVal}" ${checked} />
+                            <span class="truncate text-[11px] text-[var(--admin-text)]" title="${escVal}">${escVal}</span>
                         </span>
-                        <span class="text-[10px] font-mono text-stone-400 shrink-0">${cnt}</span>
+                        <span class="text-[10px] font-mono tabular-nums-ui text-[var(--admin-text-muted)] shrink-0">${cnt}</span>
                     </label>`;
                 }).join('')}
             </div>`;
@@ -203,20 +203,20 @@
         };
 
         popover.innerHTML = `
-            <div class="flex items-center justify-between pb-1.5 border-b border-stone-100 dark:border-stone-700">
-                <span class="font-bold text-stone-700 dark:text-stone-200 text-[11px] flex items-center space-x-1">
-                    <span class="material-symbols-outlined text-[13px] text-amber-500">filter_alt</span>
+            <div class="flex items-center justify-between pb-1.5 border-b border-[var(--admin-border)]">
+                <span class="font-semibold text-[var(--admin-text)] text-[11px] flex items-center space-x-1">
+                    <span class="material-symbols-outlined text-[13px] text-[var(--admin-accent-text)]">filter_alt</span>
                     <span>${escHtml(t('common.filter'))}: ${escHtml(colName)}</span>
                 </span>
-                <button type="button" class="text-stone-400 hover:text-stone-600 dark:hover:text-white cursor-pointer" id="col-filter-close-btn">
+                <button type="button" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer" id="col-filter-close-btn">
                     <span class="material-symbols-outlined text-[14px]">close</span>
                 </button>
             </div>
-            <input type="text" id="col-filter-input" placeholder="${escHtml(t('common.search_placeholder'))}" class="w-full bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 rounded-lg px-2 py-1 text-xs outline-none focus:border-amber-500" />
+            <input type="text" id="col-filter-input" placeholder="${escHtml(t('common.search_placeholder'))}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-2 py-1 text-xs text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
             ${optionsHtml}
             <div class="flex justify-between items-center pt-0.5">
-                <button type="button" class="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 text-[10px] cursor-pointer" id="col-filter-reset-btn">${escHtml(t('common.clear'))}</button>
-                <button type="button" class="bg-[#B45309] hover:bg-[#92400E] text-white px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer" id="col-filter-apply-btn">${escHtml(t('common.filter'))}</button>
+                <button type="button" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] text-[11px] cursor-pointer" id="col-filter-reset-btn">${escHtml(t('common.clear'))}</button>
+                <button type="button" class="bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-2.5 py-0.5 rounded-md text-[11px] font-semibold cursor-pointer" id="col-filter-apply-btn">${escHtml(t('common.filter'))}</button>
             </div>
         `;
 
@@ -238,6 +238,7 @@
                 });
             });
             input.addEventListener('keydown', function(evt) {
+                if (evt.isComposing || evt.keyCode === 229) return;
                 if (evt.key === 'Enter') {
                     const checked = getCheckedValues();
                     activeColMultiFilters[filterKey] = checked;
@@ -297,7 +298,9 @@
 
         const colBtn = table.querySelector('th[data-col="' + cssEsc(colName) + '"] .col-filter-btn');
         if (colBtn) {
-            colBtn.classList.toggle('text-amber-500', Boolean(f || checkedSet.size > 0));
+            const isActive = Boolean(f || checkedSet.size > 0);
+            colBtn.classList.toggle('is-active', isActive);
+            colBtn.classList.toggle('text-[var(--admin-accent-text)]', isActive);
         }
     }
 
@@ -624,34 +627,34 @@
         modal.id = 'common-batch-category-modal';
         modal.className = 'fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4';
         modal.innerHTML = `
-            <div class="bg-white dark:bg-stone-800 rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-stone-200 dark:border-stone-700 space-y-4">
-                <div class="flex justify-between items-center border-b border-stone-100 dark:border-stone-700 pb-2">
-                    <h3 class="text-sm font-bold text-stone-900 dark:text-white flex items-center space-x-1.5">
-                        <span class="material-symbols-outlined text-amber-500 text-[18px]">label</span>
-                        <span>${t('common.batch_set_category')} (<span class="text-amber-500">${checked.length}</span>)</span>
+            <div class="bg-[var(--admin-surface)] rounded-xl max-w-sm w-full p-5 shadow-lg border border-[var(--admin-border)] space-y-4">
+                <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-2.5">
+                    <h3 class="text-sm font-semibold text-[var(--admin-text)] flex items-center space-x-1.5">
+                        <span class="material-symbols-outlined text-[var(--admin-accent-text)] text-[18px]">label</span>
+                        <span>${t('common.batch_set_category')} (<span class="text-[var(--admin-accent-text)] tabular-nums-ui">${checked.length}</span>)</span>
                     </h3>
-                    <button type="button" onclick="document.getElementById('common-batch-category-modal').remove()" class="text-stone-400 hover:text-stone-700 dark:hover:text-white cursor-pointer">
+                    <button type="button" onclick="document.getElementById('common-batch-category-modal').remove()" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer">
                         <span class="material-symbols-outlined text-[18px]">close</span>
                     </button>
                 </div>
                 <div class="space-y-3">
                     <div>
-                        <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">${t('common.category_select_existing')}</label>
+                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1">${t('common.category_select_existing')}</label>
                         <div class="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
                             ${existingCategories.map(function(c) {
                                 const safeC = escHtml(c);
-                                return '<button type="button" class="category-select-opt px-2.5 py-1 rounded-lg text-xs font-semibold bg-stone-100 dark:bg-stone-700 text-stone-700 dark:text-stone-200 hover:bg-[#92400E] hover:text-white transition cursor-pointer" data-val="' + safeC + '">' + safeC + '</button>';
+                                return '<button type="button" class="category-select-opt px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--admin-chrome)] text-[var(--admin-text)] border border-[var(--admin-border)] hover:bg-[var(--admin-accent)] hover:text-[var(--admin-accent-on)] transition cursor-pointer" data-val="' + safeC + '">' + safeC + '</button>';
                             }).join('')}
                         </div>
                     </div>
                     <div>
-                        <label class="block text-xs font-bold text-stone-700 dark:text-stone-300 mb-1">${t('common.category_or_input_new')}</label>
-                        <input type="text" id="batch-category-target-input" placeholder="${t('common.category_input_placeholder')}" class="w-full bg-stone-50 dark:bg-stone-950 border border-stone-300 dark:border-stone-700 rounded-xl px-3 py-2 text-xs font-mono text-stone-800 dark:text-stone-100 outline-none focus:border-stone-900 dark:focus:border-amber-500" />
+                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1">${t('common.category_or_input_new')}</label>
+                        <input type="text" id="batch-category-target-input" placeholder="${t('common.category_input_placeholder')}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
                     </div>
                 </div>
-                <div class="flex justify-end space-x-2 pt-2 border-t border-stone-100 dark:border-stone-700">
-                    <button type="button" onclick="document.getElementById('common-batch-category-modal').remove()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-700 cursor-pointer">${t('common.cancel')}</button>
-                    <button type="button" id="confirm-batch-category-btn" class="bg-[#B45309] hover:bg-[#92400E] text-white px-4 py-1.5 rounded-xl text-xs font-bold shadow-sm cursor-pointer">${t('common.confirm')}</button>
+                <div class="flex justify-end space-x-2 pt-2 border-t border-[var(--admin-border)]">
+                    <button type="button" onclick="document.getElementById('common-batch-category-modal').remove()" class="w-btn-ghost">${t('common.cancel')}</button>
+                    <button type="button" id="confirm-batch-category-btn" class="h-8 bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-4 rounded-lg text-xs font-semibold shadow-sm cursor-pointer">${t('common.confirm')}</button>
                 </div>
             </div>
         `;
@@ -773,10 +776,10 @@
         modal.id = 'common-batch-prefix-modal';
         modal.className = 'fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4';
         modal.innerHTML = `
-            <div class="bg-[var(--admin-surface)] rounded-2xl max-w-md w-full p-5 shadow-2xl border border-[var(--admin-border)] space-y-4">
+            <div class="bg-[var(--admin-surface)] rounded-xl max-w-md w-full p-5 shadow-lg border border-[var(--admin-border)] space-y-4">
                 <div class="flex justify-between items-center border-b border-[var(--admin-border)] pb-2.5">
-                    <h3 class="text-sm font-bold text-[var(--admin-text)] flex items-center space-x-1.5">
-                        <span class="material-symbols-outlined text-amber-500 text-[18px]">find_replace</span>
+                    <h3 class="text-sm font-semibold text-[var(--admin-text)] flex items-center space-x-1.5">
+                        <span class="material-symbols-outlined text-[var(--admin-accent-text)] text-[18px]">find_replace</span>
                         <span>${t('common.modal_replace_prefix_title', { count: selectedItems.length })}</span>
                     </h3>
                     <button type="button" onclick="document.getElementById('common-batch-prefix-modal').remove()" class="text-[var(--admin-text-muted)] hover:text-[var(--admin-text)] cursor-pointer">
@@ -785,25 +788,25 @@
                 </div>
                 <div class="space-y-3">
                     <div>
-                        <label class="block text-xs font-bold text-[var(--admin-text)] mb-1">${t('common.field_from_prefix')}</label>
-                        <input type="text" id="batch-prefix-from-input" placeholder="${t('common.placeholder_from_prefix')}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
+                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1">${t('common.field_from_prefix')}</label>
+                        <input type="text" id="batch-prefix-from-input" placeholder="${t('common.placeholder_from_prefix')}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
                     </div>
                     <div>
-                        <label class="block text-xs font-bold text-[var(--admin-text)] mb-1">${t('common.field_to_prefix')}</label>
-                        <input type="text" id="batch-prefix-to-input" placeholder="${t('common.placeholder_to_prefix')}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-xl px-3 py-2 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
+                        <label class="block text-xs font-medium text-[var(--admin-text-muted)] mb-1">${t('common.field_to_prefix')}</label>
+                        <input type="text" id="batch-prefix-to-input" placeholder="${t('common.placeholder_to_prefix')}" class="w-full bg-[var(--admin-canvas)] border border-[var(--admin-border)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--admin-text)] outline-none focus:border-[var(--admin-accent)]" />
                     </div>
                     <label class="flex items-center space-x-2 text-xs text-[var(--admin-text)] cursor-pointer select-none pt-0.5">
                         <input type="checkbox" id="batch-prefix-preserve-aliases" checked class="w-3.5 h-3.5 rounded accent-[var(--admin-accent)]" />
                         <span>${t('common.field_preserve_aliases')}</span>
                     </label>
                     <div class="space-y-1">
-                        <div class="text-[11px] font-bold text-[var(--admin-text-muted)] uppercase tracking-wider">${t('common.prefix_replace_preview_label')}</div>
-                        <div id="batch-prefix-preview-list" class="max-h-36 overflow-y-auto rounded-xl border border-[var(--admin-border)] bg-[var(--admin-canvas)] p-2.5 space-y-1.5 text-[11px] font-mono"></div>
+                        <div class="text-[11px] font-medium text-[var(--admin-text-muted)]">${t('common.prefix_replace_preview_label')}</div>
+                        <div id="batch-prefix-preview-list" class="max-h-36 overflow-y-auto rounded-lg border border-[var(--admin-border)] bg-[var(--admin-canvas)] p-2.5 space-y-1.5 text-[11px] font-mono"></div>
                     </div>
                 </div>
                 <div class="flex justify-end space-x-2 pt-2 border-t border-[var(--admin-border)]">
-                    <button type="button" onclick="document.getElementById('common-batch-prefix-modal').remove()" class="px-3.5 py-1.5 rounded-xl text-xs font-bold text-[var(--admin-text-muted)] hover:bg-[var(--admin-surface-hover)] cursor-pointer">${t('common.cancel')}</button>
-                    <button type="button" id="confirm-batch-prefix-btn" class="bg-[#B45309] hover:bg-[#92400E] text-white px-4 py-1.5 rounded-xl text-xs font-bold shadow-sm cursor-pointer">${t('common.btn_confirm_replace')}</button>
+                    <button type="button" onclick="document.getElementById('common-batch-prefix-modal').remove()" class="w-btn-ghost">${t('common.cancel')}</button>
+                    <button type="button" id="confirm-batch-prefix-btn" class="h-8 bg-[var(--admin-accent)] hover:bg-[var(--admin-accent-hover)] text-[var(--admin-accent-on)] px-4 rounded-lg text-xs font-semibold shadow-sm cursor-pointer">${t('common.btn_confirm_replace')}</button>
                 </div>
             </div>
         `;
@@ -1140,9 +1143,55 @@
         }
     };
 
+    function bindTableKeyboardNavigation() {
+        if (typeof document === 'undefined' || window.__walnutTableKbdNavBound) return;
+        window.__walnutTableKbdNavBound = true;
+        document.addEventListener('keydown', function(evt) {
+            if (evt.isComposing || evt.keyCode === 229 || evt.repeat) return;
+            if (evt.metaKey || evt.ctrlKey || evt.altKey) return;
+            const key = String(evt.key || '');
+            if (key !== 'j' && key !== 'k' && key !== 'Enter') return;
+            const active = document.activeElement;
+            const tag = active && active.tagName ? active.tagName.toUpperCase() : '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (active && active.isContentEditable)) return;
+            if (document.querySelector('[role="dialog"]:not(.hidden), #edge-quick-palette:not(.hidden), #edge-confirm-modal:not(.hidden)')) return;
+
+            const table = document.querySelector('main table[id]');
+            if (!table) return;
+            const rows = Array.from(table.querySelectorAll('tbody tr')).filter(function(r) {
+                return r.offsetParent !== null && !r.classList.contains('hidden') && r.style.display !== 'none' && r.querySelector('a[href]');
+            });
+            if (rows.length === 0) return;
+
+            const curIdx = rows.findIndex(function(r) { return r.getAttribute('data-kbd-active') === '1'; });
+            if (key === 'Enter') {
+                if (curIdx < 0) return;
+                const primaryLink = rows[curIdx].querySelector('a[href]');
+                if (primaryLink) {
+                    evt.preventDefault();
+                    primaryLink.click();
+                }
+                return;
+            }
+            evt.preventDefault();
+            const nextIdx = key === 'j'
+                ? (curIdx < 0 ? 0 : Math.min(rows.length - 1, curIdx + 1))
+                : (curIdx <= 0 ? 0 : curIdx - 1);
+            rows.forEach(function(r, idx) {
+                if (idx === nextIdx) {
+                    r.setAttribute('data-kbd-active', '1');
+                    if (typeof r.scrollIntoView === 'function') r.scrollIntoView({ block: 'nearest' });
+                } else {
+                    r.removeAttribute('data-kbd-active');
+                }
+            });
+        });
+    }
+
     function bootTables() {
         initAllTableColumnsInternal();
         initResizableTableColumns();
+        bindTableKeyboardNavigation();
         try {
             const params = new URLSearchParams(window.location.search);
             const catParam = params.get('category');

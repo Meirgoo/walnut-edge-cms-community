@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { AppHonoEnv } from '../../engine/types';
-import { findSchemasBySite, findSchemaBySlug, findDatasetsListBundle, findDatasetById, findDatasetsByIdsForExport, findDatasetCollectionById, findDatasetCollectionBySlug, findDatasetCollectionsByIdsForExport, findDatasetsByCollectionId } from '../../engine/core/dal/datasets.dal';
+import { findSchemasBySite, findSchemaBySlug, findDatasetsListBundle, findDatasetById, findDatasetsByIdsForExport, findDatasetCollectionById, findDatasetCollectionBySlug, findDatasetCollectionsByIdsForExport, findDatasetsByCollectionId, findDatasetsByCollectionIds } from '../../engine/core/dal/datasets.dal';
 import { findEntityVersions } from '../../engine/core/dal/versions.dal';
 import { getAdminLocale, getAdminI18nSlice, t } from '../../engine/core/i18n';
 import { getRequestDb } from '../../engine/core/dal/d1-session';
@@ -8,7 +8,9 @@ import { normalizeContentSlug } from '../../shared/content-rules';
 import { DatasetListPage } from '../pages/DatasetList';
 import { DatasetEditorPage } from '../pages/DatasetEditor';
 import { DatasetCollectionEditorPage } from '../pages/DatasetCollectionEditor';
-import { getAdminRouteContext, runAdminPipeline, parseNodeMetadata, resolveAdminErrorStatus, resolveAdminListPagination } from './common';
+import { getAdminRouteContext, parseNodeMetadata } from './context';
+import { runAdminPipeline, resolveAdminErrorStatus } from './pipeline';
+import { resolveAdminListPagination } from './common-ui';
 
 const datasetRouter = new Hono<AppHonoEnv>();
 
@@ -56,7 +58,7 @@ datasetRouter.post('/api/collections/create', async (c) => {
         );
         return c.json({ success: true, data: result });
     } catch (e: any) {
-        return c.json({ success: false, error: e.message }, 400);
+        return c.json({ success: false, error: e.message }, resolveAdminErrorStatus(e));
     }
 });
 
@@ -78,7 +80,7 @@ datasetRouter.post('/api/collections/update', async (c) => {
         );
         return c.json({ success: true, data: result });
     } catch (e: any) {
-        return c.json({ success: false, error: e.message }, 400);
+        return c.json({ success: false, error: e.message }, resolveAdminErrorStatus(e));
     }
 });
 
@@ -98,7 +100,7 @@ datasetRouter.post('/api/collections/batch-delete', async (c) => {
         );
         return c.json({ success: true, data: result });
     } catch (e: any) {
-        return c.json({ success: false, error: e.message }, 400);
+        return c.json({ success: false, error: e.message }, resolveAdminErrorStatus(e));
     }
 });
 
@@ -115,7 +117,7 @@ datasetRouter.delete('/api/collections/:id', async (c) => {
         c.header('HX-Trigger', 'walnut:refresh-list');
         return c.text('OK');
     } catch (e: any) {
-        return c.json({ success: false, error: e.message }, 400);
+        return c.json({ success: false, error: e.message }, resolveAdminErrorStatus(e));
     }
 });
 
@@ -127,8 +129,16 @@ datasetRouter.get('/api/collections/export-selected', async (c) => {
     if (ids.length === 0) return c.text(t(getAdminLocale(c), 'datasets.no_collections_selected'), 400);
 
     const cols = await findDatasetCollectionsByIdsForExport(db, ids, siteId);
-    const payload = await Promise.all(cols.map(async (col) => {
-        const items = await findDatasetsByCollectionId(db, siteId, col.id);
+    const allItems = await findDatasetsByCollectionIds(db, siteId, cols.map(col => col.id));
+    const itemsByColId = new Map<string, typeof allItems>();
+    for (const d of allItems) {
+        const key = String(d.collection_id || '');
+        const bucket = itemsByColId.get(key);
+        if (bucket) bucket.push(d);
+        else itemsByColId.set(key, [d]);
+    }
+    const payload = cols.map((col) => {
+        const items = itemsByColId.get(col.id) || [];
         return {
             id: col.id,
             slug: col.slug,
@@ -139,7 +149,7 @@ datasetRouter.get('/api/collections/export-selected', async (c) => {
                 return { id: d.id, slug: d.slug, status: d.status || 'draft', title: d.title, summary: d.summary, sort_order: Number(d.sort_order) || 0, fields: meta.fields || meta };
             })
         };
-    }));
+    });
 
     c.header('Content-Type', 'application/json; charset=utf-8');
     c.header('Content-Disposition', `attachment; filename="dataset-collections-${Date.now()}.json"`);
@@ -205,7 +215,7 @@ datasetRouter.post('/api/collection-save', async (c) => {
         );
         return c.json({ success: true, data: result });
     } catch (e: any) {
-        return c.json({ success: false, error: e.message }, 400);
+        return c.json({ success: false, error: e.message }, resolveAdminErrorStatus(e));
     }
 });
 
@@ -340,7 +350,7 @@ datasetRouter.post('/api/save', async (c) => {
             unchanged: Boolean(result.unchanged)
         });
     } catch (err: any) {
-        return c.json({ success: false, error: err.message }, 400);
+        return c.json({ success: false, error: err.message }, resolveAdminErrorStatus(err));
     }
 });
 
@@ -402,7 +412,7 @@ datasetRouter.post('/api/batch-import', async (c) => {
         if (msg.includes('DATASET_SLUG_CONFLICT')) {
             return c.json({ success: false, code: 'DATASET_SLUG_CONFLICT', error: i18n.datasets.error_slug_conflict }, 409);
         }
-        return c.json({ success: false, error: msg }, 400);
+        return c.json({ success: false, error: msg }, resolveAdminErrorStatus(err));
     }
 });
 

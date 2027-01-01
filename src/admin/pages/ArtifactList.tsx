@@ -8,7 +8,8 @@ import { DEFAULT_DEV_HOST } from '../../engine/core/url';
 import { ENGINE_CORE_VERSION } from '../../engine/kernel';
 import { buildLocalizedMdComponentContractItems } from '../../engine/core/dal/themes.dal';
 import { safeJsonStringify } from '../../engine/core/utils';
-import { escapeHtmlAttr, formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderCategoryChips, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
+import { escapeHtmlAttr } from '../../shared/safe-html';
+import { formatTagsHtml, formatProgressBadgeHtml, formatStatusBadgeInfo, renderEmptyTableRow, renderCategoryChips, renderContentTransferModalHtml, renderAdminPaginationHtml, resolveNextMissingLocale, renderAddLocalePillHtml } from '../routes/common-ui';
 
 export interface ArticleRow {
     id: string;
@@ -49,6 +50,7 @@ export const ArtifactListPage = async (props: {
     const trashCount = props.trashCount || 0;
     const activeSite = props.sites.find(s => s.id === props.currentSiteId) || props.sites[0];
     const siteDefaultLocale = normalizeLocaleCode(activeSite?.default_locale || 'zh-CN');
+    const siteSupportedLocales = getSiteSupportedLocales(activeSite);
     const timezone = getUserTimezone(props.currentUser, activeSite);
     const i18n = getAdminI18nSlice(locale, ['articles', 'editor', 'common']);
 
@@ -100,7 +102,7 @@ export const ArtifactListPage = async (props: {
         const displayTitle = escapeHtmlAttr(item.title || '');
         const safeSlug = escapeHtmlAttr(item.slug || '');
         const safeId = escapeHtmlAttr(item.id || '');
-        const titleHtml = `<div class="flex items-center space-x-2 min-w-0"><a href="/admin/articles/edit/${encodeURIComponent(item.id)}" class="font-bold text-stone-900 dark:text-white hover:text-amber-700 dark:hover:text-amber-400 truncate">${displayTitle}</a><button type="button" data-preview-path="/${safeSlug}" data-preview-title="${displayTitle}" onclick="window.openSandboxedPreview(this.getAttribute('data-preview-path'), this.getAttribute('data-preview-title'))" class="text-[11px] text-stone-400 hover:text-amber-600 font-mono bg-stone-100 dark:bg-stone-800 px-1.5 py-0.5 rounded truncate max-w-[180px] shrink-0 cursor-pointer">/${safeSlug}</button></div>`;
+        const titleHtml = `<div class="flex items-center space-x-2 min-w-0"><a href="/admin/articles/edit/${encodeURIComponent(item.id)}" class="font-semibold text-[var(--admin-text)] hover:text-[var(--admin-accent-text)] truncate transition-colors">${displayTitle}</a><button type="button" data-preview-path="/${safeSlug}" data-preview-title="${displayTitle}" onclick="window.openSandboxedPreview(this.getAttribute('data-preview-path'), this.getAttribute('data-preview-title'))" class="text-[11px] text-[var(--admin-text-muted)] hover:text-[var(--admin-accent-text)] font-mono bg-[var(--admin-chrome)] px-1.5 py-0.5 rounded truncate max-w-[180px] shrink-0 cursor-pointer transition-colors">/${safeSlug}</button></div>`;
 
         const tagsHtml = formatTagsHtml(item.tags);
         const progressHtml = formatProgressBadgeHtml(item.progress, i18n);
@@ -117,16 +119,23 @@ export const ArtifactListPage = async (props: {
                 return String(a.locale || '').localeCompare(String(b.locale || ''));
             })
             : [item];
+        const nextMissingLocale = resolveNextMissingLocale(siteSupportedLocales, variants.map(v => v.locale || siteDefaultLocale));
+        const addLocaleHref = `/admin/articles/new/article?source_id=${encodeURIComponent(item.id)}${item.translation_group_id ? `&translation_group_id=${encodeURIComponent(item.translation_group_id)}` : ''}${nextMissingLocale ? `&locale=${encodeURIComponent(nextMissingLocale)}` : ''}`;
+        const addLocalePillHtml = renderAddLocalePillHtml({
+            href: addLocaleHref,
+            label: i18n.editor?.btn_add_translation || i18n.common?.add || '+',
+            targetLocale: nextMissingLocale || undefined
+        });
         const localeBadgesHtml = `<div class="inline-flex items-center gap-1 whitespace-nowrap justify-center">${variants.map(v => {
             const isCurrent = v.id === item.id;
             return `<a href="/admin/articles/edit/${encodeURIComponent(v.id)}" class="list-pill ${isCurrent ? 'list-pill-locale-active' : 'list-pill-locale'}" title="${escapeHtmlAttr(v.title || '')}">${escapeHtmlAttr(v.locale || '')}</a>`;
-        }).join('')}</div>`;
+        }).join('')}${addLocalePillHtml}</div>`;
 
         const ts = formatRelativeOrShortTime(item.updated_at, locale, timezone);
         const categoryVal = (item.category && item.category !== '/') ? item.category.trim() : '';
         const categoryBadgeHtml = categoryVal
-            ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-stone-100 dark:bg-stone-700 text-stone-600 dark:text-stone-300 whitespace-nowrap"><span class="material-symbols-outlined text-[13px] text-amber-500">label</span><span>${escapeHtmlAttr(categoryVal)}</span></span>`
-            : `<span class="text-stone-400 dark:text-stone-500 text-xs">${escapeHtmlAttr(i18n.common?.uncategorized || i18n.uncategorized || '')}</span>`;
+            ? `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[11px] font-medium bg-[var(--admin-chrome)] text-[var(--admin-text-muted)] whitespace-nowrap"><span class="material-symbols-outlined text-[13px] text-[var(--admin-accent-text)] opacity-80">label</span><span>${escapeHtmlAttr(categoryVal)}</span></span>`
+            : `<span class="text-[var(--admin-text-muted)] opacity-70 text-xs">${escapeHtmlAttr(i18n.common?.uncategorized || i18n.uncategorized || '')}</span>`;
 
         return renderTemplate(articleRowTemplate, {
             id: item.id || '',
@@ -148,7 +157,8 @@ export const ArtifactListPage = async (props: {
             preview: i18n.preview,
             edit: i18n.edit,
             confirm_delete: i18n.confirm_delete,
-            delete: i18n.soft_delete
+            delete: i18n.soft_delete,
+            btn_move_to_trash: i18n.btn_move_to_trash || i18n.soft_delete
         });
     };
 

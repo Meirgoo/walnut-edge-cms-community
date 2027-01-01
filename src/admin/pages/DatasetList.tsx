@@ -7,7 +7,8 @@ import { getAdminI18nSlice, formatRelativeOrShortTime, getUserTimezone } from '.
 import { parseJson, safeJsonStringify } from '../../engine/core/utils';
 import { extractSchemaFields } from '../../engine/core/dal/datasets.dal';
 import { ENGINE_CORE_VERSION } from '../../engine/kernel';
-import { escapeHtmlAttr, renderEmptyTableRow, renderTrashBadgeHtml, renderNewSchemaModalHtml, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common';
+import { escapeHtmlAttr } from '../../shared/safe-html';
+import { renderEmptyTableRow, renderTrashBadgeHtml, renderNewSchemaModalHtml, renderContentTransferModalHtml, renderAdminPaginationHtml } from '../routes/common-ui';
 
 export const DatasetListPage = async (props: {
     collections?: DatasetCollection[];
@@ -69,7 +70,8 @@ export const DatasetListPage = async (props: {
                 updated_at_formatted: updatedTs.short,
                 updated_at_full: updatedTs.full,
                 btn_manage_items: i18n.btn_manage_items,
-                btn_export_json: i18n.btn_export_json
+                btn_export_json: i18n.btn_export_json,
+                delete_label: i18n.common?.delete || i18n.delete || 'Delete'
             });
         }).join('');
 

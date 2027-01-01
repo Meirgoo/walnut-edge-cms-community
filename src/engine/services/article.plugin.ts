@@ -22,6 +22,7 @@ import {
     invalidateSiteCache
 } from '../core/dal/cache-purge.dal';
 import { rebuildSiteSitemapRoute } from '../core/dal/sitemap.dal';
+import { notifyIndexNowUrls } from './indexnow.helper';
 import { invalidateSiteMemoryCache } from '../core/dal/sites.dal';
 import { findNodeSiteAndSlug, findContentEntityById } from '../core/dal/content.dal';
 import { findEntityVersionById, buildUpdateEntityVersionSnapshotStatement } from '../core/dal/versions.dal';
@@ -34,7 +35,7 @@ import {
     buildInsertArticleStatement
 } from '../core/dal/articles.dal';
 import { findActiveTemplateDependents } from '../core/dal/pages.dal';
-import { findInboundRelationSourcePaths } from '../core/dal/relations.dal';
+import { findInboundRelationSourcePaths, backfillBrokenWikiRelationTargets } from '../core/dal/relations.dal';
 import { normalizeContentVisibility, findMaxEntityVersionNumber, buildPurgeTrashedBySlugStatements } from '../core/dal/content-common';
 import { buildSoftDeleteNodeStatements } from '../core/dal/trash.dal';
 import { invalidateQueryCache } from '../core/dal/runtime-cache.dal';
@@ -66,8 +67,6 @@ import {
 } from './common.helper';
 import { parseJson, generateSecureAccessPassword } from '../core/utils';
 import { normalizeOptionalSortOrder } from '../../shared/content-rules';
-import { registerArticleVcsAndChunkServices } from './article-vcs-chunks';
-import { registerArticleBatchAndTrashServices } from './article-batch-trash';
 
 export async function persistArticleWithVcs(
     ctx: HookContext<SaveEntityPayload, SaveEntityResult>
@@ -313,9 +312,12 @@ export async function persistArticleWithVcs(
                 const inboundDirtyPaths = (!isSlugUnchanged || !isStatusUnchanged || !isVisibilityUnchanged || !isTitleUnchanged)
                     ? await findInboundRelationSourcePaths(dal.db, siteId, articleId, [existing.slug, existing.title, slug, title], siteDefaultLocale)
                     : undefined;
+                if (status === 'published' && visibility === 'public') {
+                    await backfillBrokenWikiRelationTargets(dal.db, siteId, articleId, 'article', [slug, title]).catch(() => {});
+                }
                 return makeResult(latestVer.id, latestVer.version_number, false, true, {
                     extraDirtyPaths: inboundDirtyPaths,
-                    extraPurgePaths: mergedPurgePaths,
+                    extraPurgePaths: Array.from(new Set([...mergedPurgePaths, ...(inboundDirtyPaths || [])])),
                     oldTranslationGroupId: oldTgId,
                     translationGroupId: targetTgId,
                     publishedAt: resolvedPublishedAt
@@ -366,10 +368,13 @@ export async function persistArticleWithVcs(
             const inboundDirtyPaths = (!isSlugUnchanged || !isStatusUnchanged || !isVisibilityUnchanged || !isTitleUnchanged)
                 ? await findInboundRelationSourcePaths(dal.db, siteId, articleId, [existing.slug, existing.title, slug, title], siteDefaultLocale)
                 : undefined;
+            if (status === 'published' && visibility === 'public') {
+                await backfillBrokenWikiRelationTargets(dal.db, siteId, articleId, 'article', [slug, title]).catch(() => {});
+            }
 
             return makeResult(newVersionId, nextVersionNumber, false, true, {
                 extraDirtyPaths: inboundDirtyPaths,
-                extraPurgePaths: mergedPurgePaths,
+                extraPurgePaths: Array.from(new Set([...mergedPurgePaths, ...(inboundDirtyPaths || [])])),
                 oldTranslationGroupId: oldTgId,
                 translationGroupId: targetTgId,
                 publishedAt: resolvedPublishedAt
@@ -444,9 +449,13 @@ export async function persistArticleWithVcs(
 
     await syncWikiRelationsBatch(dal, siteId, articleId, 'article', contentRaw, locale);
     const inboundDirtyPaths = await findInboundRelationSourcePaths(dal.db, siteId, articleId, [slug, title], siteDefaultLocale);
+    if (status === 'published' && visibility === 'public') {
+        await backfillBrokenWikiRelationTargets(dal.db, siteId, articleId, 'article', [slug, title]).catch(() => {});
+    }
 
     return makeResult(newVersionId, 1, false, false, {
         extraDirtyPaths: inboundDirtyPaths,
+        extraPurgePaths: inboundDirtyPaths,
         translationGroupId: initialTgId,
         publishedAt
     });
@@ -695,12 +704,12 @@ export const articlePlugin: WalnutPlugin = {
                     });
                     if (site && ctx.result.type !== 'micro') {
                         await rebuildSiteSitemapRoute(ctx.dal.db, site, ctx.host);
+                        if (!ctx.result.isTemplate && Array.isArray(ctx.result.purgePaths) && ctx.result.purgePaths.length > 0) {
+                            await notifyIndexNowUrls(site, ctx.result.purgePaths, { host: ctx.host, isRemoval: true });
+                        }
                     }
                 }
             }
         );
-
-        registerArticleBatchAndTrashServices(engine);
-        registerArticleVcsAndChunkServices(engine);
     }
 };
